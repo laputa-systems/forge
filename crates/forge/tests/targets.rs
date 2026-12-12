@@ -555,6 +555,19 @@ block0(v0: i64):
         let object = compile(t, scalar, true).unwrap();
         assert_eq!(&object[..4], b"\x7fELF");
         assert_eq!((object[16], object[18]), (1, 62));
+        // The hosted selector fuses these adjacent integer loads/stores
+        // into a vector register. Freestanding code must keep them scalar.
+        let pair = r#"
+func @copy(i64, i64) export {
+block0(d: i64, s: i64):
+  a = load.i64 s
+  b = load.i64 s+8
+  store a, d
+  store b, d+8
+  return
+}
+"#;
+        assert!(compile(t, pair, true).is_ok());
         assert!(compile(t, scalar, false).unwrap_err().to_string().contains("static relocation"));
         assert!(compile(t, IR, true).unwrap_err().to_string().contains("no TLS"));
         let floating = r#"

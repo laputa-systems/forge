@@ -268,7 +268,7 @@ impl CodegenBackend for ForgeCodegenBackend {
             },
             // The features of `-Ctarget-cpu` and `-Ctarget-feature`, with rustc's
             // implications, that Forge implements (`X86_CFG_FEATURES`).
-            Arch::X86_64 if sess.target.os == Os::None => vec![],
+            Arch::X86_64 if sess.target.os == Os::None => vec![Symbol::intern("soft-float")],
             Arch::X86_64 => {
                 let cpu = sess.opts.cg.target_cpu.as_deref().unwrap_or(sess.target.cpu.as_ref());
                 let host_native = host_x86_native_features();

@@ -11,8 +11,8 @@ with `FORGE_EXPERIMENTAL_X86_NONE=1`. The first integration uses direct rustc
 selection, not the Cargo wrapper. Static relocations are required. The scalar
 lane bypasses Forge's optimizing pipeline and rejects hosted TLS, hosted
 allocator hooks, PGO, deferred native code, floating-point and vector ABI
-inputs, inline memory operations needing vector scratch, and allocation
-requiring stack-to-stack moves. It uses the existing
+inputs. Inline copies, fills and stack-to-stack moves use integer registers;
+overlap-safe moves call the freestanding memmove symbol. It uses the existing
 frame emitter, which moves rsp before using stack slots. Handwritten assembly
 is still assembled by the system assembler and remains the caller's contract.
 
