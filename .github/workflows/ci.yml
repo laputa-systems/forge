@@ -596,7 +596,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build and use Forge in Alpine
-        run: docker run --rm -v "$PWD:/src" -w /src alpine:3.24 sh scripts/ci/musl-host.sh
+        # A copy owned by the container's root: `forge setup` refuses a
+        # plugin from a directory another user owns.
+        run: docker run --rm -v "$PWD:/checkout:ro" alpine:3.24 sh -c 'cp -R /checkout /src && sh /src/scripts/ci/musl-host.sh'
 
   scripts:
     name: install.sh and workflow syntax
