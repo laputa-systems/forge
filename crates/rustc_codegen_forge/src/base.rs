@@ -319,6 +319,19 @@ impl<'tcx> ModuleCx<'tcx> {
             decl.nounwind = !fn_abi.can_unwind || std_leaf_never_unwinds(tcx, instance);
         } else {
             decl.noreturn = fn_abi.ret.layout.is_uninhabited();
+            // Scratch archive admission checks the real callee contract even
+            // on a target that emits no unwind CFG. Preserve rustc's proven
+            // fact for local definitions only; missing unwind tables alone
+            // do not prove that an imported callee cannot unwind.
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            if linkage.is_definition()
+                && instance.def_id().is_local()
+                && tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
+                && tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
+                && std::env::var_os(crate::BUILTINS_SCRATCH).is_some()
+            {
+                decl.nounwind = !fn_abi.can_unwind;
+            }
         }
         self.instances.insert(instance, id);
         id

@@ -136,8 +136,13 @@ fn inspect(modules: &[&Module], view: View) -> Result<Audit, Error> {
                     if view == View::Prospective {
                         let sig = super::soft_float::proposed_helper_signature(f, inst)?;
                         let d = modules[target.0].decls.func(target.1);
-                        if !d.nounwind || super::soft_float::carrier_signature(&d.sig)? != sig {
-                            return Err(Error(format!("{}: incompatible ABI or unwind contract for {name}", f.name)));
+                        let actual = super::soft_float::carrier_signature(&d.sig)?;
+                        if !d.nounwind || actual != sig {
+                            return Err(Error(format!(
+                                "{}: incompatible ABI or unwind contract for {name}: \
+                                 expected carrier {sig:?}, actual carrier {actual:?}, raw {:?}, nounwind={}",
+                                f.name, d.sig, d.nounwind,
+                            )));
                         }
                         rewrites.insert(((unit, id), i), Rewrite { name, target });
                     }
@@ -351,6 +356,40 @@ mod tests {
             let d = out[unit].decls.func(out[unit].decls.func_by_name(name).unwrap());
             assert_eq!(d.linkage, Linkage::Import);
             assert!(d.nounwind);
+        }
+    }
+
+    #[test]
+    fn exact_carrier_abi_and_nounwind_are_independent_requirements() {
+        use crate::ir::{ArgExt, CallConv};
+
+        let caller = || module(&MULTIPLY.replace("f64", "f32").replace("fmul", "fadd"), &[]);
+        let leaf = || module(&MUL_LEAF.replace("f64", "f32").replace("__muldf3", "__addsf3"), &["__addsf3"]);
+        let err = |helper| prelegalize(vec![caller(), helper]).unwrap_err().to_string();
+
+        // Same FnAbi shape as the pinned extern C __addsf3.
+        let (out, counts) = prelegalize(vec![caller(), leaf()]).unwrap();
+        assert_eq!(counts, (1, 1));
+        let callee = out[1].decls.func_by_name("__addsf3").unwrap();
+        let expected = crate::ir::Signature::new(&[Type::I32, Type::I32], &[Type::I32]);
+        assert_eq!(out[1].decls.func(callee).sig, expected);
+
+        let mut no_fact = leaf();
+        no_fact.decls.funcs[callee.index()].nounwind = false;
+        let diagnostic = err(no_fact);
+        assert!(diagnostic.contains("nounwind=false"), "{diagnostic}");
+        assert!(diagnostic.contains(&format!("actual carrier {expected:?}")), "{diagnostic}");
+
+        for alter in [
+            |sig: &mut crate::ir::Signature| sig.call_conv = CallConv::Win64,
+            |sig: &mut crate::ir::Signature| sig.params[0].ext = ArgExt::Zext,
+        ] {
+            let mut wrong = leaf();
+            alter(&mut wrong.decls.funcs[callee.index()].sig);
+            alter(&mut wrong.bodies[callee.index()].as_mut().unwrap().sig);
+            let diagnostic = err(wrong);
+            assert!(diagnostic.contains("incompatible ABI or unwind") && diagnostic.contains("nounwind=true"),
+                    "{diagnostic}");
         }
     }
 

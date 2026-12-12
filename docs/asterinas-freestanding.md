@@ -99,3 +99,10 @@ accepted the assembly inventory and advanced to a separate refusal:
 `__addsf3`. It emitted no archive. The probe object's independent
 verifier still applies before any eventual publication; the scratch
 option changes neither default mode nor general assembly admission.
+
+Record rustc's existing non-unwind fact for local function definitions in
+the pinned scratch mode even when unwind codegen is disabled. The facade
+still compares exact carrier ABI, extension and unwind contracts. Eight
+targeted tests passed, and the exact OSDK replay advanced past that proof
+to unsupported `f16` without emitting a runtime archive. No target
+feature or compiler default changed.
