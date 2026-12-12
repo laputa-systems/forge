@@ -2,7 +2,11 @@
 # Builds Forge on a musl Linux host and compiles a program with it, with no
 # LLVM fallback. CI runs it in an Alpine container:
 #
-#   docker run --rm -v "$PWD:/src" -w /src alpine:3.24 sh scripts/ci/musl-host.sh
+#   docker run --rm -v "$PWD:/checkout:ro" alpine:3.24 \
+#       sh -c 'cp -R /checkout /src && sh /src/scripts/ci/musl-host.sh'
+#
+# The copy is owned by the container's user: `forge setup` refuses a plugin
+# from a directory another user owns.
 #
 # The musl host's rustc links musl dynamically, so the plugin it loads is a
 # shared library built with crt-static off. `forge` is a static executable.
