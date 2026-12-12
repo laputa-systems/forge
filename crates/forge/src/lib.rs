@@ -75,6 +75,9 @@ pub struct CompileOptions {
     pub fold_identical: bool,
     /// Native Forge PGO mode (`FORGE_PGO_GEN` / `FORGE_PGO_USE`).
     pub pgo: PgoMode,
+    /// The object is a compiler-builtins crate unit. Freestanding FP instructions
+    /// may not generate calls back into this crate's own arithmetic helpers.
+    pub compiler_builtins: bool,
 }
 
 /// Allocator entry points that end in the C allocator the way Rust's
@@ -109,6 +112,7 @@ impl Default for CompileOptions {
             no_unique_section_names: false,
             fold_identical: true,
             pgo: PgoMode::Off,
+            compiler_builtins: false,
         }
     }
 }
@@ -257,7 +261,7 @@ pub fn compile_module_hooked(
         ir::verify::verify_module(&module).map_err(|e| Error(e.to_string()))?;
     }
     if bare_metal {
-        soft_float::legalize(&mut module)?;
+        soft_float::legalize(&mut module, opts.compiler_builtins)?;
     }
     let pgo_target = match isa.triple().format {
         codegen::BinaryFormat::MachO => Some(forge_opt::pgo::PgoTarget::MachO),
@@ -762,6 +766,7 @@ block7:
                     no_unique_section_names: false,
                     fold_identical: true,
                     pgo: PgoMode::Off,
+                    compiler_builtins: false,
                 };
                 let object = compile_module(module, &opts).unwrap_or_else(|e| panic!("{triple} {opt_level:?}: {e}"));
                 assert!(!object.is_empty());

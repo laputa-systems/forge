@@ -1,6 +1,25 @@
-//! Bit-preserving operations for the freestanding x86-64 soft-float ABI.
-//! This is not general software floating point: arithmetic is rejected.
-use crate::{Error, ir::{BinaryOp, FloatCC, Function, Inst, InstData, IntCC, Module, Signature, Type, UnaryOp, Value}};
+//! Scalar operations for the freestanding x86-64 soft-float ABI.
+//! Add/sub/mul/div call the target's compiler-builtins; no hosted math or FPU.
+use crate::{Error, ir::{BinaryOp, FloatCC, Function, Inst, InstData, IntCC, Linkage, Module, ModuleDecls, Signature, Type, UnaryOp, Value}};
+
+const HELPERS: &[&str] = &[
+    "__addsf3", "__adddf3", "__subsf3", "__subdf3",
+    "__mulsf3", "__muldf3", "__divsf3", "__divdf3",
+];
+
+fn arithmetic_helper(op: BinaryOp, ty: Type) -> Option<&'static str> {
+    Some(match (op, ty) {
+        (BinaryOp::Fadd, Type::F32) => "__addsf3",
+        (BinaryOp::Fadd, Type::F64) => "__adddf3",
+        (BinaryOp::Fsub, Type::F32) => "__subsf3",
+        (BinaryOp::Fsub, Type::F64) => "__subdf3",
+        (BinaryOp::Fmul, Type::F32) => "__mulsf3",
+        (BinaryOp::Fmul, Type::F64) => "__muldf3",
+        (BinaryOp::Fdiv, Type::F32) => "__divsf3",
+        (BinaryOp::Fdiv, Type::F64) => "__divdf3",
+        _ => return None,
+    })
+}
 
 fn carrier(ty: Type) -> Result<Type, Error> {
     Ok(match ty {
@@ -18,17 +37,23 @@ fn signature(sig: &mut Signature) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn legalize(module: &mut Module) -> Result<(), Error> {
-    for f in module.bodies.iter_mut().flatten() {
-        body(f)?;
-    }
+pub(crate) fn legalize(module: &mut Module, compiler_builtins: bool) -> Result<(), Error> {
+    // Every compiler-builtins CGU is guarded, including a CGU that merely
+    // calls a helper defined in another CGU. Also guard raw IR modules that
+    // define one of these symbols but have no rustc crate metadata.
+    let building_helpers = compiler_builtins || module.decls.funcs.iter()
+        .any(|d| d.linkage.is_definition() && HELPERS.contains(&d.name.as_str()));
     for d in &mut module.decls.funcs {
         signature(&mut d.sig)?;
     }
+    for f in module.bodies.iter_mut().flatten() {
+        body(f, &mut module.decls, building_helpers)?;
+    }
+    module.bodies.resize_with(module.decls.funcs.len(), || None);
     Ok(())
 }
 
-fn body(f: &mut Function) -> Result<(), Error> {
+fn body(f: &mut Function, decls: &mut ModuleDecls, building_helpers: bool) -> Result<(), Error> {
     if f.values.iter().any(|v| v.ty.is_float()) {
         for b in f.layout.clone() {
             let old = std::mem::take(&mut f.blocks[b.index()].insts);
@@ -64,6 +89,36 @@ fn body(f: &mut Function) -> Result<(), Error> {
                             f.copy_loc(i, c);
                             new.push(c);
                             Some(InstData::Binary { op, args: [arg, f.first_result(c)] })
+                        }
+                        InstData::Binary { op, args } => {
+                            let ty = f.value_type(args[0]);
+                            let name = arithmetic_helper(op, ty).ok_or_else(|| Error(format!(
+                                "{}: unsupported freestanding soft-float operation {}", f.name, op.name()
+                            )))?;
+                            if building_helpers {
+                                return Err(Error(format!(
+                                    "{}: recursive freestanding soft-float lowering to {name} is forbidden while building compiler-builtins; implement the helper with integer operations",
+                                    f.name
+                                )));
+                            }
+                            let bits = carrier(ty)?;
+                            let sig = Signature::new(&[bits, bits], &[bits]);
+                            if decls.data_by_name(name).is_some() {
+                                return Err(Error(format!(
+                                    "{}: data symbol conflicts with freestanding soft-float helper {name}", f.name
+                                )));
+                            }
+                            if let Some(id) = decls.func_by_name(name) {
+                                let d = decls.func(id);
+                                if d.linkage != Linkage::Import || d.sig != sig {
+                                    return Err(Error(format!(
+                                        "{}: incompatible declaration for freestanding soft-float helper {name}", f.name
+                                    )));
+                                }
+                            }
+                            let callee = decls.declare_func(name, sig, Linkage::Import);
+                            decls.funcs[callee.index()].nounwind = true;
+                            Some(InstData::Call { callee, args: f.make_list(&args) })
                         }
                         InstData::Fcmp { cc, args } => Some(fcmp(f, &mut new, i, cc, args)?),
                         InstData::Store { .. } | InstData::Select { .. } | InstData::Call { .. }
