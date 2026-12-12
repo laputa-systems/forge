@@ -1,6 +1,6 @@
 //! Bit-preserving operations for the freestanding x86-64 soft-float ABI.
 //! This is not general software floating point: arithmetic is rejected.
-use crate::{Error, ir::{BinaryOp, Function, InstData, Module, Signature, Type, UnaryOp}};
+use crate::{Error, ir::{BinaryOp, FloatCC, Function, Inst, InstData, IntCC, Module, Signature, Type, UnaryOp, Value}};
 
 fn carrier(ty: Type) -> Result<Type, Error> {
     Ok(match ty {
@@ -65,6 +65,7 @@ fn body(f: &mut Function) -> Result<(), Error> {
                             new.push(c);
                             Some(InstData::Binary { op, args: [arg, f.first_result(c)] })
                         }
+                        InstData::Fcmp { cc, args } => Some(fcmp(f, &mut new, i, cc, args)?),
                         InstData::Store { .. } | InstData::Select { .. } | InstData::Call { .. }
                         | InstData::CallIndirect { .. } | InstData::Return { .. } | InstData::Jump { .. }
                         | InstData::Brif { .. } | InstData::Switch { .. } | InstData::Invoke { .. } => None,
@@ -90,3 +91,79 @@ fn body(f: &mut Function) -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// Return ordered/unordered comparison as integer IR, preserving the old i8 SSA
+/// result in the caller. Non-NaN IEEE encodings are ordered by a sign-relative
+/// XOR key after canonicalizing zero, without float arithmetic or helpers.
+fn fcmp(f: &mut Function, new: &mut Vec<Inst>, loc: Inst, cc: FloatCC, args: [Value; 2]) -> Result<InstData, Error> {
+    let [a, b] = args;
+    let input = f.value_type(a);
+    if f.value_type(b) != input {
+        return Err(Error(format!("{}: mismatched freestanding soft-float comparison operands", f.name)));
+    }
+    let (ty, sign, mask, inf) = match input {
+        Type::F32 => (Type::I32, i32::MIN.into(), i32::MAX.into(), 0x7f80_0000),
+        Type::F64 => (Type::I64, i64::MIN, i64::MAX, 0x7ff0_0000_0000_0000),
+        _ => return Err(Error(format!("{}: unsupported freestanding soft-float comparison type {input}", f.name))),
+    };
+    let mut emit = |data, ty| {
+        let i = f.make_inst(data, &[ty]);
+        f.copy_loc(loc, i);
+        new.push(i);
+        f.first_result(i)
+    };
+    let imm = |imm, ty| InstData::Iconst { ty, imm };
+    let bin = |op, a, b| InstData::Binary { op, args: [a, b] };
+    let cmp = |cc, a, b| InstData::Icmp { cc, args: [a, b] };
+    let select = |cond, a, b| InstData::Select { cond, args: [a, b] };
+    let mask = emit(imm(mask, ty), ty);
+    let inf = emit(imm(inf, ty), ty);
+    let amag = emit(bin(BinaryOp::Band, a, mask), ty);
+    let bmag = emit(bin(BinaryOp::Band, b, mask), ty);
+    let anan = emit(cmp(IntCC::Ugt, amag, inf), Type::I8);
+    let bnan = emit(cmp(IntCC::Ugt, bmag, inf), Type::I8);
+    if cc == FloatCC::Uno {
+        return Ok(bin(BinaryOp::Bor, anan, bnan));
+    }
+    let unordered = emit(bin(BinaryOp::Bor, anan, bnan), Type::I8);
+    let one = emit(imm(1, Type::I8), Type::I8);
+    if cc == FloatCC::Ord {
+        return Ok(bin(BinaryOp::Bxor, unordered, one));
+    }
+    let ordered = emit(bin(BinaryOp::Bxor, unordered, one), Type::I8);
+    let zero = emit(imm(0, ty), ty);
+    let azero = emit(cmp(IntCC::Eq, amag, zero), Type::I8);
+    let bzero = emit(cmp(IntCC::Eq, bmag, zero), Type::I8);
+    let acanon = emit(select(azero, zero, a), ty);
+    let bcanon = emit(select(bzero, zero, b), ty);
+    let relation = match cc {
+        FloatCC::Eq | FloatCC::Ne => emit(cmp(IntCC::Eq, acanon, bcanon), Type::I8),
+        FloatCC::Lt | FloatCC::Le | FloatCC::Gt | FloatCC::Ge => {
+            let sign = emit(imm(sign, ty), ty);
+            let ones = emit(imm(-1, ty), ty);
+            let mut key = |v| {
+                let neg = emit(cmp(IntCC::Slt, v, zero), Type::I8);
+                let flip = emit(select(neg, ones, sign), ty);
+                emit(bin(BinaryOp::Bxor, v, flip), ty)
+            };
+            let (ak, bk) = (key(acanon), key(bcanon));
+            let intcc = match cc {
+                FloatCC::Lt => IntCC::Ult,
+                FloatCC::Le => IntCC::Ule,
+                FloatCC::Gt => IntCC::Ugt,
+                FloatCC::Ge => IntCC::Uge,
+                _ => unreachable!(),
+            };
+            emit(cmp(intcc, ak, bk), Type::I8)
+        }
+        FloatCC::Ord | FloatCC::Uno => unreachable!(),
+    };
+    // Forge's Ne is unordered-or-not-equal, the exact complement of Eq.
+    if cc == FloatCC::Ne {
+        let eq = emit(bin(BinaryOp::Band, ordered, relation), Type::I8);
+        Ok(bin(BinaryOp::Bxor, eq, one))
+    } else {
+        Ok(bin(BinaryOp::Band, ordered, relation))
+    }
+}
+
