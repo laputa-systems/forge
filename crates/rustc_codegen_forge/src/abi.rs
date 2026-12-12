@@ -995,10 +995,34 @@ pub(crate) fn codegen_fn_prelude<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, start_
     }
     assert!(params.is_empty(), "param left behind");
 
+    let exposed = crate::storage::address_exposed(fx.mir);
+    let sharing = crate::storage::share(fx.mir, |local| shareable(locals[local], exposed[local]));
+    let mut shared: Vec<Option<Pointer>> = vec![None; sharing.as_ref().map_or(0, |s| s.slots.len())];
     for local in fx.mir.vars_and_temps_iter() {
-        let place = make_local_place(fx, local, locals[local]);
+        let place = match sharing.as_ref().and_then(|s| s.slot_of[local].map(|i| (i, s.slots[i]))) {
+            Some((i, slot)) => {
+                let ptr = *shared[i].get_or_insert_with(|| fx.create_stack_slot(slot.size as u32, slot.align as u32));
+                CPlace::for_ptr(ptr, locals[local].layout)
+            }
+            None => make_local_place(fx, local, locals[local]),
+        };
         assert_eq!(fx.local_map.push(place), local);
     }
+}
+
+/// Locals smaller than this keep their own slot: the slot coloring of
+/// `forge-codegen` handles them well enough, and a slot of one type stays
+/// easier for promotion and SROA to split.
+const MIN_SHARED_LOCAL: u64 = 64;
+
+/// The size and alignment of a local that may share its slot with other
+/// locals whose storage never overlaps its own (see `crate::storage`).
+fn shareable(info: LocalInfo<'_>, exposed: bool) -> Option<(u64, u64)> {
+    let layout = info.layout;
+    let (size, align) = (layout.size.bytes(), layout.align.bytes());
+    let memory = info.needs_address && layout.is_sized() && !matches!(layout.backend_repr, BackendRepr::SimdVector { .. });
+    // Over-aligned slots are realigned at run time; keep them apart.
+    (memory && exposed && size >= MIN_SHARED_LOCAL && size <= u32::MAX as u64 && align <= 16).then_some((size, align))
 }
 
 // ----------------------------------------------------- casts across the ABI

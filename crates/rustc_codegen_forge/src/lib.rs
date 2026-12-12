@@ -63,6 +63,7 @@ mod num;
 mod place;
 mod shims;
 mod simd;
+mod storage;
 #[cfg(all(test, unix))]
 mod source_tests;
 mod timings;
