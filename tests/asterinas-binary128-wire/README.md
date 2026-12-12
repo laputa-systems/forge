@@ -32,9 +32,10 @@ With the pinned Rust compiler, run these from this fixture directory:
     "$RUSTC" --crate-type=lib --edition=2024 --target=x86_64-unknown-none -Cpanic=abort -Copt-level=0 --emit=mir -o /tmp/quad-bits-O0.mir bit-provenance.rs
     "$RUSTC" --crate-type=lib --edition=2024 --target=x86_64-unknown-none -Cpanic=abort -Copt-level=2 -Zmir-include-spans=yes -Zverbose-internals=yes --emit=mir -o /tmp/quad-bits-O2.mir bit-provenance.rs
 
-The two named methods remain calls at O0; that form is still not admitted as
-a standalone core method call here. At O2, the named methods lower to the
-same MIR Transmute as a direct bitcast. The scratch validator checks exact
+The two named methods remain calls in O0 MIR; in the pinned supplemental
+probe, rustc includes both core methods as local codegen items, which are
+audited and emitted without undefined symbols. At O2, the named methods
+lower to the same MIR Transmute as a direct bitcast. The scratch validator checks exact
 unprojected local f128 and u128 endpoints, 16-byte scalar layouts, and the
 matching destination type. It does not use source names or debug scopes.
 A different transmute, any numeric cast, or source-level memory is refused.
