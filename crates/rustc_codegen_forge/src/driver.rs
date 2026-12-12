@@ -1982,12 +1982,12 @@ impl WriteBackendMethods for ForgeDriver {
     type TargetMachine = ();
     type ThinData = ();
 
-    #[cfg(forge_rustc_1_102)]
+    #[cfg(forge_rustc_2026_11_09)]
     fn target_machine_factory(&self, _sess: &Session) -> TargetMachineFactoryFn<Self> {
         Arc::new(|_, _| ())
     }
 
-    #[cfg(all(forge_rustc_1_100, not(forge_rustc_1_102)))]
+    #[cfg(all(forge_rustc_1_100, not(forge_rustc_2026_11_09)))]
     fn target_machine_factory(&self, _sess: &Session, _opt_level: OptLevel) -> TargetMachineFactoryFn<Self> {
         Arc::new(|_, _| ())
     }

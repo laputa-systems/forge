@@ -16,8 +16,22 @@ fn rustc_minor_version() -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
+/// The commit date of a nightly or dev rustc (`commit-date: 2026-11-12` in
+/// `rustc -vV`), or None for a release.
+fn rustc_nightly_commit_date() -> Option<String> {
+    let rustc = std::env::var_os("RUSTC")?;
+    let out = std::process::Command::new(rustc).arg("-vV").output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let release = text.lines().find_map(|l| l.strip_prefix("release: "))?;
+    if !(release.contains("nightly") || release.contains("dev")) {
+        return None;
+    }
+    text.lines().find_map(|l| l.strip_prefix("commit-date: ")).map(str::to_string)
+}
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(forge_sectioned_std)");
+    println!("cargo::rustc-check-cfg=cfg(forge_rustc_2026_11_09)");
     println!("cargo::rustc-check-cfg=cfg(forge_rustc_1_100)");
     println!("cargo::rustc-check-cfg=cfg(forge_rustc_1_102)");
     println!("cargo::rerun-if-changed=build.rs");
@@ -29,6 +43,20 @@ fn main() {
             }
             if v >= (1, 102) {
                 println!("cargo::rustc-cfg=forge_rustc_1_102");
+            }
+            // Within 1.102 nightlies, `WriteBackendMethods::target_machine_factory`
+            // lost its `OptLevel` and `StackProtector` lost `Basic` between
+            // nightly-2026-11-09 (commit 2026-11-08, which XSH pins) and
+            // nightly-2026-11-13 (commit 2026-11-12, Forge's own pin). Only those
+            // two nightlies are built and tested; the ones between (commit dates
+            // from 2026-11-09) are taken to have the newer API.
+            let newer = match rustc_nightly_commit_date() {
+                _ if v > (1, 102) => true,
+                Some(date) if v == (1, 102) => date.as_str() >= "2026-11-09",
+                _ => v >= (1, 102),
+            };
+            if newer {
+                println!("cargo::rustc-cfg=forge_rustc_2026_11_09");
             }
         }
         None => println!(
