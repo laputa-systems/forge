@@ -575,14 +575,49 @@ block0(d: i64, s: i64):
             let abs_object = compile(t, &sign_ops, true).unwrap();
             assert_eq!(&abs_object[..4], b"\x7fELF");
         }
-        let arithmetic = r#"
-func @unsupported(f64) -> f64 export {
+        let comparison = r#"
+func @unsupported(f64) -> i8 export {
 block0(v0: f64):
-  r = fadd v0, v0
+  r = fcmp eq v0, v0
   return r
 }
 "#;
-        assert!(compile(t, arithmetic, true).unwrap_err().to_string().contains("unsupported freestanding soft-float operation fadd"));
+        assert!(compile(t, comparison, true).unwrap_err().to_string().contains("unsupported freestanding soft-float operation fcmp"));
     }
     assert!(compile("x86_64-unknown-none-abi", scalar, true).is_err());
+}
+
+#[test]
+fn freestanding_x86_soft_float_arithmetic_imports_only_expected_builtins() {
+    use object::{Object, ObjectSymbol};
+    if std::env::var("FORGE_EXPERIMENTAL_X86_NONE").as_deref() != Ok("1") {
+        return;
+    }
+    for t in ["x86_64-unknown-none", "x86_64-unknown-none-elf"] {
+        let mut opts = forge::CompileOptions {
+            triple: t.into(), static_reloc: true, verify: true, ..Default::default()
+        };
+        let compile = |src: &str, opts: &forge::CompileOptions| {
+            forge::compile_module(forge::ir::parse::parse_module(src).unwrap(), opts)
+        };
+        for (ty, suffix) in [("f32", "sf3"), ("f64", "df3")] {
+            for (op, prefix) in [("fadd", "add"), ("fsub", "sub"), ("fmul", "mul"), ("fdiv", "div")] {
+                let helper = format!("__{prefix}{suffix}");
+                let source = format!("func @operation({ty}, {ty}) -> {ty} export {{\nblock0(a: {ty}, b: {ty}):\n  r = {op} a, b\n  return r\n}}\n");
+                let bytes = compile(&source, &opts).unwrap();
+                let elf = object::File::parse(bytes.as_slice()).unwrap();
+                let unresolved: Vec<_> = elf.symbols().filter(|s| s.is_undefined())
+                    .filter_map(|s| s.name().ok()).filter(|s| !s.is_empty()).collect();
+                assert_eq!(unresolved, [helper.as_str()], "{t} {op} {ty}");
+                opts.compiler_builtins = true;
+                let err = compile(&source, &opts).unwrap_err().to_string();
+                assert!(err.contains("recursive") && err.contains(&helper), "{err}");
+                opts.compiler_builtins = false;
+                let collision = source.replace("@operation", &format!("@{helper}"));
+                assert!(compile(&collision, &opts).unwrap_err().to_string().contains("recursive"));
+            }
+        }
+        let bad_decl = "decl @__addsf3(i64, i64) -> i64 import\nfunc @operation(f32, f32) -> f32 export {\nblock0(a: f32, b: f32):\n  r = fadd a, b\n  return r\n}\n";
+        assert!(compile(bad_decl, &opts).unwrap_err().to_string().contains("incompatible declaration"));
+    }
 }

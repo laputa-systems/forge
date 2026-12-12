@@ -10,8 +10,14 @@ that rustc. Select the plugin via `-Zcodegen-backend=/absolute/path/to/backend.s
 with `FORGE_EXPERIMENTAL_X86_NONE=1`. The first integration uses direct rustc
 selection, not the Cargo wrapper. Static relocations are required. The scalar
 lane bypasses Forge's optimizing pipeline and rejects hosted TLS, hosted
-allocator hooks, PGO, deferred native code, floating-point and vector ABI
-inputs. Inline copies, fills and stack-to-stack moves use integer registers;
+allocator hooks, PGO, deferred native code, and vector ABI inputs. Scalar
+f32/f64 sign/transport uses integer bit carriers. Add/sub/mul/div call the
+matching guest compiler-builtins `__{add,sub,mul,div}{sf,df}3` symbols; there
+is no hosted math library or implicit LLVM fallback. The final guest link
+must supply those definitions. Forge refuses to generate these calls while
+compiling compiler-builtins or an IR module defining the helpers, rather than
+emitting a potentially recursive runtime helper. Float comparisons,
+conversions, and other arithmetic remain unsupported. Inline copies, fills and stack-to-stack moves use integer registers;
 overlap-safe moves call the freestanding memmove symbol. It uses the existing
 frame emitter, which moves rsp before using stack slots. Handwritten assembly
 uses the pinned rustc integrated assembler by default, not LLVM Rust codegen.

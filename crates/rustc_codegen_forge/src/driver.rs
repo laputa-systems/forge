@@ -278,6 +278,7 @@ fn compile_options(tcx: TyCtxt<'_>) -> crate::backend::CompileOptions {
         no_unique_section_names: tcx.sess.opts.unstable_opts.no_unique_section_names,
         fold_identical: merge_functions_enabled(tcx),
         pgo: crate::pgo_mode().unwrap_or_default(),
+        compiler_builtins: tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE),
     }
 }
 
