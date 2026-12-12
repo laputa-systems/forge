@@ -178,6 +178,8 @@ fn body(f: &mut Function, decls: &mut ModuleDecls, building_helpers: bool) -> Re
                             let sig = Signature::new(&[carrier(arg_ty)?], &[carrier(dst)?]);
                             Some(call_helper(f, decls, building_helpers, name, sig, &[arg])?)
                         }
+                        InstData::Unary { op: op @ (UnaryOp::FToSSat | UnaryOp::FToUSat), ty, arg } =>
+                            Some(saturating_cast(f, &mut new, i, op == UnaryOp::FToSSat, ty, arg)?),
                         InstData::Fcmp { cc, args } => Some(fcmp(f, &mut new, i, cc, args)?),
                         InstData::Store { .. } | InstData::Select { .. } | InstData::Call { .. }
                         | InstData::CallIndirect { .. } | InstData::Return { .. } | InstData::Jump { .. }
@@ -326,4 +328,156 @@ fn bitwise_binary(f: &mut Function, new: &mut Vec<Inst>, loc: Inst, op: BinaryOp
     let when_a_nan = emit(sel(bnan, quiet_a, b), ty);
     let when_a_number = emit(sel(bnan, a, finite), ty);
     Ok(sel(anan, when_a_nan, when_a_number))
+}
+
+
+/// Rust's saturating float-to-int cast on scalar IEEE carriers. All shifts
+/// operate on u64 bits and receive an in-range shift on *both* selected paths.
+fn saturating_cast(
+    f: &mut Function,
+    new: &mut Vec<Inst>,
+    loc: Inst,
+    signed: bool,
+    dst: Type,
+    arg: Value,
+) -> Result<InstData, Error> {
+    let src = f.value_type(arg);
+    let (fraction, bias, infinity, sign_mask) = match src {
+        Type::F32 => (23, 127, 0x7f80_0000, 0x8000_0000),
+        Type::F64 => (52, 1023, 0x7ff0_0000_0000_0000, i64::MIN),
+        _ => return Err(Error(format!("{}: unsupported freestanding saturating soft-float cast from {src} to {dst}", f.name))),
+    };
+    let bits = match dst {
+        Type::I32 => 32,
+        Type::I64 => 64,
+        _ => return Err(Error(format!("{}: unsupported freestanding saturating soft-float cast from {src} to {dst}", f.name))),
+    };
+    let limit = bits - u32::from(signed);
+    let mut emit = |data, ty| {
+        let i = f.make_inst(data, &[ty]);
+        f.copy_loc(loc, i);
+        new.push(i);
+        f.first_result(i)
+    };
+    let imm = |imm| InstData::Iconst { ty: Type::I64, imm };
+    let bin = |op, a, b| InstData::Binary { op, args: [a, b] };
+    let cmp = |cc, a, b| InstData::Icmp { cc, args: [a, b] };
+    let select = |cond, a, b| InstData::Select { cond, args: [a, b] };
+    let i64t = Type::I64;
+    let flag = Type::I8;
+
+    // f32 has a 32-bit carrier after the body-wide type rewrite; f64
+    // already has 64 bits. Discard no precision before saturation.
+    let raw = if src == Type::F32 {
+        emit(InstData::Unary { op: UnaryOp::Uext, ty: i64t, arg }, i64t)
+    } else {
+        arg
+    };
+    let zero = emit(imm(0), i64t);
+    let sign_mask = emit(imm(sign_mask), i64t);
+    let sign = emit(bin(BinaryOp::Band, raw, sign_mask), i64t);
+    let negative = emit(cmp(IntCC::Ne, sign, zero), flag);
+    let mag = emit(bin(BinaryOp::Bxor, raw, sign), i64t);
+    let infinity = emit(imm(infinity), i64t);
+    let nan = emit(cmp(IntCC::Ugt, mag, infinity), flag);
+    let fraction_bits = emit(imm(fraction), i64t);
+    let exponent = emit(bin(BinaryOp::Ushr, mag, fraction_bits), i64t);
+    let cutoff = emit(imm(bias + i64::from(limit)), i64t);
+    let bias = emit(imm(bias), i64t);
+    let tiny = emit(cmp(IntCC::Ult, exponent, bias), flag);
+    let overflow = emit(cmp(IntCC::Uge, exponent, cutoff), flag);
+
+    // Ordinary |x|>=1 finite inputs have e in 0..limit-1 (at most 63).
+    // Clamp before shifting; a later select alone would not protect the
+    // eagerly evaluated opposite shift, NaN, or out-of-range input.
+    let outside = emit(bin(BinaryOp::Bor, tiny, overflow), flag);
+    let power = emit(bin(BinaryOp::Isub, exponent, bias), i64t);
+    let power = emit(select(outside, zero, power), i64t);
+    let left = emit(cmp(IntCC::Uge, power, fraction_bits), flag);
+    let left_amount = emit(bin(BinaryOp::Isub, power, fraction_bits), i64t);
+    let right_amount = emit(bin(BinaryOp::Isub, fraction_bits, power), i64t);
+    let left_amount = emit(select(left, left_amount, zero), i64t);
+    let right_amount = emit(select(left, zero, right_amount), i64t);
+    let fraction_mask = emit(imm((1i64 << fraction) - 1), i64t);
+    let fraction_value = emit(bin(BinaryOp::Band, mag, fraction_mask), i64t);
+    let implicit_one = emit(imm(1i64 << fraction), i64t);
+    let significand = emit(bin(BinaryOp::Bor, fraction_value, implicit_one), i64t);
+    let magnitude = emit(bin(BinaryOp::Ishl, significand, left_amount), i64t);
+    let magnitude = emit(bin(BinaryOp::Ushr, magnitude, right_amount), i64t);
+
+    let max = emit(imm(if limit == 64 { -1 } else { ((1u64 << limit) - 1) as i64 }), i64t);
+    let (interior, endpoint, zero_result) = if signed {
+        let min = emit(imm((0u64.wrapping_sub(1u64 << limit)) as i64), i64t);
+        let negated = emit(bin(BinaryOp::Isub, zero, magnitude), i64t);
+        let interior = emit(select(negative, negated, magnitude), i64t);
+        let endpoint = emit(select(negative, min, max), i64t);
+        (interior, endpoint, emit(bin(BinaryOp::Bor, nan, tiny), flag))
+    } else {
+        let zero_result = emit(bin(BinaryOp::Bor, nan, tiny), flag);
+        (magnitude, max, emit(bin(BinaryOp::Bor, zero_result, negative), flag))
+    };
+    let clipped = emit(select(overflow, endpoint, interior), i64t);
+    let result = emit(select(zero_result, zero, clipped), i64t);
+    Ok(if dst == Type::I32 {
+        InstData::Unary { op: UnaryOp::Trunc, ty: dst, arg: result }
+    } else {
+        bin(BinaryOp::Bor, result, zero)
+    })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_interp::{Interpreter, Val};
+
+    #[test]
+    fn freestanding_saturation_preserves_ieee_cast_edges() {
+        let cases32 = [
+            0u32, 0x80000000, 1, 0x80000001, 0x3ff00000, 0xbff00000,
+            0x4effffff, 0x4f000000, 0xcf000000, 0xcf000001,
+            0x4f7fffff, 0x4f800000, 0x5effffff, 0x5f000000,
+            0xdf000000, 0xdf000001, 0x5f7fffff, 0x5f800000,
+            0x7f7fffff, 0x7f800000, 0xff800000, 0x7f800001, 0xffc00001,
+        ];
+        let cases64 = [
+            0, 0x8000000000000000, 1, 0x8000000000000001,
+            0x3ffe000000000000, 0xbffe000000000000,
+            0x41dfffffffffffff, 0x41e0000000000000, 0xc1e0000000000000, 0xc1e0000000000001,
+            0x41efffffffffffff, 0x41f0000000000000,
+            0x43dfffffffffffff, 0x43e0000000000000, 0xc3e0000000000000, 0xc3e0000000000001,
+            0x43efffffffffffff, 0x43f0000000000000, 0x7fefffffffffffff,
+            0x7ff0000000000000, 0xfff0000000000000, 0x7ff0000000000001, 0xfff8000000000001,
+        ];
+        for src in [Type::F32, Type::F64] {
+            for dst in [Type::I32, Type::I64] {
+                for (op, signed) in [("ftos_sat", true), ("ftou_sat", false)] {
+                    let ir = format!("func @cast({src}) -> {dst} export {{\nblock0(x: {src}):\n  r = {op}.{dst} x\n  return r\n}}\n");
+                    let mut module = crate::ir::parse::parse_module(&ir).unwrap();
+                    crate::ir::verify::verify_module(&module).unwrap();
+                    legalize(&mut module, true).unwrap(); // Helper crate is safe too: no calls.
+                    crate::ir::verify::verify_module(&module).unwrap();
+                    assert_eq!(module.decls.funcs.len(), 1);
+                    let mut vm = Interpreter::new(&module);
+                    let test_inputs: Vec<_> = if src == Type::F32 {
+                        cases32.into_iter().map(u64::from).collect()
+                    } else {
+                        cases64.to_vec()
+                    };
+                    for bits in test_inputs {
+                        let val = if src == Type::F32 { f64::from(f32::from_bits(bits as u32)) } else { f64::from_bits(bits) };
+                        let want = match (dst, signed) {
+                            (Type::I32, true) => u64::from(val as i32 as u32),
+                            (Type::I32, false) => u64::from(val as u32),
+                            (Type::I64, true) => val as i64 as u64,
+                            (Type::I64, false) => val as u64,
+                            _ => unreachable!(),
+                        };
+                        let got = vm.call("cast", &[Val::new(carrier(src).unwrap(), u128::from(bits))]).unwrap();
+                        assert_eq!(got, [Val::new(dst, u128::from(want))], "{op}.{dst} {src} 0x{bits:x}");
+                    }
+                }
+            }
+        }
+    }
 }
