@@ -77,3 +77,18 @@ Forge-produced archive before publication. A later guest link must prove
 its own prevailing weak providers and branch/GOT closure. Neither the
 LLVM reference archive nor a boot that discards the float helpers qualifies
 the final Forge-native link.
+
+The integrated scratch candidate `92c3e643` was compiled and replayed
+directly with the exact pinned OSDK crate inputs. A substituted checker
+and an existing output were rejected; the existing bytes were preserved.
+The trusted checker run stopped before emission because the pinned CGUs
+include assembly. The ordinary no-experiment run stopped at unsupported
+freestanding `f16`. No new runtime archive was published.
+
+A separate [stack-probe checker](https://github.com/laputa-systems/forge/commit/83c6fba84dc5702f3ba308e7c2ad41f6d995f6a2)
+verifies the exact one-function assembler artifact and unwind relocation.
+The pinned integrated assembler reproduces its 57 bytes without using
+an LLVM-built object as input. The two booted witnesses did not retain
+this symbol. This is a standalone verifier, not general assembly
+admission, and does not clear the wider floating-point or final-link
+gates.
