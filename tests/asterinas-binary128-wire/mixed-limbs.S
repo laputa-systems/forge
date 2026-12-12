@@ -30,4 +30,8 @@ partial a_via_partial_tail
 partial b_via_partial_tail
 odd a_via_odd_tail
 odd b_via_odd_tail
+partial a_q_split_bits
+partial b_q_split_bits
+odd a_q_odd_bits
+odd b_q_odd_bits
 .section .note.GNU-stack,"",@progbits

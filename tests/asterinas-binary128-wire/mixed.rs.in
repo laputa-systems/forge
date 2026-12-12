@@ -29,3 +29,25 @@ unsafe extern "C" {
     let v = unsafe { PEER_odd(a,b,c,d,e,f,g,q,h) };
     unsafe { PEER_identity(v) }
 }
+
+#[unsafe(no_mangle)] pub extern "C" fn OWN_to_bits(q:f128)->u128 { q.to_bits() }
+#[unsafe(no_mangle)] pub extern "C" fn OWN_from_bits(n:u128)->f128 { f128::from_bits(n) }
+#[unsafe(no_mangle)] pub extern "C" fn OWN_q_split_bits(_:u64,_:u64,_:u64,_:u64,_:u64,q:f128,_:u64)->u128 {q.to_bits()}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_i_split_bits(_:u64,_:u64,_:u64,_:u64,_:u64,i:u128,_:u64)->f128 {f128::from_bits(i)}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_i_split_tail(_:u64,_:u64,_:u64,_:u64,_:u64,_:u128,last:u64)->u64 {last}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_q_odd_bits(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,q:f128,_:u64)->u128 {q.to_bits()}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_i_odd_bits(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,i:u128,_:u64)->f128 {f128::from_bits(i)}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_i_odd_tail(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,_:u128,last:u64)->u64 {last}
+unsafe extern "C" {
+    fn PEER_to_bits(q:f128)->u128;
+    fn PEER_from_bits(n:u128)->f128;
+}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_bits_roundtrip(q:f128)->f128 {
+    let n = unsafe { PEER_to_bits(q) };
+    unsafe { PEER_from_bits(n) }
+}
+
+#[allow(unnecessary_transmutes)]
+#[unsafe(no_mangle)] pub extern "C" fn OWN_exact_raw_to(q:f128)->u128 {unsafe{core::mem::transmute(q)}}
+#[allow(unnecessary_transmutes)]
+#[unsafe(no_mangle)] pub extern "C" fn OWN_exact_raw_from(n:u128)->f128 {unsafe{core::mem::transmute(n)}}

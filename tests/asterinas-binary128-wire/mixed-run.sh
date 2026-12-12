@@ -26,4 +26,4 @@ if readelf -lW mixed-abi.bin | grep -q INTERP; then exit 96; fi
 if objdump -d mixed-abi.bin | grep -Eiq '%(xmm|ymm|zmm|mm|k)[0-9]+|%st([[:space:],(]|$)'; then exit 97; fi
 timeout 12s ./mixed-abi.bin
 sha256sum mixed-abi.bin
-echo '126 wire checks (9 raw patterns × 7 result checks × 2 directions), no linked helper/archive/libc'
+echo '324 wire checks (9 raw patterns × 18 result checks × 2 directions), no linked helper/archive/libc'

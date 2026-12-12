@@ -25,19 +25,22 @@ refusal; the unchanged default integer object must be byte-identical.
 This does not qualify aggregate or general Rust ABI surfaces, arithmetic, memory ordering,
 compiler-builtins, sysroot, release, or kernel boot. Neither flag is a default.
 
-## Bitcast provenance, not admitted
+## Exact local bit transport
 
 With the pinned Rust compiler, run these from this fixture directory:
 
     "$RUSTC" --crate-type=lib --edition=2024 --target=x86_64-unknown-none -Cpanic=abort -Copt-level=0 --emit=mir -o /tmp/quad-bits-O0.mir bit-provenance.rs
     "$RUSTC" --crate-type=lib --edition=2024 --target=x86_64-unknown-none -Cpanic=abort -Copt-level=2 -Zmir-include-spans=yes -Zverbose-internals=yes --emit=mir -o /tmp/quad-bits-O2.mir bit-provenance.rs
 
-The two named methods remain calls at O0. At O2, each is a typed Transmute
-indistinguishable by operator and types from the corresponding explicit
-transmute. The named inlined source scope is visible. A future slice must
-authenticate the resolved core primitive DefId in the direct call or the
-specific cast statement's inlined source ancestry, check exact input/output
-types, and fail closed on missing or ambiguous provenance. Seeing an inlined
-scope somewhere in the function is not sufficient. FloatToInt remains
-numeric and is not part of the transport contract. No bitcast codegen is
-enabled by this branch.
+The two named methods remain calls at O0; that form is still not admitted as
+a standalone core method call here. At O2, the named methods lower to the
+same MIR Transmute as a direct bitcast. The scratch validator checks exact
+unprojected local f128 and u128 endpoints, 16-byte scalar layouts, and the
+matching destination type. It does not use source names or debug scopes.
+A different transmute, any numeric cast, or source-level memory is refused.
+
+Direct u128 retains ordinary I128 rollback and stack alignment; only f128
+uses the ordered pair. The runner tests both spellings under split-register
+and odd-stack pressure, checks trailing integer sentinels, and links
+named and explicit-bitcast cases with both LLVM and Forge. It does not
+qualify arithmetic, general memory, aggregate/sret, or compiler-builtins.

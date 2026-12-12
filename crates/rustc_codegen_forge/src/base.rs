@@ -2565,7 +2565,11 @@ pub(crate) fn audit_scalar_quad_transport<'tcx>(tcx: TyCtxt<'tcx>) -> (usize, us
         refuse("target must be pinned x86_64-unknown-none");
     }
     let quad = |t: Ty<'tcx>| matches!(t.kind(), ty::Float(ty::FloatTy::F128));
-    let supported_ty = |t: Ty<'tcx>| quad(t) || t == tcx.types.u64;
+    let wide = |t: Ty<'tcx>| quad(t) || t == tcx.types.u128;
+    let supported_ty = |t: Ty<'tcx>| wide(t) || t == tcx.types.u64;
+    let plain_128 = |layout: TyAndLayout<'tcx>| {
+        layout.size.bytes() == 16 && matches!(layout.backend_repr, BackendRepr::Scalar(_))
+    };
     let check_sig = |instance: Instance<'tcx>| {
         if !matches!(instance.def, InstanceKind::Item(_)) || !instance.args.is_empty() {
             refuse("generic function, intrinsic, or shim");
@@ -2578,12 +2582,13 @@ pub(crate) fn audit_scalar_quad_transport<'tcx>(tcx: TyCtxt<'tcx>) -> (usize, us
             if !supported_ty(slot.layout.ty)
                 || !matches!(slot.mode, PassMode::Direct(_))
                 || !matches!(slot.layout.backend_repr, BackendRepr::Scalar(_))
+                || (wide(slot.layout.ty) && !plain_128(slot.layout))
             {
-                refuse("non-direct scalar ABI slot (expected Rust f128 or u64)");
+                refuse("non-direct scalar ABI slot (expected f128, u128, or u64)");
             }
         }
         let quad_slots = std::iter::once(&abi.ret).chain(abi.args.iter()).filter(|a| quad(a.layout.ty)).count();
-        if quad_slots != 0 {
+        if std::iter::once(&abi.ret).chain(abi.args.iter()).any(|a| wide(a.layout.ty)) {
             let source_abi = tcx.fn_sig(instance.def_id()).skip_binder().skip_binder().abi();
             match (abi.conv, source_abi) {
                 (CanonAbi::C, ExternAbi::C { unwind: false }) => {}
@@ -2620,7 +2625,21 @@ pub(crate) fn audit_scalar_quad_transport<'tcx>(tcx: TyCtxt<'tcx>) -> (usize, us
                         StatementKind::Nop | StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {}
                         StatementKind::Assign(pair) => match &**pair {
                             (place, Rvalue::Use(op, _)) if place.projection.is_empty() && direct_local(op) => {}
-                            _ => refuse("unsupported MIR assignment (no cast, arithmetic, or memory)"),
+                            (place, Rvalue::Cast(CastKind::Transmute, op, to))
+                                if place.projection.is_empty() && direct_local(op) =>
+                            {
+                                let from = op.ty(mir, tcx);
+                                let valid_pair = (quad(from) && *to == tcx.types.u128)
+                                    || (from == tcx.types.u128 && quad(*to));
+                                let cx = FullyMonomorphizedLayoutCx(tcx);
+                                if !valid_pair || mir.local_decls[place.local].ty != *to
+                                    || !plain_128(cx.spanned_layout_of(from, statement.source_info.span))
+                                    || !plain_128(cx.spanned_layout_of(*to, statement.source_info.span))
+                                {
+                                    refuse("unsupported MIR transmute (only exact local scalar f128/u128 bit transport)");
+                                }
+                            }
+                            _ => refuse("unsupported MIR assignment (no numeric cast, arithmetic, or memory)"),
                         },
                         _ => refuse("unsupported MIR statement"),
                     }
