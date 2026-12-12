@@ -602,7 +602,7 @@ fn freestanding_x86_soft_float_arithmetic_imports_only_expected_builtins() {
         };
         for (ty, suffix) in [("f16", "hf3"), ("f32", "sf3"), ("f64", "df3")] {
             for (op, prefix) in [("fadd", "add"), ("fsub", "sub"), ("fmul", "mul"), ("fdiv", "div")] {
-                if ty == "f16" && !matches!(op, "fadd" | "fmul") { continue; }
+                if ty == "f16" && op == "fdiv" { continue; }
                 let helper = format!("__{prefix}{suffix}");
                 let source = format!("func @operation({ty}, {ty}) -> {ty} export {{\nblock0(a: {ty}, b: {ty}):\n  r = {op} a, b\n  return r\n}}\n");
                 let bytes = compile(&source, &opts).unwrap();
@@ -701,7 +701,7 @@ block0(p: i64, a: f16, b: f16):
 
         let opts = forge::CompileOptions { compiler_builtins: false, ..opts };
         for (source, expected) in [
-            (source.replace("fcopysign y, z", "fsub y, z"), "unsupported freestanding soft-float operation fsub"),
+            (source.replace("fcopysign y, z", "fmin y, z"), "unsupported soft-float min/max or sign-copy type f16"),
             ("func @widen(f16) -> f64 export {\nblock0(a: f16):\n  b = fpromote.f64 a\n  return b\n}\n".into(),
                 "unsupported freestanding soft-float cast fpromote from f16 to f64"),
         ] {

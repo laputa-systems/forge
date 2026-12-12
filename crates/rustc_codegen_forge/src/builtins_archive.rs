@@ -10,8 +10,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(crate) const ROOTS: [&str; 22] = [
-    "__addsf3", "__adddf3", "__addhf3", "__subsf3", "__subdf3", "__mulsf3", "__muldf3", "__mulhf3", "__divsf3",
+pub(crate) const ROOTS: [&str; 23] = [
+    "__addsf3", "__adddf3", "__addhf3", "__subsf3", "__subdf3", "__subhf3", "__mulsf3", "__muldf3", "__mulhf3", "__divsf3",
     "__divdf3", "__floatsisf", "__floatsidf", "__floatdisf", "__floatdidf", "__floatunsisf",
     "__floatunsidf", "__floatundisf", "__floatundidf", "__extendsfdf2", "__truncdfsf2",
     "__extendhfsf2", "__truncsfhf2",

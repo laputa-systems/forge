@@ -62,8 +62,10 @@ pub(crate) fn prelegalize(mut modules: Vec<Module>) -> Result<(Vec<Module>, (usi
     if modules.is_empty() {
         return Err(Error("cannot audit an empty freestanding compiler-builtins archive".into()));
     }
-    for m in &modules {
+    for m in &mut modules {
         crate::ir::verify::verify_module(m).map_err(|e| Error(format!("before archive prelegalization: {e}")))?;
+        super::soft_float::normalize_half_division(m);
+        crate::ir::verify::verify_module(m).map_err(|e| Error(format!("after half-division normalization: {e}")))?;
     }
     // Borrow *all* source CGUs before any rewrite. Clearing these
     // borrows does not expose the proof or a partly legalized archive.
@@ -407,5 +409,38 @@ mod tests {
         assert!(reject(vec![cyc]).contains("__muldf3 -> __muldf3"));
         let sqrt = module("func @f(f64) -> f64 export {\nblock0(a: f64):\n  r = sqrt.f64 a\n  return r\n}\n", &[]);
         assert!(reject(vec![fresh(), helper(), sqrt]).contains("unsupported freestanding soft-float operation sqrt"));
+    }
+
+    #[test]
+    fn half_division_proves_each_normalized_call_and_refuses_missing_or_cyclic_providers() {
+        const CALLER: &str = "func @half_div(f16, f16) -> f16 export {\nblock0(a: f16, b: f16):\n  r = fdiv a, b\n  return r\n}\n";
+        const EXTEND: &str = "func @__extendhfsf2(f16) -> f32 export {\nblock0(a: f16):\n  z = fconst.f32 0\n  return z\n}\n";
+        const DIVIDE: &str = "func @__divsf3(f32, f32) -> f32 export {\nblock0(a: f32, b: f32):\n  return a\n}\n";
+        const TRUNCATE: &str = "func @__truncsfhf2(f32) -> f16 export {\nblock0(a: f32):\n  z = fconst.f16 0\n  return z\n}\n";
+        let providers = [
+            ("__extendhfsf2", EXTEND), ("__divsf3", DIVIDE), ("__truncsfhf2", TRUNCATE),
+        ];
+        let make = || std::iter::once(module(CALLER, &[]))
+            .chain(providers.iter().map(|&(name, text)| module(text, &[name])))
+            .collect::<Vec<_>>();
+        let (out, counts) = prelegalize(make()).unwrap();
+        assert_eq!(counts, (3, 3));
+        let f = out[0].defined_funcs().next().unwrap().1;
+        let calls: Vec<_> = f.layout_insts().filter_map(|(_, i)| match *f.inst(i) {
+            InstData::Call { callee, .. } => Some(called_symbol(&out[0], callee).unwrap()),
+            _ => None,
+        }).collect();
+        assert_eq!(calls, ["__extendhfsf2", "__extendhfsf2", "__divsf3", "__truncsfhf2"]);
+        for (i, (name, _)) in providers.iter().enumerate() {
+            let mut input = make();
+            input.remove(i + 1);
+            let err = prelegalize(input).unwrap_err().to_string();
+            assert!(err.contains("unresolved") && err.contains(name), "{err}");
+        }
+
+        let mut input = make();
+        input[2] = module("decl @half_div(f16, f16) -> f16 import\nfunc @__divsf3(f32, f32) -> f32 export {\nblock0(a: f32, b: f32):\n  h = fconst.f16 0x3c00\n  r = call @half_div(h, h)\n  return a\n}\n", &["__divsf3"]);
+        let err = prelegalize(input).unwrap_err().to_string();
+        assert!(err.contains("__divsf3 -> half_div -> __divsf3"), "{err}");
     }
 }

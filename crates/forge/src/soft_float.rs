@@ -3,7 +3,7 @@
 use crate::{Error, ir::{BinaryOp, FloatCC, Function, Inst, InstData, IntCC, Linkage, Module, ModuleDecls, Signature, Type, UnaryOp, Value}};
 
 pub(crate) const HELPERS: &[&str] = &[
-    "__addsf3", "__adddf3", "__addhf3", "__subsf3", "__subdf3",
+    "__addsf3", "__adddf3", "__addhf3", "__subsf3", "__subdf3", "__subhf3",
     "__mulsf3", "__muldf3", "__mulhf3", "__divsf3", "__divdf3",
     "__floatsisf", "__floatsidf", "__floatdisf", "__floatdidf",
     "__floatunsisf", "__floatunsidf", "__floatundisf", "__floatundidf",
@@ -16,6 +16,7 @@ fn arithmetic_helper(op: BinaryOp, ty: Type) -> Option<&'static str> {
         (BinaryOp::Fadd, Type::F16) => "__addhf3",
         (BinaryOp::Fadd, Type::F32) => "__addsf3",
         (BinaryOp::Fadd, Type::F64) => "__adddf3",
+        (BinaryOp::Fsub, Type::F16) => "__subhf3",
         (BinaryOp::Fsub, Type::F32) => "__subsf3",
         (BinaryOp::Fsub, Type::F64) => "__subdf3",
         // Binary16 products are exact in binary32 before final rounding. The
@@ -138,7 +139,52 @@ fn signature(sig: &mut Signature) -> Result<(), Error> {
     Ok(())
 }
 
+/// Express LLVM's pinned half divide wire as typed scalar operations before any
+/// helper proof or call insertion. For finite nonzero halves m*2^k the quotient
+/// is normal in binary32. In its [1,2) binade, unequal half rounding midpoints
+/// are at least 1/(2047*2048) away (including the subnormal boundaries), more
+/// than half a binary32 ulp. Exact midpoints are binary32 representable.
+pub(crate) fn normalize_half_division(module: &mut Module) {
+    for f in module.bodies.iter_mut().flatten() {
+        let is_half_div = |f: &Function, i: Inst| matches!(*f.inst(i),
+            InstData::Binary { op: BinaryOp::Fdiv, args }
+                if args.iter().all(|&v| f.value_type(v) == Type::F16)
+                    && f.inst_results(i).next().is_some_and(|v| f.value_type(v) == Type::F16));
+        for block in f.layout.clone() {
+            if !f.blocks[block.index()].insts.iter().any(|&i| is_half_div(f, i)) {
+                continue;
+            }
+            let old = std::mem::take(&mut f.blocks[block.index()].insts);
+            let mut new = Vec::with_capacity(old.len());
+            for i in old {
+                if is_half_div(f, i) {
+                    let InstData::Binary { args, .. } = *f.inst(i) else { unreachable!() };
+                    let wide = args.map(|arg| {
+                        let promote = f.make_inst(InstData::Unary {
+                            op: UnaryOp::FPromote, ty: Type::F32, arg,
+                        }, &[Type::F32]);
+                        f.copy_loc(i, promote);
+                        new.push(promote);
+                        f.first_result(promote)
+                    });
+                    let div = f.make_inst(InstData::Binary {
+                        op: BinaryOp::Fdiv, args: wide,
+                    }, &[Type::F32]);
+                    f.copy_loc(i, div);
+                    new.push(div);
+                    *f.inst_mut(i) = InstData::Unary {
+                        op: UnaryOp::FDemote, ty: Type::F16, arg: f.first_result(div),
+                    };
+                }
+                new.push(i);
+            }
+            f.blocks[block.index()].insts = new;
+        }
+    }
+}
+
 pub(crate) fn legalize(module: &mut Module, compiler_builtins: bool) -> Result<(), Error> {
+    normalize_half_division(module);
     legalize_with_proof(module, compiler_builtins, None)
 }
 
