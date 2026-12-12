@@ -82,6 +82,7 @@ impl LowerCtx {
 pub struct LowerCtx {
     pub win64: bool,
     pub msvc: bool,
+    pub bare_metal: bool,
     /// Function target features enable AVX (`+avx` or higher).
     pub avx: bool,
     /// Function target features enable AVX2 (`+avx2` or higher).

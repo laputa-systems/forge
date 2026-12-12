@@ -466,10 +466,28 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
         ec.eh_out.unwind_help_slot = Some((f.slots.len() + lc.extra_slots.len() - 1) as u32);
     }
     machine_dce(lc, &mut ec.dce_uses, &mut ec.scratch_bool, &mut ec.scratch_u32);
+    if lc.bare_metal {
+        let mut forbidden = lc.vreg_class.iter().any(|&c| c != RegClass::Int)
+            || lc.asm_regs.iter().any(|p| is_xmm(p) || is_k(p));
+        for mut mi in lc.insts.iter().copied() {
+            // Some instructions use an implicit vector scratch, without a
+            // vector operand for the normal register visitor to see.
+            forbidden |= matches!(mi, MInst::MemInline { .. });
+            mi.visit_operands(&lc.call_infos, &mut |r, _| {
+                forbidden |= r.as_preg().is_some_and(|p| is_xmm(p) || is_k(p))
+            });
+        }
+        if forbidden {
+            return Err(CodegenError::Unsupported("freestanding x86-64 lowering requested floating point or SIMD registers".into()));
+        }
+    }
     // `env` has `xmm16..xmm31` exactly when the function allocates them.
     build_ra_func(lc, ec, env.allocatable[1].contains(&crate::regs::simd(16)))?;
     ec.regalloc.run(&ec.ra, env, &mut ec.ra_out).map_err(CodegenError::RegAlloc)?;
     ec.ra_out.edits.retain(|e| e.from != e.to);
+    if lc.bare_metal && ec.ra_out.edits.iter().any(|e| matches!((e.from, e.to), (Loc::Stack(_), Loc::Stack(_)))) {
+        return Err(CodegenError::Unsupported("freestanding x86-64 needs a GPR-only stack-to-stack move".into()));
+    }
     apply_allocations(lc, &ec.ra_out);
     elide_dead_remat_defs(lc, &mut ec.remat_def, &ec.ra_out.dead_remat_defs);
     let frame = layout_frame(lc, ec, env, f, decls, darwin)?;
@@ -1904,7 +1922,7 @@ fn machine_dce(lc: &mut LowerCtx, uses: &mut Vec<u32>, dead: &mut Vec<bool>, wid
         any |= three_way_sbb(lc, &infos, uses, dead);
         any |= narrow_ext_tests(lc, &infos, uses, dead);
     }
-    if !lc.volatile_imm_store && peepholes() {
+    if !lc.bare_metal && !lc.volatile_imm_store && peepholes() {
         any |= merge_zero_stores(lc, &infos, dead);
     }
     lc.call_infos = infos;

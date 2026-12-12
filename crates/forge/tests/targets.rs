@@ -528,3 +528,42 @@ fn wasm32_whole_program_body_cache_rebuild_keeps_ptr_32() {
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn freestanding_x86_is_explicit_and_rejects_hosted_abi_inputs() {
+    let compile = |triple: &str, ir: &str, static_reloc: bool| {
+        let opts = forge::CompileOptions {
+            triple: triple.into(),
+            static_reloc,
+            opt_level: forge::OptLevel::O2,
+            verify: true,
+            ..Default::default()
+        };
+        forge::compile_module(forge::ir::parse::parse_module(ir).unwrap(), &opts)
+    };
+    let scalar = r#"
+func @keep(i64) -> i64 export {
+block0(v0: i64):
+  return v0
+}
+"#;
+    for t in ["x86_64-unknown-none", "x86_64-unknown-none-elf"] {
+        if std::env::var("FORGE_EXPERIMENTAL_X86_NONE").as_deref() != Ok("1") {
+            assert!(compile(t, scalar, true).unwrap_err().to_string().contains("experimental"));
+            continue;
+        }
+        let object = compile(t, scalar, true).unwrap();
+        assert_eq!(&object[..4], b"\x7fELF");
+        assert_eq!((object[16], object[18]), (1, 62));
+        assert!(compile(t, scalar, false).unwrap_err().to_string().contains("static relocation"));
+        assert!(compile(t, IR, true).unwrap_err().to_string().contains("no TLS"));
+        let floating = r#"
+func @keep(f64) -> f64 export {
+block0(v0: f64):
+  return v0
+}
+"#;
+        assert!(compile(t, floating, true).unwrap_err().to_string().contains("integer ABI"));
+    }
+    assert!(compile("x86_64-unknown-none-abi", scalar, true).is_err());
+}
