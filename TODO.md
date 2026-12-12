@@ -1,0 +1,11 @@
+Prefix: FRG
+Next: 2
+### FRG-1 · P2 · Intel-syntax global_asm! with // comments fails in the system assembler, so -Z build-std cannot build compiler_builtins
+
+- **Area:** x86-64 codegen, assembly
+- **Where:** `crates/rustc_codegen_forge/src/asm.rs` (module-level assembly emitted as `.rcgu.asm.s` and handed to the system assembler)
+- **Problem:** Forge release `release-aaf861b4359779e39baf840737882b4073bbb10c` (x86_64-unknown-linux-musl asset sha256 `655e5a08cf314a587cf05ca4fcbb0a954c304d8012e721dd7145150a957c5770`, backend sha256 `e8e4a2a02cf12fd912955a198771ce005d9633e5cf9b75f2b6ef274a80d193d6`) with rustc nightly-2026-11-09 passes `global_asm!` text to GNU as 2.45.1, which does not treat `//` as an x86 comment. LLVM's integrated assembler does. Reproduction: a library crate with an empty `[workspace]` table and `std::arch::global_asm!(".globl asm_comment_probe", "asm_comment_probe:", "mov r11, rax // copy the argument", "mov rax, r11", "ret");` fails under `forge build --no-store --no-llvm-fallback` with `Error: bad expression` / `invalid use of register` on that line; `cargo build` succeeds, and the same crate without the comment builds under Forge. The standard library's own `__rust_probestack` in `compiler_builtins` uses these comments, so any `-Z build-std` build fails in `compiler_builtins` (`.asm.s:15: Error: invalid use of register`) even without `--no-llvm-fallback`: Forge does not fall back to LLVM for the unit. Found by crabc's N0 proof building XSH's release-shaped `dist` (`-Z build-std=std`) product; XSH distribution builds stay on LLVM, so ordinary Forge development builds do not hit it.
+- **Recommendation:** Accept rustc's assembly dialect for module-level assembly: either assemble it with an assembler that implements LLVM's x86 dialect (including `//` and `/* */` comments in both syntaxes), or strip comments faithfully before handing text to GNU as without changing string literals. Alternatively fall back to LLVM for a unit whose assembly the system assembler rejects, when fallback is allowed. Acceptance: the reproduction above builds with `--no-llvm-fallback`; a regression test covers Intel- and AT&T-syntax `global_asm!` with end-of-line `//` comments; `forge build -Z build-std=std --target x86_64-unknown-linux-musl` compiles `compiler_builtins` with the Forge backend.
+- **Fix with:** root-cause
+- **Effort:** M
+
