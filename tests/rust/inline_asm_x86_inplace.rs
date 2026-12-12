@@ -40,6 +40,33 @@ mod x86 {
         (a, v)
     }
 
+    /// graviola's `Label!` macro writes LLVM's spaced directional references
+    /// (`stringify!(2 b)` is `2 b`), and its templates use the stack: GAS
+    /// takes them only once the space is gone, and out of line they would
+    /// read a wrapper's rsp.
+    #[inline(never)]
+    fn spaced_labels(n: u64) -> u64 {
+        let mut acc: u64 = 0;
+        unsafe {
+            asm!(
+                "sub rsp, 16",
+                "mov qword ptr [rsp], 0",
+                "test {n}, {n}",
+                "jz 3 f",
+                "2:",
+                "add qword ptr [rsp], 3",
+                "dec {n}",
+                "jnz 2 b",
+                "3:",
+                "mov {acc}, qword ptr [rsp]",
+                "add rsp, 16",
+                n = inout(reg) n => _,
+                acc = inout(reg) acc,
+            )
+        };
+        acc
+    }
+
     extern "C" fn callee(x: u64) -> u64 {
         x * 3 + 1
     }
@@ -287,6 +314,7 @@ mod x86 {
         assert!(pc >= start && pc - start < 64, "pc {pc:#x} not in here() at {start:#x}");
         assert_eq!(value_address(), (&VALUE as *const u64 as usize, 0x5eed_f00d));
         assert_eq!(calls(black_box(13)), 40);
+        assert_eq!((spaced_labels(black_box(14)), spaced_labels(black_box(0))), (42, 0));
         assert_eq!(arith(black_box(40), black_box(2)), (42, 42, 44));
         assert_ne!(timestamp(), 0);
         let (a, b, c) = (black_box(0x1234_5678_9abc_def0u64), black_box(0x0fed_cba9u64), black_box(77u64));
