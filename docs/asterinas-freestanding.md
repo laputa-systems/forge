@@ -14,7 +14,8 @@ allocator hooks, PGO, deferred native code, floating-point and vector ABI
 inputs. Inline copies, fills and stack-to-stack moves use integer registers;
 overlap-safe moves call the freestanding memmove symbol. It uses the existing
 frame emitter, which moves rsp before using stack slots. Handwritten assembly
-is still assembled by the system assembler and remains the caller's contract.
+uses the pinned rustc integrated assembler by default, not LLVM Rust codegen.
+An explicit target C compiler can override it.
 
 Regression witnesses: `cargo test -p forge --test targets` with and without
 `FORGE_EXPERIMENTAL_X86_NONE=1`, and the paired [Asterinas PVH witness](

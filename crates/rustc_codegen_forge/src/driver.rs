@@ -994,6 +994,17 @@ pub(crate) fn assembler_command(triple: &str, cc: Option<OsString>) -> Command {
 /// the assembler for `triple`.
 pub(crate) fn run_assembler(triple: &str, source: &Path, object: &Path) -> std::io::Result<std::process::Output> {
     let cc = target_cc(triple, |v| std::env::var_os(v));
+    if cc.is_none() && matches!(triple, "x86_64-unknown-none" | "x86_64-unknown-none-elf") {
+        // Rust global assembly on the kernel target can use LLVM MC syntax
+        // (including // comments in mixed-mode boot assembly). Use the
+        // matching rustc as an assembler only: this stub contains no Rust
+        // functions, and must not select the Forge codegen backend again.
+        let rustc = std::env::current_exe()?;
+        let mut cmd = rustc_global_assembler("x86_64-unknown-none", &rustc, source)?;
+        let out = cmd.arg("-o").arg(object).output();
+        let _ = std::fs::remove_file(source.with_extension("rs"));
+        return out;
+    }
     if triple == "x86_64-pc-windows-msvc"
         && cc.is_none()
         && let Some(mut cmd) = rustc_assembler(triple, false, on_path("clang"), source)?
@@ -1029,12 +1040,16 @@ fn rustc_assembler_with(
     if !rustc.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("rustc")) {
         return Ok(None);
     }
+    rustc_global_assembler(triple, rustc, source).map(Some)
+}
+
+fn rustc_global_assembler(triple: &str, rustc: &Path, source: &Path) -> std::io::Result<Command> {
     let stub = source.with_extension("rs");
     std::fs::write(&stub, rustc_assembly_stub(source))?;
     let mut cmd = Command::new(rustc);
     cmd.args(["--crate-type=lib", "--emit=obj", "--crate-name=forge_asm", "-Cpanic=abort", "--cap-lints=allow"]);
     cmd.arg("--target").arg(triple).arg(&stub);
-    Ok(Some(cmd))
+    Ok(cmd)
 }
 
 fn rustc_assembly_stub(source: &Path) -> String {
