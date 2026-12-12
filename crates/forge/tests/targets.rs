@@ -576,13 +576,13 @@ block0(d: i64, s: i64):
             assert_eq!(&abs_object[..4], b"\x7fELF");
         }
         let saturation = r#"
-func @unsupported(f32) -> i32 export {
+func @unsupported(f32) -> i128 export {
 block0(v0: f32):
-  r = ftos_sat.i32 v0
+  r = ftos_sat.i128 v0
   return r
 }
 "#;
-        assert!(compile(t, saturation, true).unwrap_err().to_string().contains("unsupported freestanding soft-float operation ftos_sat"));
+        assert!(compile(t, saturation, true).unwrap_err().to_string().contains("unsupported freestanding saturating soft-float cast"));
     }
     assert!(compile("x86_64-unknown-none-abi", scalar, true).is_err());
 }
