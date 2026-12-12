@@ -41,3 +41,26 @@ It checks the reachable IR call graph across CGUs and refuses ambiguous,
 missing, assembly-only or indirect dependencies. It exits without emitting
 the compiler-builtins object even if the graph is acyclic. This is not a
 codegen admission mode or machine-code relocation proof.
+
+### Compiler-builtins scratch publication experiment
+
+The diagnostic audits the same in-memory Rust CGUs an eventual scratch
+codegen path would use. The diagnostic still exits before emitting native
+code. No compiler entry point installs the audited CGUs or selects the
+scratch archive builder in this branch.
+
+The separate archive builder requires the exact admitted Rust object paths
+and the two inert Rust metadata members. It stages the complete archive,
+runs the pinned independent native audit for the 18 helper roots, checks
+that the bytes did not change, and publishes without replacing an existing
+file. An unrecognized member, nested archive, failed checker, or existing
+destination refuses publication. The staging primitive passed three unit
+tests and a scratch replay using the real Nov 9 LLVM reference archive:
+18 roots and 24 reachable functions accepted; an unknown root refused;
+and a pre-existing output remained byte-identical.
+
+Next: run a direct pinned-rustc scratch replay with no fallback to test
+the audited IR handoff and complete Forge-produced archive. A later guest
+link must separately identify prevailing weak providers and resolved
+branches/GOT slots. Neither the LLVM reference archive nor a boot that
+discards the float helpers qualifies the final Forge-native link.

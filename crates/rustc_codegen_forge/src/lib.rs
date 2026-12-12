@@ -94,6 +94,13 @@ pub(crate) type InitSession = EarlySession;
 #[cfg(not(forge_rustc_1_100))]
 pub(crate) type InitSession = Session;
 
+#[cfg(all(target_os = "linux", forge_rustc_1_100))]
+#[allow(dead_code)] // Scratch archive experiment; no compiler path calls it yet.
+mod builtins_archive;
+#[cfg(all(target_os = "linux", forge_rustc_1_100))]
+#[allow(dead_code)]
+mod builtins_stage;
+
 pub struct ForgeCodegenBackend {
     #[cfg(not(forge_rustc_1_100))]
     thin_lto: std::sync::atomic::AtomicBool,

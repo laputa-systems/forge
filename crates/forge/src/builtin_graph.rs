@@ -11,7 +11,7 @@ use crate::{Error, codegen::legalize::func_id_libcall, ir::{
 
 type Node = (usize, FuncId);
 
-pub(crate) fn audit(modules: Vec<Module>) -> Result<(usize, usize), Error> {
+pub(crate) fn audit(modules: &[&Module]) -> Result<(usize, usize), Error> {
     let mut globals = BTreeMap::<&str, Vec<Node>>::new();
     let mut roots = BTreeSet::new();
     for (unit, m) in modules.iter().enumerate() {
@@ -37,8 +37,8 @@ pub(crate) fn audit(modules: Vec<Module>) -> Result<(usize, usize), Error> {
     let mut completed = BTreeSet::new();
     let mut visiting = Vec::new();
     for name in &roots {
-        let node = resolve(&modules, &globals, None, name)?;
-        walk(&modules, &globals, node, &mut visiting, &mut completed)?;
+        let node = resolve(modules, &globals, None, name)?;
+        walk(modules, &globals, node, &mut visiting, &mut completed)?;
     }
     Ok((roots.len(), completed.len()))
 }
@@ -52,7 +52,7 @@ fn called_symbol(m: &Module, callee: FuncId) -> Result<&str, Error> {
 }
 
 fn resolve(
-    modules: &[Module],
+    modules: &[&Module],
     globals: &BTreeMap<&str, Vec<Node>>,
     local: Option<usize>,
     name: &str,
@@ -71,7 +71,7 @@ fn resolve(
 }
 
 fn walk(
-    modules: &[Module],
+    modules: &[&Module],
     globals: &BTreeMap<&str, Vec<Node>>,
     node: Node,
     visiting: &mut Vec<Node>,
@@ -81,7 +81,7 @@ fn walk(
         return Ok(());
     }
     let (unit, id) = node;
-    let m = &modules[unit];
+    let m = modules[unit];
     let name = &m.decls.func(id).name;
     if let Some(start) = visiting.iter().position(|&n| n == node) {
         let path = visiting[start..].iter().map(|&(u, f)| modules[u].decls.func(f).name.as_str())
@@ -147,20 +147,20 @@ mod tests {
     fn disjoint_cgus_allow_libm_to_leaf_helper_without_native_emission() {
         let libm = parse_module("func @libm(f64, f64) -> f64 export {\nblock0(a: f64, b: f64):\n  r = fmul a, b\n  return r\n}\n").unwrap();
         let leaf = parse_module("func @__muldf3(i64, i64) -> i64 export {\nblock0(a: i64, b: i64):\n  return a\n}\n").unwrap();
-        assert_eq!(audit(vec![libm, leaf]).unwrap(), (1, 1));
+        assert_eq!(audit(&[&libm, &leaf]).unwrap(), (1, 1));
     }
 
     #[test]
     fn disjoint_cgus_cannot_hide_runtime_helper_cycle() {
         let helper = parse_module("decl @worker(f64, f64) -> f64 import\nfunc @__muldf3(f64, f64) -> f64 export {\nblock0(a: f64, b: f64):\n  r = call @worker(a, b)\n  return r\n}\n").unwrap();
         let worker = parse_module("func @worker(f64, f64) -> f64 export {\nblock0(a: f64, b: f64):\n  r = fmul a, b\n  return r\n}\n").unwrap();
-        let err = audit(vec![helper, worker]).unwrap_err().to_string();
+        let err = audit(&[&helper, &worker]).unwrap_err().to_string();
         assert!(err.contains("__muldf3 -> worker -> __muldf3"), "{err}");
     }
     #[test]
     fn missing_cross_cgu_helper_never_becomes_a_proof() {
         let libm = parse_module("func @libm(f64, f64) -> f64 export {\nblock0(a: f64, b: f64):\n  r = fmul a, b\n  return r\n}\n").unwrap();
-        let err = audit(vec![libm]).unwrap_err().to_string();
+        let err = audit(&[&libm]).unwrap_err().to_string();
         assert!(err.contains("unresolved helper dependency __muldf3"), "{err}");
     }
 

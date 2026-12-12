@@ -106,7 +106,19 @@ impl ForgeModule {
 }
 
 /// The CGUs lowered by [`lower_ahead`], until rustc asks for them.
-static LOWERED: std::sync::Mutex<Option<FxHashMap<Symbol, ForgeModule>>> = std::sync::Mutex::new(None);
+static LOWERED: std::sync::Mutex<Option<LoweredCgus>> = std::sync::Mutex::new(None);
+
+enum LoweredCgus {
+    Ahead(FxHashMap<Symbol, ForgeModule>),
+    #[cfg(feature = "backend")]
+    Audited(AuditedBuiltinCgus),
+}
+
+#[cfg(feature = "backend")]
+pub(crate) struct AuditedBuiltinCgus {
+    modules: FxHashMap<Symbol, ForgeModule>,
+    counts: (usize, usize),
+}
 
 /// Lowers every CGU of an optimized crate on rustc's thread pool, before
 /// rustc's own scheduler starts.
@@ -171,7 +183,56 @@ pub(crate) fn lower_ahead(tcx: TyCtxt<'_>) {
     if crate::env_flag("FORGE_TIME") {
         eprintln!("[forge] lowered {} CGUs ahead in {:?}", lowered.len(), t0.elapsed());
     }
-    *LOWERED.lock().unwrap() = Some(lowered.into_iter().map(|(name, m)| (name, m.0)).collect());
+    let mut parked = LOWERED.lock().unwrap();
+    #[cfg(feature = "backend")]
+    if matches!(*parked, Some(LoweredCgus::Audited(_))) {
+        drop(parked);
+        tcx.dcx().fatal("Forge ahead lowering cannot replace audited CGUs");
+    }
+    *parked = Some(LoweredCgus::Ahead(
+        lowered.into_iter().map(|(name, m)| (name, m.0)).collect(),
+    ));
+}
+
+/// Audit the exact in-memory modules available for handoff, without regenerating
+/// them or mutating the legalizer's compiler-builtins guard.
+#[cfg(feature = "backend")]
+pub(crate) fn collect_audited_builtin_cgus(tcx: TyCtxt<'_>) -> Result<AuditedBuiltinCgus, forge::Error> {
+    let cgus = tcx.collect_and_partition_mono_items(()).codegen_units;
+    let mut names: Vec<_> = cgus.iter().map(|cgu| cgu.name()).collect();
+    names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    let lowered: Vec<_> = names.into_iter().map(|name| (name, codegen_cgu(tcx, name))).collect();
+    let modules: Vec<_> = lowered.iter().map(|(_, cgu)| &cgu.module).collect();
+    let counts = forge::audit_freestanding_builtin_cgus(&modules)?;
+    Ok(AuditedBuiltinCgus { modules: lowered.into_iter().collect(), counts })
+}
+
+#[cfg(feature = "backend")]
+impl AuditedBuiltinCgus {
+    /// An explicit scratch caller may hand off only the successful audit's
+    /// owned modules. Not wired here: diagnostic mode must not emit.
+    #[allow(dead_code)]
+    pub(crate) fn install(self, tcx: TyCtxt<'_>) {
+        let mut lowered = LOWERED.lock().unwrap();
+        if lowered.is_some() {
+            drop(lowered);
+            tcx.dcx().fatal("Forge audited CGUs cannot replace previously lowered CGUs");
+        }
+        *lowered = Some(LoweredCgus::Audited(self));
+    }
+}
+
+fn take_lowered_cgu(cgu_name: Symbol) -> Result<Option<ForgeModule>, ()> {
+    let mut lowered = LOWERED.lock().unwrap();
+    match lowered.as_mut() {
+        None => Ok(None),
+        Some(LoweredCgus::Ahead(modules)) => Ok(modules.remove(&cgu_name)),
+        #[cfg(feature = "backend")]
+        Some(LoweredCgus::Audited(audit)) => {
+            // An unknown or already consumed CGU must never be lowered anew.
+            audit.modules.remove(&cgu_name).map(Some).ok_or(())
+        }
+    }
 }
 
 /// Collect every CGU while the TyCtxt is available; exit before native emission
@@ -188,12 +249,8 @@ pub(crate) fn audit_freestanding_builtin_cgus(tcx: TyCtxt<'_>) {
     }
     #[cfg(feature = "backend")]
     {
-        let cgus = tcx.collect_and_partition_mono_items(()).codegen_units;
-        let mut names: Vec<_> = cgus.iter().map(|cgu| cgu.name()).collect();
-        names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        let modules = names.into_iter().map(|name| codegen_cgu(tcx, name).module).collect();
-        match forge::audit_freestanding_builtin_cgus(modules) {
-            Ok((roots, reachable)) => tcx.dcx().fatal(format!(
+        match collect_audited_builtin_cgus(tcx) {
+            Ok(AuditedBuiltinCgus { counts: (roots, reachable), .. }) => tcx.dcx().fatal(format!(
                 "Forge builtins graph audit: {roots} helper roots and {reachable} reachable IR functions are acyclic; diagnostic only, no artifact emitted"
             )),
             Err(error) => tcx.dcx().fatal(format!("Forge builtins graph audit: {error}; no artifact emitted")),
@@ -2104,7 +2161,9 @@ fn compile_codegen_unit_impl(tcx: TyCtxt<'_>, cgu_name: Symbol) -> (ModuleCodege
         dep_node,
         tcx,
         || {
-            let ahead = LOWERED.lock().unwrap().as_mut().and_then(|l| l.remove(&cgu_name));
+            let ahead = take_lowered_cgu(cgu_name).unwrap_or_else(|()| tcx.dcx().fatal(format!(
+                "Forge audited CGU missing or already consumed: {cgu_name}"
+            )));
             let m = ahead.unwrap_or_else(|| codegen_cgu(tcx, cgu_name));
             ModuleCodegen::new_regular(cgu_name.as_str().to_owned(), m)
         },
