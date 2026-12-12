@@ -3,7 +3,7 @@
 use crate::{Error, ir::{BinaryOp, FloatCC, Function, Inst, InstData, IntCC, Linkage, Module, ModuleDecls, Signature, Type, UnaryOp, Value}};
 
 pub(crate) const HELPERS: &[&str] = &[
-    "__addsf3", "__adddf3", "__subsf3", "__subdf3",
+    "__addsf3", "__adddf3", "__addhf3", "__subsf3", "__subdf3",
     "__mulsf3", "__muldf3", "__mulhf3", "__divsf3", "__divdf3",
     "__floatsisf", "__floatsidf", "__floatdisf", "__floatdidf",
     "__floatunsisf", "__floatunsidf", "__floatundisf", "__floatundidf",
@@ -13,6 +13,7 @@ pub(crate) const HELPERS: &[&str] = &[
 
 fn arithmetic_helper(op: BinaryOp, ty: Type) -> Option<&'static str> {
     Some(match (op, ty) {
+        (BinaryOp::Fadd, Type::F16) => "__addhf3",
         (BinaryOp::Fadd, Type::F32) => "__addsf3",
         (BinaryOp::Fadd, Type::F64) => "__adddf3",
         (BinaryOp::Fsub, Type::F32) => "__subsf3",
