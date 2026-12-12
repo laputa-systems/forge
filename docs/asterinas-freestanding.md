@@ -59,8 +59,21 @@ tests and a scratch replay using the real Nov 9 LLVM reference archive:
 18 roots and 24 reachable functions accepted; an unknown root refused;
 and a pre-existing output remained byte-identical.
 
-Next: run a direct pinned-rustc scratch replay with no fallback to test
-the audited IR handoff and complete Forge-produced archive. A later guest
-link must separately identify prevailing weak providers and resolved
-branches/GOT slots. Neither the LLVM reference archive nor a boot that
-discards the float helpers qualifies the final Forge-native link.
+The pinned direct-rustc diagnostic replay now uses captured Asterinas OSDK
+vmm-direct/PVH build arguments from `ffd189aad0` (November 9 Rust), with
+the explicit Forge backend and a sole scratch link output. It found 15
+helper roots and 287 reachable IR functions without cycles, then refused
+before native emission; no output archive was written. The earlier
+standalone build-std diagnostic reached 280 functions; it was a different
+build input, not the OSDK graph.
+
+Separately, the pinned LLD map, trace, and final ELF GOT readback identified
+the exact provider for all eight arithmetic helpers in a Forge fixture
+using the LLVM-built reference archive. A synthetic strong override was
+rejected by provider provenance even though its GOT also resolved cleanly.
+
+Next: admit only the proved IR in an isolated replay and audit the complete
+Forge-produced archive before publication. A later guest link must prove
+its own prevailing weak providers and branch/GOT closure. Neither the
+LLVM reference archive nor a boot that discards the float helpers qualifies
+the final Forge-native link.
