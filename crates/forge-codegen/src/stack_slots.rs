@@ -64,6 +64,95 @@ const MAX_MATRIX_WORDS: usize = 1 << 17;
 const ORIG_UNSEEN: u32 = u32::MAX;
 const ORIG_NON_SLOT: u32 = u32::MAX - 1;
 const ORIG_MULTI: u32 = u32::MAX - 2;
+/// Most slots one pointer may come from, as tracked: a pointer that may come
+/// from more (or from too many different sets) escapes them all.
+const MAX_ORIGIN_SET: usize = 4;
+/// Most distinct origin sets of one function.
+const MAX_ORIGIN_SETS: usize = 1 << 16;
+
+/// Where a pointer may come from: an origin below `nslots` is that slot, one
+/// in `nslots..ORIG_MULTI` is set `origin - nslots` of [`OriginSets::sets`]
+/// (a block parameter or `select` that merges the addresses of a few slots),
+/// and [`ORIG_NON_SLOT`], [`ORIG_UNSEEN`] and [`ORIG_MULTI`] are as named.
+/// An access through a pointer of a set touches every slot of the set, so a
+/// merge of two slot addresses does not make either escape.
+#[derive(Default)]
+struct OriginSets {
+    sets: Vec<SmallVec<[u32; MAX_ORIGIN_SET]>>,
+    index: std::collections::HashMap<SmallVec<[u32; MAX_ORIGIN_SET]>, u32>,
+}
+
+/// Whether `o` names a slot or a set of slots.
+fn tracked(o: u32) -> bool {
+    o < ORIG_MULTI
+}
+
+impl OriginSets {
+    /// The slots `o` may point into.
+    fn members(&self, o: u32, nslots: u32) -> SmallVec<[u32; MAX_ORIGIN_SET]> {
+        if o < nslots {
+            smallvec::smallvec![o]
+        } else if tracked(o) {
+            self.sets[(o - nslots) as usize].clone()
+        } else {
+            SmallVec::new()
+        }
+    }
+
+    fn mark_esc(&self, o: u32, nslots: u32, escaped: &mut [bool]) {
+        for s in self.members(o, nslots) {
+            escaped[s as usize] = true;
+        }
+    }
+
+    /// The origin of a value that is `a` on some paths and `b` on others. A
+    /// non-slot pointer adds nothing: accesses through the value are counted
+    /// against the slots, which is conservative when it is the other pointer.
+    fn join(&mut self, a: u32, b: u32, nslots: u32, escaped: &mut [bool]) -> u32 {
+        match (a, b) {
+            (ORIG_UNSEEN, x) | (x, ORIG_UNSEEN) => x,
+            (a, b) if a == b => a,
+            (ORIG_NON_SLOT, x) | (x, ORIG_NON_SLOT) => x,
+            (ORIG_MULTI, x) | (x, ORIG_MULTI) => {
+                self.mark_esc(x, nslots, escaped);
+                ORIG_MULTI
+            }
+            (a, b) => {
+                let mut u = self.members(a, nslots);
+                for s in self.members(b, nslots) {
+                    if !u.contains(&s) {
+                        u.push(s);
+                    }
+                }
+                u.sort_unstable();
+                if let Some(&id) = self.index.get(&u) {
+                    return nslots + id;
+                }
+                let id = self.sets.len();
+                if u.len() > MAX_ORIGIN_SET || id >= MAX_ORIGIN_SETS || nslots as usize + id >= ORIG_MULTI as usize {
+                    for s in u {
+                        escaped[s as usize] = true;
+                    }
+                    return ORIG_MULTI;
+                }
+                self.index.insert(u.clone(), id as u32);
+                self.sets.push(u);
+                nslots + id as u32
+            }
+        }
+    }
+
+    /// Joins `incoming` into `*dst`; whether `*dst` changed.
+    fn merge(&mut self, dst: &mut u32, incoming: u32, nslots: u32, escaped: &mut [bool]) -> bool {
+        if incoming == ORIG_UNSEEN {
+            return false;
+        }
+        let next = self.join(*dst, incoming, nslots, escaped);
+        let changed = next != *dst;
+        *dst = next;
+        changed
+    }
+}
 
 #[derive(Copy, Clone, Debug, Default)]
 struct SlotTouch {
@@ -79,6 +168,24 @@ struct SlotTouch {
 fn abi_nocapture_param(sig: &Signature, idx: usize) -> Option<ArgPurpose> {
     let p = sig.params.get(idx)?;
     matches!(p.purpose, ArgPurpose::StructReturn | ArgPurpose::ByRef).then_some(p.purpose)
+}
+
+/// Whether the parameter that IR argument `arg` of a call of `d` fills is
+/// proven `nocapture` ([`FuncDecl::nocapture`]). An `i128` parameter takes
+/// two arguments; arguments past the parameters (varargs) never are.
+fn inferred_nocapture_arg(d: &FuncDecl, arg: usize) -> bool {
+    if d.nocapture == 0 {
+        return false;
+    }
+    let mut first = 0usize;
+    for (k, p) in d.sig.params.iter().enumerate() {
+        let n = if p.ty == Type::I128 { 2 } else { 1 };
+        if arg < first + n {
+            return k < NOCAPTURE_MAX_ARGS && p.ty != Type::I128 && (d.nocapture >> k) & 1 != 0;
+        }
+        first += n;
+    }
+    false
 }
 
 fn direct_slot_offset(f: &Function, v: Value) -> Option<(u32, i64)> {
@@ -124,29 +231,8 @@ pub fn color_stack_slots(
         }
     }
 
-    let mark_esc = |orig: u32, escaped: &mut [bool]| {
-        if orig < nslots as u32 {
-            escaped[orig as usize] = true;
-        }
-    };
-
-    let merge_origin = |dst: &mut u32, incoming: u32, escaped: &mut [bool]| -> bool {
-        if incoming == ORIG_UNSEEN {
-            return false;
-        }
-        let next = match (*dst, incoming) {
-            (ORIG_UNSEEN, x) => x,
-            (a, b) if a == b => a,
-            (a, b) => {
-                mark_esc(a, escaped);
-                mark_esc(b, escaped);
-                ORIG_MULTI
-            }
-        };
-        let changed = next != *dst;
-        *dst = next;
-        changed
-    };
+    let ns = nslots as u32;
+    let mut sets = OriginSets::default();
 
     // Fixed-point provenance propagation across blocks (usually 1-2 rounds).
     let cfg = Cfg::compute(f);
@@ -185,19 +271,19 @@ pub fn color_stack_slots(
                     InstData::Unary { op: UnaryOp::NonNull, arg, .. } => {
                         let a = origin[f.resolve(arg).index()];
                         let r = f.first_result(inst).index();
-                        if merge_origin(&mut origin[r], a, &mut escaped) {
+                        if sets.merge(&mut origin[r], a, ns, &mut escaped) {
                             changed = true;
                         }
                     }
                     InstData::Binary { op: BinaryOp::Iadd, args: [a, b_arg] } => {
                         let oa = origin[f.resolve(a).index()];
                         let ob = origin[f.resolve(b_arg).index()];
-                        let res = match (oa < nslots as u32, ob < nslots as u32) {
+                        let res = match (tracked(oa), tracked(ob)) {
                             (true, false) => oa,
                             (false, true) => ob,
                             (true, true) => {
-                                mark_esc(oa, &mut escaped);
-                                mark_esc(ob, &mut escaped);
+                                sets.mark_esc(oa, ns, &mut escaped);
+                                sets.mark_esc(ob, ns, &mut escaped);
                                 ORIG_MULTI
                             }
                             (false, false) => {
@@ -209,47 +295,37 @@ pub fn color_stack_slots(
                             }
                         };
                         let r = f.first_result(inst).index();
-                        if merge_origin(&mut origin[r], res, &mut escaped) {
+                        if sets.merge(&mut origin[r], res, ns, &mut escaped) {
                             changed = true;
                         }
                     }
                     InstData::Binary { op: BinaryOp::Isub, args: [a, b_arg] } => {
                         let oa = origin[f.resolve(a).index()];
                         let ob = origin[f.resolve(b_arg).index()];
-                        let res = if oa < nslots as u32 && ob >= nslots as u32 && ob != ORIG_MULTI {
+                        let res = if tracked(oa) && !tracked(ob) && ob != ORIG_MULTI {
                             oa
                         } else {
-                            mark_esc(oa, &mut escaped);
-                            mark_esc(ob, &mut escaped);
-                            if oa == ORIG_MULTI || ob == ORIG_MULTI || oa < nslots as u32 || ob < nslots as u32 {
+                            sets.mark_esc(oa, ns, &mut escaped);
+                            sets.mark_esc(ob, ns, &mut escaped);
+                            if oa == ORIG_MULTI || ob == ORIG_MULTI || tracked(oa) || tracked(ob) {
                                 ORIG_MULTI
                             } else {
                                 ORIG_NON_SLOT
                             }
                         };
                         let r = f.first_result(inst).index();
-                        if merge_origin(&mut origin[r], res, &mut escaped) {
+                        if sets.merge(&mut origin[r], res, ns, &mut escaped) {
                             changed = true;
                         }
                     }
                     InstData::Select { cond, args: [a, b_arg] } => {
                         let oc = origin[f.resolve(cond).index()];
-                        mark_esc(oc, &mut escaped);
+                        sets.mark_esc(oc, ns, &mut escaped);
                         let oa = origin[f.resolve(a).index()];
                         let ob = origin[f.resolve(b_arg).index()];
-                        let res = if oa == ob {
-                            oa
-                        } else if oa == ORIG_UNSEEN {
-                            ob
-                        } else if ob == ORIG_UNSEEN {
-                            oa
-                        } else {
-                            mark_esc(oa, &mut escaped);
-                            mark_esc(ob, &mut escaped);
-                            ORIG_MULTI
-                        };
+                        let res = sets.join(oa, ob, ns, &mut escaped);
                         let r = f.first_result(inst).index();
-                        if merge_origin(&mut origin[r], res, &mut escaped) {
+                        if sets.merge(&mut origin[r], res, ns, &mut escaped) {
                             changed = true;
                         }
                     }
@@ -271,7 +347,7 @@ pub fn color_stack_slots(
                     for (&arg, &param) in f.list(dest.args).iter().zip(params) {
                         let a = origin[f.resolve(arg).index()];
                         let a = if a == ORIG_UNSEEN { ORIG_NON_SLOT } else { a };
-                        if merge_origin(&mut origin[f.resolve(param).index()], a, &mut escaped) {
+                        if sets.merge(&mut origin[f.resolve(param).index()], a, ns, &mut escaped) {
                             changed = true;
                         }
                     }
@@ -312,10 +388,8 @@ pub fn color_stack_slots(
     let mut block_touch_range: Vec<(u32, u32)> = vec![(0, 0); f.blocks.len()];
     let mut block_invoking_idx: Vec<u32> = vec![u32::MAX; f.blocks.len()];
 
-    let orig_of = |v: Value, origin: &[u32]| -> Option<u32> {
-        let o = origin[f.resolve(v).index()];
-        (o < nslots as u32).then_some(o)
-    };
+    // The slots `v` may point into.
+    let orig_of = |v: Value, origin: &[u32]| -> SmallVec<[u32; MAX_ORIGIN_SET]> { sets.members(origin[f.resolve(v).index()], ns) };
 
     for &b in order {
         let start = inst_touches.len() as u32;
@@ -336,15 +410,15 @@ pub fn color_stack_slots(
                     }
                 }
                 InstData::Load { addr, .. } | InstData::AtomicLoad { addr, .. } => {
-                    if let Some(s) = orig_of(addr, &origin) {
+                    for s in orig_of(addr, &origin) {
                         touches.push(SlotTouch { slot: s, read: true, write: false, full_kill: false, write_range: None });
                     }
                 }
                 InstData::Store { value, addr, offset, .. } => {
-                    if let Some(sv) = orig_of(value, &origin) {
+                    for sv in orig_of(value, &origin) {
                         escaped[sv as usize] = true;
                     }
-                    if let Some(s) = orig_of(addr, &origin) {
+                    for s in orig_of(addr, &origin) {
                         let vbytes = f.value_type(f.resolve(value)).bytes();
                         let ssz = slot_size[s as usize];
                         let (full_kill, write_range) = match direct_slot_offset(f, addr) {
@@ -364,44 +438,46 @@ pub fn color_stack_slots(
                     }
                 }
                 InstData::AtomicStore { value, addr, .. } => {
-                    if let Some(sv) = orig_of(value, &origin) {
+                    for sv in orig_of(value, &origin) {
                         escaped[sv as usize] = true;
                     }
-                    if let Some(s) = orig_of(addr, &origin) {
+                    for s in orig_of(addr, &origin) {
                         touches.push(SlotTouch { slot: s, read: false, write: true, full_kill: false, write_range: None });
                     }
                 }
                 InstData::AtomicRmw { addr, value, .. } => {
-                    if let Some(sv) = orig_of(value, &origin) {
+                    for sv in orig_of(value, &origin) {
                         escaped[sv as usize] = true;
                     }
-                    if let Some(s) = orig_of(addr, &origin) {
+                    for s in orig_of(addr, &origin) {
                         touches.push(SlotTouch { slot: s, read: true, write: true, full_kill: false, write_range: None });
                     }
                 }
                 InstData::AtomicCas { addr, expected, replacement, .. } => {
-                    if let Some(sv) = orig_of(expected, &origin) {
+                    for sv in orig_of(expected, &origin) {
                         escaped[sv as usize] = true;
                     }
-                    if let Some(sv) = orig_of(replacement, &origin) {
+                    for sv in orig_of(replacement, &origin) {
                         escaped[sv as usize] = true;
                     }
-                    if let Some(s) = orig_of(addr, &origin) {
+                    for s in orig_of(addr, &origin) {
                         touches.push(SlotTouch { slot: s, read: true, write: true, full_kill: false, write_range: None });
                     }
                 }
                 InstData::MemOp { kind, args: [dst, src, len] } => {
-                    if let Some(sl) = orig_of(len, &origin) {
+                    for sl in orig_of(len, &origin) {
                         escaped[sl as usize] = true;
                     }
                     if kind == MemOpKind::Set {
-                        if let Some(ss) = orig_of(src, &origin) {
+                        for ss in orig_of(src, &origin) {
                             escaped[ss as usize] = true;
                         }
-                    } else if let Some(ss) = orig_of(src, &origin) {
-                        touches.push(SlotTouch { slot: ss, read: true, write: false, full_kill: false, write_range: None });
+                    } else {
+                        for ss in orig_of(src, &origin) {
+                            touches.push(SlotTouch { slot: ss, read: true, write: false, full_kill: false, write_range: None });
+                        }
                     }
-                    if let Some(sd) = orig_of(dst, &origin) {
+                    for sd in orig_of(dst, &origin) {
                         let ssz = slot_size[sd as usize];
                         let len_const = f.iconst_value(f.resolve(len)).filter(|&n| n >= 0).map(|n| n as u64);
                         let (full_kill, write_range) = match (direct_slot_offset(f, dst), len_const) {
@@ -420,43 +496,57 @@ pub fn color_stack_slots(
                     }
                 }
                 InstData::Call { callee, args } => {
-                    let sig = decls.funcs.get(callee.index()).map(|d| &d.sig);
+                    let decl = decls.funcs.get(callee.index());
+                    let sig = decl.map(|d| &d.sig);
                     let arg_list = f.list(args);
                     for (k, &a) in arg_list.iter().enumerate() {
-                        let Some(s) = orig_of(a, &origin) else { continue };
-                        match sig.and_then(|sig| abi_nocapture_param(sig, k)) {
-                            Some(ArgPurpose::StructReturn) => {
-                                let same_elsewhere = arg_list.iter().enumerate().any(|(j, &other)| j != k && orig_of(other, &origin) == Some(s));
-                                // StructReturn storage may be larger than the returned value and
-                                // unwritten bytes preserve caller contents, so it is never a full kill.
-                                touches.push(SlotTouch { slot: s, read: same_elsewhere, write: true, full_kill: false, write_range: None });
-                            }
-                            Some(ArgPurpose::ByRef) => {
+                        for s in orig_of(a, &origin) {
+                            let purpose = sig.and_then(|sig| abi_nocapture_param(sig, k));
+                            if purpose.is_none() && decl.is_some_and(|d| (d.drop_glue && k == 0) || inferred_nocapture_arg(d, k)) {
+                                // The callee uses the pointer only while it runs:
+                                // `forge-opt::fnattr` proved it, or the callee is
+                                // drop glue, after which the value it destroyed is
+                                // gone (MIR ends the local's storage or writes it
+                                // anew). The call reads and writes the slot, and
+                                // the address does not escape.
                                 touches.push(SlotTouch { slot: s, read: true, write: true, full_kill: false, write_range: None });
+                                continue;
                             }
-                            _ => escaped[s as usize] = true,
+                            match purpose {
+                                Some(ArgPurpose::StructReturn) => {
+                                    let same_elsewhere = arg_list.iter().enumerate().any(|(j, &other)| j != k && orig_of(other, &origin).contains(&s));
+                                    // StructReturn storage may be larger than the returned value and
+                                    // unwritten bytes preserve caller contents, so it is never a full kill.
+                                    touches.push(SlotTouch { slot: s, read: same_elsewhere, write: true, full_kill: false, write_range: None });
+                                }
+                                Some(ArgPurpose::ByRef) => {
+                                    touches.push(SlotTouch { slot: s, read: true, write: true, full_kill: false, write_range: None });
+                                }
+                                _ => escaped[s as usize] = true,
+                            }
                         }
                     }
                 }
                 InstData::CallIndirect { sig, callee, args } => {
-                    if let Some(sc) = orig_of(callee, &origin) {
+                    for sc in orig_of(callee, &origin) {
                         escaped[sc as usize] = true;
                     }
                     let sig_data = &f.sigs[sig.index()];
                     let arg_list = f.list(args);
                     for (k, &a) in arg_list.iter().enumerate() {
-                        let Some(s) = orig_of(a, &origin) else { continue };
-                        match abi_nocapture_param(sig_data, k) {
-                            Some(ArgPurpose::StructReturn) => {
-                                let same_elsewhere = arg_list.iter().enumerate().any(|(j, &other)| j != k && orig_of(other, &origin) == Some(s));
-                                // StructReturn storage may be larger than the returned value and
-                                // unwritten bytes preserve caller contents, so it is never a full kill.
-                                touches.push(SlotTouch { slot: s, read: same_elsewhere, write: true, full_kill: false, write_range: None });
+                        for s in orig_of(a, &origin) {
+                            match abi_nocapture_param(sig_data, k) {
+                                Some(ArgPurpose::StructReturn) => {
+                                    let same_elsewhere = arg_list.iter().enumerate().any(|(j, &other)| j != k && orig_of(other, &origin).contains(&s));
+                                    // StructReturn storage may be larger than the returned value and
+                                    // unwritten bytes preserve caller contents, so it is never a full kill.
+                                    touches.push(SlotTouch { slot: s, read: same_elsewhere, write: true, full_kill: false, write_range: None });
+                                }
+                                Some(ArgPurpose::ByRef) => {
+                                    touches.push(SlotTouch { slot: s, read: true, write: true, full_kill: false, write_range: None });
+                                }
+                                _ => escaped[s as usize] = true,
                             }
-                            Some(ArgPurpose::ByRef) => {
-                                touches.push(SlotTouch { slot: s, read: true, write: true, full_kill: false, write_range: None });
-                            }
-                            _ => escaped[s as usize] = true,
                         }
                     }
                 }
@@ -466,18 +556,18 @@ pub fn color_stack_slots(
                 | InstData::Jump { .. }
                 | InstData::Invoke { .. } => {}
                 InstData::Brif { cond, .. } => {
-                    if let Some(s) = orig_of(cond, &origin) {
+                    for s in orig_of(cond, &origin) {
                         escaped[s as usize] = true;
                     }
                 }
                 InstData::Switch { arg, .. } => {
-                    if let Some(s) = orig_of(arg, &origin) {
+                    for s in orig_of(arg, &origin) {
                         escaped[s as usize] = true;
                     }
                 }
                 _ => {
                     f.for_each_arg(inst, |a| {
-                        if let Some(s) = orig_of(a, &origin) {
+                        for s in orig_of(a, &origin) {
                             escaped[s as usize] = true;
                         }
                     });
@@ -1204,6 +1294,74 @@ mod tests {
     }
 
     #[test]
+    fn slot_addresses_merged_at_a_join_do_not_escape() {
+        let mut f = Function::new("join_of_slots", Signature::new(&[Type::I64], &[Type::I64]));
+        let s_a = f.create_stack_slot(64, 8);
+        let s_b = f.create_stack_slot(64, 8);
+        let s_c = f.create_stack_slot(64, 8);
+        let mut ssa = SsaState::default();
+        let mut b = FunctionBuilder::new(&mut f, &mut ssa);
+        let entry = b.create_block();
+        let x = b.append_block_param(entry, Type::I64);
+        let left = b.create_block();
+        let right = b.create_block();
+        let join = b.create_block();
+        let q = b.append_block_param(join, Type::I64);
+
+        b.switch_to_block(entry);
+        b.brif(x, left, &[], right, &[]);
+        b.switch_to_block(left);
+        let p_a = b.stack_addr(s_a, 0);
+        b.jump(join, &[p_a]);
+        b.switch_to_block(right);
+        let p_b = b.stack_addr(s_b, 0);
+        b.jump(join, &[p_b]);
+
+        b.switch_to_block(join);
+        b.store(MemFlags::trusted(), x, q, 0);
+        let v_q = b.load(Type::I64, MemFlags::trusted(), q, 0);
+        let p_c = b.stack_addr(s_c, 0);
+        b.store(MemFlags::trusted(), v_q, p_c, 0);
+        let v_c = b.load(Type::I64, MemFlags::trusted(), p_c, 0);
+        let sum = b.iadd(v_q, v_c);
+        b.ret(&[sum]);
+
+        let c = color_stack_slots(&f, &make_decls(), None, &[64; 3], &[8; 3]);
+        assert_ne!(c.group_of[0], c.group_of[1], "q may point into a or b, so both are live there");
+        assert_eq!(c.group_of[0], c.group_of[2], "a is dead once read through q, before c is written");
+    }
+
+    #[test]
+    fn slot_passed_to_a_nocapture_parameter_does_not_escape() {
+        let mut decls = ModuleDecls::default();
+        let inspect = decls.declare_func("inspect", Signature::new(&[Type::I64], &[]), Linkage::Local);
+        decls.funcs[inspect.index()].nocapture = 1;
+        let keep = decls.declare_func("keep", Signature::new(&[Type::I64], &[]), Linkage::Local);
+
+        for (callee, shares) in [(inspect, true), (keep, false)] {
+            let mut f = Function::new("nocapture_arg", Signature::new(&[], &[Type::I64]));
+            let s0 = f.create_stack_slot(64, 8);
+            let s1 = f.create_stack_slot(64, 8);
+            let mut ssa = SsaState::default();
+            let mut b = FunctionBuilder::new(&mut f, &mut ssa);
+            let entry = b.create_block();
+            b.switch_to_block(entry);
+            let p0 = b.stack_addr(s0, 0);
+            let c1 = b.iconst(Type::I64, 42);
+            b.store(MemFlags::trusted(), c1, p0, 0);
+            b.call(callee, &[p0], &[]);
+            let p1 = b.stack_addr(s1, 0);
+            let c2 = b.iconst(Type::I64, 99);
+            b.store(MemFlags::trusted(), c2, p1, 0);
+            let v1 = b.load(Type::I64, MemFlags::trusted(), p1, 0);
+            b.ret(&[v1]);
+
+            let c = color_stack_slots(&f, &decls, None, &[64, 64], &[8, 8]);
+            assert_eq!(c.group_of[0] == c.group_of[1], shares, "callee {}", decls.func(callee).name);
+        }
+    }
+
+    #[test]
     fn forward_dataflow_unconverged_reverse_chain_does_not_merge() {
         let mut decls = ModuleDecls::default();
         let escape_fn = decls.declare_func("escape_ptr", Signature::new(&[Type::I64], &[]), Linkage::Import);
@@ -1556,7 +1714,7 @@ mod tests {
 
         let c = color_stack_slots(&f, &make_decls(), None, &[8; 5], &[8; 5]);
         assert_eq!(c.group_of[0], c.group_of[2], "a and c are live one after the other");
-        assert_ne!(c.group_of[1], c.group_of[4], "b escapes and is live where e is");
-        assert_ne!(c.group_of[3], c.group_of[4], "d escapes and is live where e is");
+        assert_ne!(c.group_of[1], c.group_of[4], "b is read through r after e is written");
+        assert_ne!(c.group_of[3], c.group_of[4], "d is read through r after e is written");
     }
 }
