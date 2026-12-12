@@ -7171,7 +7171,10 @@ mod tests {
             assert!(crate::wrapper::host_supported(host), "{host}");
             assert!(crate::wrapper::supported_target(host), "{host}");
         }
-        for host in ["aarch64-unknown-linux-musl", "riscv64gc-unknown-linux-gnu", "i686-unknown-linux-gnu"] {
+        for host in ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"] {
+            assert!(crate::wrapper::host_supported(host), "{host}");
+        }
+        for host in ["riscv64gc-unknown-linux-gnu", "i686-unknown-linux-gnu", "i686-unknown-linux-musl"] {
             assert!(!crate::wrapper::host_supported(host), "{host}");
         }
         #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
@@ -7180,6 +7183,10 @@ mod tests {
         assert_eq!(HOST_TARGET, "aarch64-unknown-linux-gnu");
         #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
         assert_eq!(HOST_TARGET, "x86_64-unknown-linux-gnu");
+        #[cfg(all(target_os = "linux", target_env = "musl", target_arch = "aarch64"))]
+        assert_eq!(HOST_TARGET, "aarch64-unknown-linux-musl");
+        #[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+        assert_eq!(HOST_TARGET, "x86_64-unknown-linux-musl");
     }
 
     #[cfg(unix)]
