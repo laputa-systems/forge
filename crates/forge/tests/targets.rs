@@ -570,13 +570,19 @@ block0(d: i64, s: i64):
         assert!(compile(t, pair, true).is_ok());
         assert!(compile(t, scalar, false).unwrap_err().to_string().contains("static relocation"));
         assert!(compile(t, IR, true).unwrap_err().to_string().contains("no TLS"));
-        let floating = r#"
-func @keep(f64) -> f64 export {
+        for ty in ["f32", "f64"] {
+            let sign_ops = format!("func @absolute({ty}) -> {ty} export {{\nblock0(a: {ty}):\n  r = fabs.{ty} a\n  return r\n}}\n");
+            let abs_object = compile(t, &sign_ops, true).unwrap();
+            assert_eq!(&abs_object[..4], b"\x7fELF");
+        }
+        let arithmetic = r#"
+func @unsupported(f64) -> f64 export {
 block0(v0: f64):
-  return v0
+  r = fadd v0, v0
+  return r
 }
 "#;
-        assert!(compile(t, floating, true).unwrap_err().to_string().contains("integer ABI"));
+        assert!(compile(t, arithmetic, true).unwrap_err().to_string().contains("unsupported freestanding soft-float operation fadd"));
     }
     assert!(compile("x86_64-unknown-none-abi", scalar, true).is_err());
 }

@@ -7,6 +7,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod soft_float;
+
 pub use forge_codegen as codegen;
 pub use forge_codegen::{CodegenError, CompiledFunction, TargetIsa, TlsModel, TlsOptions, Triple};
 pub use forge_ir as ir;
@@ -253,6 +255,9 @@ pub fn compile_module_hooked(
     };
     if opts.verify {
         ir::verify::verify_module(&module).map_err(|e| Error(e.to_string()))?;
+    }
+    if bare_metal {
+        soft_float::legalize(&mut module)?;
     }
     let pgo_target = match isa.triple().format {
         codegen::BinaryFormat::MachO => Some(forge_opt::pgo::PgoTarget::MachO),
