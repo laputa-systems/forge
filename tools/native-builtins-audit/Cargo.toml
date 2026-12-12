@@ -8,4 +8,4 @@ publish = false
 
 [dependencies]
 iced-x86 = { version = "=1.21.0", default-features = false, features = ["std", "decoder", "instr_info"] }
-object = { version = "=0.37.3", default-features = false, features = ["read_core", "elf", "archive"] }
+object = { version = "=0.37.3", default-features = false, features = ["read_core", "elf", "archive", "unaligned"] }

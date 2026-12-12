@@ -1,4 +1,4 @@
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind};
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
 use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection, ObjectSymbol,
     Relocation, RelocationFlags, RelocationTarget, SectionIndex, SymbolKind, elf,
     read::archive::ArchiveFile};
@@ -112,6 +112,23 @@ impl<'a> Audit<'a> {
         };
         Ok((n.0,n.1,target(n.2,r.addend().checked_add((next - field) as i64).ok_or("relocation overflow")?)?))
     }
+    fn got_target(&self, i: usize, r: &Relocation) -> Result<Node> {
+        if r.size() != 32 || r.has_implicit_addend() || r.addend() != -4 ||
+            !matches!(r.flags(), RelocationFlags::Elf { r_type: elf::R_X86_64_GOTPCREL }) {
+            return Err("unsupported GOT control-transfer relocation".into());
+        }
+        let RelocationTarget::Symbol(index) = r.target() else {
+            return Err("GOT control transfer must name a symbol".into());
+        };
+        let sym = self.members[i].file.symbol_by_index(index).map_err(err)?;
+        if sym.is_weak() && sym.is_undefined() {
+            return Err("undefined weak GOT control transfer".into());
+        }
+        if sym.is_local() && !sym.is_undefined() {
+            return Ok((i, sym.section_index().ok_or("local GOT symbol without section")?.0, sym.address()));
+        }
+        self.resolve(sym.name_bytes().map_err(err)?)
+    }
     fn describe(&self, n: Node) -> String {
         format!("{}[{}]:sec{}+{:#x}",label(self.members[n.0].name),n.0,n.1,n.2)
     }
@@ -171,6 +188,13 @@ impl<'a> Audit<'a> {
             let field = decoder.get_constant_offsets(&insn);
             let fc = insn.flow_control();
             let direct = matches!(fc,FlowControl::Call|FlowControl::UnconditionalBranch|FlowControl::ConditionalBranch);
+            // A non-relaxing x86-64 GOTPCREL on an exact RIP-memory call/jump
+            // names a symbolic pointer slot. Decode only these unprefixed forms.
+            let got_transfer = insn.op0_kind() == OpKind::Memory
+                && insn.memory_base() == Register::RIP
+                && matches!((fc, &data[(ip-base) as usize..(next-base) as usize]),
+                    (FlowControl::IndirectCall, [0xff, 0x15, _, _, _, _])
+                    | (FlowControl::IndirectBranch, [0xff, 0x25, _, _, _, _]));
             let mut relocated = None;
             for (&off,r) in rel.range(ip.saturating_sub(7)..next) {
                 // Only ordinary x86-64 ELF types of known width are modeled, and
@@ -185,7 +209,9 @@ impl<'a> Audit<'a> {
                 let displacement = off == ip + field.displacement_offset() as u64 && width == field.displacement_size() as u64;
                 if direct && immediate {
                     relocated = Some(self.reloc_target(i,r,next,off)?);
-                } else if direct || !(immediate || displacement) {
+                } else if got_transfer && displacement && off == ip + 2 {
+                    relocated = Some(self.got_target(i,r)?);
+                } else if direct || got_transfer || !(immediate || displacement) {
                     return Err(format!("relocation overlaps instruction at {ip:#x}"));
                 } else if matches!(r.flags(),RelocationFlags::Elf { r_type: elf::R_X86_64_GOTPCRELX | elf::R_X86_64_REX_GOTPCRELX }) {
                     return Err("opcode-relaxing relocation not modeled".into());
@@ -207,6 +233,11 @@ impl<'a> Audit<'a> {
                     } else {
                         return Err(format!("conditional branch escapes function at {ip:#x}"));
                     }
+                }
+                FlowControl::IndirectCall|FlowControl::IndirectBranch if got_transfer => {
+                    let dst = relocated.ok_or("RIP-memory control transfer lacks a proven GOT relocation")?;
+                    if fc == FlowControl::IndirectCall { todo.push(next); }
+                    edges.push((ip,dst));
                 }
                 _ => return Err(format!("unsupported control flow {fc:?} at {ip:#x}")),
             }
