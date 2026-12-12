@@ -138,10 +138,14 @@ mod ext {
                 gh = vsha512h2q_u64(t, cd, ab);
                 cd = vaddq_u64(cd, t);
                 m[i] = vsha512su1q_u64(vsha512su0q_u64(m[i], m[(i + 1) % 4]), m[(i + 3) % 4], vextq_u64::<1>(m[(i + 2) % 4], m[(i + 3) % 4]));
-                // Keccak-style mixing: eor3, rax1, bcax.
+                // Keccak-style mixing: eor3, rax1, bcax, xar.
                 ab = veor3q_u64(ab, gh, m[i]);
                 ef = vrax1q_u64(ef, cd);
                 ab = vbcaxq_u64(ab, ef, gh);
+                // keccak's rho step: xar, at the rotations it uses.
+                cd = vxarq_u64::<1>(cd, m[i]);
+                gh = vxarq_u64::<63>(gh, ab);
+                ef = vxarq_u64::<0>(ef, vxarq_u64::<20>(cd, gh));
                 (ab, cd, ef, gh) = (gh, ab, cd, ef);
             }
             let mut out = [0u64; 8];
