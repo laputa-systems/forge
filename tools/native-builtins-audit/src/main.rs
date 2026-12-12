@@ -4,6 +4,8 @@ use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection, Obje
     read::archive::ArchiveFile};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod probestack;
+
 type Result<T> = std::result::Result<T, String>;
 type Node = (usize, usize, u64);
 type Names = BTreeMap<Vec<u8>, BTreeSet<Node>>;
@@ -248,15 +250,24 @@ impl<'a> Audit<'a> {
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let path = args.next().ok_or("usage: forge-native-audit ARCHIVE ROOT...")?;
+    let path = args.next().ok_or("usage: forge-native-audit ARCHIVE [--pinned-nov9-probestack] ROOT...")?;
     let bytes = std::fs::read(path).map_err(err)?;
     let mut audit = Audit::read(&bytes)?;
+    let mut args = args.peekable();
+    let pinned = args.next_if_eq(&"--pinned-nov9-probestack").is_some();
     let roots: BTreeSet<_> = args.collect();
     if roots.is_empty() { return Err("a nonempty explicit root list is required".into()); }
+    if pinned {
+        let n = audit.resolve(probestack::SYMBOL)?;
+        probestack::verify(&audit.members[n.0].file, n)
+            .map_err(|e| format!("{}: {e}", audit.describe(n)))?;
+        audit.walk(n)?;
+    }
     for name in &roots {
         let n = audit.resolve(name.as_encoded_bytes())?;
         audit.walk(n).map_err(|e| format!("{}: {e}",name.to_string_lossy()))?;
     }
+    if pinned { println!("pinned Nov 9 probestack: exact standalone native member and FDE verified"); }
     println!("archive-internal audit only: {} roots, {} reachable native functions; final provider not verified", roots.len(), audit.visited.len());
     Ok(())
 }

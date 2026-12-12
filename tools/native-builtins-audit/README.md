@@ -16,3 +16,14 @@ functions in the pinned LLVM-built guest `compiler_builtins` archive,
 SHA-256 `0846208dbcb73062d5a47114af46a54734e74fedca78f608459d0604fcbd2036`.
 Archive-internal reachability alone does not prove final ELF symbol selection
 or validate any Forge-built sysroot. The production recursion guard remains.
+
+An opt-in pinned Nov 9 probe,
+`forge-native-audit ARCHIVE --pinned-nov9-probestack ROOT...`, requires
+the exact standalone x86-64 stack-probe body and unwind record in one
+indexed member. It rejects other definitions, extra allocated sections,
+text relocations, and an unwind relocation to the wrong section.
+Run `sh probestack-smoke.sh target/debug/forge-native-audit` with the
+pinned rustc, GNU as/ar, and rust-src. The fixture assembles the pinned
+source without taking native code from an LLVM archive. Ordinary audit
+mode and compiler admission are unchanged; this does not qualify a
+Forge-built runtime or a final linker provider.
