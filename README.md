@@ -120,6 +120,18 @@ target/release/forge setup     # installs the plugin and forge in ~/.forge, and 
 forge doctor                   # one pass/warn/FAIL line per check, exits 1 if the install is broken
 ```
 
+**Linux musl hosts (from source, no prebuilt release):** on a musl Linux host such as Alpine, rustup's rustc is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl` and links musl dynamically, because it loads `librustc_driver` as a shared library. The plugin is loaded into that rustc, so it is a shared library too: build it with `crt-static` off. `forge` itself has no such constraint and stays a static executable, the musl default.
+
+```sh
+apk add curl gcc git musl-dev    # Alpine: rustup and a C toolchain
+RUSTFLAGS="-C target-feature=-crt-static" cargo build --release -p rustc_codegen_forge --target-dir target-plugin
+cargo build --release -p forge-tool        # static-pie
+target/release/forge setup --backend target-plugin/release/librustc_codegen_forge.so
+forge doctor
+```
+
+Proc-macros and build scripts stay on LLVM on a musl host (`--host-macros` is for macOS and Linux glibc hosts).
+
 ### Nix (Flakes)
 
 Run Forge directly with flakes, install it into your profile, or add it as a flake input:
@@ -168,7 +180,7 @@ Every other Cargo command works too (`forge run`, `forge clippy`, `forge doc`, `
 - **Native Rust backend, no libLLVM.** Forge lowers rustc's MIR to its own SSA IR, optimizes it, and emits AArch64, x86-64 and WebAssembly machine code directly. The plugin links 0 MB of `libLLVM`.
 - **Shared copy-on-write store.** A crate compiled once is reused by every checkout that needs the same build, as a copy-on-write clone on macOS APFS, Linux filesystems with reflink support and Windows Dev Drives (ReFS), and a plain copy elsewhere. An optional S3-compatible remote cache (AWS S3, Cloudflare R2, MinIO, Tigris, Garage, and others — embedded via `rustls` backed by `aws-lc-rs` and statically linked `zstd`, with zero system `curl` or `openssl-sys` runtime dependency) can layer behind the local store for teams and CI. On `synbench`, a second git worktree builds in **0.17 s** where Cargo takes 7.11 s (**42× faster**). On `realworld`, warm one-line edits are **2.2× faster** (0.25 s) and no-op rebuilds take **34 ms**.
 - **Smaller, faster binaries.** Compared with rustc + LLVM 23.1.5: **−20% to −52%** binary size and **−21% to −28%** run time on the headline benchmarks. Forge has also compiled `rustc` itself: **72 s** to build and link, an **89 MB** binary (LLVM: 232 MB).
-- **Native hosts.** macOS on Apple Silicon, and on Intel from source (no prebuilt release). Linux on arm64 and x86-64 (glibc). Windows x64 is experimental (`FORGE_EXPERIMENTAL_WINDOWS=1`).
+- **Native hosts.** macOS on Apple Silicon, and on Intel from source (no prebuilt release). Linux on arm64 and x86-64 (glibc, and musl from source). Windows x64 is experimental (`FORGE_EXPERIMENTAL_WINDOWS=1`).
 - **20 targets out of the box, plus 2 experimental.** macOS, static `linux-musl` (cross-linked with the bundled `rust-lld`, nothing to install), Linux glibc, iOS, tvOS, watchOS, visionOS, Mac Catalyst, Android, `wasm32-unknown-unknown`, `wasm32-wasip1`, `wasm32-wasip1-threads` (threads and atomics) and `wasm32-wasip2` (WASI 0.2 components). WebAssembly 2.0 is the baseline, with the Wasm 3.0 features `relaxed-simd`, `tail-call`, `atomics` and `exception-handling` (`panic=unwind`) on request; legacy Wasm 1.0/MVP builds fall back to LLVM. Windows MSVC and GNU need `FORGE_EXPERIMENTAL_WINDOWS=1`. See [Cross-compilation](docs/cross-compilation.md).
 
 The headline numbers come from [forge.prismsdk.dev](https://forge.prismsdk.dev/) (Apple M4 Pro, `nightly-2026-11-13`, interleaved medians). [Benchmarks](docs/benchmarks.md) covers the method and the full tables. On the `v0.2.0` release candidate (`79eb21bc`, 2026-12-11), the 13 single-file programs of `bench/programs` run at 0.955× LLVM's time on an Apple M4 Pro and 0.964× on a Zen 4 Ryzen, and 20 crypto, hash and auto-vectorization kernels at 0.991× and 0.761×. On x86-64, AVX-512 (F, VL, BW, DQ, IFMA) is now exposed to run-time feature detection by default.

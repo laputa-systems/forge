@@ -372,7 +372,7 @@ fn translated() -> bool {
 /// The machine `forge` runs on, and what loads the plugin there.
 fn host(host: &str, plugin: &str, rosetta: bool) -> Check {
     const WHAT: &str = "host";
-    if wrapper::is_linux_gnu_host(host) {
+    if wrapper::is_linux_host(host) {
         Check::new(Level::Pass, WHAT, format!("{host}: native Linux host, rustc loads {plugin}"))
     } else if rosetta {
         // rustup's default host is x64 on Apple silicon: its toolchains, and
@@ -391,10 +391,10 @@ fn host(host: &str, plugin: &str, rosetta: bool) -> Check {
 /// which a slim container image may not have.
 fn linux_linker(host: &str, cc: Option<&Path>) -> Option<Check> {
     const WHAT: &str = "linker";
-    wrapper::is_linux_gnu_host(host).then(|| match cc {
+    wrapper::is_linux_host(host).then(|| match cc {
         Some(cc) => Check::new(Level::Pass, WHAT, cc.display().to_string()),
         None => Check::new(Level::Fail, WHAT, "no `cc` on PATH: rustc cannot link executables, build scripts or proc-macros")
-            .fix("install a C toolchain (Debian/Ubuntu: apt install gcc libc6-dev; Fedora: dnf install gcc)"),
+            .fix("install a C toolchain (Debian/Ubuntu: apt install gcc libc6-dev; Fedora: dnf install gcc; Alpine: apk add gcc musl-dev)"),
     })
 }
 
@@ -558,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn linux_gnu_hosts_are_native_and_need_a_linker() {
+    fn linux_hosts_are_native_and_need_a_linker() {
         for linux in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
             let check = host(linux, "librustc_codegen_forge.so", false);
             assert_eq!(check.level, Level::Pass);
@@ -577,7 +577,13 @@ mod tests {
         assert_eq!(translated.level, Level::Warn);
         assert!(translated.to_string().contains("rustup set default-host aarch64-apple-darwin"), "{translated}");
         assert!(linux_linker("aarch64-apple-darwin", None).is_none());
-        for other in ["riscv64gc-unknown-linux-gnu", "aarch64-unknown-linux-musl"] {
+        for musl in ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"] {
+            let check = host(musl, "librustc_codegen_forge.so", false);
+            assert_eq!(check.level, Level::Pass, "{musl}");
+            assert!(check.to_string().contains("native Linux host"), "{check}");
+            assert!(linux_linker(musl, None).unwrap().to_string().contains("apk add"));
+        }
+        for other in ["riscv64gc-unknown-linux-gnu", "i686-unknown-linux-musl"] {
             let check = host(other, "p", false);
             assert_eq!(check.level, Level::Fail, "{other}");
             assert!(check.to_string().contains("aarch64-unknown-linux-gnu"), "{check}");
