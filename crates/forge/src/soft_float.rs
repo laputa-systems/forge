@@ -1,10 +1,13 @@
 //! Scalar operations for the freestanding x86-64 soft-float ABI.
-//! Add/sub/mul/div call the target's compiler-builtins; no hosted math or FPU.
+//! Arithmetic and selected casts call the target's compiler-builtins; no hosted math or FPU.
 use crate::{Error, ir::{BinaryOp, FloatCC, Function, Inst, InstData, IntCC, Linkage, Module, ModuleDecls, Signature, Type, UnaryOp, Value}};
 
 const HELPERS: &[&str] = &[
     "__addsf3", "__adddf3", "__subsf3", "__subdf3",
     "__mulsf3", "__muldf3", "__divsf3", "__divdf3",
+    "__floatsisf", "__floatsidf", "__floatdisf", "__floatdidf",
+    "__floatunsisf", "__floatunsidf", "__floatundisf", "__floatundidf",
+    "__extendsfdf2", "__truncdfsf2",
 ];
 
 fn arithmetic_helper(op: BinaryOp, ty: Type) -> Option<&'static str> {
@@ -19,6 +22,56 @@ fn arithmetic_helper(op: BinaryOp, ty: Type) -> Option<&'static str> {
         (BinaryOp::Fdiv, Type::F64) => "__divdf3",
         _ => return None,
     })
+}
+
+fn cast_helper(op: UnaryOp, src: Type, dst: Type) -> Option<(&'static str, Type)> {
+    let promoted = if matches!(src, Type::I8 | Type::I16) { Type::I32 } else { src };
+    let name = match (op, promoted, dst) {
+        (UnaryOp::SToF, Type::I32, Type::F32) => "__floatsisf",
+        (UnaryOp::SToF, Type::I32, Type::F64) => "__floatsidf",
+        (UnaryOp::SToF, Type::I64, Type::F32) => "__floatdisf",
+        (UnaryOp::SToF, Type::I64, Type::F64) => "__floatdidf",
+        (UnaryOp::UToF, Type::I32, Type::F32) => "__floatunsisf",
+        (UnaryOp::UToF, Type::I32, Type::F64) => "__floatunsidf",
+        (UnaryOp::UToF, Type::I64, Type::F32) => "__floatundisf",
+        (UnaryOp::UToF, Type::I64, Type::F64) => "__floatundidf",
+        (UnaryOp::FPromote, Type::F32, Type::F64) => "__extendsfdf2",
+        (UnaryOp::FDemote, Type::F64, Type::F32) => "__truncdfsf2",
+        _ => return None,
+    };
+    Some((name, promoted))
+}
+
+fn call_helper(
+    f: &mut Function,
+    decls: &mut ModuleDecls,
+    building_helpers: bool,
+    name: &str,
+    sig: Signature,
+    args: &[Value],
+) -> Result<InstData, Error> {
+    if building_helpers {
+        return Err(Error(format!(
+            "{}: recursive freestanding soft-float lowering to {name} is forbidden while building compiler-builtins; implement the helper with integer operations",
+            f.name
+        )));
+    }
+    if decls.data_by_name(name).is_some() {
+        return Err(Error(format!(
+            "{}: data symbol conflicts with freestanding soft-float helper {name}", f.name
+        )));
+    }
+    if let Some(id) = decls.func_by_name(name) {
+        let d = decls.func(id);
+        if d.linkage != Linkage::Import || d.sig != sig {
+            return Err(Error(format!(
+                "{}: incompatible declaration for freestanding soft-float helper {name}", f.name
+            )));
+        }
+    }
+    let callee = decls.declare_func(name, sig, Linkage::Import);
+    decls.funcs[callee.index()].nounwind = true;
+    Ok(InstData::Call { callee, args: f.make_list(args) })
 }
 
 fn carrier(ty: Type) -> Result<Type, Error> {
@@ -97,30 +150,33 @@ fn body(f: &mut Function, decls: &mut ModuleDecls, building_helpers: bool) -> Re
                             let name = arithmetic_helper(op, ty).ok_or_else(|| Error(format!(
                                 "{}: unsupported freestanding soft-float operation {}", f.name, op.name()
                             )))?;
-                            if building_helpers {
-                                return Err(Error(format!(
-                                    "{}: recursive freestanding soft-float lowering to {name} is forbidden while building compiler-builtins; implement the helper with integer operations",
-                                    f.name
-                                )));
-                            }
                             let bits = carrier(ty)?;
                             let sig = Signature::new(&[bits, bits], &[bits]);
-                            if decls.data_by_name(name).is_some() {
-                                return Err(Error(format!(
-                                    "{}: data symbol conflicts with freestanding soft-float helper {name}", f.name
-                                )));
-                            }
-                            if let Some(id) = decls.func_by_name(name) {
-                                let d = decls.func(id);
-                                if d.linkage != Linkage::Import || d.sig != sig {
-                                    return Err(Error(format!(
-                                        "{}: incompatible declaration for freestanding soft-float helper {name}", f.name
-                                    )));
-                                }
-                            }
-                            let callee = decls.declare_func(name, sig, Linkage::Import);
-                            decls.funcs[callee.index()].nounwind = true;
-                            Some(InstData::Call { callee, args: f.make_list(&args) })
+                            Some(call_helper(f, decls, building_helpers, name, sig, &args)?)
+                        }
+                        InstData::Unary {
+                            op: op @ (UnaryOp::SToF | UnaryOp::UToF | UnaryOp::FPromote | UnaryOp::FDemote),
+                            ty: dst,
+                            arg,
+                        } => {
+                            let src = f.value_type(arg);
+                            let (name, arg_ty) = cast_helper(op, src, dst).ok_or_else(|| Error(format!(
+                                "{}: unsupported freestanding soft-float cast {} from {src} to {dst}", f.name, op.name()
+                            )))?;
+                            // Extend signed/unsigned 8- and 16-bit inputs before constructing
+                            // the int32 call boundary. Direct i128 calls emitted by the rustc
+                            // frontend remain on their existing independent path.
+                            let arg = if arg_ty != src {
+                                let extension = if op == UnaryOp::SToF { UnaryOp::Sext } else { UnaryOp::Uext };
+                                let extend = f.make_inst(InstData::Unary { op: extension, ty: arg_ty, arg }, &[arg_ty]);
+                                f.copy_loc(i, extend);
+                                new.push(extend);
+                                f.first_result(extend)
+                            } else {
+                                arg
+                            };
+                            let sig = Signature::new(&[carrier(arg_ty)?], &[carrier(dst)?]);
+                            Some(call_helper(f, decls, building_helpers, name, sig, &[arg])?)
                         }
                         InstData::Fcmp { cc, args } => Some(fcmp(f, &mut new, i, cc, args)?),
                         InstData::Store { .. } | InstData::Select { .. } | InstData::Call { .. }
