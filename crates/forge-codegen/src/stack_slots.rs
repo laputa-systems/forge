@@ -60,12 +60,16 @@ impl SlotColoring {
     }
 }
 
-const MAX_SLOTS: usize = 512;
 /// Words of one block-indexed slot bitset (`blocks * ceil(slots / 64)`), at
 /// most. Each of the per-block sets (touched, read, killed, in, out) is this
 /// size, so the cap bounds the memory of a huge function with many slots; a
 /// block count alone would reject a function where the sets stay small.
 const MAX_BLOCK_WORDS: usize = 1 << 17;
+/// Words of the interference matrix (`slots * ceil(slots / 64)`), at most:
+/// about 2,880 slots. A slot count alone is not the cost: a function with a
+/// large `match` easily has several hundred slots, and keeping each in its
+/// own region made its frame tens of kilobytes where LLVM's is a few.
+const MAX_MATRIX_WORDS: usize = 1 << 17;
 
 const ORIG_UNSEEN: u32 = u32::MAX;
 const ORIG_NON_SLOT: u32 = u32::MAX - 1;
@@ -135,7 +139,8 @@ pub fn color_stack_slots(
     debug_assert_eq!(slot_size.len(), nslots);
     debug_assert_eq!(slot_align.len(), nslots);
     if !slot_color_enabled()
-        || !(2..=MAX_SLOTS).contains(&nslots)
+        || nslots < 2
+        || nslots * nslots.div_ceil(64) > MAX_MATRIX_WORDS
         || f.layout.is_empty()
         || f.blocks.len() * nslots.div_ceil(64) > MAX_BLOCK_WORDS
     {
@@ -1561,6 +1566,34 @@ mod tests {
 
         let c = color_stack_slots(&f, &make_decls(), None, &vec![8; n], &vec![8; n]);
         assert_eq!(c.groups.len(), 1, "{:?}", c.group_of);
+    }
+
+    /// Slots past the old 512-slot cap still share: a long chain of
+    /// short-lived slots, like the temporaries of a large `match`, needs one
+    /// region, and the matrix cap only stops what would not fit it.
+    #[test]
+    fn more_than_five_hundred_slots_still_share() {
+        let n = 900;
+        let mut f = Function::new("big_match", Signature::new(&[], &[Type::I64]));
+        let slots: Vec<StackSlot> = (0..n).map(|_| f.create_stack_slot(64, 8)).collect();
+        let mut ssa = SsaState::default();
+        let mut b = FunctionBuilder::new(&mut f, &mut ssa);
+        let entry = b.create_block();
+        b.switch_to_block(entry);
+        let mut acc = b.iconst(Type::I64, 0);
+        for (k, &s) in slots.iter().enumerate() {
+            let p = b.stack_addr(s, 0);
+            let v = b.iconst(Type::I64, k as i64);
+            b.store(MemFlags::trusted(), v, p, 0);
+            let v = b.load(Type::I64, MemFlags::trusted(), p, 0);
+            acc = b.iadd(acc, v);
+        }
+        b.ret(&[acc]);
+
+        let c = color_stack_slots(&f, &make_decls(), None, &vec![64; n], &vec![8; n]);
+        assert_eq!(c.groups.len(), 1, "{:?}", &c.group_of[..8]);
+        let too_many = (1..).find(|&k: &usize| k * k.div_ceil(64) > MAX_MATRIX_WORDS).unwrap();
+        assert!(too_many > 2800, "{too_many}");
     }
 
     /// A function without a loop settles its pointer origins in one round
