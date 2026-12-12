@@ -16,8 +16,13 @@ matching guest compiler-builtins `__{add,sub,mul,div}{sf,df}3` symbols; there
 is no hosted math library or implicit LLVM fallback. The final guest link
 must supply those definitions. Forge refuses to generate these calls while
 compiling compiler-builtins or an IR module defining the helpers, rather than
-emitting a potentially recursive runtime helper. Float comparisons,
-conversions, and other arithmetic remain unsupported. Inline copies, fills and stack-to-stack moves use integer registers;
+emitting a potentially recursive runtime helper. Integer-to-float casts up
+through 64-bit integers use the same ABI, extending 8/16-bit inputs to signed
+or unsigned 32 bits before the call. The width casts f32→f64 and f64→f32 call
+`__extendsfdf2` and `__truncdfsf2`. The existing direct i128 conversion path is
+unchanged; float-to-integer saturation remains unsupported. Comparisons, min,
+max and sign copying use integer bits. Inline copies, fills and stack-to-stack
+moves use integer registers;
 overlap-safe moves call the freestanding memmove symbol. It uses the existing
 frame emitter, which moves rsp before using stack slots. Handwritten assembly
 uses the pinned rustc integrated assembler by default, not LLVM Rust codegen.
