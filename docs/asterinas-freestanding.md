@@ -77,3 +77,22 @@ Forge-produced archive before publication. A later guest link must prove
 its own prevailing weak providers and branch/GOT closure. Neither the
 LLVM reference archive nor a boot that discards the float helpers qualifies
 the final Forge-native link.
+
+### Freestanding x86 archive selection regression
+
+A linker KEEP rule protects an already selected input section; it does
+not extract a separate archive member containing only the Xen note.
+The review fix keeps ordinary x86-64 freestanding assembly with its
+selectable Rust CGU. It leaves the pinned builtins scratch probe and
+hosted target behavior separate.
+
+Pinned November 9 musl regression `scripts/ci/forge-pvh-note-archive.sh`
+passed all four cases: LLVM and patched Forge, each with mixed Rust plus
+assembly and with an assembly-only selected symbol. Each produced one
+selected note and function and left unreferenced archive members lazy.
+The tested plugin SHA-256 was
+`91984580ea0cc4c0bc42e54903996960a0b8697067db41bca99b1bbb9cd2cae1`.
+This is a focused link qualification, not a full kernel boot with this
+branch. The [separately verified Asterinas TCG boot](https://github.com/laputa-systems/asterinas/blob/e190e571f4779ca584531fe5e21ae49c7aac87c5/docs/forge-pvh-boot-witness.md#verified-forge-pid-1-boot-with-the-prebuilt-sysroot)
+used Asterinas's source-level note co-location and Forge's freestanding
+CPUID fix instead. No default, release, or Firecracker/KVM change.
