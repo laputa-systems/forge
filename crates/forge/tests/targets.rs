@@ -575,14 +575,14 @@ block0(d: i64, s: i64):
             let abs_object = compile(t, &sign_ops, true).unwrap();
             assert_eq!(&abs_object[..4], b"\x7fELF");
         }
-        let minimum = r#"
-func @unsupported(f64) -> f64 export {
-block0(v0: f64):
-  r = fmin v0, v0
+        let promote = r#"
+func @unsupported(f32) -> f64 export {
+block0(v0: f32):
+  r = fpromote.f64 v0
   return r
 }
 "#;
-        assert!(compile(t, minimum, true).unwrap_err().to_string().contains("unsupported freestanding soft-float operation fmin"));
+        assert!(compile(t, promote, true).unwrap_err().to_string().contains("unsupported freestanding soft-float operation fpromote"));
     }
     assert!(compile("x86_64-unknown-none-abi", scalar, true).is_err());
 }

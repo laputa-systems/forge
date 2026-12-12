@@ -90,6 +90,8 @@ fn body(f: &mut Function, decls: &mut ModuleDecls, building_helpers: bool) -> Re
                             new.push(c);
                             Some(InstData::Binary { op, args: [arg, f.first_result(c)] })
                         }
+                        InstData::Binary { op: op @ (BinaryOp::Fmin | BinaryOp::Fmax | BinaryOp::Fcopysign), args } =>
+                            Some(bitwise_binary(f, &mut new, i, op, args)?),
                         InstData::Binary { op, args } => {
                             let ty = f.value_type(args[0]);
                             let name = arithmetic_helper(op, ty).ok_or_else(|| Error(format!(
@@ -222,3 +224,50 @@ fn fcmp(f: &mut Function, new: &mut Vec<Inst>, loc: Inst, cc: FloatCC, args: [Va
     }
 }
 
+
+/// Preserve the exact Forge min/max NaN and signed-zero contract.
+fn bitwise_binary(f: &mut Function, new: &mut Vec<Inst>, loc: Inst, op: BinaryOp, args: [Value; 2]) -> Result<InstData, Error> {
+    let [a, b] = args;
+    let (ty, sign, mask, infinity, quiet) = match f.value_type(a) {
+        Type::F32 => (Type::I32, i32::MIN.into(), i32::MAX.into(), 0x7f80_0000, 1 << 22),
+        Type::F64 => (Type::I64, i64::MIN, i64::MAX, 0x7ff0_0000_0000_0000, 1 << 51),
+        ty => return Err(Error(format!("{}: unsupported soft-float min/max or sign-copy type {ty}", f.name))),
+    };
+    let mut emit = |data, ty| {
+        let i = f.make_inst(data, &[ty]);
+        f.copy_loc(loc, i);
+        new.push(i);
+        f.first_result(i)
+    };
+    let imm = |imm| InstData::Iconst { ty, imm };
+    let bin = |op, a, b| InstData::Binary { op, args: [a, b] };
+    let cmp = |cc, a, b| InstData::Icmp { cc, args: [a, b] };
+    let sel = |cond, a, b| InstData::Select { cond, args: [a, b] };
+    let sign = emit(imm(sign), ty);
+    let mask = emit(imm(mask), ty);
+    let amag = emit(bin(BinaryOp::Band, a, mask), ty);
+    if op == BinaryOp::Fcopysign {
+        let bsign = emit(bin(BinaryOp::Band, b, sign), ty);
+        return Ok(bin(BinaryOp::Bor, amag, bsign));
+    }
+    let bmag = emit(bin(BinaryOp::Band, b, mask), ty);
+    let inf = emit(imm(infinity), ty);
+    let anan = emit(cmp(IntCC::Ugt, amag, inf), Type::I8);
+    let bnan = emit(cmp(IntCC::Ugt, bmag, inf), Type::I8);
+    let zero = emit(imm(0), ty);
+    let ones = emit(imm(-1), ty);
+    let mut key = |v| {
+        let neg = emit(cmp(IntCC::Slt, v, zero), Type::I8);
+        let flip = emit(sel(neg, ones, sign), ty);
+        emit(bin(BinaryOp::Bxor, v, flip), ty)
+    };
+    // Unlike a comparison, min/max must order -0 before +0.
+    let (ak, bk) = (key(a), key(b));
+    let gt = emit(cmp(IntCC::Ugt, ak, bk), Type::I8);
+    let finite = if op == BinaryOp::Fmax { emit(sel(gt, a, b), ty) } else { emit(sel(gt, b, a), ty) };
+    let quiet = emit(imm(quiet), ty);
+    let quiet_a = emit(bin(BinaryOp::Bor, a, quiet), ty);
+    let when_a_nan = emit(sel(bnan, quiet_a, b), ty);
+    let when_a_number = emit(sel(bnan, a, finite), ty);
+    Ok(sel(anan, when_a_nan, when_a_number))
+}
