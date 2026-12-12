@@ -19,7 +19,8 @@ the locked executable. The action obtains the release nightly from
 [sources.lock.json](../sources.lock.json) and checks the full
 [rustc commit](rustc.commit) and musl host triple before exporting the
 binary, plugin, and exact Rust toolchain to subsequent steps. It does not
-change the Rustup default. Consumers needing additional Rust components or
+change the runner's Rustup default: the job uses a private Rustup home.
+Consumers needing additional Rust components or
 target libraries should install them for the returned toolchain explicitly.
 
 The action tests a fresh offline release build using the packaged plugin

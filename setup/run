@@ -42,6 +42,10 @@ backend=${forge%/bin/forge}/lib/librustc_codegen_forge.so
 [[ -f "$backend" && ! -L "$backend" ]] || fail 'the selected Forge package has no backend'
 
 if [[ "$1" == install ]]; then
+    # Rustup sets a default automatically when its home is empty. Keep that
+    # change out of the runner's normal Rustup state and other toolchains.
+    RUSTUP_HOME=$(mktemp -d "$RUNNER_TEMP/forge-rustup.XXXXXX")
+    export RUSTUP_HOME
     rustup toolchain install "$toolchain" --profile minimal --no-self-update
 fi
 rustc=$(rustup which --toolchain "$toolchain" rustc)
@@ -71,6 +75,7 @@ printf 'fn main() { println!("{}", [1, 2, 3].iter().sum::<i32>()); }\n' > "$proo
 
 # Export only after the strict smoke succeeds. Do not change rustup defaults.
 {
+    if [[ -n "${RUSTUP_HOME:-}" ]]; then printf 'RUSTUP_HOME=%s\n' "$RUSTUP_HOME"; fi
     printf 'RUSTUP_TOOLCHAIN=%s\n' "$toolchain"
     printf 'FORGE_BACKEND=%s\n' "$backend"
     printf 'FORGE_RUSTC=%s\n' "$rustc"
