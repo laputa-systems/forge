@@ -141,3 +141,50 @@ Rust type information is lost. Verify caller and callee in both
 LLVM–Forge directions, including split and odd-stack cases, and require
 negative cast, aggregate, and vector controls. This is an ABI diagnosis,
 not binary128 arithmetic, a Forge-built sysroot, or a default change.
+
+### Pinned binary128 add provider: next gate
+
+The Nov 9 LLVM reference (`5b7b37aefcb5`, compiler-builtins archive SHA-256
+`dd3f2fa73cf382923301557c56e99463bb577f2e46726e0596bd1608e30e4c9a`) supplies weak `__addtf3` (CGU .11), which calls the
+compiler-builtins C implementation (CGU .03), then the Rust instance
+`compiler_builtins::float::add::add::<f128>` in .03. The concrete
+`<f128 as Float>` instances `to_bits`, `from_bits`, and `normalize` are
+imported from .04. The pinned archive-only graph accepted 30 functions
+reachable from the one root; it did not verify a final linker provider.
+The pinned LLVM provider passed 108,143 raw operand pairs. No Forge-built
+quad add provider was linked or tested.
+
+The type boundary is explicit: only direct source-typed `f128` uses the
+ordered two-word wire; `u128` keeps the ordinary I128 ABI. Only the exact
+unprojected scalar `f128`/`u128` bit transmute is qualified in the
+[isolated scratch witness](../tests/asterinas-binary128-wire/README.md).
+The integer-only `normalize(u128) -> (i32, u128)` worked in normal Forge with
+quad scratch flags off: 15,925 mixed native checks also exercised the actual
+pinned .04 implementation. The 16-aligned 32-byte result uses a hidden
+pointer before the input limbs, with fields at +0 and +16; redzones and the
+12 padding bytes were untouched in this fixture. Rust does not guarantee
+the observed padding behavior. This does not qualify aggregate quad ABI.
+
+Next, isolate these exact monomorphized instances by pinned source identity,
+DefId and substitutions before selecting scalar quad lowering. Allow only
+their audited integer/control-flow closure and exact normalize return
+layout. Keep the opt-in off for other instances, the rest of compiler-builtins,
+and every unproven layout. The .03 add body has 129 relocations, including
+`R_X86_64_32S` references to local caller-location data; verify their object
+provenance as well as call edges. Do not treat a symbol-name match or a
+successful link as proof.
+
+Required negative controls:
+
+1. Wrong source ABI or representation (vector, non-scalar aggregate, or
+   `u128` substituted for quad under register pressure) must not qualify.
+2. A numeric cast, out-of-closure call or unresolved data relocation must
+   refuse without publishing an artifact.
+3. Removing the audited provider must leave an unresolved root and fail the
+   closed link.
+4. An alternate/competing provider (including the pinned LLVM quad object)
+   or recursive path must fail provenance checking even if the link succeeds.
+
+Only then run the pinned raw-pair oracle with link provenance proving the
+Forge-emitted wrapper and body were selected. Keep archive promotion and
+other quad helpers out of this gate.
