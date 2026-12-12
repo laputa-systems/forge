@@ -481,6 +481,9 @@ mod tests {
             _ if cfg!(target_vendor = "apple") => "x86_64-apple-macosx10.12.0",
             _ => return,
         };
+        // GAS rejects LLVM's spaced `2 b`; joined, it assembles to the same jump.
+        let spaced = super::super::gas_directional_labels(".intel_syntax noprefix\n2:\ndec rcx\njnz 2 b\njmp 3 f\n3:\n");
+        assert_eq!(assemble(triple, &spaced).unwrap().code, [0x48, 0xff, 0xc9, 0x75, 0xfb, 0xeb, 0x00]);
         let a = assemble(triple, ".intel_syntax noprefix\n.p2align 5\n2:\ndec rcx\njnz 2b\n").unwrap();
         assert_eq!((a.align, a.code.len()), (32, 5));
         let a = assemble(triple, ".intel_syntax noprefix\nnop\n.p2align 5, , 9\nnop\n").unwrap();
