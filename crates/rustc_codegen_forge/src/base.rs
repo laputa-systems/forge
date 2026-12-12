@@ -123,11 +123,11 @@ impl<'tcx> ModuleCx<'tcx> {
             None
         };
         // `Session::stack_protector` is `None` on targets without support
-        // (rustc warns about the flag there). This rustc has no `basic`
-        // mode; the IR's `Basic` serves Forge IR written by hand.
+        // (rustc warns about the flag there). Since nightly-2026-11-13 rustc
+        // has no `basic` mode; the IR's `Basic` serves Forge IR written by hand.
         let stack_protector = match tcx.sess.stack_protector() {
             rustc_target::spec::StackProtector::None => forge_ir::StackProtector::None,
-            #[cfg(not(forge_rustc_1_102))]
+            #[cfg(not(forge_rustc_2026_11_09))]
             rustc_target::spec::StackProtector::Basic => forge_ir::StackProtector::Basic,
             rustc_target::spec::StackProtector::Strong => forge_ir::StackProtector::Strong,
             rustc_target::spec::StackProtector::All => forge_ir::StackProtector::All,
