@@ -206,17 +206,23 @@ CGU mapping or a production allowlist.
 A read-only comparison of those observations refused a changed type
 substitution, an added native call, a changed data owner, modified source
 or captured configuration, and an adjacent `Float::to_bits_signed` entry.
-These mutations qualify the inventory comparator only. A printed mono name
-is not sufficient evidence of a concrete `FnAbi` or a typed outgoing call.
-The richer frontend receipt build was interrupted; no compiler-side
-admission, native Forge quad-add provider, or archive publication is proven.
+These mutations qualify the inventory comparator only. A subsequent exact
+Nov 9 compiler-side diagnostic reached `FnAbi` and aborted before lowering
+without writing a target artifact. It confirmed direct `f128` arguments
+and return for the weak C export and Rust `add::<f128>`, direct
+`f128`/`u128` payloads in opposite directions for the primitive bit
+methods, and an indirect `(i32, u128)` return for `normalize`. The
+resolved Rust add-to-normalize edge matched the native reference.
+Comparing by native spelling joined only 27/30 functions; 12/35 resolved
+MIR edges did not match native reference relocations. These observations
+do not admit any instance or prove a Forge-built provider.
 
 The smallest next check belongs in the existing diagnostic route from
 `ForgeCodegenBackend::codegen_crate`, before lowering any CGU. Start with
 `collect_and_partition_mono_items` and the actual `Instance` values.
 Check `fn_abi_of_instance`, inspect the monomorphized MIR call/tail-call
-operands, and resolve direct callees by identity and substitutions before
-comparing typed edges with the reference evidence. Explain inlined or
+operands, and resolve each direct callee by `DefPathHash` plus normalized
+substitutions. Query that resolved callee's `FnAbi` before comparing typed edges with the reference evidence. Explain inlined or
 intrinsic-only edges explicitly rather than matching CGU suffixes. Retain
 exact source/config and relocation ownership checks, refuse unknown or
 indirect edges, and abort without installing the CGUs or emitting an object.
