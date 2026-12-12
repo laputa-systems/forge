@@ -20,6 +20,7 @@ pub(crate) struct Receipt {
     archive: BuiltinsArchive,
     output: PathBuf,
     objects: BTreeMap<String, PathBuf>,
+    probe: Option<(String, PathBuf)>,
 }
 
 pub(crate) fn early(sess: &InitSession, llvm: bool) {
@@ -140,7 +141,19 @@ pub(crate) fn admit(tcx: TyCtxt<'_>) -> Result<Receipt, String> {
     if output.symlink_metadata().is_ok() {
         return Err("scratch archive output must not exist".into());
     }
-    let (audit, names) = crate::driver::prepare_builtin_cgus(tcx).map_err(|e| e.to_string())?;
+    let allow_probe = match std::env::var("FORGE_ALLOW_PINNED_NOV09_PROBESTACK") {
+        Ok(value) if value == "1" => true,
+        Err(std::env::VarError::NotPresent) => false,
+        _ => return Err("expected FORGE_ALLOW_PINNED_NOV09_PROBESTACK=1 or unset".into()),
+    };
+    let (audit, names, probe_name) = crate::driver::prepare_builtin_cgus(tcx, allow_probe).map_err(|e| e.to_string())?;
+    let probe = probe_name.map(|name| (name.to_string(), outputs.temp_path_ext_for_cgu("asm.o", name.as_str())));
+    if let Some((_, path)) = &probe {
+        check_parent(path, &root)?;
+        if path.symlink_metadata().is_ok() {
+            return Err("scratch stack-probe obj already exists".into());
+        }
+    }
     let mut objects = BTreeMap::new();
     for name in names {
         let path = outputs.temp_path_for_cgu(OutputType::Object, name.as_str());
@@ -155,9 +168,11 @@ pub(crate) fn admit(tcx: TyCtxt<'_>) -> Result<Receipt, String> {
     audit.install(tcx);
     Ok(Receipt {
         archive: BuiltinsArchive {
-            root, checker, checker_hash, admitted_objects: objects.values().cloned().collect(),
+            root, checker, checker_hash,
+            admitted_objects: objects.values().cloned().chain(probe.iter().map(|(_, path)| path.clone())).collect(),
+            verify_pinned_probestack: probe.is_some(),
         },
-        output, objects,
+        output, objects, probe,
     })
 }
 
@@ -169,8 +184,11 @@ impl Receipt {
         }
         for m in &modules.modules {
             let path = expected.remove(&m.name).ok_or("unexpected or duplicate compiled builtins CGU")?;
+            let probe = self.probe.as_ref().and_then(|(name, path)| (name == &m.name).then_some(path));
             if m.kind != ModuleKind::Regular || m.object.as_ref() != Some(&path)
-                || m.global_asm_object.is_some() || m.dwarf_object.is_some() || m.bytecode.is_some()
+                || m.global_asm_object.as_ref() != probe
+                || probe.is_some_and(|p| !p.symlink_metadata().is_ok_and(|m| m.is_file()))
+                || m.dwarf_object.is_some() || m.bytecode.is_some()
                 || m.assembly.is_some() || m.llvm_ir.is_some()
                 || !path.symlink_metadata().is_ok_and(|m| m.is_file())
             {

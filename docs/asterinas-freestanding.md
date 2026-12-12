@@ -92,3 +92,10 @@ an LLVM-built object as input. The two booted witnesses did not retain
 this symbol. This is a standalone verifier, not general assembly
 admission, and does not clear the wider floating-point or final-link
 gates.
+
+An exact pinned scratch replay with the opt-in stack-probe admission
+accepted the assembly inventory and advanced to a separate refusal:
+`libm_math::cbrtf::cbrtf` could not prove the ABI or unwind contract for
+`__addsf3`. It emitted no archive. The probe object's independent
+verifier still applies before any eventual publication; the scratch
+option changes neither default mode nor general assembly admission.

@@ -22,6 +22,7 @@ pub(crate) struct BuiltinsArchive {
     pub(crate) checker: PathBuf,
     pub(crate) checker_hash: blake3::Hash,
     pub(crate) admitted_objects: BTreeSet<PathBuf>,
+    pub(crate) verify_pinned_probestack: bool,
 }
 
 impl ArchiveBuilderBuilder for BuiltinsArchive {
@@ -82,7 +83,7 @@ impl ArchiveBuilder for Writer<'_> {
                     if writer.build(staged, None) { Ok(()) }
                     else { Err(io::Error::other("empty compiler-builtins archive")) }
                 },
-                |staged| verify(&plan.checker, plan.checker_hash, staged),
+                |staged| verify(&plan.checker, plan.checker_hash, staged, plan.verify_pinned_probestack),
             )
         })();
         if let Err(err) = result {
@@ -92,12 +93,15 @@ impl ArchiveBuilder for Writer<'_> {
     }
 }
 
-fn verify(checker: &Path, digest: blake3::Hash, archive: &Path) -> io::Result<()> {
+fn verify(checker: &Path, digest: blake3::Hash, archive: &Path, probe: bool) -> io::Result<()> {
     if !checker.is_absolute() || !std::fs::symlink_metadata(checker)?.is_file()
         || blake3::hash(&std::fs::read(checker)?) != digest {
         return Err(io::Error::other("wrong Forge native audit executable"));
     }
-    let status = Command::new(checker).env_clear().arg(archive).args(ROOTS).status()?;
+    let mut cmd = Command::new(checker);
+    cmd.env_clear().arg(archive);
+    if probe { cmd.arg("--pinned-nov9-probestack"); }
+    let status = cmd.args(ROOTS).status()?;
     if !status.success() {
         return Err(io::Error::other(format!("Forge native audit exited with {status}")));
     }

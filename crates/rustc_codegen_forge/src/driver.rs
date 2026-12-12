@@ -72,6 +72,9 @@ pub(crate) struct ForgeModule {
     asm: Vec<(String, String)>,
     /// Partial linker when rustc will publish the CGU as a standalone object.
     assembly_linker: Option<PathBuf>,
+    /// Pinned host assembler for the one separately checked scratch stack probe.
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pinned_probe_assembler: Option<PathBuf>,
     /// Symbols the assembly names (`ModuleCx::asm_syms`).
     asm_syms: Vec<String>,
     /// The whole-program mode's role (see `crate::lto`).
@@ -97,6 +100,8 @@ impl ForgeModule {
             asm: Vec::new(),
             asm_syms: Vec::new(),
             assembly_linker: None,
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            pinned_probe_assembler: None,
             lto: &crate::lto::Role::None,
             lto_private: Vec::new(),
             whole_crate: false,
@@ -195,18 +200,19 @@ pub(crate) fn lower_ahead(tcx: TyCtxt<'_>) {
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-pub(crate) fn prepare_builtin_cgus(tcx: TyCtxt<'_>) -> Result<(AuditedBuiltinCgus, Vec<Symbol>), forge::Error> {
+pub(crate) fn prepare_builtin_cgus(tcx: TyCtxt<'_>, allow_probestack: bool)
+    -> Result<(AuditedBuiltinCgus, Vec<Symbol>, Option<Symbol>), forge::Error>
+{
     let mut names: Vec<_> = tcx.collect_and_partition_mono_items(()).codegen_units
         .iter().map(|cgu| cgu.name()).collect();
     names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     let mut lowered: Vec<_> = names.iter().map(|&name| codegen_cgu(tcx, name)).collect();
     if lowered.is_empty() || lowered.iter().any(|unit| {
-        !unit.asm.is_empty() || !unit.asm_syms.is_empty() || unit.assembly_linker.is_some()
-            || unit.dump_ir || !matches!(unit.lto, crate::lto::Role::None)
-            || !unit.opts.compiler_builtins
+        unit.dump_ir || !matches!(unit.lto, crate::lto::Role::None) || !unit.opts.compiler_builtins
     }) {
-        return Err(forge::Error("compiler-builtins CGUs must be native audited units without global assembly or LTO".into()));
+        return Err(forge::Error("compiler-builtins CGUs must be native audited units without IR dumps or LTO".into()));
     }
+    let probe_cgu = admit_pinned_probestack(tcx, &names, &mut lowered, allow_probestack)?;
     let modules = lowered.iter_mut().map(|unit|
         std::mem::replace(&mut unit.module, forge::ir::Module::new())).collect();
     let (legalized, counts) = forge::audit_then_prelegalize_freestanding_builtin_cgus(modules)?;
@@ -216,7 +222,85 @@ pub(crate) fn prepare_builtin_cgus(tcx: TyCtxt<'_>) -> Result<(AuditedBuiltinCgu
     for (unit, module) in lowered.iter_mut().zip(legalized) {
         unit.module = module;
     }
-    Ok((AuditedBuiltinCgus { modules: names.iter().copied().zip(lowered).collect(), counts }, names))
+    Ok((AuditedBuiltinCgus { modules: names.iter().copied().zip(lowered).collect(), counts }, names, probe_cgu))
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn admit_pinned_probestack(tcx: TyCtxt<'_>, names: &[Symbol], lowered: &mut [ForgeModule], allow: bool)
+    -> Result<Option<Symbol>, forge::Error>
+{
+    use rustc_hir::def_id::LOCAL_CRATE;
+    use rustc_middle::mir::{START_BLOCK, TerminatorKind};
+    const PROBE: &str = "_RNvCs6aSJSQt6MQz_7___rustc17___rust_probestack";
+    const SOURCE: &str = "d5016c10fb04bd6b231fbc06a7a33de3c3a5f04d815b33d891a145b91b9190d3";
+    const RUSTC: &str = "a322a2f1367abbe68b13aa67b1db1f7f1925076e9defd09ae510921dccf1e43c";
+
+    let mut candidate = None;
+    let mut inventory = Vec::new();
+    for (index, (name, unit)) in names.iter().zip(lowered.iter()).enumerate() {
+        let cgu = tcx.codegen_unit(*name);
+        let mut labels = Vec::new();
+        let mut exact = 0;
+        for (item, _) in cgu.items_in_deterministic_order(tcx) {
+            match item {
+                MonoItem::GlobalAsm(_) => labels.push("global_asm".to_owned()),
+                MonoItem::Fn(instance) if tcx.codegen_instance_attrs(instance.def).flags.contains(CodegenFnAttrFlags::NAKED) => {
+                    let did = instance.def_id();
+                    let name = crate::instance_symbol_name(tcx, instance);
+                    labels.push(format!("naked:{name}"));
+                    if did.is_local() && name == PROBE && tcx.item_name(did).as_str() == "__rust_probestack" {
+                        let parent = tcx.parent(did);
+                        let expected = tcx.sess.opts.sysroot.path().join(
+                            "lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/probestack.rs");
+                        let file = tcx.sess.source_map().lookup_source_file(tcx.def_span(did).lo());
+                        let actual = file.name.clone().into_local_path().and_then(|p| p.canonicalize().ok());
+                        let same_path = expected.canonicalize().ok().is_some_and(|p| actual.as_ref() == Some(&p));
+                        let same_source = file.src.as_ref().is_some_and(|src|
+                            blake3::hash(src.as_bytes()).to_hex().as_str() == SOURCE);
+                        let mir = tcx.instance_mir(instance.def);
+                        let literal = matches!(&mir.basic_blocks[START_BLOCK].terminator().kind,
+                            TerminatorKind::InlineAsm { template, operands, .. }
+                                if operands.is_empty() && !template.is_empty()
+                                    && template.iter().all(|piece| matches!(piece, rustc_ast::InlineAsmTemplatePiece::String(_))));
+                        if tcx.item_name(parent).as_str() == "probestack"
+                            && tcx.parent(parent) == LOCAL_CRATE.as_def_id()
+                            && same_path && same_source && literal
+                        {
+                            exact += 1;
+                        }
+                    }
+                }
+                _ => (),
+            }
+        }
+        if labels.is_empty() && unit.asm.is_empty() && unit.asm_syms.is_empty() && unit.assembly_linker.is_none() {
+            continue;
+        }
+        labels.sort();
+        for (sym, _) in &unit.asm {
+            if !sym.is_empty() { labels.push(format!("asm-wrapper:{sym}")); }
+        }
+        inventory.push(format!("{name} [{}; asm={} symrefs={}]", labels.join(","),
+            unit.asm.len(), unit.asm_syms.len()));
+        if exact == 1 && labels.len() == 1 && unit.asm.len() == 1
+            && unit.asm[0].0.is_empty() && unit.asm_syms.is_empty() && unit.assembly_linker.is_none()
+        {
+            candidate = Some((index, *name));
+        }
+    }
+    if inventory.is_empty() && !allow {
+        return Ok(None);
+    }
+    let Some((index, name)) = candidate.filter(|_| allow && inventory.len() == 1) else {
+        return Err(forge::Error(format!("compiler-builtins assembly admission refused: expected exactly one opted-in pinned stack probe; found {}", inventory.join("; "))));
+    };
+    let rustc = std::env::current_exe().map_err(|e| forge::Error(e.to_string()))?;
+    let bytes = std::fs::read(&rustc).map_err(|e| forge::Error(e.to_string()))?;
+    if blake3::hash(&bytes).to_hex().as_str() != RUSTC {
+        return Err(forge::Error("pinned stack probe requires the reviewed Nov 9 musl rustc assembler".into()));
+    }
+    lowered[index].pinned_probe_assembler = Some(rustc);
+    Ok(Some(name))
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
@@ -1851,6 +1935,19 @@ fn assemble_text(
     }
     let source = output_filenames.temp_path_ext_for_cgu("asm.s", name);
     std::fs::write(&source, text).map_err(|e| format!("error writing assembly file: {e}"))?;
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if let Some(rustc) = &module.pinned_probe_assembler {
+        // This always uses the admitted rustc's integrated assembler, never
+        // CC/PATH selection. The child contains no Rust function bodies.
+        let out = rustc_global_assembler("x86_64-unknown-none", rustc, &source)
+            .and_then(|mut cmd| cmd.env_clear().arg("-o").arg(&object).output());
+        let _ = std::fs::remove_file(source.with_extension("rs"));
+        let _ = std::fs::remove_file(&source);
+        return match out {
+            Ok(out) if out.status.success() => Ok(Some(object)),
+            Ok(_) | Err(_) => Err(format!("pinned stack-probe assembler refused CGU {name}")),
+        };
+    }
     // Both errors start like a failure of Forge's own code generation, so
     // `forge` gives the crate to LLVM, whose integrated assembler takes
     // what the system one may not (#258).
