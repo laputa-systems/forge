@@ -106,3 +106,38 @@ still compares exact carrier ABI, extension and unwind contracts. Eight
 targeted tests passed, and the exact OSDK replay advanced past that proof
 to unsupported `f16` without emitting a runtime archive. No target
 feature or compiler default changed.
+
+### Binary128 ABI checkpoint (not enabled)
+
+The pinned November 9 OSDK scratch replay clears the all-CGU binary16
+helper audit and reaches native code generation. It stops at
+`compiler_builtins::float::add::add::<f128>` in CGU 03 and publishes no
+runtime archive. Scalar `f128` currently reaches Forge as `v128`; equal
+width does not imply an equal ABI.
+
+- Pinned LLVM x86-64-none passes scalar `f128` as two ordered 64-bit
+  integer lanes and returns them in RAX/RDX. After five preceding
+  integer lanes, the low half goes in R9, the high half at entry RSP+8,
+  and the following scalar at RSP+16.
+- After seven leading u64s, the first spill is at RSP+8, the binary128
+  stack halves at RSP+16/+24, and the trailing u64 at RSP+32. The argument
+  words do not add 16-byte padding; the scalar's in-memory alignment
+  remains 16 bytes.
+- Existing `i128` keeps an atomic, 16-byte-aligned stack slot if the
+  remaining registers cannot hold both halves. At one register left it
+  leaves R9 for the following scalar; with a prior stack spill it pads
+  before the pair. Genuine 128-bit SIMD still requires SSE; it cannot
+  be reclassified as a soft-float scalar. The disconnected classifier
+  test records these differences without enabling binary128.
+
+Preserve provenance at the rustc scalar `Float::F128` and direct
+`FnAbi` boundaries, not at a width-based `v128` or generic cast
+boundary. The next transport-only trial may use two explicit i64 ABI
+lanes and an internal integer bit carrier, without changing generic
+i128 or vector placement. Whitelist identity, bit transport, and direct
+calls between proved scalar signatures; refuse numeric casts, arithmetic,
+intrinsics, variadics, and unproved aggregate or indirect forms before
+Rust type information is lost. Verify caller and callee in both
+LLVM–Forge directions, including split and odd-stack cases, and require
+negative cast, aggregate, and vector controls. This is an ABI diagnosis,
+not binary128 arithmetic, a Forge-built sysroot, or a default change.
