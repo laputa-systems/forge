@@ -273,6 +273,11 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: tests/run_c_variadic.sh
 
+      - name: Test that large locals of disjoint scopes share stack
+        env:
+          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
+        run: tests/run_stack_lifetimes.sh
+
       - name: Test portable SIMD gathers, scatters, and pointer vectors
         env:
           PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
