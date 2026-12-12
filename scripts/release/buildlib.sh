@@ -82,6 +82,11 @@ if [ "$host" != "$target" ]; then
     exit 1
 fi
 rustc_commit=$(rustc -vV | sed -n 's/^commit-hash: //p')
+expected_rustc_commit=$(cat "$ROOT/setup/rustc.commit")
+if [ "$rustc_commit" != "$expected_rustc_commit" ]; then
+    echo "buildlib.sh: rustc commit $rustc_commit does not match $expected_rustc_commit" >&2
+    exit 1
+fi
 
 # Reproducible paths and timestamps: the archive depends on the commit, the
 # nightly and the target, not on where or when it was built.

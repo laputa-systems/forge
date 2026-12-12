@@ -1,0 +1,47 @@
+name: Fleet Forge setup
+
+on:
+  pull_request:
+    paths: ['setup/**', '.github/tools.lock.json', '.github/workflows/setup-forge.yml', 'sources.lock.json']
+  push:
+    branches: [main]
+    paths: ['setup/**', '.github/tools.lock.json', '.github/workflows/setup-forge.yml', 'sources.lock.json']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Fleet Forge setup on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Reject mismatched release and compiler pins before installing
+        shell: bash
+        run: |
+          wrong="$RUNNER_TEMP/forge-wrong-toolchain.json"
+          jq '.tools.forge.version = "0.2.0.nightly20261113"' .github/tools.lock.json > "$wrong"
+          if FORGE_SETUP_LOCK="$wrong" bash setup/run preflight > "$wrong.log" 2>&1; then
+            echo "::error::Forge setup accepted an incompatible lock"; exit 1
+          fi
+          grep -F 'locked Forge version must use' "$wrong.log"
+      - uses: ./setup
+        id: forge
+      - name: Check downstream step sees the selected toolchain
+        env:
+          FORGE_EXE: ${{ steps.forge.outputs.forge }}
+          RUSTC_COMMIT: ${{ steps.forge.outputs.rustc-commit }}
+        run: |
+          test "$(command -v forge)" = "$FORGE_EXE"
+          test "$FORGE_NO_LLVM_FALLBACK" = 1
+          test -f "$FORGE_BACKEND"
+          rustc -vV | grep -Fx "commit-hash: $RUSTC_COMMIT"
+          forge doctor

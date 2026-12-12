@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() { printf 'Forge setup: %s\n' "$*" >&2; exit 1; }
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+case "$(uname -s):$(uname -m)" in
+    Linux:x86_64) host=x86_64-unknown-linux-musl ;;
+    Linux:aarch64) host=aarch64-unknown-linux-musl ;;
+    *) fail 'supported runner hosts are Linux x86_64 and arm64' ;;
+esac
+for tool in jq rustup; do
+    command -v "$tool" >/dev/null || fail "requires $tool on PATH"
+done
+lock=${FORGE_SETUP_LOCK:-.github/tools.lock.json}
+nightly=$(jq -er '[.inputs[] | select(.name == "rust")] | select(length == 1) | .[0].version' "$here/../sources.lock.json")
+[[ "$nightly" =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || fail 'missing exact pinned nightly'
+read -r expected_commit < "$here/rustc.commit"
+[[ "$expected_commit" =~ ^[a-f0-9]{40}$ ]] || fail 'missing exact pinned rustc commit'
+day=${nightly#nightly-}
+toolchain=$nightly-$host
+tag=$(jq -er '.tools.forge | select(.repository == "laputa-systems/forge" and .product == "forge") | .tag' "$lock")
+[[ "$tag" =~ ^release-[a-f0-9]{40}$ ]] || fail 'Forge must pin a fleet release commit'
+version=$(jq -er '.tools.forge.version' "$lock")
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.nightly${day//-/}$ ]] || fail "locked Forge version must use $nightly"
+jq -e --arg host "$host" --arg name "forge-$version-$host.tar.xz" \
+    '.tools.forge.assets[$host] | .name == $name' "$lock" >/dev/null ||
+    fail "no compatible Forge asset in the lock for $host"
+
+case "${1:-}" in
+    preflight) exit 0 ;;
+    install|verify) ;;
+    *) fail 'expected preflight, install, or verify' ;;
+esac
+: "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}" "${GITHUB_OUTPUT:?}"
+receipt=$RUNNER_TEMP/laputa-tools/selected.json
+forge=$(jq -er --arg tag "$tag" --arg version "$version" \
+    '.tools.forge | select(.tag == $tag and .version == $version) | .programs.forge' "$receipt")
+[[ "$forge" = /*/bin/forge && -x "$forge" && "$(command -v forge)" == "$forge" ]] ||
+    fail 'PATH does not select the Forge installed and verified by Buildlib'
+backend=${forge%/bin/forge}/lib/librustc_codegen_forge.so
+[[ -f "$backend" && ! -L "$backend" ]] || fail 'the selected Forge package has no backend'
+
+if [[ "$1" == install ]]; then
+    rustup toolchain install "$toolchain" --profile minimal --no-self-update
+fi
+rustc=$(rustup which --toolchain "$toolchain" rustc)
+cargo=$(rustup which --toolchain "$toolchain" cargo)
+fingerprint=$("$rustc" -vV)
+grep -Fx "commit-hash: $expected_commit" <<<"$fingerprint" >/dev/null ||
+    fail "rustc does not match $expected_commit"
+grep -Fx "host: $host" <<<"$fingerprint" >/dev/null ||
+    fail "rustc host does not match $host"
+printf 'Forge setup: %s from %s, %s (%s)\n' "$version" "$tag" "$toolchain" "$expected_commit"
+
+# Use a fresh workspace, Cargo target and Forge cache. No reused binary can
+# pass this proof and the caller's own Cargo/Forge config is not consulted.
+proof=$(mktemp -d "$RUNNER_TEMP/forge-proof.XXXXXX")
+trap 'rm -rf -- "$proof"' EXIT
+mkdir "$proof/src"
+printf '[package]\nname = "forge-setup-proof"\nversion = "0.0.0"\nedition = "2024"\n' > "$proof/Cargo.toml"
+printf 'fn main() { println!("{}", [1, 2, 3].iter().sum::<i32>()); }\n' > "$proof/src/main.rs"
+(
+    cd "$proof"
+    unset RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTFLAGS CARGO_ENCODED_RUSTFLAGS FORGE_STORE
+    export FORGE_BACKEND="$backend" FORGE_HOME="$proof/home" FORGE_RUSTC="$rustc" FORGE_CARGO="$cargo"
+    export RUSTUP_TOOLCHAIN="$toolchain" CARGO_TARGET_DIR="$proof/target" FORGE_NO_LLVM_FALLBACK=1
+    "$forge" build --release --offline --no-llvm-fallback
+    [[ "$("$proof/target/release/forge-setup-proof")" == 6 ]] || fail 'smoke binary returned an unexpected result'
+)
+
+# Export only after the strict smoke succeeds. Do not change rustup defaults.
+{
+    printf 'RUSTUP_TOOLCHAIN=%s\n' "$toolchain"
+    printf 'FORGE_BACKEND=%s\n' "$backend"
+    printf 'FORGE_RUSTC=%s\n' "$rustc"
+    printf 'FORGE_CARGO=%s\n' "$cargo"
+    printf 'FORGE_NO_LLVM_FALLBACK=1\n'
+} >> "$GITHUB_ENV"
+{
+    printf 'forge=%s\nbackend=%s\ntoolchain=%s\nrustc-commit=%s\n' "$forge" "$backend" "$toolchain" "$expected_commit"
+} >> "$GITHUB_OUTPUT"
