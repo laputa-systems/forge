@@ -115,7 +115,7 @@ use crate::store::{self, Manifest, Method, Output, Store};
 
 #[cfg(not(any(
     all(windows, target_arch = "x86_64", any(target_env = "gnu", target_env = "msvc")),
-    all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "x86_64")),
+    all(target_os = "linux", any(target_env = "gnu", target_env = "musl"), any(target_arch = "aarch64", target_arch = "x86_64")),
     all(target_os = "macos", target_arch = "x86_64"),
 )))]
 pub const HOST_TARGET: &str = "aarch64-apple-darwin";
@@ -125,6 +125,10 @@ pub const HOST_TARGET: &str = "x86_64-apple-darwin";
 pub const HOST_TARGET: &str = "aarch64-unknown-linux-gnu";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 pub const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "aarch64"))]
+pub const HOST_TARGET: &str = "aarch64-unknown-linux-musl";
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+pub const HOST_TARGET: &str = "x86_64-unknown-linux-musl";
 #[cfg(all(windows, target_arch = "x86_64", target_env = "gnu"))]
 pub const HOST_TARGET: &str = "x86_64-pc-windows-gnu";
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
@@ -217,10 +221,17 @@ pub(super) fn wasm1_feature<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) 
 }
 
 /// Hosts the Forge plugin runs on: rustc for that machine loads it.
-/// macOS and glibc Linux (Arm64, x64) natively; x64 Windows behind
-/// `FORGE_EXPERIMENTAL_WINDOWS=1`.
-pub const NATIVE_HOSTS: &[&str] =
-    &["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
+/// macOS and glibc or musl Linux (Arm64, x64) natively; x64 Windows behind
+/// `FORGE_EXPERIMENTAL_WINDOWS=1`. A musl host's rustc links musl
+/// dynamically, so the plugin is a shared library there too.
+pub const NATIVE_HOSTS: &[&str] = &[
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
+];
 
 /// Can the plugin be loaded by a rustc whose host is `host`?
 pub fn host_supported(host: &str) -> bool {
@@ -234,8 +245,12 @@ pub(crate) fn defers_native_code(lto: Option<&str>, lazy_libs: Option<&str>) -> 
     (lto == Some("auto") && lazy_libs != Some("0")) || (lto == Some("1") && lazy_libs == Some("1"))
 }
 
-pub fn is_linux_gnu_host(host: &str) -> bool {
-    matches!(host, "aarch64-unknown-linux-gnu" | "x86_64-unknown-linux-gnu")
+/// A Linux host the plugin runs on, with glibc or musl.
+pub fn is_linux_host(host: &str) -> bool {
+    matches!(
+        host,
+        "aarch64-unknown-linux-gnu" | "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-musl" | "x86_64-unknown-linux-musl"
+    )
 }
 
 pub fn supported_target(target: &str) -> bool {

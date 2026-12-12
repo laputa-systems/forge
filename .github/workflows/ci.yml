@@ -533,13 +533,24 @@ jobs:
           ./scripts/windows/test-x64.ps1 -Suite Unwind
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  # A musl Linux host (Alpine): the plugin on that host's dynamically linked
+  # rustc, a static forge, and a program built with no LLVM fallback.
+  musl-host:
+    name: musl host (x86_64-unknown-linux-musl)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and use Forge in Alpine
+        run: docker run --rm -v "$PWD:/src" -w /src alpine:3.24 sh scripts/ci/musl-host.sh
+
   scripts:
     name: install.sh and workflow syntax
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: sh -n install.sh
-        run: sh -n install.sh && sh -n scripts/release/package.sh && sh -n scripts/release/build-stage2-pgo.sh && sh -n scripts/ci/forge.sh
+        run: sh -n install.sh && sh -n scripts/ci/musl-host.sh && sh -n scripts/release/package.sh && sh -n scripts/release/build-stage2-pgo.sh && sh -n scripts/ci/forge.sh
       - name: shellcheck
         run: shellcheck -s sh install.sh scripts/release/package.sh scripts/release/build-stage2-pgo.sh scripts/ci/forge.sh
       - name: install.ps1 parses
