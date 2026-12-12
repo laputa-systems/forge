@@ -2,7 +2,7 @@
 //! Arithmetic and selected casts call the target's compiler-builtins; no hosted math or FPU.
 use crate::{Error, ir::{BinaryOp, FloatCC, Function, Inst, InstData, IntCC, Linkage, Module, ModuleDecls, Signature, Type, UnaryOp, Value}};
 
-const HELPERS: &[&str] = &[
+pub(crate) const HELPERS: &[&str] = &[
     "__addsf3", "__adddf3", "__subsf3", "__subdf3",
     "__mulsf3", "__muldf3", "__divsf3", "__divdf3",
     "__floatsisf", "__floatsidf", "__floatdisf", "__floatdidf",
@@ -40,6 +40,15 @@ fn cast_helper(op: UnaryOp, src: Type, dst: Type) -> Option<(&'static str, Type)
         _ => return None,
     };
     Some((name, promoted))
+}
+
+/// The helper this operation would need if scalar legalization admits it.
+pub(crate) fn proposed_helper(f: &Function, inst: InstData) -> Option<&'static str> {
+    match inst {
+        InstData::Binary { op, args } => arithmetic_helper(op, f.value_type(args[0])),
+        InstData::Unary { op, ty, arg } => cast_helper(op, f.value_type(arg), ty).map(|(name, _)| name),
+        _ => None,
+    }
 }
 
 fn call_helper(

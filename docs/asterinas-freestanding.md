@@ -34,3 +34,10 @@ https://github.com/laputa-systems/asterinas/blob/review/forge-pvh-preflight/test
 The latter checks the actual Xen note and linker script plus native execution
 of a small atomic/assembly function. It does not establish kernel boot,
 all ABI cases, or compatibility of a release image.
+
+For diagnosis only, `FORGE_AUDIT_X86_NONE_BUILTINS=1` collects the pinned
+compiler-builtins' CGUs and overlays the guest arithmetic/cast helper edges.
+It checks the reachable IR call graph across CGUs and refuses ambiguous,
+missing, assembly-only or indirect dependencies. It exits without emitting
+the compiler-builtins object even if the graph is acyclic. This is not a
+codegen admission mode or machine-code relocation proof.

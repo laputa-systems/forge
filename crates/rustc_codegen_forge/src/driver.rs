@@ -174,6 +174,35 @@ pub(crate) fn lower_ahead(tcx: TyCtxt<'_>) {
     *LOWERED.lock().unwrap() = Some(lowered.into_iter().map(|(name, m)| (name, m.0)).collect());
 }
 
+/// Collect every CGU while the TyCtxt is available; exit before native emission
+/// whether the graph is auditable or not. The normal compile guard is unchanged.
+pub(crate) fn audit_freestanding_builtin_cgus(tcx: TyCtxt<'_>) {
+    if !tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE) {
+        return;
+    }
+    if !matches!(tcx.sess.target.llvm_target.as_ref(), "x86_64-unknown-none" | "x86_64-unknown-none-elf")
+        || tcx.sess.opts.incremental.is_some()
+        || tcx.dep_graph.is_fully_enabled()
+    {
+        tcx.dcx().fatal("Forge builtins graph audit requires non-incremental freestanding x86-64 compiler-builtins");
+    }
+    #[cfg(feature = "backend")]
+    {
+        let cgus = tcx.collect_and_partition_mono_items(()).codegen_units;
+        let mut names: Vec<_> = cgus.iter().map(|cgu| cgu.name()).collect();
+        names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let modules = names.into_iter().map(|name| codegen_cgu(tcx, name).module).collect();
+        match forge::audit_freestanding_builtin_cgus(modules) {
+            Ok((roots, reachable)) => tcx.dcx().fatal(format!(
+                "Forge builtins graph audit: {roots} helper roots and {reachable} reachable IR functions are acyclic; diagnostic only, no artifact emitted"
+            )),
+            Err(error) => tcx.dcx().fatal(format!("Forge builtins graph audit: {error}; no artifact emitted")),
+        }
+    }
+    #[cfg(not(feature = "backend"))]
+    tcx.dcx().fatal("Forge builtins graph audit requires the native backend");
+}
+
 /// The crate's whole-program role, computed once.
 pub(crate) fn lto_role(tcx: TyCtxt<'_>) -> &'static crate::lto::Role {
     static ROLE: std::sync::OnceLock<crate::lto::Role> = std::sync::OnceLock::new();

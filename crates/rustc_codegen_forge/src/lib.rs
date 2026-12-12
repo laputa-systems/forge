@@ -385,6 +385,9 @@ impl CodegenBackend for ForgeCodegenBackend {
                 let program = format!("{:x}", tcx.stable_crate_id(rustc_hir::def_id::LOCAL_CRATE).as_u64());
                 lto::prefetch(paths, hint.hex(), program);
             }
+        if crate::env_flag("FORGE_AUDIT_X86_NONE_BUILTINS") {
+            driver::audit_freestanding_builtin_cgus(tcx);
+        }
         driver::lower_ahead(tcx);
         Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx))
     }
