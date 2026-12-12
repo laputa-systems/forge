@@ -8,6 +8,7 @@ pub(crate) const HELPERS: &[&str] = &[
     "__floatsisf", "__floatsidf", "__floatdisf", "__floatdidf",
     "__floatunsisf", "__floatunsidf", "__floatundisf", "__floatundidf",
     "__extendsfdf2", "__truncdfsf2",
+    "__extendhfsf2", "__truncsfhf2",
 ];
 
 fn arithmetic_helper(op: BinaryOp, ty: Type) -> Option<&'static str> {
@@ -35,6 +36,8 @@ fn cast_helper(op: UnaryOp, src: Type, dst: Type) -> Option<(&'static str, Type)
         (UnaryOp::UToF, Type::I32, Type::F64) => "__floatunsidf",
         (UnaryOp::UToF, Type::I64, Type::F32) => "__floatundisf",
         (UnaryOp::UToF, Type::I64, Type::F64) => "__floatundidf",
+        (UnaryOp::FPromote, Type::F16, Type::F32) => "__extendhfsf2",
+        (UnaryOp::FDemote, Type::F32, Type::F16) => "__truncsfhf2",
         (UnaryOp::FPromote, Type::F32, Type::F64) => "__extendsfdf2",
         (UnaryOp::FDemote, Type::F64, Type::F32) => "__truncdfsf2",
         _ => return None,
@@ -116,6 +119,7 @@ fn call_helper(
 
 fn carrier(ty: Type) -> Result<Type, Error> {
     Ok(match ty {
+        Type::F16 => Type::I16,
         Type::F32 => Type::I32,
         Type::F64 => Type::I64,
         ty if ty.is_float() => return Err(Error(format!("unsupported freestanding soft-float type {ty}"))),
@@ -189,11 +193,17 @@ fn body(
                             if !ty.is_int() || carrier(in_ty)? != ty {
                                 return Err(Error(format!("{}: unsupported freestanding soft-float bitcast", f.name)));
                             }
+                            let sign = match ty {
+                                Type::I16 => i16::MIN.into(),
+                                Type::I32 => i32::MIN.into(),
+                                Type::I64 => i64::MIN,
+                                _ => return Err(Error(format!("{}: unsupported freestanding soft-float sign carrier {ty}", f.name))),
+                            };
                             let (op, imm) = match data {
                                 InstData::Unary { op: UnaryOp::Fabs, .. } =>
-                                    (BinaryOp::Band, if ty == Type::I32 { i32::MAX.into() } else { i64::MAX }),
+                                    (BinaryOp::Band, sign.wrapping_neg().wrapping_sub(1)),
                                 InstData::Unary { op: UnaryOp::Fneg, .. } =>
-                                    (BinaryOp::Bxor, if ty == Type::I32 { i32::MIN.into() } else { i64::MIN }),
+                                    (BinaryOp::Bxor, sign),
                                 // Integer OR with zero is a copy. Retain the SSA result identity.
                                 _ => (BinaryOp::Bor, 0),
                             };
@@ -239,6 +249,8 @@ fn body(
                             let approved = proof.map(|(p, id)| p.binding(id, i, name)).transpose()?;
                             Some(call_helper(f, decls, building_helpers, approved, name, sig, &[arg])?)
                         }
+                        InstData::Unary { op: UnaryOp::Nearest, arg, .. } =>
+                            Some(round_nearest(f, &mut new, i, arg)?),
                         InstData::Unary { op: op @ (UnaryOp::FToSSat | UnaryOp::FToUSat), ty, arg } =>
                             Some(saturating_cast(f, &mut new, i, op == UnaryOp::FToSSat, ty, arg)?),
                         InstData::Fcmp { cc, args } => Some(fcmp(f, &mut new, i, cc, args)?),
@@ -278,6 +290,7 @@ fn fcmp(f: &mut Function, new: &mut Vec<Inst>, loc: Inst, cc: FloatCC, args: [Va
         return Err(Error(format!("{}: mismatched freestanding soft-float comparison operands", f.name)));
     }
     let (ty, sign, mask, inf) = match input {
+        Type::F16 => (Type::I16, i16::MIN.into(), i16::MAX.into(), 0x7c00),
         Type::F32 => (Type::I32, i32::MIN.into(), i32::MAX.into(), 0x7f80_0000),
         Type::F64 => (Type::I64, i64::MIN, i64::MAX, 0x7ff0_0000_0000_0000),
         _ => return Err(Error(format!("{}: unsupported freestanding soft-float comparison type {input}", f.name))),
@@ -348,6 +361,7 @@ fn fcmp(f: &mut Function, new: &mut Vec<Inst>, loc: Inst, cc: FloatCC, args: [Va
 fn bitwise_binary(f: &mut Function, new: &mut Vec<Inst>, loc: Inst, op: BinaryOp, args: [Value; 2]) -> Result<InstData, Error> {
     let [a, b] = args;
     let (ty, sign, mask, infinity, quiet) = match f.value_type(a) {
+        Type::F16 if op == BinaryOp::Fcopysign => (Type::I16, i16::MIN.into(), i16::MAX.into(), 0x7c00, 1 << 9),
         Type::F32 => (Type::I32, i32::MIN.into(), i32::MAX.into(), 0x7f80_0000, 1 << 22),
         Type::F64 => (Type::I64, i64::MIN, i64::MAX, 0x7ff0_0000_0000_0000, 1 << 51),
         ty => return Err(Error(format!("{}: unsupported soft-float min/max or sign-copy type {ty}", f.name))),
@@ -391,6 +405,69 @@ fn bitwise_binary(f: &mut Function, new: &mut Vec<Inst>, loc: Inst, op: BinaryOp
     Ok(sel(anan, when_a_nan, when_a_number))
 }
 
+
+/// IEEE scalar round-to-integral, ties to even. Preserve signs (including
+/// zero) and the pinned soft-float roundeven helper's NaN payload behavior.
+fn round_nearest(f: &mut Function, new: &mut Vec<Inst>, loc: Inst, arg: Value) -> Result<InstData, Error> {
+    let (ty, fraction, bias, sign) = match f.value_type(arg) {
+        Type::F32 => (Type::I32, 23, 127, i64::from(i32::MIN)),
+        Type::F64 => (Type::I64, 52, 1023, i64::MIN),
+        ty => return Err(Error(format!("{}: unsupported freestanding soft-float nearest type {ty}", f.name))),
+    };
+    let mut emit = |data, ty| {
+        let i = f.make_inst(data, &[ty]);
+        f.copy_loc(loc, i);
+        new.push(i);
+        f.first_result(i)
+    };
+    let imm = |imm| InstData::Iconst { ty, imm };
+    let bin = |op, a, b| InstData::Binary { op, args: [a, b] };
+    let cmp = |cc, a, b| InstData::Icmp { cc, args: [a, b] };
+    let sel = |cond, a, b| InstData::Select { cond, args: [a, b] };
+    let zero = emit(imm(0), ty);
+    let one = emit(imm(1), ty);
+    let sign_bit = emit(imm(sign), ty);
+    let mag_mask = emit(imm(sign.wrapping_neg().wrapping_sub(1)), ty);
+    let mag = emit(bin(BinaryOp::Band, arg, mag_mask), ty);
+    let sign = emit(bin(BinaryOp::Band, arg, sign_bit), ty);
+
+    let as_one = emit(imm(bias << fraction), ty);
+    let as_half = emit(imm((bias - 1) << fraction), ty);
+    let integral_limit = emit(imm((bias + fraction) << fraction), ty);
+    let below_one = emit(cmp(IntCC::Ult, mag, as_one), Type::I8);
+    let above_half = emit(cmp(IntCC::Ugt, mag, as_half), Type::I8);
+    let already_integral = emit(cmp(IntCC::Uge, mag, integral_limit), Type::I8);
+    let small = emit(sel(above_half, as_one, zero), ty);
+
+    // Middle path has exponent 0..fraction-1. Clamp its encoding before
+    // subtraction, so shifts stay in 1..=fraction even on unused paths.
+    let mid_lo = emit(sel(below_one, as_one, mag), ty);
+    let mid = emit(sel(already_integral, as_one, mid_lo), ty);
+    let fraction = emit(imm(fraction), ty);
+    let exp = emit(bin(BinaryOp::Ushr, mid, fraction), ty);
+    let exp_limit = emit(bin(BinaryOp::Ushr, integral_limit, fraction), ty);
+    let shift = emit(bin(BinaryOp::Isub, exp_limit, exp), ty);
+    let unit = emit(bin(BinaryOp::Ishl, one, shift), ty);
+    let half_unit = emit(bin(BinaryOp::Ushr, unit, one), ty);
+    let mask = emit(bin(BinaryOp::Isub, unit, one), ty);
+    let remainder = emit(bin(BinaryOp::Band, mid, mask), ty);
+    let kept = emit(bin(BinaryOp::Isub, mid, remainder), ty);
+    let parity = emit(bin(BinaryOp::Band, kept, unit), ty);
+    // At exponent zero the parity is the implicit leading bit, not the
+    // fraction bit at this position (which overlaps the encoded exponent).
+    let unit_is_implicit = emit(cmp(IntCC::Eq, shift, fraction), Type::I8);
+    let explicit_odd = emit(cmp(IntCC::Ne, parity, zero), Type::I8);
+    let odd = emit(bin(BinaryOp::Bor, unit_is_implicit, explicit_odd), Type::I8);
+    let more = emit(cmp(IntCC::Ugt, remainder, half_unit), Type::I8);
+    let tie = emit(cmp(IntCC::Eq, remainder, half_unit), Type::I8);
+    let odd_tie = emit(bin(BinaryOp::Band, tie, odd), Type::I8);
+    let upward = emit(bin(BinaryOp::Bor, more, odd_tie), Type::I8);
+    let incr = emit(sel(upward, unit, zero), ty);
+    let rounded = emit(bin(BinaryOp::Iadd, kept, incr), ty);
+    let bounded = emit(sel(below_one, small, rounded), ty);
+    let final_mag = emit(sel(already_integral, mag, bounded), ty);
+    Ok(bin(BinaryOp::Bor, sign, final_mag))
+}
 
 /// Rust's saturating float-to-int cast on scalar IEEE carriers. All shifts
 /// operate on u64 bits and receive an in-range shift on *both* selected paths.
@@ -491,6 +568,40 @@ fn saturating_cast(
 mod tests {
     use super::*;
     use forge_interp::{Interpreter, Val};
+
+    #[test]
+    fn freestanding_nearest_ties_even_preserves_sign_and_special_bits() {
+        for (float, int, bits, frac) in [(Type::F32, Type::I32, 32u32, 23u32), (Type::F64, Type::I64, 64, 52)] {
+            let snip = format!("func @round({float}) -> {float} export {{\nblock0(x: {float}):\n  r = nearest.{float} x\n  return r\n}}\n");
+            let mut module = crate::ir::parse::parse_module(&snip).unwrap();
+            crate::ir::verify::verify_module(&module).unwrap();
+            legalize(&mut module, true).unwrap();
+            crate::ir::verify::verify_module(&module).unwrap();
+            assert_eq!(module.decls.funcs.len(), 1);
+            let mut vm = Interpreter::new(&module);
+            let sign = 1u64 << (bits - 1);
+            let inf = sign - (1u64 << frac);
+            let bias = (1u64 << (bits - frac - 2)) - 1;
+            let half = (bias - 1) << frac;
+            let one = bias << frac;
+            let two = (bias + 1) << frac;
+            let three = two | (1 << (frac - 1));
+            let limit = (bias + u64::from(frac)) << frac;
+            for (a, want) in [
+                (0, 0), (1, 0), ((1 << frac) - 1, 0),
+                (half - 1, 0), (half, 0), (half + 1, one), (one, one),
+                (one + (1 << (frac - 1)) - 1, one), (one + (1 << (frac - 1)), two),
+                (two + (1 << (frac - 2)), two), (two + (1 << (frac - 2)) + 1, three),
+                (limit - 1, limit), (limit, limit), (limit + 1, limit + 1),
+                (inf - 1, inf - 1), (inf, inf), (inf + 1, inf + 1), (inf + (1 << (frac - 1)), inf + (1 << (frac - 1))),
+            ] {
+                for sign in [0, sign] {
+                    let got = vm.call("round", &[Val::new(int, u128::from(a | sign))]).unwrap();
+                    assert_eq!(got, [Val::new(int, u128::from(want | sign))], "{float} bits {:#x}", a | sign);
+                }
+            }
+        }
+    }
 
     #[test]
     fn freestanding_saturation_preserves_ieee_cast_edges() {

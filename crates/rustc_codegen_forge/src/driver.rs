@@ -216,7 +216,7 @@ pub(crate) fn prepare_builtin_cgus(tcx: TyCtxt<'_>, allow_probestack: bool)
     let modules = lowered.iter_mut().map(|unit|
         std::mem::replace(&mut unit.module, forge::ir::Module::new())).collect();
     let (legalized, counts) = forge::audit_then_prelegalize_freestanding_builtin_cgus(modules)?;
-    if legalized.len() != lowered.len() || !(1..=18).contains(&counts.0) || counts.1 == 0 {
+    if legalized.len() != lowered.len() || !(1..=crate::builtins_archive::ROOTS.len()).contains(&counts.0) || counts.1 == 0 {
         return Err(forge::Error("invalid compiler-builtins IR audit receipt".into()));
     }
     for (unit, module) in lowered.iter_mut().zip(legalized) {
