@@ -2666,3 +2666,87 @@ pub(crate) fn audit_scalar_quad_transport<'tcx>(tcx: TyCtxt<'tcx>) -> (usize, us
     if quad_slots == 0 { refuse("no typed direct f128 slots"); }
     (bodies, quad_slots, calls)
 }
+
+/// Read-only receipt for cross-referencing the pinned LLVM native relocation
+/// inventory. Do not use this receipt to install CGUs or authorize emission.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
+    use rustc_hir::def_id::LOCAL_CRATE;
+    use rustc_middle::mono::MonoItem;
+    use rustc_session::config::Input;
+    let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad add inventory refused: {s}")) };
+    let sess = tcx.sess;
+    let expected = sess.opts.sysroot.path().join(
+        "lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/lib.rs",
+    );
+    if !tcx.is_compiler_builtins(LOCAL_CRATE)
+        || tcx.crate_name(LOCAL_CRATE).as_str() != "compiler_builtins"
+        || sess.opts.target_triple != rustc_target::spec::TargetTuple::from_tuple("x86_64-unknown-none")
+        || sess.target.llvm_target != "x86_64-unknown-none-elf"
+        || !matches!(sess.relocation_model(), rustc_target::spec::RelocModel::Static)
+        || !matches!(&sess.io.input, Input::File(path)
+            if std::fs::canonicalize(path).ok().zip(expected.canonicalize().ok()).is_some_and(|(a,b)| a == b))
+    {
+        refuse("expected exact pinned freestanding compiler_builtins source entry");
+    }
+    let wanted: std::collections::BTreeSet<_> = include_str!("quad_add_reference_symbols.txt").lines().collect();
+    let mut receipts = std::collections::BTreeSet::new();
+    let cx = FullyMonomorphizedLayoutCx(tcx);
+    let typing_env = ty::TypingEnv::fully_monomorphized();
+    // Identity independent of object spelling and partitioning. The public
+    // symbol is retained only as a diagnostic cross-reference.
+    let identity = |ins: Instance<'tcx>| {
+        let args = tcx.normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(ins.args));
+        format!("{:?}:{:?}:{args:?}", tcx.def_path_hash(ins.def_id()), std::mem::discriminant(&ins.def))
+    };
+    let shape = |ins: Instance<'tcx>| {
+        let abi = cx.fn_abi_of_instance(ins, ty::List::empty());
+        let inputs = abi.args.iter().map(|a| format!("{:?}/{:?}", a.layout.ty, a.mode))
+            .collect::<Vec<_>>().join(";");
+        format!("{:?}	{inputs}	{:?}/{:?}", abi.conv, abi.ret.layout.ty, abi.ret.mode)
+    };
+    for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
+        for (item, _) in cgu.items_in_deterministic_order(tcx) {
+            let MonoItem::Fn(instance) = item else { continue };
+            let symbol = crate::instance_symbol_name(tcx, instance);
+            if !wanted.contains(symbol) { continue; }
+            let abi = cx.fn_abi_of_instance(instance, ty::List::empty());
+            let did = instance.def_id();
+            let params = abi.args.iter().map(|a| format!("{:?}/{:?}", a.layout.ty, a.mode))
+                .collect::<Vec<_>>().join(";");
+            receipts.insert(format!("QAI_FN\t{symbol}\t{}\t{:?}\t{:?}\t{params}\t{:?}/{:?}",
+                tcx.def_path_str(did), instance.args, abi.conv, abi.ret.layout.ty, abi.ret.mode));
+            let caller = identity(instance);
+            receipts.insert(format!("QAI_ID	{caller}	{symbol}	{}", tcx.def_path_str(did)));
+            let body = tcx.instance_mir(instance.def);
+            for bb in body.basic_blocks.iter() {
+                let operand = match &bb.terminator().kind {
+                    TerminatorKind::Call { func, .. } | TerminatorKind::TailCall { func, .. } => func,
+                    _ => continue,
+                };
+                let callee_ty = instance.instantiate_mir_and_normalize_erasing_regions(
+                    tcx, typing_env, ty::EarlyBinder::bind(tcx, operand.ty(body, tcx)),
+                );
+                let witness = if let ty::FnDef(def, args) = *callee_ty.kind() {
+                    let args = args.no_bound_vars().unwrap_or_else(|| refuse("bound call target"));
+                    match Instance::try_resolve(tcx, typing_env, def, args) {
+                        Ok(Some(callee)) => {
+                            let symbol = crate::instance_symbol_name(tcx, callee);
+                            receipts.insert(format!(
+                                "QAI_RESOLVED	{caller}	{}	{symbol}	{}	{}",
+                                identity(callee), tcx.def_path_str(callee.def_id()), shape(callee),
+                            ));
+                            symbol.to_owned()
+                        }
+                        _ => format!("UNRESOLVED:{callee_ty:?}"),
+                    }
+                } else {
+                    format!("INDIRECT:{callee_ty:?}")
+                };
+                receipts.insert(format!("QAI_EDGE\t{symbol}\t{witness}"));
+            }
+        }
+    }
+    for row in receipts { eprintln!("{row}"); }
+    tcx.dcx().fatal("quad add inventory: diagnostic only, no artifact emitted")
+}

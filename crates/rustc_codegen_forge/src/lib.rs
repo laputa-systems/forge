@@ -390,6 +390,14 @@ impl CodegenBackend for ForgeCodegenBackend {
 
     fn codegen_crate(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if std::env::var_os("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE").is_some() {
+            if self.llvm.is_some() || std::env::var_os(BUILTINS_SCRATCH).is_some() {
+                tcx.dcx().fatal("quad add inventory refuses LLVM fallback or builtins staging");
+            }
+            crate::base::inventory_pinned_quad_add(tcx);
+        }
+
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if scratch_quad_transport() || std::env::var_os("FORGE_AUDIT_X86_NONE_QUAD_TRANSPORT").is_some() {
             use rustc_session::config::OutputType;
             if self.llvm.is_some() || std::env::var_os(BUILTINS_SCRATCH).is_some()
