@@ -1,6 +1,7 @@
 # Publishes the Forge archives that laputa-systems/buildlib installs, as a
 # pre-release tagged release-<sha>: one forge-<version>-<target>.tar.xz and
-# .manifest.json per target, and SHA256SUMS over the rest. Consumers pin it
+# .manifest.json per target (musl and glibc Linux on x86_64 and arm64, macOS
+# on arm64 and x86_64), and SHA256SUMS over the rest. Consumers pin it
 # with `buildlib tools lock forge release-<sha>`. scripts/release/buildlib.sh
 # builds, smoke-tests and packages each archive.
 #
@@ -24,6 +25,11 @@ defaults:
 env:
   # alpine:3.24, pinned by digest so the musl builder cannot change under a tag.
   ALPINE: alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  # ubuntu:22.04 (glibc 2.35), pinned the same way. The glibc archives run on
+  # the glibc they were built with and newer, so this sets their floor.
+  UBUNTU: ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+  # Archives the publish job expects, one per matrix entry.
+  TARGETS: 6
 
 jobs:
   preflight:
@@ -64,8 +70,14 @@ jobs:
             target: x86_64-unknown-linux-musl
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
           - runner: macos-15
             target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +89,15 @@ jobs:
         run: |
           mkdir -p dist
           docker run --rm -v "$PWD:/checkout:ro" -v "$PWD/dist:/out" "$ALPINE" \
+            sh -c 'cp -R /checkout /src && sh /src/scripts/release/buildlib.sh "$1" /out' \
+            sh "${{ matrix.target }}"
+
+      - name: Build in Ubuntu
+        if: endsWith(matrix.target, '-linux-gnu')
+        # Owned by the container's root, as for Alpine.
+        run: |
+          mkdir -p dist
+          docker run --rm -v "$PWD:/checkout:ro" -v "$PWD/dist:/out" "$UBUNTU" \
             sh -c 'cp -R /checkout /src && sh /src/scripts/release/buildlib.sh "$1" /out' \
             sh "${{ matrix.target }}"
 
@@ -110,8 +131,8 @@ jobs:
         working-directory: dist
         run: |
           ls -l
-          test "$(ls *.tar.xz | wc -l)" = 3
-          test "$(ls *.manifest.json | wc -l)" = 3
+          test "$(ls *.tar.xz | wc -l)" = "$TARGETS"
+          test "$(ls *.manifest.json | wc -l)" = "$TARGETS"
           for m in *.manifest.json; do
             a=${m%.manifest.json}.tar.xz
             jq -e --arg sha "$(sha256sum "$a" | cut -d ' ' -f 1)" --arg rev "$GITHUB_SHA" \

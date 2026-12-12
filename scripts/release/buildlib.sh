@@ -11,12 +11,22 @@
 # version with that nightly's date, for example 0.2.0.nightly20261109, because
 # the backend loads only into that exact rustc.
 #
-# Linux archives are built on a musl host, as in scripts/ci/musl-host.sh: its
-# rustc links musl dynamically, so the backend is a shared library built with
-# crt-static off, and `forge` is a static executable.
+# The musl Linux archives are built on a musl host, as in
+# scripts/ci/musl-host.sh: its rustc links musl dynamically, so the backend is
+# a shared library built with crt-static off, and `forge` is a static
+# executable.
+#
+# The glibc Linux archives are built on a glibc host. Their backend links the
+# glibc rustc's librustc_driver, and their `forge` is a glibc executable too:
+# `forge` takes the host it serves from the target it was built for, and a
+# musl `forge` refuses a glibc rustc ("the Forge plugin requires a
+# x86_64-unknown-linux-musl host"). The release builds them in an old glibc
+# image, so they run on that glibc and newer; README.md names the oldest.
 #
 # Usage: scripts/release/buildlib.sh TARGET OUT_DIR
-#   TARGET   x86_64-unknown-linux-musl, aarch64-unknown-linux-musl or aarch64-apple-darwin
+#   TARGET   x86_64-unknown-linux-musl, aarch64-unknown-linux-musl,
+#            x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu,
+#            aarch64-apple-darwin or x86_64-apple-darwin
 #   OUT_DIR  receives <name>.tar.xz and <name>.manifest.json
 set -eu
 
@@ -32,12 +42,23 @@ cd "$ROOT"
 
 case "$target" in
     x86_64-unknown-linux-musl | aarch64-unknown-linux-musl) plugin=librustc_codegen_forge.so ;;
-    aarch64-apple-darwin) plugin=librustc_codegen_forge.dylib ;;
+    x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu) plugin=librustc_codegen_forge.so ;;
+    aarch64-apple-darwin | x86_64-apple-darwin) plugin=librustc_codegen_forge.dylib ;;
     *) echo "buildlib.sh: unsupported target $target" >&2; exit 2 ;;
 esac
 
 if command -v apk >/dev/null 2>&1; then
     apk add --no-cache binutils curl gcc git musl-dev tar xz
+elif command -v apt-get >/dev/null 2>&1; then
+    # A bare Debian or Ubuntu image, as the glibc release builds use.
+    for tool in curl gcc git objdump readelf xz; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            DEBIAN_FRONTEND=noninteractive apt-get update -q
+            DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
+                binutils ca-certificates curl gcc git libc6-dev xz-utils
+            break
+        fi
+    done
 fi
 if ! command -v rustup >/dev/null 2>&1 && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
@@ -94,12 +115,23 @@ plugin_flags=$remap
 case "$target" in *-linux-musl) plugin_flags="-C target-feature=-crt-static $remap" ;; esac
 RUSTFLAGS=$plugin_flags cargo build --locked --release -p rustc_codegen_forge --target-dir "$work/plugin"
 RUSTFLAGS=$remap cargo build --locked --release -p forge-tool --target-dir "$work/cli"
+# The newest glibc symbol version either file needs: the archive's floor.
+glibc=
 case "$target" in
     *-linux-musl)
         if readelf -l "$work/cli/release/forge" | grep -q INTERP; then
             echo "buildlib.sh: forge is not a static executable" >&2
             exit 1
         fi
+        ;;
+    *-linux-gnu)
+        glibc=$(objdump -T "$work/cli/release/forge" "$work/plugin/release/$plugin" |
+            grep -o 'GLIBC_[0-9][0-9.]*[0-9]' | sed 's/^GLIBC_//' | sort -u -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)
+        if [ -z "$glibc" ]; then
+            echo "buildlib.sh: found no glibc symbol versions in forge or the backend" >&2
+            exit 1
+        fi
+        echo "buildlib.sh: the archive needs glibc $glibc or newer"
         ;;
 esac
 
@@ -117,6 +149,9 @@ cp LICENSE-APACHE LICENSE-MIT "$stage/"
     printf 'Set FORGE_BACKEND to lib/%s in this directory and run bin/forge with\n' "$plugin"
     printf 'the same rustc, for example RUSTUP_TOOLCHAIN=%s forge build.\n' "$toolchain"
     printf 'The backend loads only into that rustc.\n'
+    if [ -n "$glibc" ]; then
+        printf '\nBoth files need glibc %s or newer.\n' "$glibc"
+    fi
 } >"$stage/README.md"
 
 # Smoke test through FORGE_BACKEND, the way buildlib consumers run Forge, with
