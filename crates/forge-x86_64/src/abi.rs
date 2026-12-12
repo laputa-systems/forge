@@ -359,4 +359,39 @@ mod tests {
         assert!(uses_win64(&sig, false));
         assert_eq!(classify(&sig, &[], false).unwrap().stack_size, 32);
     }
+
+    /// Disconnected model of the pinned x86-none binary128 scalar wire.
+    /// Two ordered i64 lanes match LLVM's observed split and 8-byte stack
+    /// stepping. Plain i128 is still atomic with 16-byte stack alignment.
+    /// This does not infer a scalar type from a v128 or enable f128 codegen.
+    #[test]
+    fn x86_none_f128_ordered_wire_model_is_not_generic_i128() {
+        let classify_params = |prefix: usize, pair: &[Type], rets: &[Type]| {
+            let mut sig = vec![Type::I64; prefix];
+            sig.extend_from_slice(pair);
+            sig.push(Type::I64);
+            classify(&Signature::new(&sig, rets), &[], false).unwrap()
+        };
+        let wire = |prefix| classify_params(prefix, &[Type::I64, Type::I64], &[Type::I64, Type::I64]);
+        let native_i128 = |prefix| classify_params(prefix, &[Type::I128], &[Type::I128]);
+
+        let registers = wire(0);
+        assert_eq!(&registers.args[..3], &[ArgLoc::Reg(RDI), ArgLoc::Reg(RSI), ArgLoc::Reg(RDX)]);
+        assert_eq!(&registers.rets[..], &[ArgLoc::Reg(RAX), ArgLoc::Reg(RDX)]);
+
+        let one_left = wire(5);
+        assert_eq!(&one_left.args[5..], &[ArgLoc::Reg(R9), ArgLoc::Stack(0), ArgLoc::Stack(8)]);
+        assert_eq!(one_left.stack_used, 16);
+        let atomic = native_i128(5);
+        assert_eq!(&atomic.args[5..], &[ArgLoc::StackPair(0), ArgLoc::Reg(R9)]);
+
+        let spill = wire(6);
+        assert_eq!(&spill.args[6..], &[ArgLoc::Stack(0), ArgLoc::Stack(8), ArgLoc::Stack(16)]);
+        assert_eq!(spill.stack_used, 24);
+
+        let odd_spill = wire(7);
+        assert_eq!(&odd_spill.args[6..], &[ArgLoc::Stack(0), ArgLoc::Stack(8), ArgLoc::Stack(16), ArgLoc::Stack(24)]);
+        let aligned = native_i128(7);
+        assert_eq!(&aligned.args[6..], &[ArgLoc::Stack(0), ArgLoc::StackPair(16), ArgLoc::Stack(32)]);
+    }
 }
