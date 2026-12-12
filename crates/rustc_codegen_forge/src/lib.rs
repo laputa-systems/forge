@@ -101,7 +101,15 @@ mod builtins_archive;
 #[allow(dead_code)]
 mod builtins_stage;
 
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+mod builtins_admission;
+// Check presence, not truthiness: a malformed opt-in should fail rather than
+// falling through to the normal archive writer.
+const BUILTINS_SCRATCH: &str = "FORGE_SCRATCH_X86_NONE_BUILTINS";
+
 pub struct ForgeCodegenBackend {
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    builtins_receipt: std::sync::Mutex<Option<builtins_admission::Receipt>>,
     #[cfg(not(forge_rustc_1_100))]
     thin_lto: std::sync::atomic::AtomicBool,
     /// `__FORGE_LLVM_CODEGEN`: LLVM generates this crate's code, and Forge
@@ -118,6 +126,8 @@ pub struct ForgeCodegenBackend {
 impl ForgeCodegenBackend {
     fn new() -> Self {
         ForgeCodegenBackend {
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            builtins_receipt: std::sync::Mutex::new(None),
             #[cfg(not(forge_rustc_1_100))]
             thin_lto: std::sync::atomic::AtomicBool::new(driver::crate_wide_opt(false)),
             llvm: None,
@@ -154,6 +164,19 @@ pub(crate) fn layout_align(layout: rustc_middle::ty::layout::TyAndLayout<'_>) ->
     #[cfg(not(forge_rustc_1_102))]
     {
         *layout.align
+    }
+}
+
+fn require_supported_builtins_scratch(sess: &InitSession, llvm: bool) {
+    if std::env::var_os(BUILTINS_SCRATCH).is_none() {
+        return;
+    }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    builtins_admission::early(sess, llvm);
+    #[cfg(not(all(target_os = "linux", forge_pinned_nov09, feature = "backend")))]
+    {
+        let _ = llvm;
+        sess.dcx().fatal("Forge builtins scratch mode requires the pinned Nov 9 Linux native backend");
     }
 }
 
@@ -217,6 +240,7 @@ impl CodegenBackend for ForgeCodegenBackend {
 
     #[cfg(forge_rustc_1_100)]
     fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {
+        require_supported_builtins_scratch(sess, self.llvm.is_some());
         // LLVM's target machine features; the rest is what Forge says, so
         // that the MIR rustc writes in the metadata is the same.
         let global_backend_features = match self.llvm.as_mut() {
@@ -236,6 +260,7 @@ impl CodegenBackend for ForgeCodegenBackend {
 
     #[cfg(not(forge_rustc_1_100))]
     fn init(&self, sess: &Session) {
+        require_supported_builtins_scratch(sess, self.llvm.is_some());
         match &self.llvm {
             Some(llvm) => llvm.init(sess),
             None => init_common(sess),
@@ -364,6 +389,17 @@ impl CodegenBackend for ForgeCodegenBackend {
     }
 
     fn codegen_crate(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if std::env::var_os(BUILTINS_SCRATCH).is_some() {
+            let receipt = builtins_admission::admit(tcx).unwrap_or_else(|e|
+                tcx.dcx().fatal(format!("Forge builtins scratch admission refused: {e}")));
+            let mut slot = self.builtins_receipt.lock().unwrap();
+            if slot.replace(receipt).is_some() {
+                tcx.dcx().fatal("duplicate Forge builtins scratch receipt");
+            }
+            drop(slot);
+            return Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx));
+        }
         if let Some(llvm) = &self.llvm {
             return llvm.codegen_crate(tcx);
         }
@@ -414,6 +450,20 @@ impl CodegenBackend for ForgeCodegenBackend {
             .downcast::<rustc_codegen_ssa::back::write::OngoingCodegen<driver::ForgeDriver>>()
             .unwrap()
             .join(sess, incr_comp_session, crate_info);
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if std::env::var_os(BUILTINS_SCRATCH).is_some() {
+            let slot = self.builtins_receipt.lock().unwrap();
+            let receipt = slot.as_ref().unwrap_or_else(||
+                sess.dcx().fatal("missing Forge builtins scratch receipt at join"));
+            if incr_comp_session.is_some() || !products.is_empty() || !driver::audited_builtin_cgus_drained() {
+                sess.dcx().fatal("Forge builtins scratch CGU set not exhausted or incremental output present");
+            }
+            receipt.validate_modules(&modules).unwrap_or_else(|e|
+                sess.dcx().fatal(format!("Forge builtins CGU handoff refused: {e}")));
+            timings::backend_done();
+            // This path does not load any deferred dependency or assembly objects.
+            return (modules, products);
+        }
         // The native code of the dependencies that left it to this link.
         match driver::deferred_objects(outputs) {
             Ok(more) => modules.modules.extend(more),
@@ -437,6 +487,17 @@ impl CodegenBackend for ForgeCodegenBackend {
     ) {
         if let Some(llvm) = &self.llvm {
             return llvm.link(sess, compiled_modules, crate_info, metadata, outputs);
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if std::env::var_os(BUILTINS_SCRATCH).is_some() {
+            let receipt = self.builtins_receipt.lock().unwrap().take().unwrap_or_else(||
+                sess.dcx().fatal("missing Forge builtins scratch receipt at link"));
+            let archive = receipt.archive(sess, outputs, &crate_info, &compiled_modules).unwrap_or_else(|e|
+                sess.dcx().fatal(format!("Forge builtins scratch link refused: {e}")));
+            rustc_codegen_ssa::back::link::link_binary(
+                sess, &archive, compiled_modules, crate_info, metadata, outputs, self.name(),
+            );
+            return;
         }
         let link_started = timings::enabled().then(|| (crate_info.local_crate_name.to_string(), timings::now_us()));
         hide_rust_symbols_of_executable(sess, &mut crate_info);

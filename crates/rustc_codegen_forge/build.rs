@@ -31,6 +31,14 @@ fn rustc_nightly_commit_date() -> Option<String> {
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(forge_sectioned_std)");
+    println!("cargo::rustc-check-cfg=cfg(forge_pinned_nov09)");
+    if std::env::var_os("RUSTC").and_then(|rustc| {
+        std::process::Command::new(rustc).arg("-vV").output().ok()
+    }).is_some_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout)
+        .lines().any(|line| line == "commit-hash: 5b7b37aefcb5b2fba3c2392bc9065b9e4602d494"))
+    {
+        println!("cargo::rustc-cfg=forge_pinned_nov09");
+    }
     println!("cargo::rustc-check-cfg=cfg(forge_rustc_2026_11_09)");
     println!("cargo::rustc-check-cfg=cfg(forge_rustc_1_100)");
     println!("cargo::rustc-check-cfg=cfg(forge_rustc_1_102)");

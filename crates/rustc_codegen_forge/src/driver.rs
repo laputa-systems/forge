@@ -194,6 +194,36 @@ pub(crate) fn lower_ahead(tcx: TyCtxt<'_>) {
     ));
 }
 
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn prepare_builtin_cgus(tcx: TyCtxt<'_>) -> Result<(AuditedBuiltinCgus, Vec<Symbol>), forge::Error> {
+    let mut names: Vec<_> = tcx.collect_and_partition_mono_items(()).codegen_units
+        .iter().map(|cgu| cgu.name()).collect();
+    names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    let mut lowered: Vec<_> = names.iter().map(|&name| codegen_cgu(tcx, name)).collect();
+    if lowered.is_empty() || lowered.iter().any(|unit| {
+        !unit.asm.is_empty() || !unit.asm_syms.is_empty() || unit.assembly_linker.is_some()
+            || unit.dump_ir || !matches!(unit.lto, crate::lto::Role::None)
+            || !unit.opts.compiler_builtins
+    }) {
+        return Err(forge::Error("compiler-builtins CGUs must be native audited units without global assembly or LTO".into()));
+    }
+    let modules = lowered.iter_mut().map(|unit|
+        std::mem::replace(&mut unit.module, forge::ir::Module::new())).collect();
+    let (legalized, counts) = forge::audit_then_prelegalize_freestanding_builtin_cgus(modules)?;
+    if legalized.len() != lowered.len() || !(1..=18).contains(&counts.0) || counts.1 == 0 {
+        return Err(forge::Error("invalid compiler-builtins IR audit receipt".into()));
+    }
+    for (unit, module) in lowered.iter_mut().zip(legalized) {
+        unit.module = module;
+    }
+    Ok((AuditedBuiltinCgus { modules: names.iter().copied().zip(lowered).collect(), counts }, names))
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audited_builtin_cgus_drained() -> bool {
+    matches!(LOWERED.lock().unwrap().as_ref(), Some(LoweredCgus::Audited(cgus)) if cgus.modules.is_empty())
+}
+
 /// Audit the exact in-memory modules available for handoff, without regenerating
 /// them or mutating the legalizer's compiler-builtins guard.
 #[cfg(feature = "backend")]

@@ -1,4 +1,4 @@
-//! Diagnostic-only audit for the exact freestanding compiler-builtins lane.
+//! IR-only audit for the exact freestanding compiler-builtins lane.
 //!
 //! Overlay proposed helper edges on the IR without changing native code admission.
 //! The graph is conservative: ambiguous imports, indirect calls, assembly-only
@@ -6,41 +6,169 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Error, codegen::legalize::func_id_libcall, ir::{
-    ArgPurpose, BinaryOp, FuncId, InstData, Linkage, Module, StackProtector, Type,
+    ArgPurpose, BinaryOp, FuncId, Inst, InstData, Linkage, Module, StackProtector, Type,
 }};
 
 type Node = (usize, FuncId);
 
+type Site = (Node, Inst);
+type Globals<'a> = BTreeMap<&'a str, Vec<Node>>;
+
+#[derive(Clone, Copy)]
+struct Rewrite {
+    name: &'static str,
+    target: Node,
+}
+
+/// Private, borrowed proof for one CGU. The only constructor is the
+/// archive-owned audit-and-rewrite transaction below.
+pub(crate) struct CguProof<'a> {
+    unit: usize,
+    rewrites: &'a BTreeMap<Site, Rewrite>,
+}
+
+impl CguProof<'_> {
+    /// Same-CGU definitions retain their existing FuncId; cross-CGU calls
+    /// use the normal import path. Names alone never grant a rewrite.
+    pub(crate) fn binding(&self, id: FuncId, inst: Inst, name: &str) -> Result<Option<FuncId>, Error> {
+        match self.rewrites.get(&((self.unit, id), inst)) {
+            Some(r) if r.name == name => Ok((r.target.0 == self.unit).then_some(r.target.1)),
+            _ => Err(Error(format!("unproved freestanding compiler-builtins rewrite to {name}"))),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View { Diagnostic, Prospective, Actual }
+
+#[derive(Default, PartialEq, Eq)]
+struct Coverage {
+    roots: BTreeSet<Node>,
+    complete: BTreeSet<Node>,
+    edges: BTreeSet<(Node, Node)>,
+}
+
+struct Audit {
+    coverage: Coverage,
+    rewrites: BTreeMap<Site, Rewrite>,
+}
+
 pub(crate) fn audit(modules: &[&Module]) -> Result<(usize, usize), Error> {
+    let proof = inspect(modules, View::Diagnostic)?;
+    Ok((proof.coverage.roots.len(), proof.coverage.complete.len()))
+}
+
+pub(crate) fn prelegalize(mut modules: Vec<Module>) -> Result<(Vec<Module>, (usize, usize)), Error> {
+    if modules.is_empty() {
+        return Err(Error("cannot audit an empty freestanding compiler-builtins archive".into()));
+    }
+    for m in &modules {
+        crate::ir::verify::verify_module(m).map_err(|e| Error(format!("before archive prelegalization: {e}")))?;
+    }
+    // Borrow *all* source CGUs before any rewrite. Clearing these
+    // borrows does not expose the proof or a partly legalized archive.
+    let refs = modules.iter().collect::<Vec<_>>();
+    let before = inspect(&refs, View::Prospective)?;
+    drop(refs);
+    for (unit, m) in modules.iter_mut().enumerate() {
+        super::soft_float::legalize_audited(m, &CguProof { unit, rewrites: &before.rewrites })?;
+        crate::ir::verify::verify_module(m).map_err(|e| Error(format!("after archive prelegalization: {e}")))?;
+    }
+
+    let refs = modules.iter().collect::<Vec<_>>();
+    let after = inspect(&refs, View::Actual)?;
+    if before.coverage != after.coverage {
+        return Err(Error("archive prelegalization changed helper root or dependency coverage".into()));
+    }
+    let globals = definitions(&refs);
+    for (&(caller, inst), r) in &before.rewrites {
+        let m = refs[caller.0];
+        let Some(&InstData::Call { callee, .. }) = m.body(caller.1).and_then(|f| f.insts.get(inst.index())) else {
+            return Err(Error(format!("proved rewrite to {} did not produce a direct call", r.name)));
+        };
+        let name = called_symbol(m, callee)?;
+        if name != r.name || resolve(&refs, &globals, Some(caller.0), name)? != r.target {
+            return Err(Error(format!("proved rewrite to {} changed target", r.name)));
+        }
+    }
+    drop(globals);
+    drop(refs);
+
+    // The ordinary guarded pass is the one native compilation would run.
+    // Prove a second pass cannot introduce or silently alter canonical IR.
+    for m in &mut modules {
+        let canonical = |m: &Module| crate::ir::sidecar::encode_wire_module(m)
+            .map_err(|e| Error(format!("encode canonical freestanding compiler-builtins IR: {e}")));
+        let before = canonical(m)?;
+        super::soft_float::legalize(m, true)?;
+        if before != canonical(m)? {
+            return Err(Error("guarded freestanding compiler-builtins legalization was not idempotent".into()));
+        }
+    }
+    Ok((modules, (after.coverage.roots.len(), after.coverage.complete.len())))
+}
+
+fn definitions<'a>(modules: &[&'a Module]) -> Globals<'a> {
     let mut globals = BTreeMap::<&str, Vec<Node>>::new();
-    let mut roots = BTreeSet::new();
     for (unit, m) in modules.iter().enumerate() {
         for (i, d) in m.decls.funcs.iter().enumerate() {
             if d.linkage.is_definition() && d.linkage != Linkage::Local {
                 globals.entry(&d.name).or_default().push((unit, FuncId::new(i)));
             }
         }
-        for f in m.bodies.iter().flatten() {
+    }
+    globals
+}
+
+fn inspect(modules: &[&Module], view: View) -> Result<Audit, Error> {
+    let globals = definitions(modules);
+    let mut coverage = Coverage::default();
+    let mut rewrites = BTreeMap::new();
+    for (unit, m) in modules.iter().enumerate() {
+        for (id, f) in m.defined_funcs() {
             for (_, i) in f.layout_insts() {
-                if let Some(name) = super::soft_float::proposed_helper(f, *f.inst(i)) {
-                    roots.insert(name);
+                let inst = *f.inst(i);
+                if let Some(name) = super::soft_float::proposed_helper(f, inst) {
+                    if view == View::Actual {
+                        return Err(Error(format!("{}: prospective {name} remains after archive prelegalization", f.name)));
+                    }
+                    let target = resolve(modules, &globals, Some(unit), name)?;
+                    if view == View::Prospective {
+                        let sig = super::soft_float::proposed_helper_signature(f, inst)?;
+                        let d = modules[target.0].decls.func(target.1);
+                        if !d.nounwind || super::soft_float::carrier_signature(&d.sig)? != sig {
+                            return Err(Error(format!("{}: incompatible ABI or unwind contract for {name}", f.name)));
+                        }
+                        rewrites.insert(((unit, id), i), Rewrite { name, target });
+                    }
+                    coverage.roots.insert(target);
                 }
-                if let InstData::Call { callee, .. } = *f.inst(i) {
+                if let InstData::Call { callee, .. } = inst {
                     let name = called_symbol(m, callee)?;
                     if super::soft_float::HELPERS.contains(&name) {
-                        roots.insert(name);
+                        let target = resolve(modules, &globals, Some(unit), name)?;
+                        if view != View::Diagnostic
+                            && let Some(caller) = m.decls.funcs.get(callee.index())
+                        {
+                            let def = modules[target.0].decls.func(target.1);
+                            if super::soft_float::carrier_signature(&caller.sig)?
+                                != super::soft_float::carrier_signature(&def.sig)?
+                                || (caller.nounwind && !def.nounwind)
+                            {
+                                return Err(Error(format!("{}: incompatible ABI or unwind contract for {name}", f.name)));
+                            }
+                        }
+                        coverage.roots.insert(target);
                     }
                 }
             }
         }
     }
-    let mut completed = BTreeSet::new();
     let mut visiting = Vec::new();
-    for name in &roots {
-        let node = resolve(modules, &globals, None, name)?;
-        walk(modules, &globals, node, &mut visiting, &mut completed)?;
+    for node in coverage.roots.clone() {
+        walk(modules, &globals, view, node, &mut visiting, &mut coverage.complete, &mut coverage.edges)?;
     }
-    Ok((roots.len(), completed.len()))
+    Ok(Audit { coverage, rewrites })
 }
 
 fn called_symbol(m: &Module, callee: FuncId) -> Result<&str, Error> {
@@ -53,7 +181,7 @@ fn called_symbol(m: &Module, callee: FuncId) -> Result<&str, Error> {
 
 fn resolve(
     modules: &[&Module],
-    globals: &BTreeMap<&str, Vec<Node>>,
+    globals: &Globals<'_>,
     local: Option<usize>,
     name: &str,
 ) -> Result<Node, Error> {
@@ -72,10 +200,12 @@ fn resolve(
 
 fn walk(
     modules: &[&Module],
-    globals: &BTreeMap<&str, Vec<Node>>,
+    globals: &Globals<'_>,
+    view: View,
     node: Node,
     visiting: &mut Vec<Node>,
     completed: &mut BTreeSet<Node>,
+    resolved_edges: &mut BTreeSet<(Node, Node)>,
 ) -> Result<(), Error> {
     if completed.contains(&node) {
         return Ok(());
@@ -99,12 +229,14 @@ fn walk(
     for (_, i) in f.layout_insts() {
         let mut edges = [None, None];
         let inst = *f.inst(i);
-        if let Some(name) = super::soft_float::proposed_helper(f, inst) {
+        if view != View::Actual && let Some(name) = super::soft_float::proposed_helper(f, inst) {
             edges[0] = Some(name);
         }
         match inst {
             InstData::CallIndirect { .. } =>
                 return Err(Error(format!("{name}: indirect call in a helper dependency"))),
+            InstData::Invoke { .. } if view != View::Diagnostic =>
+                return Err(Error(format!("{name}: invoke/unwind flow in a helper dependency"))),
             InstData::Call { callee, .. } => {
                 edges[0] = Some(called_symbol(m, callee)?);
                 // x86 lowers a large by-value argument to a memcpy.
@@ -130,7 +262,8 @@ fn walk(
         for edge in edges.into_iter().flatten() {
             let target = resolve(modules, globals, Some(unit), edge)
                 .map_err(|e| Error(format!("{name} -> {edge}: {e}")))?;
-            walk(modules, globals, target, visiting, completed)?;
+            resolved_edges.insert((node, target));
+            walk(modules, globals, view, target, visiting, completed, resolved_edges)?;
         }
     }
     visiting.pop();
@@ -164,4 +297,76 @@ mod tests {
         assert!(err.contains("unresolved helper dependency __muldf3"), "{err}");
     }
 
+
+    fn module(src: &str, nounwind: &[&str]) -> Module {
+        let mut m = parse_module(src).unwrap();
+        for &name in nounwind {
+            let id = m.decls.func_by_name(name).unwrap();
+            m.decls.funcs[id.index()].nounwind = true;
+        }
+        m
+    }
+
+    const MULTIPLY: &str = "func @libm(f64, f64) -> f64 export {\nblock0(a: f64, b: f64):\n  r = fmul a, b\n  return r\n}\n";
+    const MUL_LEAF: &str = "func @__muldf3(f64, f64) -> f64 export {\nblock0(a: f64, b: f64):\n  return a\n}\n";
+    const ADD_LEAF: &str = "func @__adddf3(i64, i64) -> i64 export {\nblock0(a: i64, b: i64):\n  return b\n}\n";
+
+    #[test]
+    fn prelegalization_keeps_same_cgu_helper_definition_and_native_guard() {
+        for linkage in ["export", "local"] {
+            let source = format!("{MULTIPLY}{}", MUL_LEAF.replace("export", linkage));
+            let m = module(&source, &["__muldf3"]);
+            let libm = m.decls.func_by_name("libm").unwrap();
+            let helper = m.decls.func_by_name("__muldf3").unwrap();
+            let mut normal = m.clone();
+            let err = super::super::soft_float::legalize(&mut normal, false).unwrap_err().to_string();
+            assert!(err.contains("recursive"), "{err}");
+
+            let (out, counts) = prelegalize(vec![m]).unwrap();
+            assert_eq!(counts, (1, 1));
+            let m = &out[0];
+            assert_eq!(m.decls.funcs.len(), 2);
+            assert!(m.decls.func(helper).linkage.is_definition());
+            assert!(m.decls.func(helper).nounwind);
+            assert!(m.body(helper).is_some());
+            assert!(m.body(libm).unwrap().insts.iter().any(|i| matches!(i,
+                InstData::Call { callee, .. } if *callee == helper)));
+        }
+    }
+
+    #[test]
+    fn prelegalization_preserves_archive_order_and_recurses_through_all_proved_roots() {
+        let mu = module("decl @worker(f64, f64) -> f64 import\nfunc @__muldf3(f64, f64) -> f64 export {\nblock0(a: f64, b: f64):\n  r = call @worker(a, b)\n  return r\n}\n", &["__muldf3"]);
+        let worker = module("func @worker(f64, f64) -> f64 export {\nblock0(a: f64, b: f64):\n  r = fadd a, b\n  return r\n}\n", &[]);
+        let mut normal = worker.clone();
+        let err = super::super::soft_float::legalize(&mut normal, true).unwrap_err().to_string();
+        assert!(err.contains("recursive"), "{err}");
+
+        let (out, counts) = prelegalize(vec![module(MULTIPLY, &[]), mu, worker, module(ADD_LEAF, &["__adddf3"])]).unwrap();
+        assert_eq!(counts, (2, 3));
+        for (m, first) in out.iter().zip(["libm", "__muldf3", "worker", "__adddf3"]) {
+            assert_eq!(m.defined_funcs().next().unwrap().1.name, first);
+        }
+        for (unit, name) in [(0, "__muldf3"), (2, "__adddf3")] {
+            let d = out[unit].decls.func(out[unit].decls.func_by_name(name).unwrap());
+            assert_eq!(d.linkage, Linkage::Import);
+            assert!(d.nounwind);
+        }
+    }
+
+    #[test]
+    fn prelegalization_rejects_signature_unwind_ambiguity_cycles_and_unsupported_ops() {
+        let fresh = || module(MULTIPLY, &[]);
+        let reject = |modules| prelegalize(modules).unwrap_err().to_string();
+        let mismatch = module(&MUL_LEAF.replace("f64", "i32"), &["__muldf3"]);
+        assert!(reject(vec![fresh(), mismatch]).contains("incompatible ABI or unwind"));
+        assert!(reject(vec![fresh(), module(MUL_LEAF, &[])]).contains("incompatible ABI or unwind"));
+        let helper = || module(MUL_LEAF, &["__muldf3"]);
+        assert!(reject(vec![fresh(), helper(), helper()]).contains("ambiguous"));
+        assert!(reject(vec![fresh()]).contains("unresolved"));
+        let cyc = module(&MULTIPLY.replace("@libm", "@__muldf3"), &["__muldf3"]);
+        assert!(reject(vec![cyc]).contains("__muldf3 -> __muldf3"));
+        let sqrt = module("func @f(f64) -> f64 export {\nblock0(a: f64):\n  r = sqrt.f64 a\n  return r\n}\n", &[]);
+        assert!(reject(vec![fresh(), helper(), sqrt]).contains("unsupported freestanding soft-float operation sqrt"));
+    }
 }

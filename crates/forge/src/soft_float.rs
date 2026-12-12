@@ -51,15 +51,37 @@ pub(crate) fn proposed_helper(f: &Function, inst: InstData) -> Option<&'static s
     }
 }
 
+pub(crate) fn proposed_helper_signature(f: &Function, inst: InstData) -> Result<Signature, Error> {
+    let shape = match inst {
+        InstData::Binary { op, args } => {
+            let src = f.value_type(args[0]);
+            arithmetic_helper(op, src).map(|_| (vec![src, src], src))
+        }
+        InstData::Unary { op, ty, arg } =>
+            cast_helper(op, f.value_type(arg), ty).map(|(_, promoted)| (vec![promoted], ty)),
+        _ => None,
+    };
+    let (params, ret) = shape.ok_or_else(|| Error(format!("{}: unrecognized prospective helper", f.name)))?;
+    let params = params.into_iter().map(carrier).collect::<Result<Vec<_>, _>>()?;
+    Ok(Signature::new(&params, &[carrier(ret)?]))
+}
+
+pub(crate) fn carrier_signature(sig: &Signature) -> Result<Signature, Error> {
+    let mut converted = sig.clone();
+    signature(&mut converted)?;
+    Ok(converted)
+}
+
 fn call_helper(
     f: &mut Function,
     decls: &mut ModuleDecls,
     building_helpers: bool,
+    approved: Option<Option<crate::ir::FuncId>>,
     name: &str,
     sig: Signature,
     args: &[Value],
 ) -> Result<InstData, Error> {
-    if building_helpers {
+    if building_helpers && approved.is_none() {
         return Err(Error(format!(
             "{}: recursive freestanding soft-float lowering to {name} is forbidden while building compiler-builtins; implement the helper with integer operations",
             f.name
@@ -69,6 +91,15 @@ fn call_helper(
         return Err(Error(format!(
             "{}: data symbol conflicts with freestanding soft-float helper {name}", f.name
         )));
+    }
+    if let Some(Some(callee)) = approved {
+        let d = decls.func(callee);
+        if d.name != name || !d.linkage.is_definition() || d.sig != sig || !d.nounwind {
+            return Err(Error(format!(
+                "{}: incompatible same-CGU ABI or unwind contract for {name}", f.name
+            )));
+        }
+        return Ok(InstData::Call { callee, args: f.make_list(args) });
     }
     if let Some(id) = decls.func_by_name(name) {
         let d = decls.func(id);
@@ -100,6 +131,18 @@ fn signature(sig: &mut Signature) -> Result<(), Error> {
 }
 
 pub(crate) fn legalize(module: &mut Module, compiler_builtins: bool) -> Result<(), Error> {
+    legalize_with_proof(module, compiler_builtins, None)
+}
+
+pub(crate) fn legalize_audited(module: &mut Module, proof: &super::builtin_graph::CguProof<'_>) -> Result<(), Error> {
+    legalize_with_proof(module, true, Some(proof))
+}
+
+fn legalize_with_proof(
+    module: &mut Module,
+    compiler_builtins: bool,
+    proof: Option<&super::builtin_graph::CguProof<'_>>,
+) -> Result<(), Error> {
     // Every compiler-builtins CGU is guarded, including a CGU that merely
     // calls a helper defined in another CGU. Also guard raw IR modules that
     // define one of these symbols but have no rustc crate metadata.
@@ -108,14 +151,21 @@ pub(crate) fn legalize(module: &mut Module, compiler_builtins: bool) -> Result<(
     for d in &mut module.decls.funcs {
         signature(&mut d.sig)?;
     }
-    for f in module.bodies.iter_mut().flatten() {
-        body(f, &mut module.decls, building_helpers)?;
+    for (id, f) in module.bodies.iter_mut().enumerate() {
+        if let Some(f) = f {
+            body(f, &mut module.decls, building_helpers, proof.map(|p| (p, crate::ir::FuncId::new(id))))?;
+        }
     }
     module.bodies.resize_with(module.decls.funcs.len(), || None);
     Ok(())
 }
 
-fn body(f: &mut Function, decls: &mut ModuleDecls, building_helpers: bool) -> Result<(), Error> {
+fn body(
+    f: &mut Function,
+    decls: &mut ModuleDecls,
+    building_helpers: bool,
+    proof: Option<(&super::builtin_graph::CguProof<'_>, crate::ir::FuncId)>,
+) -> Result<(), Error> {
     if f.values.iter().any(|v| v.ty.is_float()) {
         for b in f.layout.clone() {
             let old = std::mem::take(&mut f.blocks[b.index()].insts);
@@ -161,7 +211,8 @@ fn body(f: &mut Function, decls: &mut ModuleDecls, building_helpers: bool) -> Re
                             )))?;
                             let bits = carrier(ty)?;
                             let sig = Signature::new(&[bits, bits], &[bits]);
-                            Some(call_helper(f, decls, building_helpers, name, sig, &args)?)
+                            let approved = proof.map(|(p, id)| p.binding(id, i, name)).transpose()?;
+                            Some(call_helper(f, decls, building_helpers, approved, name, sig, &args)?)
                         }
                         InstData::Unary {
                             op: op @ (UnaryOp::SToF | UnaryOp::UToF | UnaryOp::FPromote | UnaryOp::FDemote),
@@ -185,7 +236,8 @@ fn body(f: &mut Function, decls: &mut ModuleDecls, building_helpers: bool) -> Re
                                 arg
                             };
                             let sig = Signature::new(&[carrier(arg_ty)?], &[carrier(dst)?]);
-                            Some(call_helper(f, decls, building_helpers, name, sig, &[arg])?)
+                            let approved = proof.map(|(p, id)| p.binding(id, i, name)).transpose()?;
+                            Some(call_helper(f, decls, building_helpers, approved, name, sig, &[arg])?)
                         }
                         InstData::Unary { op: op @ (UnaryOp::FToSSat | UnaryOp::FToUSat), ty, arg } =>
                             Some(saturating_cast(f, &mut new, i, op == UnaryOp::FToSSat, ty, arg)?),
