@@ -622,9 +622,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: sh -n install.sh
-        run: sh -n install.sh && sh -n scripts/ci/musl-host.sh && sh -n scripts/release/package.sh && sh -n scripts/release/build-stage2-pgo.sh && sh -n scripts/ci/forge.sh
+        run: sh -n install.sh && sh -n scripts/ci/musl-host.sh && sh -n scripts/release/package.sh && sh -n scripts/release/build-stage2-pgo.sh && sh -n scripts/ci/forge.sh && sh -n scripts/release/buildlib.sh
       - name: shellcheck
-        run: shellcheck -s sh install.sh scripts/release/package.sh scripts/release/build-stage2-pgo.sh scripts/ci/forge.sh
+        run: shellcheck -s sh install.sh scripts/release/package.sh scripts/release/build-stage2-pgo.sh scripts/ci/forge.sh scripts/release/buildlib.sh
       - name: install.ps1 parses
         shell: pwsh
         run: |
