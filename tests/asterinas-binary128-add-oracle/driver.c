@@ -1,0 +1,38 @@
+#include <stdint.h>
+#include <stddef.h>
+typedef __uint128_t Q;
+typedef struct {uint64_t alo,ahi,blo,bhi,wlo,whi;} vec;
+extern const vec vectors_begin[], vectors_end[];
+extern Q __addtf3(Q,Q);
+#ifdef WRAP_NORM
+extern volatile uint64_t quad_norm_hits;
+#endif
+static Q q(uint64_t h,uint64_t l) {return ((Q)h<<64)|l;}
+static void diagnostic(uint64_t k,Q a,Q b,Q want,Q got) {
+    char s[5*33]; unsigned j=0;
+    const char *hex="0123456789abcdef";
+    Q f[]={k,a,b,want,got};
+    for(unsigned i=0;i<5;i++) {
+        for(int n=124;n>=0;n-=4) s[j++]=hex[(unsigned)(f[i]>>n)&15];
+        s[j++]=i==4?'\n':' ';
+    }
+    register long rax __asm__("rax")=1;
+    register long rdi __asm__("rdi")=2;
+    register char *rsi __asm__("rsi")=s;
+    register long rdx __asm__("rdx")=j;
+    __asm__ volatile("syscall":"+a"(rax):"D"(rdi),"S"(rsi),"d"(rdx):"rcx","r11","memory");
+}
+int run_vectors(void) {
+#ifdef WRAP_NORM
+    uint64_t hits=quad_norm_hits;
+    if(__addtf3(q(0,1),q(0,2))!=q(0,3)) return 51;
+    if(quad_norm_hits-hits!=2) return 52;
+#endif
+    for(size_t i=0;i<(size_t)(vectors_end-vectors_begin);++i) {
+        const vec *v=&vectors_begin[i];
+        Q a=q(v->ahi,v->alo), b=q(v->bhi,v->blo);
+        Q want=q(v->whi,v->wlo), got=__addtf3(a,b);
+        if(got!=want) {diagnostic(i,a,b,want,got);return 10;}
+    }
+    return 0;
+}
