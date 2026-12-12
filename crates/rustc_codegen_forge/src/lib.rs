@@ -390,6 +390,25 @@ impl CodegenBackend for ForgeCodegenBackend {
 
     fn codegen_crate(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if scratch_quad_transport() || std::env::var_os("FORGE_AUDIT_X86_NONE_QUAD_TRANSPORT").is_some() {
+            use rustc_session::config::OutputType;
+            if self.llvm.is_some() || std::env::var_os(BUILTINS_SCRATCH).is_some()
+                || tcx.dep_graph.is_fully_enabled()
+                || !matches!(driver::lto_role(tcx), lto::Role::None)
+                || !tcx.native_libraries(rustc_hir::def_id::LOCAL_CRATE).is_empty()
+                || tcx.crate_types() != [CrateType::Rlib]
+                || tcx.sess.opts.output_types.len() != 1
+                || !tcx.sess.opts.output_types.contains_key(&OutputType::Object)
+            {
+                tcx.dcx().fatal("Forge scalar f128 proof accepts only isolated object codegen without LLVM, incremental, LTO or native libraries");
+            }
+            let (bodies, quad_slots, calls) = crate::base::audit_scalar_quad_transport(tcx);
+            if !scratch_quad_transport() || std::env::var_os("FORGE_AUDIT_X86_NONE_QUAD_TRANSPORT").is_some() {
+                tcx.dcx().fatal(format!("Forge scalar f128 audit: {bodies} bodies, {quad_slots} quad slots, {calls} calls; no artifact emitted"));
+            }
+            return Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx));
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if std::env::var_os(BUILTINS_SCRATCH).is_some() {
             let receipt = builtins_admission::admit(tcx).unwrap_or_else(|e|
                 tcx.dcx().fatal(format!("Forge builtins scratch admission refused: {e}")));
@@ -3778,4 +3797,10 @@ fn main() {
         ]);
         assert_eq!(x86_cfg("native", "", &[]), ["x87", "fxsr", "sse", "sse2"]);
     }
+}
+
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn scratch_quad_transport() -> bool {
+    std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
 }

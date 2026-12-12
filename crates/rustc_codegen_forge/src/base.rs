@@ -529,6 +529,8 @@ pub(crate) fn try_scalar_to_ir(tcx: TyCtxt<'_>, s: Scalar) -> Option<Type> {
             Float::F16 if matches!(tcx.sess.target.arch, rustc_target::spec::Arch::AArch64 | rustc_target::spec::Arch::X86_64) => Type::F16,
             Float::F32 => Type::F32,
             Float::F64 => Type::F64,
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            Float::F128 if crate::scratch_quad_transport() => Type::I128,
             Float::F128 if matches!(tcx.sess.target.arch, rustc_target::spec::Arch::AArch64 | rustc_target::spec::Arch::X86_64) => Type::V128,
             _ => return None,
         },
@@ -2543,4 +2545,106 @@ fn leave_inline_asm<'tcx>(
         }
         (_, None) => fx.bcx.trap(1),
     }
+}
+
+/// Validate fully typed bodies before any Forge representation is chosen.
+/// The diagnostic caller reports only a receipt; the isolated object-emission
+/// caller requires this same proof before selecting scalar transport lowering.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_scalar_quad_transport<'tcx>(tcx: TyCtxt<'tcx>) -> (usize, usize, usize) {
+    use rustc_abi::{CanonAbi, ExternAbi};
+    use rustc_middle::mono::MonoItem;
+    use rustc_target::callconv::PassMode;
+
+    let refuse = |reason: &str| -> ! {
+        tcx.dcx().fatal(format!("Forge scalar f128 audit refused: {reason}"))
+    };
+    if tcx.sess.opts.target_triple != rustc_target::spec::TargetTuple::from_tuple("x86_64-unknown-none")
+        || tcx.sess.target.llvm_target != "x86_64-unknown-none-elf"
+    {
+        refuse("target must be pinned x86_64-unknown-none");
+    }
+    let quad = |t: Ty<'tcx>| matches!(t.kind(), ty::Float(ty::FloatTy::F128));
+    let supported_ty = |t: Ty<'tcx>| quad(t) || t == tcx.types.u64;
+    let check_sig = |instance: Instance<'tcx>| {
+        if !matches!(instance.def, InstanceKind::Item(_)) || !instance.args.is_empty() {
+            refuse("generic function, intrinsic, or shim");
+        }
+        let abi = FullyMonomorphizedLayoutCx(tcx).fn_abi_of_instance(instance, ty::List::empty());
+        if abi.c_variadic || !matches!(abi.conv, CanonAbi::C | CanonAbi::Rust) {
+            refuse("non-direct calling convention");
+        }
+        for slot in std::iter::once(&abi.ret).chain(abi.args.iter()) {
+            if !supported_ty(slot.layout.ty)
+                || !matches!(slot.mode, PassMode::Direct(_))
+                || !matches!(slot.layout.backend_repr, BackendRepr::Scalar(_))
+            {
+                refuse("non-direct scalar ABI slot (expected Rust f128 or u64)");
+            }
+        }
+        let quad_slots = std::iter::once(&abi.ret).chain(abi.args.iter()).filter(|a| quad(a.layout.ty)).count();
+        if quad_slots != 0
+            && (!matches!(abi.conv, CanonAbi::C)
+                || !matches!(
+                    tcx.fn_sig(instance.def_id()).skip_binder().skip_binder().abi(),
+                    ExternAbi::C { unwind: false }
+                ))
+        {
+            refuse("f128 transport requires the proven extern C ABI");
+        }
+        quad_slots
+    };
+    let mut bodies = 0;
+    let mut quad_slots = 0;
+    let mut calls = 0;
+    let cgus = tcx.collect_and_partition_mono_items(()).codegen_units;
+    let mut inspected = FxHashSet::default();
+    for cgu in cgus {
+        for (item, _) in cgu.items_in_deterministic_order(tcx) {
+            let MonoItem::Fn(instance) = item else { refuse("static or assembly item") };
+            if !inspected.insert(instance) { continue; }
+            if tcx.codegen_instance_attrs(instance.def).flags.contains(CodegenFnAttrFlags::NAKED) {
+                refuse("naked function");
+            }
+            bodies += 1;
+            quad_slots += check_sig(instance);
+            let mir = tcx.instance_mir(instance.def);
+            if mir.local_decls.iter().any(|decl| !supported_ty(decl.ty)) {
+                refuse("non-scalar MIR local");
+            }
+            let direct_local = |op: &Operand<'_>| {
+                matches!(op, Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty())
+            };
+            for block in mir.basic_blocks.iter() {
+                for statement in &block.statements {
+                    match &statement.kind {
+                        StatementKind::Nop | StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {}
+                        StatementKind::Assign(pair) => match &**pair {
+                            (place, Rvalue::Use(op, _)) if place.projection.is_empty() && direct_local(op) => {}
+                            _ => refuse("unsupported MIR assignment (no cast, arithmetic, or memory)"),
+                        },
+                        _ => refuse("unsupported MIR statement"),
+                    }
+                }
+                match &block.terminator().kind {
+                    TerminatorKind::Return | TerminatorKind::Goto { .. } => {}
+                    TerminatorKind::Call { func, args, destination, target: Some(_), .. }
+                        if destination.projection.is_empty() && args.iter().all(|arg| direct_local(&arg.node)) =>
+                    {
+                        let ty::FnDef(def, generics) = *func.ty(mir, tcx).kind() else {
+                            refuse("indirect call");
+                        };
+                        let callee = Instance::expect_resolve(
+                            tcx, ty::TypingEnv::fully_monomorphized(), def, generics.no_bound_vars().unwrap_or_else(|| refuse("bound direct call")), block.terminator().source_info.span,
+                        );
+                        quad_slots += check_sig(callee);
+                        calls += 1;
+                    }
+                    _ => refuse("unsupported MIR terminator"),
+                }
+            }
+        }
+    }
+    if quad_slots == 0 { refuse("no typed direct f128 slots"); }
+    (bodies, quad_slots, calls)
 }

@@ -669,6 +669,24 @@ fn call_arg_abi<'a, 'tcx>(
 /// LLVM legalizes a direct fp128 in the Rust ABI to a Win64 pointer (sret
 /// for results). rustc already makes the same adjustment for extern "C".
 pub(crate) fn native_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, abi: &'tcx FnAbi<'tcx, Ty<'tcx>>) -> &'tcx FnAbi<'tcx, Ty<'tcx>> {
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if crate::scratch_quad_transport() {
+        use rustc_target::callconv::Uniform;
+        let mut wire = abi.clone();
+        for arg in &mut wire.args {
+            if matches!(arg.layout.ty.kind(), ty::Float(ty::FloatTy::F128)) {
+                if !matches!(arg.mode, PassMode::Direct(_)) {
+                    tcx.dcx().fatal("Forge scalar f128 scratch disagrees with typed argument audit");
+                }
+                arg.mode = PassMode::Cast {
+                    cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+                    pad_i32_count: 0,
+                };
+            }
+        }
+        return tcx.arena.alloc(wire);
+    }
+
     if !crate::is_win64(&tcx.sess.target) {
         return abi;
     }
