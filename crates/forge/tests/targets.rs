@@ -600,8 +600,9 @@ fn freestanding_x86_soft_float_arithmetic_imports_only_expected_builtins() {
         let compile = |src: &str, opts: &forge::CompileOptions| {
             forge::compile_module(forge::ir::parse::parse_module(src).unwrap(), opts)
         };
-        for (ty, suffix) in [("f32", "sf3"), ("f64", "df3")] {
+        for (ty, suffix) in [("f16", "hf3"), ("f32", "sf3"), ("f64", "df3")] {
             for (op, prefix) in [("fadd", "add"), ("fsub", "sub"), ("fmul", "mul"), ("fdiv", "div")] {
+                if ty == "f16" && op != "fmul" { continue; }
                 let helper = format!("__{prefix}{suffix}");
                 let source = format!("func @operation({ty}, {ty}) -> {ty} export {{\nblock0(a: {ty}, b: {ty}):\n  r = {op} a, b\n  return r\n}}\n");
                 let bytes = compile(&source, &opts).unwrap();

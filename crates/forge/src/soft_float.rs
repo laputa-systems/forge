@@ -4,7 +4,7 @@ use crate::{Error, ir::{BinaryOp, FloatCC, Function, Inst, InstData, IntCC, Link
 
 pub(crate) const HELPERS: &[&str] = &[
     "__addsf3", "__adddf3", "__subsf3", "__subdf3",
-    "__mulsf3", "__muldf3", "__divsf3", "__divdf3",
+    "__mulsf3", "__muldf3", "__mulhf3", "__divsf3", "__divdf3",
     "__floatsisf", "__floatsidf", "__floatdisf", "__floatdidf",
     "__floatunsisf", "__floatunsidf", "__floatundisf", "__floatundidf",
     "__extendsfdf2", "__truncdfsf2",
@@ -17,6 +17,9 @@ fn arithmetic_helper(op: BinaryOp, ty: Type) -> Option<&'static str> {
         (BinaryOp::Fadd, Type::F64) => "__adddf3",
         (BinaryOp::Fsub, Type::F32) => "__subsf3",
         (BinaryOp::Fsub, Type::F64) => "__subdf3",
+        // Binary16 products are exact in binary32 before final rounding. The
+        // pinned binary16 integer helper also preserves valid IEEE NaN results.
+        (BinaryOp::Fmul, Type::F16) => "__mulhf3",
         (BinaryOp::Fmul, Type::F32) => "__mulsf3",
         (BinaryOp::Fmul, Type::F64) => "__muldf3",
         (BinaryOp::Fdiv, Type::F32) => "__divsf3",
