@@ -188,3 +188,35 @@ Required negative controls:
 Only then run the pinned raw-pair oracle with link provenance proving the
 Forge-emitted wrapper and body were selected. Keep archive promotion and
 other quad helpers out of this gate.
+
+#### Keep Rust instance identity separate from reference CGU ownership
+
+A diagnostic replay of the exact captured rustc invocation printed eight
+selected mono identities and aborted without writing a link artifact.
+In this replay, the C wrapper body and Rust `add::<f128>` instance were in
+CGU .03, the weak export wrapper in .09, and the three concrete
+`<f128 as Float>` methods and two primitive bit methods in .00. In the pinned
+LLVM reference archive, the corresponding owners are .03, .11, .04 and
+.15. Its complete one-root closure spans six members:
+**.00, .03, .04, .11, .12 and .15**. The independent inventory found 30
+functions, 134 instruction-section relocation sites and 33 local data
+sections. These are observations about different inputs, not a numerical
+CGU mapping or a production allowlist.
+
+A read-only comparison of those observations refused a changed type
+substitution, an added native call, a changed data owner, modified source
+or captured configuration, and an adjacent `Float::to_bits_signed` entry.
+These mutations qualify the inventory comparator only. A printed mono name
+is not sufficient evidence of a concrete `FnAbi` or a typed outgoing call.
+The richer frontend receipt build was interrupted; no compiler-side
+admission, native Forge quad-add provider, or archive publication is proven.
+
+The smallest next check belongs in the existing diagnostic route from
+`ForgeCodegenBackend::codegen_crate`, before lowering any CGU. Start with
+`collect_and_partition_mono_items` and the actual `Instance` values.
+Check `fn_abi_of_instance`, inspect the monomorphized MIR call/tail-call
+operands, and resolve direct callees by identity and substitutions before
+comparing typed edges with the reference evidence. Explain inlined or
+intrinsic-only edges explicitly rather than matching CGU suffixes. Retain
+exact source/config and relocation ownership checks, refuse unknown or
+indirect edges, and abort without installing the CGUs or emitting an object.
