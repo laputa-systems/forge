@@ -782,3 +782,94 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Module-level, naked and inline x86-64 assembly with LLVM's comments
+/// (`//` and `/* */`, in Intel and AT&T syntax) and with string literals
+/// that contain them builds and runs as LLVM's build does. GNU `as` reads
+/// `//` as a division; std's `__rust_probestack` is written with such
+/// comments, so `-Z build-std` needs them.
+#[test]
+fn x86_64_assembly_comments_match_llvm() {
+    if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        eprintln!("skipped: not an x86-64 Linux host");
+        return;
+    }
+    let Some(plugin) = plugin() else { return };
+    let dir = scratch("x86-asm-comments");
+    let src = dir.join("asm_comments.rs");
+    std::fs::write(
+        &src,
+        r#"
+use std::arch::{asm, global_asm, naked_asm};
+
+global_asm!(
+    ".globl intel_comment",
+    "intel_comment:",
+    "mov rax, rdi // copy the argument",
+    "add rax, {k} /* {k} more */",
+    "ret",
+    k = const 3,
+);
+global_asm!(
+    ".globl att_comment",
+    "att_comment:",
+    "movq %rdi, %rax // copy the argument",
+    "addq $5, %rax /* five more */",
+    "ret",
+    options(att_syntax),
+);
+global_asm!(
+    ".pushsection .rodata",
+    ".globl quoted_comment",
+    "quoted_comment:",
+    ".asciz \"a // b /* c */ \\\" // d\" // gone",
+    ".popsection",
+);
+
+unsafe extern "C" {
+    safe fn intel_comment(x: u64) -> u64;
+    safe fn att_comment(x: u64) -> u64;
+    safe static quoted_comment: u8;
+}
+
+#[unsafe(naked)]
+extern "C" fn naked_comment(_x: u64) -> u64 {
+    naked_asm!("lea rax, [rdi + 7] // seven more", "ret")
+}
+
+#[inline(never)]
+fn inline_comment(x: u64) -> u64 {
+    let y;
+    // SAFETY: the template reads x and writes only y.
+    unsafe { asm!("mov {y}, {x} // copy", "add {y}, 11 /* eleven more */", x = in(reg) x, y = out(reg) y, options(pure, nomem, nostack)) };
+    y
+}
+
+fn main() {
+    let x = std::hint::black_box(1);
+    // SAFETY: quoted_comment starts a NUL-terminated string in .rodata.
+    let quoted = unsafe { std::ffi::CStr::from_ptr((&raw const quoted_comment).cast()) };
+    println!("{} {} {} {} {}", intel_comment(x), att_comment(x), naked_comment(x), inline_comment(x), quoted.to_str().unwrap());
+}
+"#,
+    )
+    .unwrap();
+    for opt in ["0", "2"] {
+        let run = |forge: bool| {
+            let exe = dir.join(format!("{}-{opt}", if forge { "forge" } else { "llvm" }));
+            let mut cmd = rustc();
+            if forge {
+                cmd.arg(format!("-Zcodegen-backend={}", plugin.display()));
+            }
+            let out = cmd.args(["--edition=2024", &format!("-Copt-level={opt}")]).arg(&src).arg("-o").arg(&exe).output().unwrap();
+            assert!(out.status.success(), "forge: {forge}, -O{opt}:\n{}", String::from_utf8_lossy(&out.stderr));
+            let out = Command::new(&exe).output().unwrap();
+            assert!(out.status.success(), "{}: {}", exe.display(), String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let (llvm, forge) = (run(false), run(true));
+        assert_eq!(llvm, "4 6 8 12 a // b /* c */ \" // d\n", "-O{opt}");
+        assert_eq!(forge, llvm, "-O{opt}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
