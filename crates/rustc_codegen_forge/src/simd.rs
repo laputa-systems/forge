@@ -5110,6 +5110,9 @@ pub(crate) fn codegen_llvm_intrinsic_call<'tcx>(
 /// intrinsics or unexpected operand types.
 fn try_native_a64<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, base: &str, args: &[Spanned<Operand<'tcx>>], ret: CPlace<'tcx>) -> bool {
     const V: Type = Type::V128;
+    if base == "xar" {
+        return try_native_xar(fx, args, ret);
+    }
     // `eor3s.v16i8` / `eor3u.v2i64`, `bcaxs` / `bcaxu`: one instruction each.
     let base = match base {
         "eor3s" | "eor3u" => "eor3",
@@ -5144,6 +5147,54 @@ fn try_native_a64<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, base: &str, args: &[S
     let r = fx.lib_call(&name, params, &[result], &vals)[0];
     ret.write_cvalue(fx, CValue::by_val(r, ret.layout()));
     true
+}
+
+/// `llvm.aarch64.crypto.xar` (`vxarq_u64`, FEAT_SHA3): `xar vd.2d, vn.2d,
+/// vm.2d, #imm6`, each 64-bit lane of `vn ^ vm` rotated right by the
+/// immediate. The immediate is part of the encoding, so the call names the
+/// whole instruction (`__forge_a64_raw_*`). Returns false, having emitted
+/// nothing, when the operands are not two 128-bit vectors and a constant.
+fn try_native_xar<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, args: &[Spanned<Operand<'tcx>>], ret: CPlace<'tcx>) -> bool {
+    if args.len() != 3 {
+        return false;
+    }
+    let is_v128 = |layout: rustc_abi::TyAndLayout<'tcx, Ty<'tcx>>| {
+        matches!(layout.backend_repr, BackendRepr::SimdVector { .. }) && layout.size.bytes() == 16
+    };
+    let arg_layout = |fx: &FunctionCx<'_, '_, 'tcx>, i: usize| fx.layout_of(fx.monomorphize(args[i].node.ty(fx.mir, fx.tcx)));
+    if !is_v128(arg_layout(fx, 0)) || !is_v128(arg_layout(fx, 1)) || !is_v128(ret.layout()) {
+        return false;
+    }
+    let imm = codegen_operand(fx, &args[2].node);
+    if !imm.layout().backend_repr.is_scalar() {
+        return false;
+    }
+    let imm = imm.load_scalar(fx);
+    let Some(amount) = const_int_operand(fx.bcx.func, imm).filter(|a| (0..64).contains(a)) else {
+        return false;
+    };
+    let n = codegen_operand(fx, &args[0].node).load_scalar(fx);
+    let m = codegen_operand(fx, &args[1].node).load_scalar(fx);
+    let name = format!("__forge_a64_raw_{:08x}_Dnm_v128v128v128", xar_word(amount as u32));
+    let r = fx.lib_call(&name, &[Type::V128; 2], &[Type::V128], &[n, m])[0];
+    ret.write_cvalue(fx, CValue::by_val(r, ret.layout()));
+    true
+}
+
+/// `xar vd.2d, vn.2d, vm.2d, #imm6` with every register field zero.
+fn xar_word(imm6: u32) -> u32 {
+    debug_assert!(imm6 < 64);
+    0xCE80_0000 | (imm6 << 10)
+}
+
+#[cfg(test)]
+#[test]
+fn xar_word_matches_the_assembler() {
+    // `xar v0.2d, v1.2d, v2.2d, #12` and `xar v3.2d, v4.2d, v5.2d, #63`, as
+    // LLVM's assembler encodes them, with the backend's register fields added.
+    let with = |w: u32, d: u32, n: u32, m: u32| w | (m << 16) | (n << 5) | d;
+    assert_eq!(with(xar_word(12), 0, 1, 2), 0xce82_3020);
+    assert_eq!(with(xar_word(63), 3, 4, 5), 0xce85_fc83);
 }
 
 /// NEON `llvm.aarch64.neon.vsli.*` and `llvm.aarch64.neon.vsri.*` (shift
