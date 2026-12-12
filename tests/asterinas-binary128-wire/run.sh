@@ -9,5 +9,7 @@ cd "$scratch"
 unset FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT FORGE_AUDIT_X86_NONE_QUAD_TRANSPORT
 sh mixed-run.sh
 sh mixed-run.sh "$1"
+sh mixed-run.sh "" Rust
+sh mixed-run.sh "$1" Rust
 sh audit-run.sh "$1"
 sh wire-negative.sh "$1"

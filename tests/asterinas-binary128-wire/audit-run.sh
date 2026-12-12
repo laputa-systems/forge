@@ -7,7 +7,7 @@ test "$("$r" -vV | sed -n 's/^commit-hash: //p')" = 5b7b37aefcb5b2fba3c2392bc906
 sha256sum "$p"
 export FORGE_EXPERIMENTAL_X86_NONE=1 FORGE_NO_LLVM_FALLBACK=1
 set -- --edition=2024 --crate-type=lib --target=x86_64-unknown-none -Copt-level=2 -Cpanic=abort -Crelocation-model=static -Cno-redzone=y -Cembed-bitcode=no -Clto=off --emit=obj "-Zcodegen-backend=$p"
-for name in identity forward cast arithmetic vector sret indirect rust-abi rust-callee c-unwind integer; do
+for name in identity forward cast arithmetic vector sret indirect rust-sret rust-complex c-unwind integer; do
   printf '#![no_std]\n#![feature(f128, repr_simd)]\n' > "$name.rs"
   case "$name" in
     identity) echo '#[unsafe(no_mangle)] pub extern "C" fn f(a:f128)->f128 { a }' ;;
@@ -17,8 +17,8 @@ for name in identity forward cast arithmetic vector sret indirect rust-abi rust-
     vector) echo '#[repr(simd)] pub struct V([u64; 2]); #[unsafe(no_mangle)] pub extern "C" fn f(a: V)->V { a }' ;;
     sret) echo '#[repr(C)] pub struct Big { a: f128, b: u64, c: u64 } #[unsafe(no_mangle)] pub extern "C" fn f(a: Big)->Big { a }' ;;
     indirect) echo '#[unsafe(no_mangle)] pub extern "C" fn f(p: extern "C" fn(f128)->f128, a:f128)->f128 { p(a) }' ;;
-    rust-abi) echo '#[unsafe(no_mangle)] pub fn f(a:f128)->f128 { a }' ;;
-    rust-callee) echo 'unsafe extern "Rust" { fn ext(a:f128)->f128; } #[unsafe(no_mangle)] pub extern "C" fn f(a:f128)->f128 { unsafe { ext(a) } }' ;;
+    rust-sret) echo '#[repr(C)] pub struct Mixed { q:f128, extra:u64 } #[unsafe(no_mangle)] pub fn f(a:Mixed)->Mixed { a }' ;;
+    rust-complex) echo '#![feature(complex_numbers)] use core::num::Complex; #[unsafe(no_mangle)] pub fn f(a:Complex<f128>)->Complex<f128> { a }' ;;
     c-unwind) echo '#[unsafe(no_mangle)] pub extern "C-unwind" fn f(a:f128)->f128 { a }' ;;
     integer) echo '#[unsafe(no_mangle)] pub extern "C" fn f(a:u64)->u64 { a }' ;;
   esac >> "$name.rs"
@@ -29,8 +29,8 @@ for name in identity forward cast arithmetic vector sret indirect rust-abi rust-
     forward) expect='1 bodies, 4 quad slots, 1 calls; no artifact emitted' ;;
     cast|arithmetic) expect='unsupported MIR assignment' ;;
     vector) expect='requires the `sse` target feature|non-direct scalar ABI slot' ;;
-    sret|indirect) expect='non-direct scalar ABI slot' ;;
-    rust-abi|rust-callee|c-unwind) expect='f128 transport requires the proven extern C ABI' ;;
+    sret|indirect|rust-sret|rust-complex) expect='non-direct scalar ABI slot' ;;
+    c-unwind) expect='f128 transport requires extern C or direct Rust with panic=abort' ;;
     integer) expect='no typed direct f128 slots' ;;
   esac
   grep -E "$expect" "$name.audit.log"

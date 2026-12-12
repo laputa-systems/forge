@@ -2583,14 +2583,13 @@ pub(crate) fn audit_scalar_quad_transport<'tcx>(tcx: TyCtxt<'tcx>) -> (usize, us
             }
         }
         let quad_slots = std::iter::once(&abi.ret).chain(abi.args.iter()).filter(|a| quad(a.layout.ty)).count();
-        if quad_slots != 0
-            && (!matches!(abi.conv, CanonAbi::C)
-                || !matches!(
-                    tcx.fn_sig(instance.def_id()).skip_binder().skip_binder().abi(),
-                    ExternAbi::C { unwind: false }
-                ))
-        {
-            refuse("f128 transport requires the proven extern C ABI");
+        if quad_slots != 0 {
+            let source_abi = tcx.fn_sig(instance.def_id()).skip_binder().skip_binder().abi();
+            match (abi.conv, source_abi) {
+                (CanonAbi::C, ExternAbi::C { unwind: false }) => {}
+                (CanonAbi::Rust, ExternAbi::Rust) if !tcx.sess.panic_strategy().unwinds() => {}
+                _ => refuse("f128 transport requires extern C or direct Rust with panic=abort"),
+            }
         }
         quad_slots
     };
