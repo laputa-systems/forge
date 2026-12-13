@@ -6,6 +6,7 @@ capt=${1:?pass the exact OSDK capture directory}
 out=${2:?pass a fresh absolute scratch output directory}
 plugin=${3:?pass the absolute newly built Forge backend}
 mode=${4:-add}
+scope=FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE=1
 case "$mode" in
     add) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT=1
          receipt='quad add closure emitted an isolated scratch object; no archive or guest link'
@@ -46,6 +47,14 @@ case "$mode" in
     sub-refused) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT=1
          receipt='select the isolated subtraction closure without another wire mode'
          object= ;;
+    trunc-object) scope=FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS=1
+         flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRUNC_STATUS_OBJECT=1
+         receipt='quad trunc status emitted an isolated object; no archive or guest link'
+         object=forge-quad-trunc-status-probe.o ;;
+    trunc-inventory) scope=FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS=1
+         flag=TRUNC_WITNESS=1
+         receipt='quad trunc status inventory only; no artifact emitted'
+         object= ;;
     *) exit 98 ;;
 esac
 extra=()
@@ -78,7 +87,7 @@ status=0
 env -i PATH=/work/tc09/bin:/usr/bin:/bin \
     LD_LIBRARY_PATH=/work/tc09/lib \
     FORGE_EXPERIMENTAL_X86_NONE=1 FORGE_NO_LLVM_FALLBACK=1 \
-    FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE=1 "$flag" "${extra[@]}" \
+    "$scope" "$flag" "${extra[@]}" \
     "${argv[@]}" "-Zcodegen-backend=$plugin" > "$out/stdout" 2> "$out/stderr" || status=$?
 test "$status" = 1
 grep -F "$receipt" "$out/stderr"

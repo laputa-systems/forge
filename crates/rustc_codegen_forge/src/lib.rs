@@ -399,7 +399,36 @@ impl CodegenBackend for ForgeCodegenBackend {
                 "FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE",
                 "FORGE_AUDIT_PINNED_QUAD_FIX_INSTANCE",
                 "FORGE_AUDIT_PINNED_QUAD_FIXTI_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_FLOATTI_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_SI_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS",
             ].into_iter().filter(|key| std::env::var_os(key).is_some()).count();
+            let added = [
+                ("FORGE_AUDIT_PINNED_QUAD_FLOATTI_INSTANCE", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_FLOATTI_OBJECT"),
+                ("FORGE_AUDIT_PINNED_QUAD_SI_INSTANCE", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_SI_OBJECT"),
+                ("FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRUNC_STATUS_OBJECT"),
+            ];
+            if added.iter().any(|(scope, object)| env_flag(object) && !env_flag(scope)) {
+                tcx.dcx().fatal("pinned scalar emission requires its exact root selector");
+            }
+            if added.iter().any(|(scope, _)| std::env::var_os(scope).is_some())
+                && [
+                    "FORGE_AUDIT_X86_NONE_QUAD_TRANSPORT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT",
+                    "FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE",
+                    "FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE",
+                    "FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE",
+                    "FORGE_AUDIT_PINNED_QUAD_POWI_CLOSURE",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_DIV_OBJECT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_POWI_OBJECT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_WIDE_SHIFT_OBJECT",
+                ].into_iter().any(env_flag)
+            {
+                tcx.dcx().fatal("pinned scalar mode requires exactly one experiment");
+            }
             if scopes != 0 {
                 if self.llvm.is_some() || std::env::var_os(BUILTINS_SCRATCH).is_some() || scopes != 1 {
                     tcx.dcx().fatal("quad inventory refuses LLVM fallback, builtins staging, or multiple root scopes");
@@ -3888,6 +3917,27 @@ pub(crate) fn pinned_quad_powi_object() -> bool {
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) const PINNED_QUAD_FLOATTI_ROOTS: [&str; 2] = ["__floattitf", "__floatuntitf"];
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_floatti_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_FLOATTI_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_FLOATTI_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) const PINNED_QUAD_SI_ROOTS: [&str; 4] = ["__fixtfsi", "__fixunstfsi", "__floatsitf", "__floatunsitf"];
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_si_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_SI_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SI_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_trunc_status_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRUNC_STATUS_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn scratch_quad_transport() -> bool {
-    pinned_quad_add_object() || pinned_quad_div_object() || pinned_quad_powi_object() || pinned_quad_mul_object() || pinned_quad_cmp_object() || pinned_quad_fix_object() || pinned_quad_fixti_object() || pinned_quad_narrow_object() || pinned_quad_width_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
+    pinned_quad_add_object() || pinned_quad_div_object() || pinned_quad_powi_object() || pinned_quad_mul_object() || pinned_quad_cmp_object() || pinned_quad_fix_object() || pinned_quad_fixti_object() || pinned_quad_narrow_object() || pinned_quad_width_object() || pinned_quad_floatti_object() || pinned_quad_si_object() || pinned_quad_trunc_status_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
 }
