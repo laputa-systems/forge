@@ -397,6 +397,8 @@ impl CodegenBackend for ForgeCodegenBackend {
                 "FORGE_AUDIT_PINNED_QUAD_CMP_INSTANCE",
                 "FORGE_AUDIT_PINNED_QUAD_NARROW_INSTANCE",
                 "FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS",
+                "FORGE_AUDIT_PINNED_QUAD_CEIL_STATUS",
+                "FORGE_AUDIT_PINNED_QUAD_FLOOR_STATUS",
             ].into_iter().filter(|key| std::env::var_os(key).is_some()).count();
             if scopes != 0 {
                 if self.llvm.is_some() || std::env::var_os(BUILTINS_SCRATCH).is_some() || scopes != 1 {

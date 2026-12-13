@@ -2735,6 +2735,25 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
+    // These exact captures are read-only until their separate native data
+    // ownership manifests are independently reviewed.
+    for (flag, root) in [
+        ("FORGE_AUDIT_PINNED_QUAD_CEIL_STATUS", "ceilf128"),
+        ("FORGE_AUDIT_PINNED_QUAD_FLOOR_STATUS", "floorf128"),
+    ] {
+        if crate::env_flag(flag) {
+            if crate::scratch_quad_transport() || crate::pinned_wide_shift_object()
+                || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRUNC_STATUS_OBJECT")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")
+                || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT")
+                || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_DIV_OBJECT")
+            {
+                refuse("ceil/floor status inventory requires isolated read-only scope");
+            }
+            pinned_quad_scalar_closure(tcx, &[root], false);
+        }
+    }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS") {
         if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT")
             || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
@@ -2942,7 +2961,13 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     let cmp = root_symbols == crate::PINNED_QUAD_CMP_ROOTS;
     let root_symbol = root_symbols[0];
     let narrow = root_symbol == "__trunctfdf2";
-    let trunc_status = root_symbol == "truncf128";
+    let status_name = match root_symbol {
+        "truncf128" => Some("trunc_status"),
+        "ceilf128" => Some("ceil_status"),
+        "floorf128" => Some("floor_status"),
+        _ => None,
+    };
+    let trunc_status = status_name.is_some();
     let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("{root_symbol} closure refused: {s}")) };
     let sess = tcx.sess;
     let multiply = root_symbol == "__multf3";
@@ -3111,7 +3136,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         dump.push(format!("{id}	{}	{}", tcx.def_path_str(node.def_id()), crate::instance_symbol_name(tcx, node)));
         if !matches!(node.def, InstanceKind::Item(_)) { refuse("non-item scheduled for native emission"); }
         let body = tcx.instance_mir(node.def);
-        if trunc_status && tcx.item_name(node.def_id()).as_str() == "trunc_status" {
+        if status_name == Some(tcx.item_name(node.def_id()).as_str()) {
             let abi = cx.fn_abi_of_instance(node, ty::List::empty());
             let layout = abi.ret.layout;
             let ty::Adt(adt, args) = *layout.ty.kind() else { refuse("expected a concrete FpResult ADT") };
@@ -3194,6 +3219,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     if trunc_status {
         let status = checked_trunc.unwrap_or_else(|| refuse("missing exact typed trunc_status instance"));
         if emit {
+            if root_symbol != "truncf128" { refuse("ceil/floor status emits no artifacts"); }
             use std::io::Write;
             let tree = sess.opts.sysroot.path().join("lib/rustlib/src/rust/library/compiler-builtins/libm/src/math");
             for (name, digest) in [
@@ -3224,7 +3250,9 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         for row in &dump { eprintln!("QTS_ITEM	{row}"); }
         for row in &manifest { eprintln!("QTS_ROW	{row}"); }
         for row in &data { eprintln!("QTS_DATA	{row}"); }
-        tcx.dcx().fatal("quad trunc status inventory only; no artifact emitted");
+        tcx.dcx().fatal(format!("quad {} status inventory only; no artifact emitted", match root_symbol {
+            "ceilf128" => "ceil", "floorf128" => "floor", _ => "trunc",
+        }));
     }
     if (emit || wide_shift || divide_emit) && !narrow {
         let (manifest_text, object) = if wide_shift {

@@ -46,6 +46,12 @@ case "$mode" in
          flag=TRUNC_WITNESS=1
          receipt='quad trunc status inventory only; no artifact emitted'
          object= ;;
+    ceil-inventory|floor-inventory)
+         op=${mode%-inventory}
+         scope=FORGE_AUDIT_PINNED_QUAD_${op^^}_STATUS=1
+         flag=ROUND_STATUS_WITNESS=1
+         receipt="quad $op status inventory only; no artifact emitted"
+         object= ;;
     *) exit 98 ;;
 esac
 extra=()
@@ -95,4 +101,13 @@ fi
 if [[ $mode == trunc-inventory ]]; then
     test "$(awk -F '\t' '$1=="QTS_ROW" {n[$2]++} $1=="QTS_DATA" {d++} END{print n["N"],n["E"],d}' "$out/stderr")" = '21 22 16'
     grep -xF $'QTS_LAYOUT\t1822944698280730987:12325587896976349799:Discriminant(0):[f128]\t32\t16\tval@0/f128\tstatus@16/1' "$out/stderr"
+fi
+
+case "$mode" in
+    ceil-inventory) expected='27 34 31'; hash=683524138755185802 ;;
+    floor-inventory) expected='25 33 26'; hash=5241780792256337040 ;;
+esac
+if [[ $mode == ceil-inventory || $mode == floor-inventory ]]; then
+    test "$(awk -F '\t' '$1=="QTS_ROW" {n[$2]++} $1=="QTS_DATA" {d++} END{print n["N"],n["E"],d}' "$out/stderr")" = "$expected"
+    grep -xF $'QTS_LAYOUT\t1822944698280730987:'"$hash"$':Discriminant(0):[f128]\t32\t16\tval@0/f128\tstatus@16/1' "$out/stderr"
 fi
