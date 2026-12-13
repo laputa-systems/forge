@@ -2718,7 +2718,9 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
-    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || crate::pinned_quad_add_object() {
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || crate::pinned_quad_add_object()
+        || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
+    {
         pinned_quad_add_closure(tcx);
     }
     if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT") {
@@ -2901,36 +2903,65 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
 
     let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad add closure refused: {s}")) };
     let sess = tcx.sess;
+    let subtract = crate::pinned_quad_sub_object() || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE");
+    if subtract {
+        if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT")
+        {
+            refuse("select the isolated subtraction closure without another wire mode");
+        }
+        let dir = sess.opts.sysroot.path().join(
+            "lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float",
+        );
+        for (file, digest) in [
+            ("sub.rs", "def057681e00ac0c120c1cfed36b11a840f8193a4e6cf748140ddd3c7cef2d2e"),
+            ("add.rs", "b34c206ef5e431b73a1b6fd916ec76629771bb0dcf40e723670bef1724fc8dcd"),
+        ] {
+            let data = std::fs::read(dir.join(file)).unwrap_or_else(|_| refuse("missing pinned arithmetic source"));
+            if blake3::hash(&data).to_hex().as_str() != digest {
+                refuse("changed pinned arithmetic source");
+            }
+        }
+    }
     if sess.panic_strategy().unwinds() || tcx.dep_graph.is_fully_enabled()
         || !matches!(crate::driver::lto_role(tcx), crate::lto::Role::None)
         || !tcx.native_libraries(LOCAL_CRATE).is_empty()
     {
         refuse("expected codegen without unwind, LTO, incremental state or native libraries");
     }
-    let mut chosen = None;
+    let mut chosen = [None; 2];
     for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
         for (item, _) in cgu.items_in_deterministic_order(tcx) {
             let MonoItem::Fn(instance) = item else { continue };
-            if crate::instance_symbol_name(tcx, instance) != "__addtf3" { continue; }
+            let index = match crate::instance_symbol_name(tcx, instance) {
+                "__addtf3" => 0,
+                "__subtf3" if subtract => 1,
+                _ => continue,
+            };
             if !instance.def_id().is_local() || !matches!(instance.def, InstanceKind::Item(_))
-                || !instance.args.is_empty() || chosen.is_some_and(|old| old != instance)
+                || !instance.args.is_empty() || chosen[index].is_some_and(|old| old != instance)
             {
                 refuse("expected exactly one ordinary local C root");
             }
-            chosen = Some(instance);
+            chosen[index] = Some(instance);
         }
     }
-    let root = chosen.unwrap_or_else(|| refuse("missing C __addtf3"));
+    let roots = [chosen[0].unwrap_or_else(|| refuse("missing C __addtf3")),
+        if subtract { chosen[1].unwrap_or_else(|| refuse("missing C __subtf3")) }
+        else { chosen[0].unwrap() }];
+    let roots = &roots[..if subtract { 2 } else { 1 }];
     let cx = FullyMonomorphizedLayoutCx(tcx);
-    let abi = cx.fn_abi_of_instance(root, ty::List::empty());
     let quad = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
         matches!(a.layout.ty.kind(), ty::Float(ty::FloatTy::F128)) && matches!(a.mode, PassMode::Direct(_))
             && a.layout.size.bytes() == 16
     };
-    if abi.conv != CanonAbi::C || abi.c_variadic || abi.can_unwind
-        || abi.args.len() != 2 || !abi.args.iter().all(quad) || !quad(&abi.ret)
-    {
-        refuse("root no longer has the pinned non-unwinding scalar C quad contract");
+    for &root in roots {
+        let abi = cx.fn_abi_of_instance(root, ty::List::empty());
+        if abi.conv != CanonAbi::C || abi.c_variadic || abi.can_unwind
+            || abi.args.len() != 2 || !abi.args.iter().all(quad) || !quad(&abi.ret)
+        {
+            refuse("root no longer has the pinned non-unwinding scalar C quad contract");
+        }
     }
     let env = ty::TypingEnv::fully_monomorphized();
     let identity = |ins: Instance<'tcx>| {
@@ -2946,8 +2977,8 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         format!("{:?}/{}/{}	{}	{}", abi.conv, abi.c_variadic, abi.can_unwind,
             abi.args.iter().map(slot).collect::<Vec<_>>().join(";"), slot(&abi.ret))
     };
-    let mut nodes = vec![root];
-    let mut seen: FxHashSet<_> = [root].into_iter().collect();
+    let mut nodes = roots.to_vec();
+    let mut seen: FxHashSet<_> = roots.iter().copied().collect();
     let mut manifest = std::collections::BTreeSet::new();
     let mut dump = Vec::new();
     let mut i = 0;
@@ -2989,8 +3020,9 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         }
     }
     if crate::pinned_quad_add_object() {
-        let expected: std::collections::BTreeSet<_> =
+        let mut expected: std::collections::BTreeSet<_> =
             include_str!("quad_add_typed_closure.txt").lines().collect();
+        if subtract { expected.extend(include_str!("quad_sub_typed_delta.txt").lines()); }
         let current: std::collections::BTreeSet<_> = manifest.iter().map(String::as_str).collect();
         if current != expected {
             for row in current.difference(&expected) { eprintln!("QAC_NEW\t{row}"); }
@@ -3000,12 +3032,13 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         let bytes = crate::driver::emit_pinned_quad_probe(tcx, &nodes)
             .unwrap_or_else(|e| refuse(&e.to_string()));
         let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output directory required"))
-            .join("forge-quad-add-probe.o");
+            .join(if subtract { "forge-quad-sub-probe.o" } else { "forge-quad-add-probe.o" });
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
             .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
         use std::io::Write;
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
-        tcx.dcx().fatal("quad add closure emitted an isolated scratch object; no archive or guest link");
+        tcx.dcx().fatal(if subtract { "quad sub closure emitted an isolated two-root scratch object; no archive or guest link" }
+            else { "quad add closure emitted an isolated scratch object; no archive or guest link" });
     }
     for row in &dump { eprintln!("QAC_ITEM	{row}"); }
     for row in &manifest { eprintln!("QAC_ROW	{row}"); }
