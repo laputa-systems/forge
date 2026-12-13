@@ -508,7 +508,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     {
         return Err(forge::Error("quad scratch emission requires local function definitions and no assembly".into()));
     }
-    if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() {
+    if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() {
         verify_pinned_quad_location_data(&mcx.module)?;
     } else if !mcx.module.decls.datas.is_empty() {
         return Err(forge::Error("quad normalize imported unapproved data".into()));
@@ -516,7 +516,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     let mut opts = compile_options(tcx);
     opts.verify = true;
     let bytes = crate::backend::compile_module(mcx.module, &opts)?;
-    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() {
+    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() {
         use object::{Object, ObjectSymbol};
         let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
         let mut roots = Vec::new();
@@ -528,7 +528,8 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             if sym.is_global() && sym.is_definition() { roots.push(name); }
         }
         roots.sort_unstable();
-        let expected: &[&str] = if crate::pinned_quad_fix_object() { &crate::PINNED_QUAD_FIX_ROOTS }
+        let expected: &[&str] = if crate::pinned_quad_fixti_object() { &crate::PINNED_QUAD_FIXTI_ROOTS }
+            else if crate::pinned_quad_fix_object() { &crate::PINNED_QUAD_FIX_ROOTS }
             else if crate::pinned_quad_cmp_object() { &crate::PINNED_QUAD_CMP_ROOTS }
             else { &["__multf3"] };
         if roots != expected || !missing.is_empty() {
@@ -566,7 +567,12 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Resu
     const CONV_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/conv.rs\0";
     const INT_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/math/../../../libm/src/math/support/int_traits.rs\0";
     type Locations = &'static [(u32, u32)];
-    let groups: &[(&[u8], Locations)] = if crate::pinned_quad_fix_object() {
+    let groups: &[(&[u8], Locations)] = if crate::pinned_quad_fixti_object() {
+        // Here 128 >= 128 and the wider-destination arm is the live path.
+        // The retained 405:42 location belongs to the other generic arm.
+        &[(CONV_PATH, &[(368,42),(400,23),(403,13),(405,42),(409,30),(412,33),(412,48),(414,24)]),
+          (INT_PATH, &[(303,1)])]
+    } else if crate::pinned_quad_fix_object() {
         // The exact instantiated MIR also retains caller locations from the
         // dead wider-destination arm at 403:13 (64 < 128). LLVM drops them.
         &[(CONV_PATH, &[(368,42),(400,23),(403,13),(405,42),(409,30),(412,33),(412,48),(414,24)]),
@@ -582,7 +588,7 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Resu
     let datas = &module.decls.datas;
     let expected: std::collections::BTreeMap<_, _> = groups.iter().enumerate().flat_map(|(i, (_, loc))|
         loc.iter().map(move |&(line,col)| {
-            let count = if crate::pinned_quad_fix_object() {
+            let count = if crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() {
                 match (i, line, col) {
                     (0, 368, 42) => 1,
                     (0, 400, 23) | (0, 403, 13) => 4,
@@ -592,7 +598,8 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Resu
             ((i, line, col), count)
         })).collect();
     if datas.len() != expected.values().sum::<usize>() + groups.len() || !module.decls.data_aliases.is_empty() {
-        return Err(error("expected exactly the pinned paths and caller-location multiplicities"));
+        return Err(error(&format!("expected exactly the pinned paths and caller-location multiplicities (got {} allocations, expected {})",
+            datas.len(), expected.values().sum::<usize>() + groups.len())));
     }
     let paths = groups.iter().map(|(bytes, _)| datas.iter().position(|d| d.bytes == *bytes)
         .ok_or_else(|| error("missing exact path"))).collect::<Result<Vec<_>, _>>()?;
@@ -625,7 +632,7 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Resu
         *locations.entry((path, line, col)).or_insert(0) += 1;
     }
     if locations != expected {
-        return Err(error("caller-location inventory differs from pinned source and reference"));
+        return Err(error(&format!("caller-location inventory differs from pinned source and reference: {locations:?}")));
     }
     Ok(())
 }

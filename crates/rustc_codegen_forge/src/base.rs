@@ -1442,7 +1442,7 @@ fn codegen_terminator_inner<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb_data: &'
             fx.bcx.switch_to_block(failure);
             fx.bcx.seal_block(failure);
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-            if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() {
+            if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() {
                 let lang_item = match &**msg {
                     AssertKind::BoundsCheck { .. } => LangItem::PanicBoundsCheck,
                     AssertKind::MisalignedPointerDereference { .. } => LangItem::PanicMisalignedPointerDereference,
@@ -2718,6 +2718,9 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
+    if std::env::var_os("FORGE_AUDIT_PINNED_QUAD_FIXTI_INSTANCE").is_some() {
+        pinned_quad_scalar_closure(tcx, &crate::PINNED_QUAD_FIXTI_ROOTS, crate::pinned_quad_fixti_object());
+    }
     if std::env::var_os("FORGE_AUDIT_PINNED_QUAD_FIX_INSTANCE").is_some() {
         pinned_quad_scalar_closure(tcx, &crate::PINNED_QUAD_FIX_ROOTS, crate::pinned_quad_fix_object());
     }
@@ -2909,7 +2912,8 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     use rustc_target::callconv::PassMode;
 
     let cmp = root_symbols == crate::PINNED_QUAD_CMP_ROOTS;
-    let fix = root_symbols == crate::PINNED_QUAD_FIX_ROOTS;
+    let fixti = root_symbols == crate::PINNED_QUAD_FIXTI_ROOTS;
+    let fix = fixti || root_symbols == crate::PINNED_QUAD_FIX_ROOTS;
     let root_symbol = root_symbols[0];
     let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("{root_symbol} closure refused: {s}")) };
     let sess = tcx.sess;
@@ -2942,7 +2946,10 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     for (slot, root) in chosen.into_iter().enumerate() {
         let root = root.unwrap_or_else(|| refuse("missing pinned C root"));
         let abi = cx.fn_abi_of_instance(root, ty::List::empty());
-        let expected_return = if fix {
+        let expected_return = if fixti {
+            abi.ret.layout.ty == if slot == 0 { tcx.types.i128 } else { tcx.types.u128 }
+                && abi.ret.layout.size.bytes() == 16 && matches!(abi.ret.mode, PassMode::Direct(_))
+        } else if fix {
             abi.ret.layout.ty == if slot == 0 { tcx.types.i64 } else { tcx.types.u64 }
                 && abi.ret.layout.size.bytes() == 8 && matches!(abi.ret.mode, PassMode::Direct(_))
         } else if cmp {
@@ -3040,7 +3047,9 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         }
     }
     if emit {
-        let (manifest_text, object) = if fix {
+        let (manifest_text, object) = if fixti {
+            (include_str!("quad_fixti_typed_closure.txt"), "forge-quad-fixti-probe.o")
+        } else if fix {
             (include_str!("quad_fix_typed_closure.txt"), "forge-quad-fix-probe.o")
         } else if cmp {
             (include_str!("quad_cmp_typed_closure.txt"), "forge-quad-cmp-probe.o")
@@ -3064,11 +3073,11 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
         use std::io::Write;
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
-        let label = if fix { "quad fix" } else if cmp { "quad cmp" } else if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
+        let label = if fixti { "quad fixti" } else if fix { "quad fix" } else if cmp { "quad cmp" } else if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
         tcx.dcx().fatal(format!("{label} closure emitted an isolated scratch object; no archive or guest link"));
     }
     for row in &dump { eprintln!("QAC_ITEM	{row}"); }
     for row in &manifest { eprintln!("QAC_ROW	{row}"); }
-    let label = if fix { "quad fix" } else if cmp { "quad cmp" } else if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
+    let label = if fixti { "quad fixti" } else if fix { "quad fix" } else if cmp { "quad cmp" } else if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
     tcx.dcx().fatal(format!("{label} closure inventory only; no artifact emitted"));
 }
