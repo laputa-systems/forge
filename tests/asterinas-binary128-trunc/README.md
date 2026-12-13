@@ -115,3 +115,26 @@ checked; this is not an external core/alloc link dependency. An earlier
 build without those two ownership rows was rejected in both cases without
 emitting an object. Replaying trunc produced its previously qualified
 byte-identical object.
+
+## Nearest-even rint / roundeven reference
+
+Pass `rint` as the fourth argument to `run.sh`. In the pinned LLVM
+reference, `rintf128` and the hidden `rint_status::<f128>` are in .13 and
+the public `roundevenf128` entry is in .06. This is the reference
+archive's placement, not the original typed placement observed by Forge.
+The same exact 32-byte, 16-aligned hidden result layout applies.
+
+The integer oracle checks 395,220 encodings at each of those three real
+entries. It covers every exponent and both signs, ties with even and odd
+retained integers, encodings immediately adjacent to ties, and carry to
+the next exponent. It preserves signed zero and the incoming NaN payload,
+and expects INEXACT for NaNs because the actual status computation uses
+floating equality. It does not model changing the hardware rounding
+mode, exceptions, or padding bytes. Wrong rounding parity, status-byte
+offset, swapped limbs, and missing-provider controls fail independently.
+
+The exact reference ELF has SHA-256
+`90629e3a354ccb0b2c899a2a0c04a5319f26e6ae49f7927ef8e02b52e3729c53`.
+This proves the reference and the oracle, not a native Forge rounding
+object, whole archive, or Asterinas guest. The existing trunc, ceil, and
+floor reference ELFs are unchanged.

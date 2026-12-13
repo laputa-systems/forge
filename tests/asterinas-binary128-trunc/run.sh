@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 set -eu
 export LC_ALL=C
-[ "$#" -eq 3 ] || [ "$#" -eq 4 ] || { echo "usage: $0 PINNED_ARCHIVE RUST_LLD NEW_OUTPUT [trunc|ceil|floor]" >&2; exit 2; }
+[ "$#" -eq 3 ] || [ "$#" -eq 4 ] || { echo "usage: $0 PINNED_ARCHIVE RUST_LLD NEW_OUTPUT [trunc|ceil|floor|rint]" >&2; exit 2; }
 a=$(realpath "$1"); lld=$(realpath "$2"); w=$3
 source=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 hash() { sha256sum "$1" | awk '{print $1}'; }
@@ -14,6 +14,7 @@ case "$mode" in
     trunc) fn=5trunc12trunc_status; entry=04; body=06; flavor=TRUNC ;;
     ceil)  fn=4ceil11ceil_status; entry=07; body=08; flavor=CEIL ;;
     floor) fn=5floor12floor_status; entry=01; body=05; flavor=FLOOR ;;
+    rint)  fn=4rint11rint_status; entry=13; body=13; flavor=RINT ;;
     *) exit 2 ;;
 esac
 public=${mode}f128
@@ -47,6 +48,9 @@ run() {
     if [ -z "${FORGE_OBJECT-}" ]; then
         grep -F "cgu.$entry.rcgu.o):(.text.$public)" "$name.map" >/dev/null
         grep -F "cgu.$body.rcgu.o):(.text.$ref)" "$name.map" >/dev/null
+        if [ "$mode" = rint ]; then
+            grep -F 'cgu.06.rcgu.o):(.text.roundevenf128)' "$name.map" >/dev/null
+        fi
     else
         grep -F "$provider" "$name.map" >/dev/null
         if grep -F "$a" "$name.map"; then exit 29; fi
@@ -60,8 +64,13 @@ run() {
 run correct 0
 run wrong-status 24 -DPACK_STATUS
 run swapped 23
+if [ "$mode" = rint ]; then run wrong-tie 23 -DWRONG_TIE; fi
 if "${RUST_LLD_LAUNCH:-$lld}" -flavor gnu -static --no-undefined --gc-sections -e _start \
     --defsym "TruncStatus=$status" correct-c.o correct-s.o -o missing.bin >missing.log 2>&1; then exit 30; fi
 grep -F "undefined symbol: $public" missing.log
 sha256sum correct.bin
-echo '393,216 raw binary128 encodings through public and exact hidden-sret roots; no padding assumption'
+if [ "$mode" = rint ]; then
+    echo '395,220 binary128 cases through rintf128, roundevenf128 and the hidden status root'
+else
+    echo '393,216 raw binary128 encodings through public and exact hidden-sret roots; no padding assumption'
+fi
