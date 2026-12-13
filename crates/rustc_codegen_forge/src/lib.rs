@@ -402,11 +402,15 @@ impl CodegenBackend for ForgeCodegenBackend {
                 "FORGE_AUDIT_PINNED_QUAD_FLOATTI_INSTANCE",
                 "FORGE_AUDIT_PINNED_QUAD_SI_INSTANCE",
                 "FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS",
+                "FORGE_AUDIT_PINNED_QUAD_CEIL_STATUS",
+                "FORGE_AUDIT_PINNED_QUAD_FLOOR_STATUS",
             ].into_iter().filter(|key| std::env::var_os(key).is_some()).count();
             let added = [
                 ("FORGE_AUDIT_PINNED_QUAD_FLOATTI_INSTANCE", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_FLOATTI_OBJECT"),
                 ("FORGE_AUDIT_PINNED_QUAD_SI_INSTANCE", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_SI_OBJECT"),
                 ("FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRUNC_STATUS_OBJECT"),
+                ("FORGE_AUDIT_PINNED_QUAD_CEIL_STATUS", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_CEIL_OBJECT"),
+                ("FORGE_AUDIT_PINNED_QUAD_FLOOR_STATUS", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_FLOOR_OBJECT"),
             ];
             if added.iter().any(|(scope, object)| env_flag(object) && !env_flag(scope)) {
                 tcx.dcx().fatal("pinned scalar emission requires its exact root selector");
@@ -3933,11 +3937,25 @@ pub(crate) fn pinned_quad_si_object() -> bool {
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_ceil_floor_object() -> Option<&'static str> {
+    match (
+        env_flag("FORGE_AUDIT_PINNED_QUAD_CEIL_STATUS"),
+        env_flag("FORGE_AUDIT_PINNED_QUAD_FLOOR_STATUS"),
+        env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_CEIL_OBJECT"),
+        env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_FLOOR_OBJECT"),
+    ) {
+        (true, false, true, false) => Some("ceilf128"),
+        (false, true, false, true) => Some("floorf128"),
+        _ => None,
+    }
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn pinned_quad_trunc_status_object() -> bool {
     env_flag("FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRUNC_STATUS_OBJECT")
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn scratch_quad_transport() -> bool {
-    pinned_quad_add_object() || pinned_quad_div_object() || pinned_quad_powi_object() || pinned_quad_mul_object() || pinned_quad_cmp_object() || pinned_quad_fix_object() || pinned_quad_fixti_object() || pinned_quad_narrow_object() || pinned_quad_width_object() || pinned_quad_floatti_object() || pinned_quad_si_object() || pinned_quad_trunc_status_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
+    pinned_quad_ceil_floor_object().is_some() || pinned_quad_add_object() || pinned_quad_div_object() || pinned_quad_powi_object() || pinned_quad_mul_object() || pinned_quad_cmp_object() || pinned_quad_fix_object() || pinned_quad_fixti_object() || pinned_quad_narrow_object() || pinned_quad_width_object() || pinned_quad_floatti_object() || pinned_quad_si_object() || pinned_quad_trunc_status_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
 }

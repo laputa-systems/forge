@@ -523,6 +523,13 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
         verify_pinned_wide_shift_data(&mcx.module)?;
     } else if crate::pinned_quad_div_object() {
         verify_pinned_quad_static_data(&mcx.module, "division", include_str!("quad_div_data.txt"))?;
+    } else if let Some(root) = crate::pinned_quad_ceil_floor_object() {
+        let data = match root {
+            "ceilf128" => include_str!("quad_ceil_status_local_data.txt"),
+            "floorf128" => include_str!("quad_floor_status_local_data.txt"),
+            _ => unreachable!(),
+        };
+        verify_pinned_quad_static_data(&mcx.module, "ceil/floor status", data)?;
     } else if crate::pinned_quad_trunc_status_object() {
         verify_pinned_quad_static_data(&mcx.module, "trunc status", include_str!("quad_trunc_status_local_data.txt"))?;
     } else if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_floatti_object() || crate::pinned_quad_si_object() {
@@ -534,8 +541,8 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
         let root = std::env::var("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE")
             .map_err(|_| forge::Error("missing selected width root".into()))?;
         match root.as_str() {
-            "__extenddftf2" | "__extendsftf2" => verify_pinned_quad_narrow_data(&mcx.module, true)?,
-            "__trunctfsf2" => verify_pinned_quad_narrow_data(&mcx.module, false)?,
+            "__extenddftf2" | "__extendsftf2" | "__extendhftf2" => verify_pinned_quad_narrow_data(&mcx.module, true)?,
+            "__trunctfsf2" | "__trunctfhf2" => verify_pinned_quad_narrow_data(&mcx.module, false)?,
             "__floatditf" => verify_pinned_quad_int_to_float_data(&mcx.module, &[(33, 9), (55, 9), (55, 9), (76, 24), (76, 48)])?,
             "__floatunditf" => verify_pinned_quad_int_to_float_data(&mcx.module, &[(33, 9), (55, 9), (55, 9)])?,
             _ => return Err(forge::Error("unknown selected width root".into())),
@@ -546,7 +553,26 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     let mut opts = compile_options(tcx);
     opts.verify = true;
     let bytes = crate::backend::compile_module(mcx.module, &opts)?;
-    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_floatti_object() || crate::pinned_quad_si_object() || crate::pinned_quad_trunc_status_object() {
+    if crate::pinned_quad_width_object()
+        && let Ok(root) = std::env::var("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE")
+        && matches!(root.as_str(), "__extendhftf2" | "__trunctfhf2")
+    {
+        use object::{Object, ObjectSymbol};
+        let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
+        let mut defs = Vec::new();
+        for sym in file.symbols() {
+            let name = sym.name().map_err(|e| forge::Error(e.to_string()))?;
+            if name.is_empty() { continue; }
+            if sym.is_undefined() {
+                return Err(forge::Error(format!("half/quad object has unresolved symbol {name}")));
+            }
+            if sym.is_definition() && sym.is_global() { defs.push(name); }
+        }
+        if defs != [root.as_str()] {
+            return Err(forge::Error(format!("half/quad object must define exactly {root}; got {defs:?}")));
+        }
+    }
+    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_floatti_object() || crate::pinned_quad_si_object() || crate::pinned_quad_trunc_status_object() || crate::pinned_quad_ceil_floor_object().is_some() {
         use object::{Object, ObjectSymbol};
         let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
         let mut roots = Vec::new();
@@ -559,11 +585,11 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
         }
         roots.sort_unstable();
         let mut trunc_roots = Vec::new();
-        if crate::pinned_quad_trunc_status_object() {
+        if crate::pinned_quad_trunc_status_object() || crate::pinned_quad_ceil_floor_object().is_some() {
             trunc_roots.extend(instances[..2].iter().map(|&instance| crate::instance_symbol_name(tcx, instance)));
             trunc_roots.sort_unstable();
         }
-        let expected: &[&str] = if crate::pinned_quad_trunc_status_object() { &trunc_roots }
+        let expected: &[&str] = if crate::pinned_quad_trunc_status_object() || crate::pinned_quad_ceil_floor_object().is_some() { &trunc_roots }
             else if crate::pinned_quad_si_object() { &crate::PINNED_QUAD_SI_ROOTS }
             else if crate::pinned_quad_floatti_object() { &crate::PINNED_QUAD_FLOATTI_ROOTS }
             else if crate::pinned_quad_fixti_object() { &crate::PINNED_QUAD_FIXTI_ROOTS }

@@ -55,6 +55,23 @@ case "$mode" in
          flag=TRUNC_WITNESS=1
          receipt='quad trunc status inventory only; no artifact emitted'
          object= ;;
+    ceil-object|floor-object|ceil-data-refused|floor-data-refused)
+         op=${mode%%-*}
+         scope=FORGE_AUDIT_PINNED_QUAD_${op^^}_STATUS=1
+         flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_${op^^}_OBJECT=1
+         if [[ $mode == *-object ]]; then
+             receipt="quad $op status emitted an isolated object; no archive or guest link"
+             object="forge-quad-$op-status-probe.o"
+         else
+             receipt='quad ceil/floor status data: data differs from exact reviewed ownership manifest'
+             object=
+         fi ;;
+    ceil-inventory|floor-inventory)
+         op=${mode%-inventory}
+         scope=FORGE_AUDIT_PINNED_QUAD_${op^^}_STATUS=1
+         flag=ROUND_STATUS_WITNESS=1
+         receipt="quad $op status inventory only; no artifact emitted"
+         object= ;;
     *) exit 98 ;;
 esac
 extra=()
@@ -100,4 +117,17 @@ else
 fi
 if [[ $mode == div-inventory ]]; then
     test "$(awk -F '\t' '$1=="QAC_ROW" {n[$2]++} END{print n["N"],n["E"],n["I"],n["X"]}' "$out/stderr")" = '104 221 2 14'
+fi
+if [[ $mode == trunc-inventory ]]; then
+    test "$(awk -F '\t' '$1=="QTS_ROW" {n[$2]++} $1=="QTS_DATA" {d++} END{print n["N"],n["E"],d}' "$out/stderr")" = '21 22 16'
+    grep -xF $'QTS_LAYOUT\t1822944698280730987:12325587896976349799:Discriminant(0):[f128]\t32\t16\tval@0/f128\tstatus@16/1' "$out/stderr"
+fi
+
+case "$mode" in
+    ceil-inventory) expected='27 34 31'; hash=683524138755185802 ;;
+    floor-inventory) expected='25 33 26'; hash=5241780792256337040 ;;
+esac
+if [[ $mode == ceil-inventory || $mode == floor-inventory ]]; then
+    test "$(awk -F '\t' '$1=="QTS_ROW" {n[$2]++} $1=="QTS_DATA" {d++} END{print n["N"],n["E"],d}' "$out/stderr")" = "$expected"
+    grep -xF $'QTS_LAYOUT\t1822944698280730987:'"$hash"$':Discriminant(0):[f128]\t32\t16\tval@0/f128\tstatus@16/1' "$out/stderr"
 fi

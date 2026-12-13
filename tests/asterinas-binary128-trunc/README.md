@@ -68,3 +68,50 @@ cbe4d60c2746c0a5265357239225adc70e028845baf6d3a0fc36256eb55895c7.
 Both passed all 393,216 encodings per root and all three negative
 controls. The Forge link did not receive the LLVM archive. No change to
 default quad handling, all-CGU admission, or guest link.
+
+## Exact ceil/floor LLVM references
+
+Pass ceil or floor as the fourth argument to the same runner. Their
+weak public entry points are in .07/.01 respectively, and their exact
+private Rust status bodies in .08/.05. For each operation the independent
+integer oracle checks both entry points on the same 393,216 encodings,
+with directional rounding of the value and exact OK/INEXACT status.
+Separate packed-status, swapped-limb, and missing-provider controls must
+fail for each. The LLVM archive supplies the reference, not a Forge
+provider. No native Forge ceil/floor result is claimed by this fixture.
+
+A no-emission frontend diagnostic captured 27 nodes / 34 direct sites /
+31 typed data rows for ceil and 25 / 33 / 26 for floor. Each concrete
+status instance agreed with the exact ABI: a direct scalar quad input,
+an indirect 32-byte align-16 return, quad payload at +0, and status byte
+at +16. Native Forge emission still needs separate reviewed source and
+data ownership manifests, plus both results on the provider-only runner.
+
+### Isolated Forge ceil/floor object replay
+
+In the pinned Alpine replay environment, use
+`../asterinas-binary128-add-oracle/emit-quad-add.sh CAPTURE NEW_OUT BACKEND ceil-object`
+and then `floor-object` in a distinct output directory. The companion
+`ceil-inventory` and `floor-inventory` modes emit typed/CTFE receipts only.
+Each object has only the public root and hidden status witness as exports.
+Use `nm --defined-only` for the hidden status symbol and pass that as
+`FORGE_TRUNC_STATUS`, with the exact object's path and digest passed as
+`FORGE_OBJECT` and `FORGE_OBJECT_SHA256`, to `run.sh` with the matching
+`ceil` or `floor` argument. The pinned LLVM archive is then read only for
+layout metadata; it is not supplied to the Forge link.
+
+Each native candidate passed 393,216 encodings through the named public
+and exact hidden-sret roots. Wrong status byte and swapped limb controls
+returned 24 and 23; missing provider failed the link. Independently, the
+existing archive-native checker passed two roots and 27 (ceil) or 25
+(floor) reachable native functions in single-object test archives. This is
+not a complete runtime-archive or guest-boot qualification.
+
+Only the exact typed closures and their local read-only data are admitted.
+Besides the independently decoded LLVM caller paths, both Forge variants
+materialize the pinned core `src/num/f128.rs:402:27` sign-mask caller
+location. Its exact source content, flat path bytes and 24-byte record are
+checked; this is not an external core/alloc link dependency. An earlier
+build without those two ownership rows was rejected in both cases without
+emitting an object. Replaying trunc produced its previously qualified
+byte-identical object.
