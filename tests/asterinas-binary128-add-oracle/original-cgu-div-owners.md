@@ -197,3 +197,23 @@ Forge-only final test SHA-256:
 The primitive-to-provider edge is verified. The five inbound calls
 from four bodies are not switched by this diagnostic. Default and
 ordinary staged refusals remain in place; no archive is emitted.
+
+### First dependent caller: original Pow
+
+`pow-original` reproduces the exact typed Pow graph (eight nodes, nine
+direct edges, two binary128 operations) in the original 16-CGU input.
+The `__powitf2` root is weak in .13; its hidden wrapper and local worker
+are in .15. The worker calls the verified .12 Div primitive at bb8.
+The two multiply calls at bb3 and bb7 target the original .12
+`<f128 as MulAssign>::mul_assign`, not a two-quad scalar multiply
+function. Its Rust ABI is mutable f128 pointer, one scalar f128,
+and the implicit caller-location pointer, with a unit return. Preserve
+the pointer, location and in-place store when adding its integer-lane
+path. The worker's signed exponent stays i32. The integer abs_diff
+dependency traverses .01 and .02; of seven local wrapping_sub copies,
+the .02 body retains its own local copy.
+
+The census is diagnostic only and conflicts with numeric object export.
+It proves actual original inputs for the next Pow change, not a linked
+Pow candidate. The pinned backend SHA-256 is
+`061dfaf7d7d846f5323689f00ee56c1ae958a02940e96eaeb13f6bba31a1385e`.

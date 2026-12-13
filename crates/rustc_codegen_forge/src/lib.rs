@@ -465,6 +465,13 @@ impl CodegenBackend for ForgeCodegenBackend {
             return Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL")
+            && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS"))
+        {
+            tcx.dcx().fatal("Pow original census requires the selected Div primitive without object export");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE")
             && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED")
         {

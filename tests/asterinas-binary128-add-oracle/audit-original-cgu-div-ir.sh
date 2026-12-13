@@ -9,7 +9,7 @@ out=$root/$mode
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "3f7c8e2ad3f4c6b625adbcac642d0f38c7557201830193d828b69fedb80a0e28" "$plugin" | sha256sum -c -
+  "061dfaf7d7d846f5323689f00ee56c1ae958a02940e96eaeb13f6bba31a1385e" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -24,6 +24,8 @@ case $mode in
  staged) args=("${stage[@]}"); receipt='freestanding x86-64 supports integer ABI and values only';;
  div-bits) args=("${bits[@]}"); receipt='QDI_BITS_END:';;
  div-bits-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_BITS=1); receipt='Div bit diagnostic requires the shared Div diagnostic';;
+ pow-original) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL=1 FORGE_VERIFY=1); receipt='QPI_END:';;
+ pow-original-naked) args=(FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL=1); receipt='Pow original census requires the selected Div primitive without object export';;
  primitive) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_VERIFY=1); receipt='QDI_PRIMITIVE_END:';;
  primitive-objects) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS=1 FORGE_VERIFY=1); receipt='QDI_PRIMITIVE_END:';;
  primitive-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1); receipt='Div primitive requires the selected original native closure';;
@@ -82,6 +84,9 @@ if [[ $mode == div ]]; then
     grep -F $'QDI_OWNER\t1\t1240360084284758336\tcompiler_builtins.194c668b7234616b-cgu.14\tExternal\tHidden\t' "$out/stderr"
     grep -F $'QDI_OWNER\t2\t12569793887556023740\tcompiler_builtins.194c668b7234616b-cgu.14\tInternal\tDefault\t' "$out/stderr"
     grep -E '^QDI_EDGE' "$out/stderr"
+elif [[ $mode == pow-original ]]; then
+    grep -Fx $'QPI_COUNTS\t8\t9\t2' "$out/stderr"
+    grep -E '^QPI_(OWNER|NO_ORIGINAL_ITEM|COUNTS)' "$out/stderr" | sha256sum | grep -F 'f8fd5dc0e13f8340de5d1a09667e9ab506baaff2a2b7c8cb03b172d511b4a681'
 elif [[ $mode == primitive || $mode == primitive-objects ]]; then
     grep -Fx $'QDI_PRIMITIVE_CALLER_COUNT\t5' "$out/stderr"
     test "$(grep -c '^QDI_PRIMITIVE_NATIVE' "$out/stderr")" -eq 1
@@ -135,6 +140,6 @@ elif [[ $mode == div-shared ]]; then
     ! grep -q QDI_REFUSED "$out/stderr"
     grep -E '^QDI_SHARED_(EDGE|OWNER|OWNER_COUNT)' "$out/stderr"
 else
-    ! grep -Eq 'QDI_END|QDI_SHARED_END|QDI_BITS_END|QDI_IR_END|QDI_NATIVE_END|QDI_CLOSURE_END|QDI_NUMERIC_OBJECTS_END|QDI_PRIMITIVE_END' "$out/stderr"
+    ! grep -Eq 'QDI_END|QDI_SHARED_END|QDI_BITS_END|QDI_IR_END|QDI_NATIVE_END|QDI_CLOSURE_END|QDI_NUMERIC_OBJECTS_END|QDI_PRIMITIVE_END|QPI_END' "$out/stderr"
 fi
 sha256sum "$out/stderr"

@@ -4228,6 +4228,10 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                         { refuse("changed original primitive MIR body"); }
                         crate::driver::audit_original_div_primitive(tcx, primitive, root)
                             .unwrap_or_else(|e| refuse(&e.to_string()));
+                        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL") {
+                            audit_original_powi_owners(tcx, primitive);
+                            tcx.dcx().fatal("QPI_END: original Pow typed graph; no archive");
+                        }
                         tcx.dcx().fatal("QDI_PRIMITIVE_END: original .12 primitive uses native integer lanes; no archive");
                     }
                     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS") {
@@ -4245,4 +4249,89 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         tcx.dcx().fatal("QDI_SHARED_END: 7 exact typed edges, 4 owner inventories; no lowering or artifact");
     }
     tcx.dcx().fatal("QDI_END: 3 original Div owners, 2 exact typed edges; no lowering or artifact");
+}
+
+// Exact original-CGU Pow input census. Do not change caller code or publish
+// objects; both shared primitive routes must later retain their exact owners.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn audit_original_powi_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) {
+    use rustc_middle::mono::MonoItem;
+    use std::collections::{BTreeMap, BTreeSet};
+    let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("original Pow census: {s}")) };
+    let env = ty::TypingEnv::fully_monomorphized();
+    let cx = FullyMonomorphizedLayoutCx(tcx);
+    let identity = |i: Instance<'tcx>| {
+        let (krate, item) = quad_instance_hash(tcx, i);
+        let args = tcx.normalize_erasing_regions(env, ty::Unnormalized::new_wip(i.args));
+        format!("{krate}:{item}:{:?}:{args:?}", std::mem::discriminant(&i.def))
+    };
+    let manifest = include_str!("quad_powi_typed_closure.txt");
+    let keys: BTreeSet<_> = manifest.lines().filter_map(|row| row.strip_prefix("N\t").and_then(|tail| tail.split_once('\t')).map(|x| x.0)).collect();
+    let incoming = tcx.collect_and_partition_mono_items(()).codegen_units;
+    let mut owners = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut roots = Vec::new();
+    for unit in incoming {
+        for (item, link) in unit.items_in_deterministic_order(tcx) {
+            let MonoItem::Fn(i) = item else { continue; };
+            let id = identity(i);
+            if !keys.contains(id.as_str()) { continue; }
+            let symbol = crate::instance_symbol_name(tcx, i);
+            if symbol == "__powitf2" { roots.push(i); }
+            owners.entry(id).or_default().insert(format!("{}\t{:?}\t{:?}\t{symbol}", unit.name(), link.linkage, link.visibility));
+        }
+    }
+    let mut roots = roots.into_iter();
+    let Some(root) = roots.next() else { refuse("missing original power root") };
+    if roots.next().is_some() { refuse("duplicate original power root"); }
+    let mut rows = BTreeSet::new();
+    let mut seen = FxHashSet::default();
+    let mut work = vec![root];
+    while let Some(i) = work.pop() {
+        if !seen.insert(i) { continue; }
+        let id = identity(i);
+        if !keys.contains(id.as_str()) { refuse("unreviewed original Pow instance"); }
+        if quad_instance_hash(tcx, i) == (487512371845802820, 13207065961367959220) && i != div {
+            refuse("Pow does not call the verified original Div primitive");
+        }
+        let abi = cx.fn_abi_of_instance(i, ty::List::empty());
+        let slot = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
+            format!("{:?}/{:?}/{}/{}", a.layout.ty, a.mode, a.layout.size.bytes(), a.layout.align.bytes())
+        };
+        rows.insert(format!("N\t{id}\t{:?}/{}/{}\t{}\t{}", abi.conv, abi.c_variadic, abi.can_unwind,
+            abi.args.iter().map(slot).collect::<Vec<_>>().join(";"), slot(&abi.ret)));
+        let body = tcx.instance_mir(i.def);
+        for (bb, block) in body.basic_blocks.iter_enumerated() {
+            let norm = |t| i.instantiate_mir_and_normalize_erasing_regions(tcx, env, ty::EarlyBinder::bind(tcx, t));
+            for (idx, stmt) in block.statements.iter().enumerate() {
+                if let StatementKind::Assign(pair) = &stmt.kind
+                    && let Rvalue::BinaryOp(op, operands) = &pair.1
+                    && norm(operands.0.ty(body, tcx)) == tcx.types.f128
+                {
+                    rows.insert(format!("F\t{id}\t{}\t{idx}\t{op:?}", bb.index()));
+                }
+            }
+            let func = match &block.terminator().kind {
+                TerminatorKind::Call { func, .. } => func,
+                TerminatorKind::TailCall { .. } | TerminatorKind::InlineAsm { .. } => refuse("unreviewed Pow tail call or assembly"),
+                _ => continue,
+            };
+            let ty::FnDef(def, args) = *norm(func.ty(body, tcx)).kind() else { refuse("unresolved Pow direct call") };
+            let args = args.no_bound_vars().unwrap_or_else(|| refuse("bound Pow call"));
+            let target = Instance::try_resolve(tcx, env, def, args).ok().flatten()
+                .unwrap_or_else(|| refuse("missing exact Pow callee"));
+            rows.insert(format!("E\t{id}\t{}\t{}", bb.index(), identity(target)));
+            work.push(target);
+        }
+    }
+    if seen.len() != 8 || !rows.iter().map(String::as_str).eq(manifest.lines()) {
+        refuse("original Pow typed graph differs from the reviewed manifest");
+    }
+    for key in keys {
+        if let Some(found) = owners.get(key) {
+            for owner in found { eprintln!("QPI_OWNER\t{key}\t{owner}"); }
+        } else {
+            eprintln!("QPI_NO_ORIGINAL_ITEM\t{key}");
+        }
+    }
+    eprintln!("QPI_COUNTS\t8\t9\t2");
 }
