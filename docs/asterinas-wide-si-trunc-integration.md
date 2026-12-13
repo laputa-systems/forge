@@ -37,6 +37,6 @@ launcher uses the captured November 9 OSDK invocation, a fresh output
 directory, and the exact guest source path. Do not substitute a prebuilt
 LLVM runtime object in a candidate.
 
-The same integrated backend reproduced all 16 previous object SHA-256
+The same integrated backend reproduced all 15 previous object SHA-256
 pins: Add, Sub, Mul, Compare, Narrow, Div, PowI, WideShift, all five width
 objects, FixDI and FixTI (plus the three new objects in the table).
