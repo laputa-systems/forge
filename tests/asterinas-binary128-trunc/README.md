@@ -134,7 +134,7 @@ mode, exceptions, or padding bytes. Wrong rounding parity, status-byte
 offset, swapped limbs, and missing-provider controls fail independently.
 
 The exact reference ELF has SHA-256
-`90629e3a354ccb0b2c899a2a0c04a5319f26e6ae49f7927ef8e02b52e3729c53`.
+`4f8bc14a94451c3495554e6d5215f8a839ffc4a3b915d0543f54c9972d9b2975`.
 This proves the reference and the oracle, not a native Forge rounding
 object, whole archive, or Asterinas guest. The existing trunc, ceil, and
 floor reference ELFs are unchanged.

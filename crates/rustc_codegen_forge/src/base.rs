@@ -4248,6 +4248,9 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                         { refuse("changed original primitive MIR body"); }
                         crate::driver::audit_original_div_primitive(tcx, primitive, root)
                             .unwrap_or_else(|e| refuse(&e.to_string()));
+                        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS") {
+                            audit_original_rint_owners(tcx, primitive);
+                        }
                         if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL") {
                             audit_original_powi_owners(tcx, primitive);
                             tcx.dcx().fatal("QPI_END: original Pow typed graph; no archive");
@@ -4273,6 +4276,128 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
 
 // Exact original-CGU Pow input census. Do not change caller code or publish
 // objects; both shared primitive routes must later retain their exact owners.
+// Diagnostic only: freeze the actual original-CGU routes before selecting
+// any new native ABI or provider. The already-verified Div body is a leaf.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn audit_original_rint_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> ! {
+    use rustc_abi::CanonAbi;
+    use rustc_middle::mono::MonoItem;
+    use rustc_target::callconv::PassMode;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let refuse = |msg: &str| -> ! { tcx.dcx().fatal(format!("original rint census: {msg}")) };
+    let env = ty::TypingEnv::fully_monomorphized();
+    let cx = FullyMonomorphizedLayoutCx(tcx);
+    let id = |i: Instance<'tcx>| {
+        let (krate, item) = quad_instance_hash(tcx, i);
+        let args = tcx.normalize_erasing_regions(env, ty::Unnormalized::new_wip(i.args));
+        format!("{krate}:{item}:{:?}:{args:?}", std::mem::discriminant(&i.def))
+    };
+    let mut owner_rows = FxHashMap::<_, BTreeSet<_>>::default();
+    let mut work = Vec::new();
+    let mut status = None;
+    let mut roots = BTreeSet::new();
+    for unit in tcx.collect_and_partition_mono_items(()).codegen_units {
+        for (mono, attrs) in unit.items_in_deterministic_order(tcx) {
+            let MonoItem::Fn(i) = mono else { continue };
+            let symbol = crate::instance_symbol_name(tcx, i);
+            if matches!(symbol, "rintf128" | "roundevenf128") {
+                if format!("{:?}/{:?}", attrs.linkage, attrs.visibility) != "WeakAny/Default"
+                    || !roots.insert(symbol)
+                {
+                    refuse("expected one original weak export per root");
+                }
+                work.push(i);
+            }
+            if quad_instance_hash(tcx, i) == (1822944698280730987, 15494859977412619701)
+                && i.args.len() == 1 && i.args.type_at(0) == tcx.types.f128
+            {
+                if unit.name().as_str() != "compiler_builtins.194c668b7234616b-cgu.07"
+                    || status.replace(i).is_some()
+                {
+                    refuse("expected one original rint_status from .07");
+                }
+            }
+            owner_rows.entry(i).or_default().insert(format!(
+                "{}\t{:?}\t{:?}\t{symbol}", unit.name(), attrs.linkage, attrs.visibility
+            ));
+        }
+    }
+    let Some(status) = status else { refuse("missing exact original rint_status") };
+    if roots.len() != 2 { refuse("missing weak rint/roundeven root"); }
+    let abi = cx.fn_abi_of_instance(status, ty::List::empty());
+    let layout = abi.ret.layout;
+    let ty::Adt(adt, args) = *layout.ty.kind() else { refuse("expected concrete FpResult") };
+    if abi.conv != CanonAbi::Rust || abi.c_variadic || abi.can_unwind
+        || !matches!(&*abi.args, [arg] if arg.layout.ty == tcx.types.f128
+            && arg.layout.size.bytes() == 16 && arg.layout.align.bytes() == 16
+            && matches!(arg.mode, PassMode::Direct(_)))
+        || !matches!(abi.ret.mode, PassMode::Indirect { .. })
+        || tcx.item_name(adt.did()).as_str() != "FpResult" || !adt.is_struct()
+        || args.type_at(0) != tcx.types.f128 || adt.non_enum_variant().fields.len() != 2
+        || layout.size.bytes() != 32 || layout.align.bytes() != 16
+        || layout.fields.offset(0).bytes() != 0 || layout.fields.offset(1).bytes() != 16
+        || layout.field(&cx, 0).ty != tcx.types.f128
+        || layout.field(&cx, 1).size.bytes() != 1 || layout.field(&cx, 1).align.bytes() != 1
+    {
+        refuse("changed rint_status aggregate ABI");
+    }
+
+    let mut rows = BTreeSet::new();
+    let mut seen = FxHashSet::default();
+    let mut nodes = BTreeMap::new();
+    let mut div_sites = 0;
+    while let Some(i) = work.pop() {
+        if !seen.insert(i) { continue; }
+        if seen.len() > 48 { refuse("unexpected rint closure expansion"); }
+        let key = id(i);
+        if nodes.insert(key.clone(), i).is_some() { refuse("duplicate typed identity"); }
+        let abi = cx.fn_abi_of_instance(i, ty::List::empty());
+        let slot = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>|
+            format!("{:?}/{:?}/{}/{}", a.layout.ty, a.mode, a.layout.size.bytes(), a.layout.align.bytes());
+        rows.insert(format!("N\t{key}\t{:?}\t{:?}/{}/{}\t{}\t{}\t{}",
+            i.args, abi.conv, abi.c_variadic, abi.can_unwind,
+            abi.args.iter().map(slot).collect::<Vec<_>>().join(";"), slot(&abi.ret), tcx.def_path_str(i.def_id())));
+        if let Some(owners) = owner_rows.get(&i) {
+            for owner in owners { rows.insert(format!("O\t{key}\t{owner}")); }
+        } else {
+            rows.insert(format!("O\t{key}\tNO_ORIGINAL_ITEM"));
+        }
+        if i == div { continue; }
+        let body = tcx.instance_mir(i.def);
+        let norm = |t| i.instantiate_mir_and_normalize_erasing_regions(tcx, env, ty::EarlyBinder::bind(tcx, t));
+        for (bb, block) in body.basic_blocks.iter_enumerated() {
+            for (idx, stmt) in block.statements.iter().enumerate() {
+                if let StatementKind::Assign(pair) = &stmt.kind
+                    && let Rvalue::BinaryOp(op, operands) = &pair.1
+                    && norm(operands.0.ty(body, tcx)) == tcx.types.f128
+                {
+                    rows.insert(format!("F\t{key}\t{}\t{idx}\t{op:?}", bb.index()));
+                }
+            }
+            let func = match &block.terminator().kind {
+                TerminatorKind::Call { func, .. } => func,
+                TerminatorKind::TailCall { .. } | TerminatorKind::InlineAsm { .. } => refuse("unreviewed rint tail call or assembly"),
+                _ => continue,
+            };
+            let ty::FnDef(def, args) = *norm(func.ty(body, tcx)).kind() else { refuse("unresolved direct call") };
+            let args = args.no_bound_vars().unwrap_or_else(|| refuse("bound call arguments"));
+            let target = Instance::try_resolve(tcx, env, def, args).ok().flatten()
+                .unwrap_or_else(|| refuse("missing exact callee"));
+            if target == div {
+                if i != status || bb != START_BLOCK { refuse("changed inbound rint Div site"); }
+                div_sites += 1;
+            }
+            rows.insert(format!("E\t{key}\t{}\t{}", bb.index(), id(target)));
+            work.push(target);
+        }
+    }
+    if !seen.contains(&status) || div_sites != 1 { refuse("weak roots did not reach exact status and Div"); }
+    eprintln!("QRI_LAYOUT\t{}\t32\t16\tval@0/f128\tstatus@16/1", id(status));
+    for row in rows { eprintln!("QRI_ROW\t{row}"); }
+    tcx.dcx().fatal("QRI_END: original rint typed graph only; no new object or archive");
+}
+
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 fn audit_original_powi_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) {
     use rustc_middle::mono::MonoItem;

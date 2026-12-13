@@ -66,9 +66,18 @@ static int check(Q raw) {
 #else
     if ((unsigned char)out.payload[2] != status) return 24;
 #endif
+#ifdef RINT
+    /* Both words must be produced by this root, not inherited from status. */
+    out.payload[0] = ~(U)result;
+    out.payload[1] = ~(U)(result >> 64);
+#endif
     probe_public(out.payload, (U)raw, (U)(raw >> 64));
     if (out.payload[0] != (U)result || out.payload[1] != (U)(result >> 64)) return 25;
 #ifdef RINT
+    if (out.pre[0] != marker || out.pre[1] != marker || out.post[0] != marker || out.post[1] != marker)
+        return 26;
+    out.payload[0] = ~(U)result;
+    out.payload[1] = ~(U)(result >> 64);
     probe_roundeven(out.payload, (U)raw, (U)(raw >> 64));
     if (out.payload[0] != (U)result || out.payload[1] != (U)(result >> 64)) return 27;
 #endif

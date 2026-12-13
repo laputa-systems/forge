@@ -270,3 +270,39 @@ Exact backend SHA-256:
 `9c92ab738823f5e91ba5760e1a7b057391408ac18c0702464fa393f3faff616f`.
 Linked Pow test SHA-256:
 `cfe8ed1a3afbd5b77a413285ad0042e3cacd3dd9890bc6d186a6e5dcd7da30cb`.
+
+## Original nearest-even rounding callers
+
+Replay `audit-original-cgu-div-ir.sh CAPTURE SCRATCH BACKEND CHECKER
+rint-owners` with the pinned Nov 9 input. The exact original typed graph
+has 22 instances, 22 ownership records, 28 resolved direct call sites and
+three additional f128 binary-operator sites (the verified Div body is
+a separately checked leaf). The runner checks the exact ABI and graph
+digest and requires an empty output directory apart from its logs.
+`rint-owners-naked` refuses outside the staged Div proof, and ordinary
+default and staged refusals are unchanged.
+
+The weak `rintf128` (.13) and `roundevenf128` (.06) exports converge on
+libm's .08 wrapper and .07 `rint_status::<f128>`. Resolve the concrete
+`[f128]` instance, not the definition hash alone: other float widths
+instantiate the same generic function. The status return is an indirect
+32-byte object aligned to 16, with a binary128 value at 0 and one status
+byte at 16. Its exact core calls are:
+
+| Operation | Owner | Instance ID (core crate) | Status blocks |
+| --- | --- | --- | --- |
+| Div | .12 | 13207065961367959220 | 0 |
+| Add | .12 | 13232184085885024236 | 8, 14 |
+| Sub | .12 | 1277883460860769509 | 10, 12 |
+| PartialEq::eq | .03 | 12164383975485113450 | 15, 21 |
+
+The real .07 force-evaluation closure is local and has a RustCall
+argument. The aggregate constructor is hidden in .13. Preserve both in
+native integration, including field-level bridge behavior. Qualify the
+original Add/Sub/PartialEq primitive routes and the exact constant and
+caller-location data rather than flattening the algorithm into an
+integer rounding substitute. Then link only audited native providers
+and run `../asterinas-binary128-trunc/run.sh` in `rint` mode. The
+LLVM reference passed 395,220 cases per entry and all four negative
+controls. This checkpoint qualifies the graph and independent
+reference only, not a native rint object, the archive or a guest.
