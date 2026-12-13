@@ -2725,6 +2725,8 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     let width = match width.as_deref().and_then(|value| value.to_str()) {
         Some("__extenddftf2") => Some("__extenddftf2"),
         Some("__extendsftf2") => Some("__extendsftf2"),
+        Some("__extendhftf2") => Some("__extendhftf2"),
+        Some("__trunctfhf2") => Some("__trunctfhf2"),
         Some("__trunctfsf2") => Some("__trunctfsf2"),
         _ if width.is_some() => refuse("unsupported quad width diagnostic root"),
         _ => None,
@@ -2952,7 +2954,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     let fix = fixti || root_symbols == crate::PINNED_QUAD_FIX_ROOTS;
     let root_symbol = root_symbols[0];
     let width = match root_symbol {
-        "__extenddftf2" | "__extendsftf2" | "__trunctfsf2" => Some(root_symbol),
+        "__extenddftf2" | "__extendsftf2" | "__trunctfsf2" | "__extendhftf2" | "__trunctfhf2" => Some(root_symbol),
         _ => None,
     };
     let narrow = root_symbol == "__trunctfdf2" || width.is_some();
@@ -3087,10 +3089,12 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             matches!(a.layout.ty.kind(), ty::Float(t) if *t == ty)
                 && matches!(a.mode, PassMode::Direct(_)) && a.layout.size.bytes() == size
         };
-        use ty::FloatTy::{F32, F64, F128};
+        use ty::FloatTy::{F16, F32, F64, F128};
         let (count, arg_ty, arg_size, ret_ty, ret_size) = match root_symbol {
             "__extenddftf2" => (1, F64, 8, F128, 16),
             "__extendsftf2" => (1, F32, 4, F128, 16),
+            "__extendhftf2" => (1, F16, 2, F128, 16),
+            "__trunctfhf2" => (1, F128, 16, F16, 2),
             "__trunctfsf2" => (1, F128, 16, F32, 4),
             "__trunctfdf2" => (1, F128, 16, F64, 8),
             _ => (2, F128, 16, F128, 16),
@@ -3283,6 +3287,8 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             (Some("__extenddftf2"), false, true) => ("808a67f4dc1f38c3d89208c657f7e8c65303622dbb5687ea53441fe2abfe78a5", "b492ea28c725458ec070dc7f9c776430564759d5e67b6d58eb9c7004372acd9c"),
             (Some("__extendsftf2"), false, true) => ("cd98591bceeaa75f645ca5b0c89d64db76906f38015c9280dbc89f3139b0338d", "57997ded214736e3fd6060f324fd7bbe4a6524541cf21503970d62e0f7a1136a"),
             (Some("__trunctfsf2"), false, true) => ("d24390428a65cd6468549e644abf9d8b9f39011b651799864050fc02b76f744a", "f485a2e1a2f3386cc99b01aa60fe2471d5b4ede711ed6ab22f90168afcab75b0"),
+            (Some("__extendhftf2"), false, true) => ("ce63471e38e50d008497dce4900cdb44107fd46d912c74aaf8cc7f350e8da2b2", "6c87f34ff79154b9d2b2475b2c7ef828f5056e480fe62c7123418a02a7dce50a"),
+            (Some("__trunctfhf2"), false, true) => ("038cda07c90a0d76eb9e145bed78015e5058e9318726fa5435a99647d62a2e49", "b659beb5ad36e1eba593d9afac7c709e547bfdc06b5bfb6130fd29357f492a74"),
             _ => refuse("no sealed native manifest for selected width root"),
         };
         // Each normalized record (unprefixed TSV) plus one newline, ordered

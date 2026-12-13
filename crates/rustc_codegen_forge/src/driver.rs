@@ -521,8 +521,8 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
         let root = std::env::var("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE")
             .map_err(|_| forge::Error("missing selected width root".into()))?;
         let widen = match root.as_str() {
-            "__extenddftf2" | "__extendsftf2" => true,
-            "__trunctfsf2" => false,
+            "__extenddftf2" | "__extendsftf2" | "__extendhftf2" => true,
+            "__trunctfsf2" | "__trunctfhf2" => false,
             _ => return Err(forge::Error("unknown selected width root".into())),
         };
         verify_pinned_quad_narrow_data(&mcx.module, widen)?;
@@ -532,6 +532,25 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     let mut opts = compile_options(tcx);
     opts.verify = true;
     let bytes = crate::backend::compile_module(mcx.module, &opts)?;
+    if crate::pinned_quad_width_object()
+        && let Ok(root) = std::env::var("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE")
+        && matches!(root.as_str(), "__extendhftf2" | "__trunctfhf2")
+    {
+        use object::{Object, ObjectSymbol};
+        let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
+        let mut defs = Vec::new();
+        for sym in file.symbols() {
+            let name = sym.name().map_err(|e| forge::Error(e.to_string()))?;
+            if name.is_empty() { continue; }
+            if sym.is_undefined() {
+                return Err(forge::Error(format!("half/quad object has unresolved symbol {name}")));
+            }
+            if sym.is_definition() && sym.is_global() { defs.push(name); }
+        }
+        if defs != [root.as_str()] {
+            return Err(forge::Error(format!("half/quad object must define exactly {root}; got {defs:?}")));
+        }
+    }
     if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() {
         use object::{Object, ObjectSymbol};
         let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
