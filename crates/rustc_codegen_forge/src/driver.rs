@@ -510,6 +510,8 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     }
     if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
         verify_pinned_quad_location_data(&mcx.module)?;
+    } else if crate::pinned_quad_narrow_object() {
+        verify_pinned_quad_narrow_data(&mcx.module)?;
     } else if !mcx.module.decls.datas.is_empty() {
         return Err(forge::Error("quad normalize imported unapproved data".into()));
     }
@@ -535,6 +537,67 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
         }
     }
     Ok(bytes)
+}
+
+/// Narrowing-only relocatable payload, cross-checked against data reached
+/// from the exact LLVM root. Rust CTFE preserves one duplicate source span
+/// at 23:22 that the LLVM object merges; require that bounded multiplicity.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
+    use crate::backend::ir::{DataKind, Linkage, Symbol};
+
+    const PATHS: [&[u8]; 2] = [
+        b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/trunc.rs\0",
+        b"/work/tc09/lib/rustlib/src/rust/library/core/src/num/mod.rs\0",
+    ];
+    const MESSAGE: &[u8] = b"unsafe precondition(s) violated: u128::unchecked_shr cannot overflow\n\nThis indicates a bug in the program. This Undefined Behavior check is optional, and cannot be relied on for safety.";
+    const LOCATIONS: [(u32, u32); 32] = [
+        (22,24),(23,22),(23,22),(24,19),(25,20),(26,24),(34,72),(35,81),(36,29),(37,28),
+        (39,20),(40,24),(52,22),(54,73),(55,19),(61,13),(64,13),(71,47),(72,22),(74,38),
+        (74,94),(78,47),(79,22),(84,26),(84,49),(93,29),(98,52),(99,26),(99,84),(103,17),
+        (107,17),(113,70),
+    ];
+    let refuse = |s: &str| forge::Error(format!("quad narrow caller/diagnostic data: {s}"));
+    let datas = &module.decls.datas;
+    if datas.len() != 36 || !module.decls.data_aliases.is_empty() {
+        return Err(refuse("expected exactly two paths, the precondition literal and 33 locations"));
+    }
+    let mut kinds = std::collections::BTreeSet::new();
+    let mut locations = [Vec::new(), Vec::new()];
+    for data in datas {
+        if data.linkage != Linkage::Local || data.kind != DataKind::ReadOnly
+            || data.used || data.compiler_used || data.section.is_some()
+        {
+            return Err(refuse("non-local, retained or writable data"));
+        }
+        if data.relocs.is_empty() {
+            let classes = [PATHS[0], PATHS[1], MESSAGE];
+            let class = classes.iter().position(|&expected| data.bytes == expected)
+                .ok_or_else(|| refuse("unreviewed flat literal"))?;
+            if data.align != 1 || !kinds.insert(class) {
+                return Err(refuse("flat literal has changed alignment or multiplicity"));
+            }
+            continue;
+        }
+        let [r] = data.relocs.as_slice() else { return Err(refuse("location needs one relocation")); };
+        let Symbol::Data(target) = r.target else { return Err(refuse("location needs a path target")); };
+        let target = datas.get(target.index()).ok_or_else(|| refuse("missing path target"))?;
+        let path = PATHS.iter().position(|&expected| target.bytes == expected)
+            .ok_or_else(|| refuse("unreviewed path"))?;
+        if data.align != 8 || data.bytes.len() != 24 || r.offset != 0 || r.addend != 0
+            || data.bytes[..8] != [0; 8]
+            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (PATHS[path].len() - 1) as u64
+        {
+            return Err(refuse("location layout, path length or relocation changed"));
+        }
+        locations[path].push((u32::from_le_bytes(data.bytes[16..20].try_into().unwrap()),
+            u32::from_le_bytes(data.bytes[20..24].try_into().unwrap())));
+    }
+    locations[0].sort_unstable();
+    if kinds.len() != 3 || locations[0] != LOCATIONS || locations[1] != [(1363, 5)] {
+        return Err(refuse("source location identity differs from pinned reference"));
+    }
+    Ok(())
 }
 
 /// Cross-check typed caller-location data against the exact LLVM source-path,
