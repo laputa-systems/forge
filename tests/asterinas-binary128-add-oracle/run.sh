@@ -29,15 +29,17 @@ grep -E "libcompiler_builtins-.*cgu\.04\.rcgu\.o\): definition of $norm" oracle.
 for symbol in "$impl" "$generic"; do
     grep -E "libcompiler_builtins-.*cgu\.03\.rcgu\.o\).*\.text\.$symbol" oracle.map
 done
-for symbol in __addtf3 "$impl" "$generic"; do objdump -d --disassemble="$symbol" oracle.bin; done > actual-roots.dis
-grep -E "call.*<$impl>" actual-roots.dis
-grep -E "call.*<$generic>" actual-roots.dis
-test "$(grep -Ec "call.*<$norm>" actual-roots.dis)" = 2
-test -z "$(nm -u oracle.bin)"
-if readelf -lW oracle.bin|grep -F INTERP; then exit 98; fi
+python3 audit-linked.py --require-edge __addtf3 "$impl" 1 \
+    --require-edge "$impl" "$generic" 1 --require-edge "$generic" "$norm" 2 \
+    oracle.bin > oracle-linked.json
 timeout 12s ./oracle.bin
 cc -c $flags -DWRAP_NORM driver.c -o wrapped-driver.o
 "$l" "$@" "--wrap=$norm" -Map wrapped.map start.o vdata.o wrapped-driver.o norm.o "$a" -o wrapped.bin
 timeout 12s ./wrapped.bin
+# The instrumented ELF passes arithmetic, but must not qualify as the
+# uninstrumented addition-to-normalize link.
+if python3 audit-linked.py --require-edge "$generic" "$norm" 2 wrapped.bin \
+    > wrapped-unexpected.json 2>wrapped-audit.log; then exit 97; fi
+grep -F 'wrong retained edge count' wrapped-audit.log
 sha256sum vectors.bin oracle.bin wrapped.bin
 echo '108,143 native baseline pairs matched the integer arithmetic oracle; separate instrumented subnormal witness hit .04 normalize twice'
