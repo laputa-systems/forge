@@ -1727,6 +1727,70 @@ pub(crate) fn audit_original_div_primitive<'tcx>(
     Ok(())
 }
 
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_original_mul_assign<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    primitive: rustc_middle::ty::Instance<'tcx>,
+    root: rustc_middle::ty::Instance<'tcx>,
+) -> Result<(), forge::Error> {
+    use forge_ir::{InstData, Linkage, Type};
+    use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget};
+    let fail = |why: &str| forge::Error(format!("original MulAssign: {why}"));
+    let baseline = ModuleCx::new(tcx);
+    let stock = crate::abi::sig_from_fn_abi(tcx, baseline.fn_abi(primitive));
+    let mut cx = ModuleCx::new(tcx);
+    // Exact weak scalar Mul gets the same integer wire as Div; the caller
+    // retains a mutable place pointer, tracked location and unit return.
+    cx.quad_div_stage.insert(root);
+    cx.quad_mul_assign_primitive = Some((primitive, root));
+    let root_id = cx.declare_instance(root, Linkage::Import);
+    let caller_id = cx.declare_instance(primitive, Linkage::Hidden);
+    crate::base::codegen_fn(&mut cx, primitive);
+    cx.finalize_constants();
+    forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+    let provider = cx.module.decls.func(root_id);
+    let caller = cx.module.decls.func(caller_id);
+    if !provider.nounwind || !caller.nounwind
+        || !provider.sig.params.iter().map(|a| a.ty).eq([Type::I64; 4])
+        || !provider.sig.returns.iter().map(|a| a.ty).eq([Type::I64; 2])
+        || !stock.params.iter().map(|a| a.ty).eq([Type::I64, Type::V128, Type::I64])
+        || !caller.sig.params.iter().map(|a| a.ty).eq([Type::I64; 4])
+        || caller.sig.params[0] != stock.params[0] || caller.sig.params[3] != stock.params[2]
+        || !caller.sig.returns.is_empty()
+    { return Err(fail(&format!("MulAssign wire ABI mismatch: {:?}, {:?}", caller.sig, provider.sig))); }
+    let funcs: Vec<_> = cx.module.defined_funcs().collect();
+    let [(id, body)] = funcs.as_slice() else { return Err(fail("expected one original body")); };
+    if *id != caller_id
+        || body.layout_insts().filter(|&(_, inst)| matches!(*body.inst(inst), InstData::Call { callee, .. } if callee == root_id)).count() != 1
+    { return Err(fail("expected one direct call to the selected Mul root")); }
+    let mut opts = compile_options(tcx);
+    opts.verify = true;
+    let bytes = crate::backend::compile_module(cx.module, &opts).map_err(|e| fail(&e.to_string()))?;
+    let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+    if obj.format() != object::BinaryFormat::Elf || obj.kind() != object::ObjectKind::Relocatable
+        || obj.architecture() != object::Architecture::X86_64
+    { return Err(fail("wrong MulAssign native object format")); }
+    let actual = crate::instance_symbol_name(tcx, primitive);
+    let defs: Vec<_> = obj.symbols().filter(|s| s.is_definition() && s.is_global()).filter_map(|s| s.name().ok()).collect();
+    let refs: Vec<_> = obj.symbols().filter(|s| s.is_undefined()).filter_map(|s| s.name().ok())
+        .filter(|s| !s.is_empty()).collect();
+    let relocs = obj.sections().filter(|s| s.kind() == object::SectionKind::Text)
+        .flat_map(|s| s.relocations()).filter(|(_, r)| matches!(r.target(), RelocationTarget::Symbol(id)
+            if obj.symbol_by_index(id).ok().and_then(|s| s.name().ok()) == Some("__multf3"))).count();
+    if defs != [actual] || refs != ["__multf3"] || relocs != 1 {
+        return Err(fail(&format!("unexpected MulAssign native symbols or relocations: {defs:?}, {refs:?}, {relocs}")));
+    }
+    eprintln!("QPI_MULASSIGN_NATIVE\t{actual}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_TEST_OBJECT") {
+        use std::io::Write;
+        let out = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing admitted output"))?;
+        std::fs::OpenOptions::new().write(true).create_new(true).open(out.join("mulassign-12.o"))
+            .and_then(|mut file| file.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
     codegen_cgu_with_cmp(tcx, cgu_name, None, false)
 }

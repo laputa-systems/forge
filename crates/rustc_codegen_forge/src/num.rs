@@ -221,8 +221,11 @@ fn int_min_max(fx: &mut FunctionCx<'_, '_, '_>, ty: Type, signed: bool) -> (Valu
 /// AAPCS64 and SysV x86-64 pass and return binary128 directly in `q0..q7` / `xmm0..xmm7` (`Type::V128`).
 pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs: CValue<'tcx>, rhs: CValue<'tcx>) -> CValue<'tcx> {
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-    if let Some((primitive, root)) = fx.mcx.quad_div_primitive && fx.instance == primitive {
-        if op != BinOp::Div || lhs.layout().ty != fx.tcx.types.f128 || rhs.layout().ty != fx.tcx.types.f128 {
+    if let Some((primitive, root, expected)) = fx.mcx.quad_div_primitive.map(|(caller, target)| (caller, target, BinOp::Div))
+        .or_else(|| fx.mcx.quad_mul_assign_primitive.map(|(caller, target)| (caller, target, BinOp::Mul)))
+        && fx.instance == primitive
+    {
+        if op != expected || lhs.layout().ty != fx.tcx.types.f128 || rhs.layout().ty != fx.tcx.types.f128 {
             fx.tcx.dcx().fatal("unreviewed scalar operation in the exact Div primitive");
         }
         let mut lanes = [lhs.load_scalar(fx), rhs.load_scalar(fx)].into_iter().flat_map(|value| {

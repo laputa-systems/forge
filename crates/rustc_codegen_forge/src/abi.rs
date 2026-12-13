@@ -731,6 +731,28 @@ pub(crate) fn pinned_div_wire_abi<'tcx>(
     wire
 }
 
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_mul_assign_wire_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,
+) -> FnAbi<'tcx, Ty<'tcx>> {
+    use rustc_target::callconv::Uniform;
+    let [place, scalar, location] = &*abi.args else { tcx.dcx().fatal("wrong MulAssign argument count"); };
+    let plain = |a: &ArgAbi<'tcx, Ty<'tcx>>, size| a.layout.size.bytes() == size
+        && matches!(a.mode, PassMode::Direct(_));
+    if abi.conv != CanonAbi::Rust || abi.c_variadic || abi.can_unwind
+        || abi.ret.layout.ty != tcx.types.unit || !matches!(abi.ret.mode, PassMode::Ignore)
+        || !plain(place, 8) || !matches!(place.layout.ty.kind(), ty::Ref(_, referent, _) if *referent == tcx.types.f128)
+        || !plain(scalar, 16) || scalar.layout.ty != tcx.types.f128 || scalar.layout.align.bytes() != 16
+        || !plain(location, 8) || !matches!(location.layout.ty.kind(), ty::Ref(..))
+    { tcx.dcx().fatal("unexpected original MulAssign ABI"); }
+    let mut wire = abi.clone();
+    wire.args[1].mode = PassMode::Cast {
+        cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+        pad_i32_count: 0,
+    };
+    wire
+}
+
 pub(crate) fn sig_from_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, fn_abi: &FnAbi<'tcx, Ty<'tcx>>) -> Signature {
     let call_conv = match fn_abi.conv {
         CanonAbi::Rust | CanonAbi::RustCold | CanonAbi::C | CanonAbi::Custom => forge_ir::CallConv::Default,

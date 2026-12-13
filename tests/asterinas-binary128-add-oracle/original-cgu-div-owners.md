@@ -217,3 +217,31 @@ The census is diagnostic only and conflicts with numeric object export.
 It proves actual original inputs for the next Pow change, not a linked
 Pow candidate. The pinned backend SHA-256 is
 `061dfaf7d7d846f5323689f00ee56c1ae958a02940e96eaeb13f6bba31a1385e`.
+
+### Original in-place multiply primitive
+
+`mulassign` emits the selected .12 `MulAssign` to memory and checks the
+one direct relocation to the actual weak Forge .12 `__multf3` owner.
+It requires the exact in-place multiplication and unit return MIR.
+Calling-convention lowering replaces only the direct f128 operand with
+two integer lanes; both pointer slots retain their original positions
+and attributes, including the implicit caller location. `mulassign-object`
+writes one explicitly requested scratch object; ordinary modes remain
+unchanged and no archive is emitted.
+
+Replay the independent 140,826-product oracle through the native
+in-place operation using `../asterinas-binary128-mul-oracle/run-original-mulassign.sh`
+on Alpine, with the selected object, the checksum-pinned isolated
+Forge Mul object, and the pinned vector file. No LLVM is linked.
+The test verifies the updated 16-byte value, adjacent canaries,
+unchanged location data, and missing-provider rejection. All cases
+passed. The isolated Mul object uses the pinned source through the
+separate reviewed isolated path; this does not qualify its full
+original-CGU closure, the native Pow worker, or the archive.
+
+Backend SHA-256:
+`693dff5238ca956a7c4224a71469e04f2e9876723fa32c51a1d464b6d1257372`.
+Native MulAssign SHA-256:
+`cd40429c8f78d1e6ae8f29096c4951f17fe15bafea226f530b0cd4e0860957a1`.
+Pinned Alpine linked numeric test SHA-256:
+`87a334d717b52f8998791a69ec0759753d74ed8a6905929301d38a651f814fda`.

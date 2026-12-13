@@ -81,6 +81,8 @@ pub(crate) struct ModuleCx<'tcx> {
     pub(crate) quad_div_projected_sites: u16,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_div_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_mul_assign_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
     /// Hoisted `+fp16` / `-fp16` from `-C target-feature` (AArch64 only).
     explicit_fp16: Option<bool>,
     /// `-Z stack-protector`, given to every function (the backend decides
@@ -217,6 +219,8 @@ impl<'tcx> ModuleCx<'tcx> {
             quad_div_projected_sites: 0,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_div_primitive: None,
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_mul_assign_primitive: None,
             explicit_fp16,
             stack_protector,
         }
@@ -255,6 +259,10 @@ impl<'tcx> ModuleCx<'tcx> {
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if self.quad_div_stage.contains(&instance) {
             wire = self.tcx.arena.alloc(crate::abi::pinned_div_wire_abi(self.tcx, abi));
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if self.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance) {
+            wire = self.tcx.arena.alloc(crate::abi::pinned_mul_assign_wire_abi(self.tcx, abi));
         }
         let abi = wire;
         self.fn_abis.borrow_mut().insert(instance, abi);
@@ -346,8 +354,10 @@ impl<'tcx> ModuleCx<'tcx> {
             // comparator owner and typed proof are in this CGU route.
             // Missing unwind tables alone never prove an import nounwind.
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-            if (linkage.is_definition() || self.quad_cmp_stage.contains(&instance) || self.quad_div_stage.contains(&instance))
-                && instance.def_id().is_local()
+            if ((instance.def_id().is_local()
+                && (linkage.is_definition() || self.quad_cmp_stage.contains(&instance) || self.quad_div_stage.contains(&instance)))
+                || (linkage.is_definition()
+                    && self.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)))
                 && tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
                 && tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
                 && std::env::var_os(crate::BUILTINS_SCRATCH).is_some()
@@ -1063,7 +1073,8 @@ pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx
         impl Drop for Scope {
             fn drop(&mut self) { QUAD_WIRE_BODY.set(self.0); }
         }
-        Scope(QUAD_WIRE_BODY.replace(mcx.quad_cmp_stage.contains(&instance) || mcx.quad_div_stage.contains(&instance)))
+        Scope(QUAD_WIRE_BODY.replace(mcx.quad_cmp_stage.contains(&instance) || mcx.quad_div_stage.contains(&instance)
+            || mcx.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)))
     };
 
     let tcx = mcx.tcx;
@@ -4334,4 +4345,56 @@ fn audit_original_powi_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) {
         }
     }
     eprintln!("QPI_COUNTS\t8\t9\t2");
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL") {
+        let caller = seen.iter().copied().find(|&i| quad_instance_hash(tcx, i) == (487512371845802820, 7874044970876521936))
+            .unwrap_or_else(|| refuse("missing exact core MulAssign"));
+        let mut caller_owner = 0;
+        let mut mul_root = None;
+        for unit in incoming {
+            for (item, attrs) in unit.items_in_deterministic_order(tcx) {
+                let MonoItem::Fn(i) = item else { continue };
+                if i == caller {
+                    caller_owner += 1;
+                    if unit.name().as_str() != "compiler_builtins.194c668b7234616b-cgu.12"
+                        || format!("{:?}/{:?}", attrs.linkage, attrs.visibility) != "External/Hidden"
+                    { refuse("changed original MulAssign owner"); }
+                }
+                if crate::instance_symbol_name(tcx, i) == "__multf3" {
+                    if unit.name().as_str() != "compiler_builtins.194c668b7234616b-cgu.12"
+                        || format!("{:?}/{:?}", attrs.linkage, attrs.visibility) != "WeakAny/Default"
+                        || mul_root.replace(i).is_some()
+                    { refuse("changed original weak scalar Mul owner"); }
+                    eprintln!("QPI_MUL_ROOT_OWNER\t{}\t{:?}", unit.name(), quad_instance_hash(tcx, i));
+                }
+            }
+        }
+        let Some(mul_root) = mul_root else { refuse("missing original scalar Mul root"); };
+        if caller_owner != 1 || quad_instance_hash(tcx, mul_root) != (1822944698280730987, 274921645849867640) {
+            refuse("missing exact original Mul/MulAssign identity");
+        }
+        let body = tcx.instance_mir(caller.def);
+        if body.basic_blocks.len() != 1 || body.arg_count != 2
+            || !matches!(body.basic_blocks[START_BLOCK].terminator().kind, TerminatorKind::Return) {
+            refuse("changed original MulAssign control flow");
+        }
+        let at_place = |p: &Place<'tcx>| {
+            let mut components = p.projection.into_iter();
+            p.local.index() == 1 && matches!(components.next(), Some(PlaceElem::Deref)) && components.next().is_none()
+        };
+        let arg = |op: &Operand<'tcx>| matches!(op, Operand::Copy(p) if p.local.index() == 2 && p.projection.is_empty());
+        let [store, unit] = body.basic_blocks[START_BLOCK].statements.as_slice()
+            else { refuse("expected store and unit return in MulAssign"); };
+        if !matches!(&store.kind, StatementKind::Assign(pair) if at_place(&pair.0)
+            && matches!(&pair.1, Rvalue::BinaryOp(BinOp::Mul, ops)
+                if matches!(&ops.0, Operand::Copy(p) if at_place(p)) && arg(&ops.1)))
+            || !matches!(&unit.kind, StatementKind::Assign(pair)
+                if pair.0.local == RETURN_PLACE && pair.0.projection.is_empty()
+                && matches!(&pair.1, Rvalue::Use(op @ Operand::Constant(_), _) if op.ty(body, tcx) == tcx.types.unit))
+        { refuse("changed original MulAssign in-place write or unit return"); }
+        eprintln!("QPI_MULASSIGN_MIR\t{:?}", body.basic_blocks[START_BLOCK].statements.iter()
+            .map(|s| &s.kind).collect::<Vec<_>>());
+        crate::driver::audit_original_mul_assign(tcx, caller, mul_root).unwrap_or_else(|e| refuse(&e.to_string()));
+        tcx.dcx().fatal("QPI_MULASSIGN_END: selected original MulAssign native relocation; no archive");
+    }
+
 }
