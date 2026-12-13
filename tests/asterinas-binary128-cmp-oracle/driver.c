@@ -5,6 +5,12 @@ typedef unsigned __int128 wire;
 typedef struct { uint64_t hi, lo; } bits;
 _Static_assert(sizeof(long) == 8, "x86-64-none compare result is signed isize");
 
+#ifdef RUST_WORKERS
+extern uint8_t cmp_worker(wire, wire)
+    __asm__("_RINvNtNtCs2aF6zGDbjex_17compiler_builtins5float3cmp3cmpC4f128EB6_");
+extern uint8_t unord_worker(wire, wire)
+    __asm__("_RINvNtNtCs2aF6zGDbjex_17compiler_builtins5float3cmp5unordC4f128EB6_");
+#else
 extern long __eqtf2(wire, wire);
 extern long __getf2(wire, wire);
 extern long __gttf2(wire, wire);
@@ -12,6 +18,8 @@ extern long __letf2(wire, wire);
 extern long __lttf2(wire, wire);
 extern long __netf2(wire, wire);
 extern long __unordtf2(wire, wire);
+
+#endif
 
 static const uint64_t sign = UINT64_C(0x8000000000000000);
 static const uint64_t infinity = UINT64_C(0x7fff000000000000);
@@ -37,6 +45,21 @@ static int ieee(bits a, bits b) {
 
 static int check(bits a, bits b) {
     const int cmp = ieee(a, b);
+#ifdef RUST_WORKERS
+    /* Private Rust result is an enum discriminant in AL, not the C isize. */
+#ifdef WRONG_LIMB_ORDER
+    const wire x = pack((bits){a.lo, a.hi}), y = pack((bits){b.lo, b.hi});
+#else
+    const wire x = pack(a), y = pack(b);
+#endif
+#ifdef WRONG_ENUM_CONTRACT
+    if (cmp_worker(x, y) != (uint8_t)(cmp == 2 ? 1 : cmp)) return 21;
+#else
+    const uint8_t tag = cmp == 2 ? 3 : (uint8_t)(cmp + 1);
+    if (cmp_worker(x, y) != tag) return 21;
+#endif
+    if (unord_worker(x, y) != (cmp == 2)) return 22;
+#else
     const long lt = cmp == 2 ? 1 : cmp;
     const long gt = cmp == 2 ? -1 : cmp;
     const long unordered = cmp == 2;
@@ -48,6 +71,7 @@ static int check(bits a, bits b) {
     if (__lttf2(x, y) != lt) return 15;
     if (__netf2(x, y) != lt) return 16;
     if (__unordtf2(x, y) != unordered) return 17;
+#endif
     return 0;
 }
 

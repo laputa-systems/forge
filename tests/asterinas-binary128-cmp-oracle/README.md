@@ -92,3 +92,36 @@ one all fail. These are receipt-contract tests, not yet native ABI
 differentials. The standalone candidate SHA above remains valid evidence
 for that separate object only; it keeps its workers local and does not
 replace the source-owner routing proof for a staged candidate.
+
+### Direct native Rust result ABI, separate from CGU admission
+
+Run `run-workers.sh reference <pinned LLVM archive> <fresh out>` and
+`run-workers.sh candidate <pinned standalone Forge object> <fresh out>`
+with the pinned `RUST_LLD`. Neither invocation builds or admits any compiler
+code. This supplements the stage inventory: the two real local f128 workers
+are called with their four GPR words, and their byte results are
+read as Rust enum discriminants 0/1/2/3 and Rust bool 0/1, not C `isize`.
+With two arguments and no preceding parameters the experiment cannot distinguish
+the semantic f128 GPR split rule from raw two-word integer arguments under
+register pressure; the exact typed receipt is still mandatory.
+
+A symbol-binding-only test copy exposes those two workers. The before/after
+section byte dumps and named relocations (including addends) must agree. Exact
+LLVM support members can resolve only in the reference link. The candidate uses
+only the Forge object, with no stock archive or loader. Both independently pass
+460,304 bit pairs (920,608 checks per provider) against the limb oracle.
+Unmodified LOCAL linkage fails to link the test; reversed limbs and a wrong
+C-style enum contract must both fail at runtime. Verified Alpine images:
+Forge `82f8f4324caea33e94d666aaea3452492639fb0cc347e6dda716de67ad0f0be6`
+and LLVM `ef28d0fded9c728b9651ee4b189208c2eb6adbd1912bea18f9daf0ed39e74766`.
+
+The LLVM archive has one WEAK definition per C root. The standalone Forge
+object has one GLOBAL HIDDEN definition per C root and consolidates all callers
+and local workers. It therefore **does not qualify** for staged weak export
+ownership; test-only worker exposure must never supply a stage input. The next
+native stage gate must preserve local cmp/unord and original external Rust
+wrappers in `.13`, with the actual seven weak C root owners from `verify-stage.py`
+(in `.04/.07/.08/.12/.15`). Require original wrapper-to-worker edges and the
+actual original cross-CGU imports plus unique weak linked providers; refuse a
+strong promotion, local export, owner drift, or duplicate provider. The
+unchanged wide-vector refusal remains in effect without such an owned route.
