@@ -508,35 +508,64 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     {
         return Err(forge::Error("quad scratch emission requires local function definitions and no assembly".into()));
     }
-    if crate::pinned_quad_add_object() {
-        verify_pinned_quad_location_data(&mcx.module)?;
+    if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() {
+        verify_pinned_quad_location_data(&mcx.module, crate::pinned_quad_mul_object())?;
     } else if !mcx.module.decls.datas.is_empty() {
         return Err(forge::Error("quad normalize imported unapproved data".into()));
     }
     let mut opts = compile_options(tcx);
     opts.verify = true;
-    crate::backend::compile_module(mcx.module, &opts)
+    let bytes = crate::backend::compile_module(mcx.module, &opts)?;
+    if crate::pinned_quad_mul_object() {
+        use object::{Object, ObjectSymbol};
+        let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
+        let mut roots = Vec::new();
+        let mut missing = Vec::new();
+        for sym in file.symbols() {
+            let name = sym.name().map_err(|e| forge::Error(e.to_string()))?;
+            if name.is_empty() { continue; }
+            if sym.is_undefined() { missing.push(name); }
+            if sym.is_global() && sym.is_definition() { roots.push(name); }
+        }
+        if roots != ["__multf3"] || !missing.is_empty() {
+            return Err(forge::Error(format!("quad mul native object has roots {roots:?} and unresolved symbols {missing:?}")));
+        }
+    }
+    Ok(bytes)
 }
 
 /// Cross-check typed caller-location data against the exact LLVM source-path,
 /// location payload and in-object relocation topology. Do not trust allocation
 /// IDs or allow arbitrary readonly data when enabling the whole quad fixture.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
+fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module, mul: bool) -> Result<(), forge::Error> {
     use crate::backend::ir::{DataKind, Linkage, Symbol};
-    const PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/add.rs\0";
-    const LOCATIONS: [(u32, u32); 32] = [
+    const ADD_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/add.rs\0";
+    const ADD_LOCATIONS: [(u32, u32); 32] = [
         (14,32),(21,20),(24,21),(33,35),(33,79),(83,31),(83,77),(84,31),(84,77),(109,21),
         (110,21),(114,53),(118,17),(118,34),(120,29),(120,47),(134,28),(136,19),(137,13),
         (142,9),(146,28),(148,29),(161,38),(163,13),(163,31),(165,25),(165,43),(174,22),
         (177,15),(177,26),(183,9),(186,9),
     ];
-    let error = |s: &str| forge::Error(format!("quad add caller locations: {s}"));
+    // Independently read back from the reference archive's .05 data
+    // contributions retained by the exact LLVM-only Mul reference link.
+    const MUL_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/mul.rs\0";
+    const MUL_LOCATIONS: [(u32, u32); 24] = [
+        (23,20),(26,21),(33,22),(33,65),(34,22),(34,65),(42,59),(43,63),
+        (115,20),(118,42),(119,42),(129,24),(129,46),(130,9),(145,74),(154,22),
+        (156,13),(156,48),(156,89),(157,9),(161,25),(161,42),(171,9),(175,9),
+    ];
+    let (path_bytes, expected): (&[u8], &[(u32, u32)]) = if mul {
+        (MUL_PATH, &MUL_LOCATIONS)
+    } else {
+        (ADD_PATH, &ADD_LOCATIONS)
+    };
+    let error = |s: &str| forge::Error(format!("quad scratch caller locations: {s}"));
     let datas = &module.decls.datas;
-    if datas.len() != LOCATIONS.len() + 1 || !module.decls.data_aliases.is_empty() {
-        return Err(error("expected one pinned path and all 32 distinct locations"));
+    if datas.len() != expected.len() + 1 || !module.decls.data_aliases.is_empty() {
+        return Err(error("expected one pinned path and every distinct location"));
     }
-    let path = datas.iter().position(|d| d.bytes == PATH).ok_or_else(|| error("missing exact path"))?;
+    let path = datas.iter().position(|d| d.bytes == path_bytes).ok_or_else(|| error("missing exact path"))?;
     let mut locations = std::collections::BTreeSet::new();
     for (i, data) in datas.iter().enumerate() {
         if data.linkage != Linkage::Local || data.kind != DataKind::ReadOnly
@@ -554,7 +583,7 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Resu
         if data.align != 8 || data.bytes.len() != 24 || r.offset != 0 || r.addend != 0
             || !matches!(r.target, Symbol::Data(d) if d.index() == path)
             || data.bytes[..8] != [0; 8]
-            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (PATH.len() - 1) as u64
+            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (path_bytes.len() - 1) as u64
         {
             return Err(error("location layout, path length or relocation changed"));
         }
@@ -564,7 +593,7 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Resu
             return Err(error("duplicate location"));
         }
     }
-    if locations.into_iter().ne(LOCATIONS) {
+    if locations.into_iter().ne(expected.iter().copied()) {
         return Err(error("line and column set differs from pinned LLVM reference"));
     }
     Ok(())
