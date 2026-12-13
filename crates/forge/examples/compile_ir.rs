@@ -36,6 +36,7 @@ fn main() {
         no_unique_section_names: false,
         fold_identical: true,
         pgo: Default::default(),
+        compiler_builtins: false,
     };
     let (mut wall, mut cpu) = (f64::MAX, f64::MAX);
     let mut object = Vec::new();
