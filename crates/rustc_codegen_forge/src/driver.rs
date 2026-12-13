@@ -508,7 +508,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     {
         return Err(forge::Error("quad scratch emission requires local function definitions and no assembly".into()));
     }
-    if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_floatti_object() {
+    if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_floatti_object() || crate::pinned_quad_si_object() {
         verify_pinned_quad_location_data(&mcx.module)?;
     } else if !mcx.module.decls.datas.is_empty() {
         return Err(forge::Error("quad normalize imported unapproved data".into()));
@@ -516,7 +516,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     let mut opts = compile_options(tcx);
     opts.verify = true;
     let bytes = crate::backend::compile_module(mcx.module, &opts)?;
-    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_floatti_object() {
+    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_floatti_object() || crate::pinned_quad_si_object() {
         use object::{Object, ObjectSymbol};
         let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
         let mut roots = Vec::new();
@@ -528,7 +528,8 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             if sym.is_global() && sym.is_definition() { roots.push(name); }
         }
         roots.sort_unstable();
-        let expected: &[&str] = if crate::pinned_quad_floatti_object() { &crate::PINNED_QUAD_FLOATTI_ROOTS }
+        let expected: &[&str] = if crate::pinned_quad_si_object() { &crate::PINNED_QUAD_SI_ROOTS }
+            else if crate::pinned_quad_floatti_object() { &crate::PINNED_QUAD_FLOATTI_ROOTS }
             else if crate::pinned_quad_fixti_object() { &crate::PINNED_QUAD_FIXTI_ROOTS }
             else if crate::pinned_quad_fix_object() { &crate::PINNED_QUAD_FIX_ROOTS }
             else if crate::pinned_quad_cmp_object() { &crate::PINNED_QUAD_CMP_ROOTS }
@@ -568,7 +569,13 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Resu
     const CONV_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/conv.rs\0";
     const INT_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/math/../../../libm/src/math/support/int_traits.rs\0";
     type Locations = &'static [(u32, u32)];
-    let groups: &[(&[u8], Locations)] = if crate::pinned_quad_floatti_object() {
+    let groups: &[(&[u8], Locations)] = if crate::pinned_quad_si_object() {
+        // The 32-bit probe retains the 403:13 dead wider-destination
+        // narrowing arm in addition to the pinned LLVM location union.
+        &[(CONV_PATH, &[(33,9),(76,24),(76,48),(368,42),(400,23),(403,13),
+                        (405,42),(409,30),(412,33),(412,48),(414,24)]),
+          (INT_PATH, &[(301,1)])]
+    } else if crate::pinned_quad_floatti_object() {
         // Seven exact locations from the separately linked pinned LLVM map.
         &[(CONV_PATH, &[(33,9),(43,19),(43,36),(46,9),(55,9),(76,24),(76,48)])]
     } else if crate::pinned_quad_fixti_object() {
@@ -597,7 +604,10 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Resu
                     (43,19) | (55,9) => 2,
                     _ => 1,
                 }
-            } else if crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() {
+            } else if crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_si_object() {
+                let short_widening = crate::pinned_quad_si_object()
+                    && matches!((i, line, col), (0,33,9) | (0,76,24) | (0,76,48));
+                if short_widening { return ((i, line, col), 1); }
                 match (i, line, col) {
                     (0, 368, 42) => 1,
                     (0, 400, 23) | (0, 403, 13) => 4,
@@ -607,7 +617,10 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Resu
             ((i, line, col), count)
         })).collect();
     if datas.len() != expected.values().sum::<usize>() + groups.len() || !module.decls.data_aliases.is_empty() {
-        return Err(error(&format!("expected exactly the pinned paths and caller-location multiplicities (got {} allocations, expected {})",
+        let positions: Vec<_> = datas.iter().filter(|d| d.align == 8 && d.bytes.len() == 24)
+            .map(|d| (u32::from_le_bytes(d.bytes[16..20].try_into().unwrap()),
+                u32::from_le_bytes(d.bytes[20..24].try_into().unwrap()))).collect();
+        return Err(error(&format!("expected exactly the pinned paths and caller-location multiplicities (got {} allocations, expected {}; locations {positions:?})",
             datas.len(), expected.values().sum::<usize>() + groups.len())));
     }
     let paths = groups.iter().map(|(bytes, _)| datas.iter().position(|d| d.bytes == *bytes)

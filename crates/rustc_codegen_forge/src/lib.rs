@@ -398,6 +398,7 @@ impl CodegenBackend for ForgeCodegenBackend {
                 "FORGE_AUDIT_PINNED_QUAD_FIX_INSTANCE",
                 "FORGE_AUDIT_PINNED_QUAD_FIXTI_INSTANCE",
                 "FORGE_AUDIT_PINNED_QUAD_FLOATTI_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_SI_INSTANCE",
             ].into_iter().filter(|key| std::env::var_os(key).is_some()).count();
             if scopes != 0 {
                 if self.llvm.is_some() || std::env::var_os(BUILTINS_SCRATCH).is_some() || scopes != 1 {
@@ -3863,6 +3864,14 @@ pub(crate) fn pinned_quad_floatti_object() -> bool {
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) const PINNED_QUAD_SI_ROOTS: [&str; 4] = ["__fixtfsi", "__fixunstfsi", "__floatsitf", "__floatunsitf"];
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_si_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_SI_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SI_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn scratch_quad_transport() -> bool {
-    pinned_quad_add_object() || pinned_quad_mul_object() || pinned_quad_cmp_object() || pinned_quad_fix_object() || pinned_quad_fixti_object() || pinned_quad_floatti_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
+    pinned_quad_add_object() || pinned_quad_mul_object() || pinned_quad_cmp_object() || pinned_quad_fix_object() || pinned_quad_fixti_object() || pinned_quad_floatti_object() || pinned_quad_si_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
 }

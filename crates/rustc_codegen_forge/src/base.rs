@@ -1442,7 +1442,7 @@ fn codegen_terminator_inner<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb_data: &'
             fx.bcx.switch_to_block(failure);
             fx.bcx.seal_block(failure);
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-            if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_floatti_object() {
+            if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_floatti_object() || crate::pinned_quad_si_object() {
                 let lang_item = match &**msg {
                     AssertKind::BoundsCheck { .. } => LangItem::PanicBoundsCheck,
                     AssertKind::MisalignedPointerDereference { .. } => LangItem::PanicMisalignedPointerDereference,
@@ -2718,6 +2718,9 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
+    if std::env::var_os("FORGE_AUDIT_PINNED_QUAD_SI_INSTANCE").is_some() {
+        pinned_quad_scalar_closure(tcx, &crate::PINNED_QUAD_SI_ROOTS, crate::pinned_quad_si_object());
+    }
     if std::env::var_os("FORGE_AUDIT_PINNED_QUAD_FLOATTI_INSTANCE").is_some() {
         pinned_quad_scalar_closure(tcx, &crate::PINNED_QUAD_FLOATTI_ROOTS, crate::pinned_quad_floatti_object());
     }
@@ -2935,6 +2938,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     let cmp = root_symbols == crate::PINNED_QUAD_CMP_ROOTS;
     let fixti = root_symbols == crate::PINNED_QUAD_FIXTI_ROOTS;
     let floatti = root_symbols == crate::PINNED_QUAD_FLOATTI_ROOTS;
+    let si = root_symbols == crate::PINNED_QUAD_SI_ROOTS;
     let fix = fixti || root_symbols == crate::PINNED_QUAD_FIX_ROOTS;
     let root_symbol = root_symbols[0];
     let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("{root_symbol} closure refused: {s}")) };
@@ -2968,7 +2972,11 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     for (slot, root) in chosen.into_iter().enumerate() {
         let root = root.unwrap_or_else(|| refuse("missing pinned C root"));
         let abi = cx.fn_abi_of_instance(root, ty::List::empty());
-        let expected_return = if fixti {
+        let w32 = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
+            a.layout.ty == (if slot % 2 == 0 { tcx.types.i32 } else { tcx.types.u32 })
+                && a.layout.size.bytes() == 4 && matches!(a.mode, PassMode::Direct(_))
+        };
+        let expected_return = if si && slot < 2 { w32(&abi.ret) } else if fixti {
             abi.ret.layout.ty == if slot == 0 { tcx.types.i128 } else { tcx.types.u128 }
                 && abi.ret.layout.size.bytes() == 16 && matches!(abi.ret.mode, PassMode::Direct(_))
         } else if fix {
@@ -2978,7 +2986,9 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             abi.ret.layout.ty == tcx.types.isize && abi.ret.layout.size.bytes() == 8
                 && matches!(abi.ret.mode, PassMode::Direct(_))
         } else { quad(&abi.ret) };
-        let expected_args = if floatti {
+        let expected_args = if si {
+            matches!(&*abi.args, [a] if if slot < 2 { quad(a) } else { w32(a) })
+        } else if floatti {
             matches!(&*abi.args, [a] if a.layout.ty == (if slot == 0 { tcx.types.i128 } else { tcx.types.u128 })
                 && a.layout.size.bytes() == 16 && matches!(a.mode, PassMode::Direct(_)))
         } else { abi.args.len() == (if fix { 1 } else { 2 }) && abi.args.iter().all(quad) };
@@ -3005,30 +3015,34 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     };
     const WIDE_RECEIVER: &str =
         "_RNvNtNtNtCs2aF6zGDbjex_17compiler_builtins5float4conv12int_to_float17u128_to_f128_bits";
-    let is_wide_conv_fn_item_shim = |ins| floatti && pinned_quad_fn_item_shim(tcx, ins, WIDE_RECEIVER);
+    const SI_RECEIVER: &str =
+        "_RNvNtNtNtCs2aF6zGDbjex_17compiler_builtins5float4conv12int_to_float16u32_to_f128_bits";
+    let receiver = if floatti { Some(WIDE_RECEIVER) } else if si { Some(SI_RECEIVER) } else { None };
+    let is_pinned_conv_fn_item_shim = |ins| receiver.is_some_and(|name| pinned_quad_fn_item_shim(tcx, ins, name));
     let mut seen: FxHashSet<_> = nodes.iter().copied().collect();
     let mut manifest = std::collections::BTreeSet::new();
     let mut dump = Vec::new();
     let mut i = 0;
     while i < nodes.len() {
-        if nodes.len() > if root_symbol == "__multf3" { 96 } else { 64 } { refuse("unreviewed closure expansion"); }
+        if nodes.len() > if root_symbol == "__multf3" || si { 96 } else { 64 } { refuse("unreviewed closure expansion"); }
         let node = nodes[i];
         i += 1;
         let id = identity(node);
         manifest.insert(format!("N	{id}	{}", shape(node)));
         dump.push(format!("{id}	{}	{}", tcx.def_path_str(node.def_id()), crate::instance_symbol_name(tcx, node)));
-        if !matches!(node.def, InstanceKind::Item(_)) && !is_wide_conv_fn_item_shim(node) {
+        if !matches!(node.def, InstanceKind::Item(_)) && !is_pinned_conv_fn_item_shim(node) {
             refuse("non-item scheduled for native emission");
         }
         let body = tcx.instance_mir(node.def);
         for (idx, block) in body.basic_blocks.iter_enumerated() {
             let operand = match &block.terminator().kind {
                 TerminatorKind::Call { func, .. } => func,
-                TerminatorKind::Drop { place, .. } if fix || floatti => {
+                TerminatorKind::Drop { place, .. } if fix || floatti || si => {
                     let place_ty = node.instantiate_mir_and_normalize_erasing_regions(
                         tcx, env, ty::EarlyBinder::bind(tcx, place.ty(&body.local_decls, tcx).ty),
                     );
-                    if !(if floatti { pinned_quad_fn_item(tcx, place_ty, WIDE_RECEIVER) } else { matches!(place_ty.kind(), ty::Closure(..)) })
+                    if !(receiver.is_some_and(|name| pinned_quad_fn_item(tcx, place_ty, name))
+                        || ((fix || si) && matches!(place_ty.kind(), ty::Closure(..))))
                         || !place.projection.is_empty()
                         || !matches!(Instance::resolve_drop_glue(tcx, place_ty).def,
                             InstanceKind::Shim(ty::ShimKind::DropGlue(_, None)))
@@ -3056,7 +3070,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                 // The ordinary compiler-builtins backend already terminates this
                 // unavailable, non-returning upstream panic locally. It is not a
                 // native call or an emitted definition.
-                InstanceKind::Item(_) if fix
+                InstanceKind::Item(_) if (fix || si)
                     && tcx.def_path_str(dest.def_id()) == "core::num::imp::int_log10::panic_for_nonpositive_argument"
                     && dest.args.is_empty()
                     && cx.fn_abi_of_instance(dest, ty::List::empty()).ret.layout.ty.is_never()
@@ -3069,7 +3083,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                     if seen.insert(dest) { nodes.push(dest); }
                     manifest.insert(format!("E	{id}	{}	{dest_id}", idx.index()));
                 }
-                _ if is_wide_conv_fn_item_shim(dest) => {
+                _ if is_pinned_conv_fn_item_shim(dest) => {
                     if seen.insert(dest) { nodes.push(dest); }
                     manifest.insert(format!("E\t{id}\t{}\t{dest_id}", idx.index()));
                 }
@@ -3082,7 +3096,9 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         }
     }
     if emit {
-        let (manifest_text, object) = if floatti {
+        let (manifest_text, object) = if si {
+            (include_str!("quad_si_typed_closure.txt"), "forge-quad-si-probe.o")
+        } else if floatti {
             (include_str!("quad_floatti_typed_closure.txt"), "forge-quad-floatti-probe.o")
         } else if fixti {
             (include_str!("quad_fixti_typed_closure.txt"), "forge-quad-fixti-probe.o")
@@ -3110,11 +3126,11 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
         use std::io::Write;
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
-        let label = if floatti { "quad floatti" } else if fixti { "quad fixti" } else if fix { "quad fix" } else if cmp { "quad cmp" } else if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
+        let label = if si { "quad si" } else if floatti { "quad floatti" } else if fixti { "quad fixti" } else if fix { "quad fix" } else if cmp { "quad cmp" } else if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
         tcx.dcx().fatal(format!("{label} closure emitted an isolated scratch object; no archive or guest link"));
     }
     for row in &dump { eprintln!("QAC_ITEM	{row}"); }
     for row in &manifest { eprintln!("QAC_ROW	{row}"); }
-    let label = if floatti { "quad floatti" } else if fixti { "quad fixti" } else if fix { "quad fix" } else if cmp { "quad cmp" } else if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
+    let label = if si { "quad si" } else if floatti { "quad floatti" } else if fixti { "quad fixti" } else if fix { "quad fix" } else if cmp { "quad cmp" } else if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
     tcx.dcx().fatal(format!("{label} closure inventory only; no artifact emitted"));
 }
