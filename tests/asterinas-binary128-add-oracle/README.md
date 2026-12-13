@@ -366,3 +366,25 @@ nor change the guest or its default codegen.
 On the final backend the previous Add, Sub and standalone wide-shift
 objects were byte-identical and passed their full native replays. The
 read-only diagnostic remained byte-identical at stable typed-row scope.
+
+### Exact arch-enabled i128 runtime baseline
+
+`ARCHIVE=... RUST_LLD=... ./run-i128-div-reference.sh` uses the exact
+pinned LLVM archive from the Nov 9 x86_64-none OSDK invocation
+(`feature="arch"`, not the generic trifecta alternative).
+The actual `__divti3` (.01), `__modti3` (.15), and `__udivti3` (.09)
+each pass 76,300 integer oracle cases through their x86-64 C entrypoint.
+The corpus covers all sign combinations, limb thresholds and constructed
+neighbors of exact quotients. `MIN/-1` is checked under the direct runtime
+helper's wrapping behavior, not Rust's checked operator contract. Zero
+divisors are excluded: pinned code explicitly calls the unreachable
+intrinsic; a particular trap signal is not part of its contract.
+
+The exact .08 `u128_div_rem` also passes the same 76,300 cases for each
+of its two unsigned return fields through the actual Rust ABI: RDI is a
+16-aligned 32-byte sret pointer, RSI/RDX are dividend low/high and RCX/R8
+are divisor low/high. The callee returns the same buffer in RAX.
+The probe checks both redzones; swapped dividend limbs are rejected.
+The retained pair implementation contains real calls to the arch-specific
+`u128_by_u64_div_rem` leaf, whose assembled body contains hardware
+`divq`. This is the pinned LLVM baseline, not a native Forge claim.
