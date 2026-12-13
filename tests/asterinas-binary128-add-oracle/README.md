@@ -28,3 +28,27 @@ The separate wrapped binary inserts only a counter before tail-jumping to the
 original .04 normalize, with no argument or result mutation. It verifies two hits
 for minsub + 2*minsub then repeats the corpus. The primary arithmetic result is
 always uninstrumented. It does not qualify any future Forge provider, ABI or archive.
+
+## Primitive integer lowering, without a quad provider
+
+With the same pinned rustc and rust-lld, run
+`RUSTC=/absolute/rustc RUST_LLD=/absolute/rust-lld sh integer-leaves.sh /absolute/forge-plugin.so`.
+This is a separate fixture: it generates and links only its seven Forge
+integer leaves, an independent limb-based C oracle and the minimal entry point.
+It checks i32/u32/u128 wrapping subtraction, u128 leading zeros and unsigned
+u128 less-than, greater-than and greater-or-equal. Each optimization level
+(O0 and O2) exercises 75,664 combinations covering equal inputs, signed
+boundaries, cross-limb borrow and ordering, every one-hot CLZ position,
+all-zero CLZ and fixed-seed random vectors. The no-fallback Forge leaf objects
+have no calls, text relocations or undefined symbols. The static replay links
+without libc, Rust core or a compiler-builtins archive. A separate negative
+object deliberately calls another function in the same object; it is refused
+even though its undefined-symbol list is empty.
+
+The leaf operations match the primitive kinds of the nine unmatched typed MIR
+edges in the add inventory. The fixture does not compile those actual Rust
+instances or admit any closure edge: their instantiation, localized lowering
+and final call/data relocation coverage must still be proved. In particular,
+comparing the reference wrapper types rather than the integer values can
+introduce O0 local calls, despite returning the same values and having no
+undefined symbols.
