@@ -84,3 +84,35 @@ Optional `LLVM_ARCHIVE` runs the competing-provider negative using the exact
 pinned LLVM .11 member; optional `MUSL_LOADER` and `MUSL_LIBDIR` run the pinned
 linker via an explicit loader. Neither the synthetic fixture nor the LLVM
 oracle is a Forge-emitted quad-add qualification.
+
+### Post-link direct-control-flow discriminator
+
+After the input gate, use `audit-linked.py` to follow direct calls and tail
+jumps starting at `__addtf3` in the **unwrapped** static ELF. It prints the
+reached named bodies and their hashes, transfer offsets, local branch
+targets, and observed RIP-relative data owners. Intra-function control
+transfers must land on decoded instruction boundaries; recursion, indirect
+transfers, unknown executable targets, and ambiguous function addresses are
+rejected. This pass checks actual linked instructions even when the assembler
+resolved calls within one section without leaving a relocation.
+
+Inspect its report independently and use `--expected reviewed-linked.json`
+to compare a replay. Pin the precise required unwrapped edge with
+`--require-edge CALLER_SYMBOL NORMALIZE_SYMBOL COUNT` (arguments are the
+caller symbol, destination symbol, and positive static edge count). Do not
+assume a Forge build must match LLVM code addresses or retain the same
+number of instructions. Use the pinned LLVM path for comparison, not as a
+substitutable provider. `run.sh` checks the LLVM reference's known direct
+chain and rejects the separately instrumented link as an unwrapped witness,
+even though both binaries pass the arithmetic corpus.
+
+The linked inventory distinguishes data-looking immediates from proven
+references: x86-64 immediates can be integers coincidentally in a mapped
+range. Use the exact pre-link object/data relocation audit for their actual
+ownership, and use the explicit linker trace/input record to disprove a
+competing provider. A final ELF alone cannot show which archives the linker
+ignored. This is a narrow Freestanding x86-64 check using GNU `objdump`, not
+a general disassembler, indirect-call proof or guest qualification. The
+`audit-linked-test.sh` controls include a same-section Normalize call with
+no ELF relocation, a successful-but-bypassed Normalize, recursion, indirect
+calls, and a RIP-relative reference outside data.
