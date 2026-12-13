@@ -70,7 +70,7 @@ pub(crate) struct ForgeModule {
     crate_private: Vec<String>,
     /// Assembly text (`ModuleCx::asm`).
     asm: Vec<(String, String)>,
-    /// Partial linker when rustc will publish the CGU as a standalone object.
+    /// Partial linker when assembly must accompany the regular CGU object.
     assembly_linker: Option<PathBuf>,
     /// Pinned host assembler for the one separately checked scratch stack probe.
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
@@ -590,6 +590,12 @@ pub(crate) fn linkage_for(linkage: RLinkage, visibility: Visibility, is_compiler
     }
 }
 
+/// Keep each ordinary assembly-bearing CGU a single native selection unit on
+/// the experimental freestanding x86-64 ELF target, as in rustc/LLVM.
+fn colocate_freestanding_x86_asm(triple: &str) -> bool {
+    matches!(triple, "x86_64-unknown-none" | "x86_64-unknown-none-elf")
+}
+
 fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
     let cgu = tcx.codegen_unit(cgu_name);
     let mono_items = cgu.items_in_deterministic_order(tcx);
@@ -713,8 +719,13 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
     let mut m = ForgeModule::new(mcx.module, compile_options(tcx));
     m.asm = std::mem::take(&mut mcx.asm);
     m.asm_syms = std::mem::take(&mut mcx.asm_syms);
-    if !m.asm.is_empty() && tcx.sess.opts.output_types.contains_key(&OutputType::Object) {
-        use rustc_target::spec::BinaryFormat;
+    use rustc_target::spec::BinaryFormat;
+    let outputs = &tcx.sess.opts.output_types;
+    let linked_elf_cgu = outputs.should_link()
+        && tcx.sess.target.binary_format == BinaryFormat::Elf
+        && colocate_freestanding_x86_asm(tcx.sess.target.llvm_target.as_ref())
+        && !is_compiler_builtins; // the gated scratch archive audits its pinned asm sidecar separately
+    if !m.asm.is_empty() && (outputs.contains_key(&OutputType::Object) || linked_elf_cgu) {
         m.assembly_linker = match tcx.sess.target.binary_format {
             BinaryFormat::Elf => {
                 let name = format!("rust-lld{}", std::env::consts::EXE_SUFFIX);
@@ -1964,9 +1975,10 @@ fn assemble_text(
     Ok(Some(object))
 }
 
-/// rustc publishes the regular object for --emit=obj. Put the assembly in
-/// that object before it is copied to its final name. The whole-program
-/// cache holds just the ordinary object, for both link and object builds.
+/// rustc publishes the regular object for --emit=obj and inserts regular CGUs
+/// into rlibs. When requested, put assembly in the same native object before
+/// publication; section KEEP cannot select an otherwise lazy archive member.
+/// The whole-program cache holds only the pre-join Rust object.
 fn finish_assembly(
     output: &rustc_session::config::OutputFilenames,
     name: &str,
@@ -2064,6 +2076,17 @@ fn emit_module(
     name: String,
 ) -> Result<CompiledModule, String> {
     let mut module = module;
+    if module.assembly_linker.is_some()
+        && colocate_freestanding_x86_asm(&module.opts.triple)
+        && matches!(module.lto, crate::lto::Role::Write(_))
+    {
+        // Forge's cross-crate LTO does not carry ordinary global assembly.
+        // Once joined, no .asm.o tells the consumer to keep the archive opaque,
+        // and literal asm need not name any Rust symbols via sym operands.
+        // Do not publish deferred code or a mergeable sidecar. lto::role
+        // has already removed any stale sidecar for this rlib.
+        module.lto = &crate::lto::Role::None;
+    }
     let ir_file = emit_ir_text(output_filenames, &module, kind, &name)?;
     let is_dylib = matches!(module.lto, crate::lto::Role::Link { is_dylib: true, .. });
     let mut cache = whole_program_cache(&module, &name);

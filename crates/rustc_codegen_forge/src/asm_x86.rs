@@ -688,6 +688,7 @@ pub(crate) fn codegen<'tcx>(
             },
         }
     }
+    let mut body = super::strip_comments(&body, false);
     let inputs: Vec<_> = operands
         .iter()
         .map(|o| {
