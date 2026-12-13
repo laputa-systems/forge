@@ -29,7 +29,10 @@ uses the pinned rustc integrated assembler by default, not LLVM Rust codegen.
 An explicit target C compiler can override it.
 
 Regression witnesses: `cargo test -p forge --test targets` with and without
-`FORGE_EXPERIMENTAL_X86_NONE=1`, and the paired [Asterinas PVH witness](
+`FORGE_EXPERIMENTAL_X86_NONE=1`; `tests/run_x86_none.sh` (run by CI), which
+drives the plugin through rustc on a small freestanding crate, refused with the
+documented message and no LLVM fallback unless the variable is set, compiled by
+Forge and run against the LLVM-built object when it is; and the paired [Asterinas PVH witness](
 https://github.com/laputa-systems/asterinas/blob/review/forge-pvh-preflight/test/qualification/forge-pvh-probe.sh).
 The latter checks the actual Xen note and linker script plus native execution
 of a small atomic/assembly function. It does not establish kernel boot,
