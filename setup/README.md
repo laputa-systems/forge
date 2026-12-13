@@ -1,10 +1,10 @@
 # Fleet Forge setup
 
 Use this composite action in a checked-out Linux x86-64 or arm64 job with
-Rustup, jq, a C linker and the native musl loader available. Alpine includes
-the loader; the Ubuntu-hosted compatibility smoke installs the distribution's
-`musl` package before invoking the action. The action does not install OS
-packages or change the runner's libc. Pin the action by commit and the Forge
+Rustup, jq, a C linker and the native musl runtime available (loader and
+musl-linked `libgcc_s.so.1`). Alpine supplies these with its normal C toolchain;
+the Ubuntu-hosted compatibility smoke explicitly installs both before invoking
+the action. The action does not install OS packages or change the runner's libc. Pin the action by commit and the Forge
 archive by exact release in the caller's Buildlib tools lock:
 
 ```yaml
