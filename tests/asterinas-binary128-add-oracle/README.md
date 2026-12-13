@@ -28,3 +28,59 @@ The separate wrapped binary inserts only a counter before tail-jumping to the
 original .04 normalize, with no argument or result mutation. It verifies two hits
 for minsub + 2*minsub then repeats the corpus. The primary arithmetic result is
 always uninstrumented. It does not qualify any future Forge provider, ABI or archive.
+
+## Independent emitted-object gate
+
+The scratch-only `audit.py` admits a list of **native x86-64 relocatable
+objects**, not an archive, and inventories their exact bytes, allocated
+sections, definitions, undefined symbols (including weak externals), and every
+allocated-section relocation. Relocation rows record source section and
+offset, type, signed addend, destination symbol metadata, and destination
+section index/name or undefined status. Section indexes preserve ownership
+when the relocation targets an unnamed local section symbol. The inventory
+also captures the allocated data bytes by digest.
+
+After the candidate Forge emission exists, capture an inventory and review it
+independently against the pinned compiler/source/options, typed MIR/FnAbi
+identities, raw disassembly, and reference oracle. **Do not auto-approve a
+candidate by generating and accepting its own manifest in a single run.**
+A digest identifies the bytes, not which compiler created them.
+
+```sh
+python3 audit.py --provider quad-root.o start.o vdata.o driver.o quad-root.o quad-body.o > observed.json
+# After independent review, use the exact reviewed inventory:
+python3 audit.py --provider quad-root.o --expected reviewed.json \
+    --rust-lld /absolute/pinned/rust-lld --output forge-quad.elf \
+    start.o vdata.o driver.o quad-root.o quad-body.o > verified.json
+timeout 12s ./forge-quad.elf
+```
+
+The examples assume that the two candidate objects cover the actual complete
+closure; pass additional separately audited object files if needed. Compile
+the reference fixture's `start.S`, `vdata.S` and uninstrumented driver exactly
+as in `run.sh`, with the pin-checked vector corpus. The proof link snapshots
+the reviewed object bytes, explicitly uses only those objects with the Nov 9
+musl rust-lld by digest, checks the selected root in the linker trace, and
+refuses an executable with dynamic segments or unresolved symbols. It
+publishes the test ELF without clobbering an existing path and records the
+image digest. Supply `--musl-loader /absolute/loader /absolute/libdir` only
+when running the pinned linker on a test host without the native interpreter
+installed. This is a scratch proof, not a change to the guest link or archive
+writer.
+
+A competing public provider is rejected even if it is weak or hidden in an
+archive that the linker would not extract. Unresolved external symbols,
+relocation-recognized code cycles, and changes to recorded code or data
+ownership also fail closed. The verifier does not recover indirect control
+flow or intra-section branches without relocations; disassembly and typed-IR
+review still have to establish the complete call and data closure. It does not
+admit unreviewed candidate archives. An archive/final-guest test must audit the
+actual inputs and link map separately.
+
+`RUST_LLD=/absolute/pinned/rust-lld sh audit-test.sh` runs a synthetic native
+positive and missing-provider, unresolved-helper, competing weak object,
+discarded weak archive, cyclic call, altered data, and no-clobber controls.
+Optional `LLVM_ARCHIVE` runs the competing-provider negative using the exact
+pinned LLVM .11 member; optional `MUSL_LOADER` and `MUSL_LIBDIR` run the pinned
+linker via an explicit loader. Neither the synthetic fixture nor the LLVM
+oracle is a Forge-emitted quad-add qualification.
