@@ -508,7 +508,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     {
         return Err(forge::Error("quad scratch emission requires local function definitions and no assembly".into()));
     }
-    if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
+    if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() {
         verify_pinned_quad_location_data(&mcx.module)?;
     } else if !mcx.module.decls.datas.is_empty() {
         return Err(forge::Error("quad normalize imported unapproved data".into()));
@@ -516,7 +516,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     let mut opts = compile_options(tcx);
     opts.verify = true;
     let bytes = crate::backend::compile_module(mcx.module, &opts)?;
-    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
+    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() {
         use object::{Object, ObjectSymbol};
         let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
         let mut roots = Vec::new();
@@ -528,7 +528,8 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             if sym.is_global() && sym.is_definition() { roots.push(name); }
         }
         roots.sort_unstable();
-        let expected: &[&str] = if crate::pinned_quad_cmp_object() { &crate::PINNED_QUAD_CMP_ROOTS }
+        let expected: &[&str] = if crate::pinned_quad_fix_object() { &crate::PINNED_QUAD_FIX_ROOTS }
+            else if crate::pinned_quad_cmp_object() { &crate::PINNED_QUAD_CMP_ROOTS }
             else { &["__multf3"] };
         if roots != expected || !missing.is_empty() {
             return Err(forge::Error(format!("quad scalar native object has roots {roots:?} and unresolved symbols {missing:?}")));
@@ -561,48 +562,70 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Resu
     // Exact records retained by the separate LLVM comparison-cohort link.
     const CMP_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/cmp.rs\0";
     const CMP_LOCATIONS: [(u32, u32); 2] = [(76,20),(125,20)];
-    let (path_bytes, expected): (&[u8], &[(u32, u32)]) = if crate::pinned_quad_cmp_object() {
-        (CMP_PATH, &CMP_LOCATIONS)
+    // Two paths retained by the pinned reference link, not discovered from Forge output.
+    const CONV_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/conv.rs\0";
+    const INT_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/math/../../../libm/src/math/support/int_traits.rs\0";
+    type Locations = &'static [(u32, u32)];
+    let groups: &[(&[u8], Locations)] = if crate::pinned_quad_fix_object() {
+        // The exact instantiated MIR also retains caller locations from the
+        // dead wider-destination arm at 403:13 (64 < 128). LLVM drops them.
+        &[(CONV_PATH, &[(368,42),(400,23),(403,13),(405,42),(409,30),(412,33),(412,48),(414,24)]),
+          (INT_PATH, &[(302,1)])]
+    } else if crate::pinned_quad_cmp_object() {
+        &[(CMP_PATH, &CMP_LOCATIONS)]
     } else if crate::pinned_quad_mul_object() {
-        (MUL_PATH, &MUL_LOCATIONS)
+        &[(MUL_PATH, &MUL_LOCATIONS)]
     } else {
-        (ADD_PATH, &ADD_LOCATIONS)
+        &[(ADD_PATH, &ADD_LOCATIONS)]
     };
     let error = |s: &str| forge::Error(format!("quad scratch caller locations: {s}"));
     let datas = &module.decls.datas;
-    if datas.len() != expected.len() + 1 || !module.decls.data_aliases.is_empty() {
-        return Err(error("expected one pinned path and every distinct location"));
+    let expected: std::collections::BTreeMap<_, _> = groups.iter().enumerate().flat_map(|(i, (_, loc))|
+        loc.iter().map(move |&(line,col)| {
+            let count = if crate::pinned_quad_fix_object() {
+                match (i, line, col) {
+                    (0, 368, 42) => 1,
+                    (0, 400, 23) | (0, 403, 13) => 4,
+                    _ => 2,
+                }
+            } else { 1 };
+            ((i, line, col), count)
+        })).collect();
+    if datas.len() != expected.values().sum::<usize>() + groups.len() || !module.decls.data_aliases.is_empty() {
+        return Err(error("expected exactly the pinned paths and caller-location multiplicities"));
     }
-    let path = datas.iter().position(|d| d.bytes == path_bytes).ok_or_else(|| error("missing exact path"))?;
-    let mut locations = std::collections::BTreeSet::new();
+    let paths = groups.iter().map(|(bytes, _)| datas.iter().position(|d| d.bytes == *bytes)
+        .ok_or_else(|| error("missing exact path"))).collect::<Result<Vec<_>, _>>()?;
+    let mut locations = std::collections::BTreeMap::new();
     for (i, data) in datas.iter().enumerate() {
         if data.linkage != Linkage::Local || data.kind != DataKind::ReadOnly
             || data.used || data.compiler_used || data.section.is_some()
         {
             return Err(error("non-local, retained, or writable data"));
         }
-        if i == path {
+        if paths.contains(&i) {
             if data.align != 1 || !data.relocs.is_empty() {
                 return Err(error("path no longer a flat align-1 byte string"));
             }
             continue;
         }
         let [r] = data.relocs.as_slice() else { return Err(error("location must have exactly one pointer")); };
+        let path = match r.target {
+            Symbol::Data(d) => paths.iter().position(|&path| path == d.index()),
+            _ => None,
+        }.ok_or_else(|| error("location does not point to a pinned path"))?;
         if data.align != 8 || data.bytes.len() != 24 || r.offset != 0 || r.addend != 0
-            || !matches!(r.target, Symbol::Data(d) if d.index() == path)
             || data.bytes[..8] != [0; 8]
-            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (path_bytes.len() - 1) as u64
+            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (groups[path].0.len() - 1) as u64
         {
             return Err(error("location layout, path length or relocation changed"));
         }
         let line = u32::from_le_bytes(data.bytes[16..20].try_into().unwrap());
         let col = u32::from_le_bytes(data.bytes[20..24].try_into().unwrap());
-        if !locations.insert((line, col)) {
-            return Err(error("duplicate location"));
-        }
+        *locations.entry((path, line, col)).or_insert(0) += 1;
     }
-    if locations.into_iter().ne(expected.iter().copied()) {
-        return Err(error("line and column set differs from pinned LLVM reference"));
+    if locations != expected {
+        return Err(error("caller-location inventory differs from pinned source and reference"));
     }
     Ok(())
 }
