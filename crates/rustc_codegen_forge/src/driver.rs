@@ -603,7 +603,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             return Err(forge::Error(format!("half/quad object must define exactly {root}; got {defs:?}")));
         }
     }
-    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_floatti_object() || crate::pinned_quad_si_object() || crate::pinned_quad_trunc_status_object() || crate::pinned_quad_ceil_floor_object().is_some() {
+    if crate::pinned_quad_sign_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() || crate::pinned_quad_floatti_object() || crate::pinned_quad_si_object() || crate::pinned_quad_trunc_status_object() || crate::pinned_quad_ceil_floor_object().is_some() {
         use object::{Object, ObjectSymbol};
         let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
         let mut roots = Vec::new();
@@ -620,7 +620,8 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             trunc_roots.extend(instances[..2].iter().map(|&instance| crate::instance_symbol_name(tcx, instance)));
             trunc_roots.sort_unstable();
         }
-        let expected: &[&str] = if crate::pinned_quad_trunc_status_object() || crate::pinned_quad_ceil_floor_object().is_some() { &trunc_roots }
+        let expected: &[&str] = if crate::pinned_quad_sign_object() { &["copysignf128", "fabsf128"] }
+            else if crate::pinned_quad_trunc_status_object() || crate::pinned_quad_ceil_floor_object().is_some() { &trunc_roots }
             else if crate::pinned_quad_si_object() { &crate::PINNED_QUAD_SI_ROOTS }
             else if crate::pinned_quad_floatti_object() { &crate::PINNED_QUAD_FLOATTI_ROOTS }
             else if crate::pinned_quad_fixti_object() { &crate::PINNED_QUAD_FIXTI_ROOTS }

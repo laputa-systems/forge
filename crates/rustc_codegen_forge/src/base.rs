@@ -2748,6 +2748,23 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SIGN") {
+        let emit = crate::pinned_quad_sign_object();
+        if (!emit && crate::scratch_quad_transport())
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_WIDE_SHIFT_OBJECT")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
+            || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
+            || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")
+            || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POWI_CLOSURE")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_DIV_OBJECT")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_POWI_OBJECT")
+        {
+            refuse("sign inventory requires isolated read-only scope");
+        }
+        pinned_quad_scalar_closure(tcx, &["fabsf128", "copysignf128"], emit);
+    }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MINMAX") {
         let emit = crate::pinned_quad_minmax_object();
         if (!emit && crate::scratch_quad_transport())
@@ -3022,6 +3039,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     let fix = fixti || root_symbols == crate::PINNED_QUAD_FIX_ROOTS;
     let root_symbol = root_symbols[0];
     let minmax = root_symbols == ["fminf128", "fmaxf128"];
+    let sign = root_symbols == ["fabsf128", "copysignf128"];
     let width = match root_symbol {
         "__extenddftf2" | "__extendsftf2" | "__trunctfsf2" | "__floatditf" | "__floatunditf" | "__extendhftf2" | "__trunctfhf2" => Some(root_symbol),
         _ => None,
@@ -3221,6 +3239,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             "__trunctfsf2" => (1, F128, 16, F32, 4),
             "truncf128" | "ceilf128" | "floorf128" => (1, F128, 16, F128, 16),
             "__trunctfdf2" => (1, F128, 16, F64, 8),
+            "fabsf128" if sign => (slot + 1, F128, 16, F128, 16),
             _ => (2, F128, 16, F128, 16),
         };
         let integer_arg = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
@@ -3329,11 +3348,11 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             checked_trunc = Some(node);
             eprintln!("QTS_LAYOUT	{id}	{}	{}	val@0/f128	status@16/1", layout.size.bytes(), layout.align.bytes());
         }
-        if narrow || trunc_status || minmax {
+        if narrow || trunc_status || minmax || sign {
             inventory_quad_narrow_constants(tcx, node, body, &id, &mut data).unwrap_or_else(|e| refuse(&e));
         }
         for (idx, block) in body.basic_blocks.iter_enumerated() {
-            if powi || minmax {
+            if powi || minmax || sign {
                 for (stmt_index, stmt) in block.statements.iter().enumerate() {
                     if let StatementKind::Assign(assign) = &stmt.kind
                         && let Rvalue::BinaryOp(op, operands) = &assign.1
@@ -3391,7 +3410,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             let dest = Instance::try_resolve(tcx, env, def, args).ok().flatten()
                 .unwrap_or_else(|| refuse("unresolved direct call"));
             let dest_id = identity(dest);
-            if (narrow || trunc_status || minmax) && dest.def.requires_caller_location(tcx) {
+            if (narrow || trunc_status || minmax || sign) && dest.def.requires_caller_location(tcx) {
                 let delivery = if node.def.requires_caller_location(tcx) {
                     "forward existing location".to_string()
                 } else {
@@ -3399,7 +3418,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                 };
                 data.insert(format!("CallerLocation\t{id}\t{}\t{dest_id}\t{delivery}", idx.index()));
             }
-            if (narrow || trunc_status || minmax) && matches!(dest.def, InstanceKind::Item(_)) {
+            if (narrow || trunc_status || minmax || sign) && matches!(dest.def, InstanceKind::Item(_)) {
                 // Match the existing compiler-builtins locality check used by
                 // actual call lowering. Reporting a boundary does not prove
                 // it is unreachable or that the target trap is emitted.
@@ -3452,6 +3471,41 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                     tcx.def_path_str(node.def_id()), idx.index(), tcx.def_path_str(dest.def_id()), dest.def)),
             }
         }
+    }
+    if sign {
+        if manifest.iter().any(|row| row.starts_with("F\t")) {
+            refuse("unexpected primitive floating operation in sign closure");
+        }
+        if emit {
+            use std::io::Write;
+            let tree = sess.opts.sysroot.path().join("lib/rustlib/src/rust/library");
+            for (name, digest) in [
+                ("compiler-builtins/libm/src/math/fabs.rs", "a8fb277d95a05d8421eb0011339e91acca9c9408615cc55bceb4995a45f80e07"),
+                ("compiler-builtins/libm/src/math/copysign.rs", "178f8a239b5792008a2728f5b3b075bcda0002a7fdb5613a5fc4b55e51dbc7f8"),
+                ("compiler-builtins/libm/src/math/generic/fabs.rs", "5fcb57c84f13659c68a94d0ac59eaf527c1e2eab65ebbbea644e23dd26bebaeb"),
+                ("compiler-builtins/libm/src/math/generic/copysign.rs", "cd4951f25d27af4f2a034921c959635d6e04029d30f415e8626406cfa0605032"),
+                ("compiler-builtins/libm/src/math/support/float_traits.rs", "c0b39d9ebeb2fbe65b211eb3f344cf63fd36b57649e40eae57ec9e43a293378e"),
+                ("core/src/num/f128.rs", "85cd3581b266021b8d497aa9681707c74144af4b4b8b4e06446996ef12adfdb5"),
+            ] {
+                let source = std::fs::read(tree.join(name)).unwrap_or_else(|_| refuse("missing pinned sign source"));
+                if blake3::hash(&source).to_hex().as_str() != digest { refuse("changed pinned sign source"); }
+            }
+            if !manifest.iter().map(String::as_str).eq(include_str!("quad_sign_typed.txt").lines())
+                || !data.iter().map(String::as_str).eq(include_str!("quad_sign_ctfe.txt").lines())
+            { refuse("typed sign closure or constants differ from exact review"); }
+            let bytes = crate::driver::emit_pinned_quad_probe(tcx, &nodes, 2)
+                .unwrap_or_else(|e| refuse(&e.to_string()));
+            let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output required"))
+                .join("forge-quad-sign-probe.o");
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(out)
+                .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
+            file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
+            tcx.dcx().fatal("quad sign emitted an isolated object; no archive or guest link");
+        }
+        for row in &dump { eprintln!("QSG_ITEM\t{row}"); }
+        for row in &manifest { eprintln!("QSG_ROW\t{row}"); }
+        for row in &data { eprintln!("QSG_DATA\t{row}"); }
+        tcx.dcx().fatal("quad sign inventory only; no artifact emitted");
     }
     if minmax {
         if emit {
