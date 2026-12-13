@@ -1451,6 +1451,19 @@ pub(crate) fn audit_original_div_ir<'tcx>(
     if calls != [[0, 0, 0, 0], [0, 0, 0, 0], [2, 1, 1, 0], [0, 2, 0, 1]] {
         return Err(err(&format!("wrong integer helper edges: {calls:?}")));
     }
+    let census = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS");
+    let mut owners = std::collections::BTreeMap::new();
+    if census {
+        for unit in cgus {
+            for (item, attrs) in unit.items_in_deterministic_order(tcx) {
+                let MonoItem::Fn(instance) = item else { continue };
+                let symbol = crate::instance_symbol_name(tcx, instance).to_string();
+                owners.entry(symbol).or_insert_with(Vec::new).push((
+                    unit.name(), attrs.linkage, attrs.visibility, crate::base::quad_instance_hash(tcx, instance),
+                ));
+            }
+        }
+    }
     for (group, module) in staged {
         use object::{Object, ObjectKind, ObjectSection, ObjectSymbol, RelocationTarget};
         let mut options = compile_options(tcx);
@@ -1464,6 +1477,13 @@ pub(crate) fn audit_original_div_ir<'tcx>(
         for sym in obj.symbols() {
             let name = sym.name().map_err(|e| err(&format!("{e}")))?;
             if name.is_empty() { continue; }
+            if census && sym.is_undefined() {
+                let found = owners.get(name).map(Vec::as_slice).unwrap_or(&[]);
+                eprintln!("QDI_PROVIDER_COUNT\t{group}\t{name}\t{}", found.len());
+                for (owner, linkage, visibility, hash) in found {
+                    eprintln!("QDI_PROVIDER\t{group}\t{name}\t{owner}\t{linkage:?}\t{visibility:?}\t{hash:?}");
+                }
+            }
             if sym.is_undefined() || ((names.iter().any(|n| n == name) || helper_names.iter().any(|n| n == name)) && sym.is_definition())
             {
                 eprintln!("QDI_NATIVE_SYMBOL\t{group}\t{name}\t{:?}\t{}\t{}",

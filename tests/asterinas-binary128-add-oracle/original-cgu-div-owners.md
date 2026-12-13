@@ -109,3 +109,27 @@ Native diagnostic backend SHA-256:
 `d1a0d037cc502a7f15ef2e6b4938fc79ad74042ff77f8cc5eae472165ac1b3ed`.
 The script pins both object digests and checks the selected relocation
 count, weak provider and unresolved-symbol count.
+
+### Provider census and reverse ABI calls
+
+`div-providers` resolves each undefined ELF symbol from the two selected
+native fragments to the original 16-CGU MonoItem inventory. Every import
+has exactly one eligible original owner: an internal definition must be
+in the importing CGU; an external one can supply a cross-CGU call. Of the
+54 imports from .14, 26 are in .14 itself; the other 28 are in .00 (5),
+.01 (14), .03 (1), .08 (1), .09 (2) and .12 (5). The one .06 import is
+the original .14 wrapper. Eight symbols have other internal copies;
+those are not substitute providers. None of these counts proves
+transitive closure or a successful link.
+
+The switching point is the pinned core f128 `Div::div` primitive in .12.
+It has five resolved direct MIR callers across four original bodies:
+fmod (.05 bb16), complex division (.06 bb19 and bb25), rint_status
+(.07 bb0) and Pow (.15 bb8). A change to the primitive's callable ABI must
+account for all four, not Pow alone. Preserve the original failing archive
+gate until exact link results, numeric oracles and caller ABI agree.
+
+Provider-census diagnostic backend:
+`2a39b6190ba3b85e80528a54910c74399012891d2552a91bf51ee0dfe099b66d`.
+Both native object digests are unchanged. The script additionally checks
+the complete sorted provider/primitive ledger and rejects naked scope.

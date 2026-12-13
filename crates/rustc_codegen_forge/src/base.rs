@@ -4134,6 +4134,9 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             }
             let mut seen = FxHashSet::default();
             let mut direct = FxHashSet::default();
+            let census_primitive = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS");
+            let mut primitive = 0;
+            let mut primitive_inbound = 0;
             for cgu in codegen_units {
                 for (item, _) in cgu.items_in_deterministic_order(tcx) {
                     let MonoItem::Fn(source) = item else { continue };
@@ -4148,6 +4151,10 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                                     tcx, env, ty::EarlyBinder::bind(tcx, op.ty(body, tcx))
                                 );
                                 if normalize(&operands.0) == tcx.types.f128 && normalize(&operands.1) == tcx.types.f128 {
+                                    primitive += 1;
+                                    if census_primitive {
+                                        eprintln!("QDI_PRIMITIVE_OWNER\t{}\t{}", cgu.name(), crate::instance_symbol_name(tcx, source));
+                                    }
                                     eprintln!("QDI_PRIMITIVE_INBOUND	{}	{}	{}	{}",
                                         quad_instance_hash(tcx, source).1, tcx.def_path_str(source.def_id()),
                                         bb.index(), stmt_index);
@@ -4162,6 +4169,16 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                             tcx, env, ty::EarlyBinder::bind(tcx, operand.ty(body, tcx)),
                         );
                         let ty::FnDef(def, args) = *ty.kind() else { continue };
+                        if census_primitive && tcx.item_name(def).as_str() == "div"
+                            && let Some(args) = args.no_bound_vars()
+                            && let Ok(Some(target)) = Instance::try_resolve(tcx, env, def, args)
+                            && quad_instance_hash(tcx, target) == (487512371845802820, 13207065961367959220)
+                        {
+                            primitive_inbound += 1;
+                            eprintln!("QDI_PRIMITIVE_CALLER\t{}\t{}\t{}\t{}",
+                                cgu.name(), tcx.def_path_str(source.def_id()), quad_instance_hash(tcx, source).1,
+                                bb.index());
+                        }
                         if ![root, wrapper, worker].iter().any(|t| t.def_id() == def) { continue; }
                         let target = Instance::try_resolve(tcx, env, def, args.no_bound_vars()
                             .unwrap_or_else(|| refuse("bound direct inbound Div call")))
@@ -4176,6 +4193,10 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                 }
             }
             if direct.len() != 2 { refuse("incomplete Div direct call census"); }
+            if census_primitive {
+                if primitive != 1 { refuse("expected one original f128 primitive"); }
+                eprintln!("QDI_PRIMITIVE_CALLER_COUNT\t{primitive_inbound}");
+            }
             if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_IR") {
                 crate::driver::audit_original_div_ir(tcx, [root, wrapper, worker], [normalize, widen, next, shift])
                     .unwrap_or_else(|e| refuse(&e.to_string()));

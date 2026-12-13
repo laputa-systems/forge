@@ -9,7 +9,7 @@ out=$root/$mode
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "d1a0d037cc502a7f15ef2e6b4938fc79ad74042ff77f8cc5eae472165ac1b3ed" "$plugin" | sha256sum -c -
+  "2a39b6190ba3b85e80528a54910c74399012891d2552a91bf51ee0dfe099b66d" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -24,6 +24,8 @@ case $mode in
  staged) args=("${stage[@]}"); receipt='freestanding x86-64 supports integer ABI and values only';;
  div-bits) args=("${bits[@]}"); receipt='QDI_BITS_END:';;
  div-bits-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_BITS=1); receipt='Div bit diagnostic requires the shared Div diagnostic';;
+ div-providers) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_VERIFY=1); receipt='QDI_NATIVE_END:';;
+ div-providers-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1); receipt='Div provider census requires the native diagnostic';;
  div-native) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_VERIFY=1); receipt='QDI_NATIVE_END:';;
  div-native-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1); receipt='Div native diagnostic requires the selected IR diagnostic';;
  div-ir) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_VERIFY=1); receipt='QDI_IR_END:';;
@@ -63,7 +65,7 @@ if [[ $mode == div ]]; then
     grep -F $'QDI_OWNER\t1\t1240360084284758336\tcompiler_builtins.194c668b7234616b-cgu.14\tExternal\tHidden\t' "$out/stderr"
     grep -F $'QDI_OWNER\t2\t12569793887556023740\tcompiler_builtins.194c668b7234616b-cgu.14\tInternal\tDefault\t' "$out/stderr"
     grep -E '^QDI_EDGE' "$out/stderr"
-elif [[ $mode == div-native ]]; then
+elif [[ $mode == div-native || $mode == div-providers ]]; then
     test "$(grep -c '^QDI_NATIVE_OBJ' "$out/stderr")" -eq 2
     grep -Fx $'QDI_NATIVE_OBJ\t6\t2096\t92c901cecc8afe267bb5a6232bd4d785cf6b64d8f063464f3d057342d809046d' "$out/stderr"
     grep -Fx $'QDI_NATIVE_OBJ\t14\t34248\t418d3b2b7e82af6208981cec5cfeff0522632422eaf09640662da4d2e7f3d137' "$out/stderr"
@@ -71,6 +73,22 @@ elif [[ $mode == div-native ]]; then
     test "$(grep -c '^QDI_NATIVE_RELOC' "$out/stderr")" -eq 9
     test "$(awk -F '\t' '$1=="QDI_NATIVE_SYMBOL" && $2==14 && $6=="true"{++n} END{print n}' "$out/stderr")" -eq 54
     ! grep -E '^QDI_NATIVE_RELOC.*__divtf3[[:space:]]' "$out/stderr" | grep -q -F $'\t__divtf3\t'
+    if [[ $mode == div-providers ]]; then
+        test "$(grep -c '^QDI_PROVIDER_COUNT' "$out/stderr")" -eq 55
+        test "$(grep -c '^QDI_PROVIDER[[:space:]]' "$out/stderr")" -eq 85
+        grep -Fx $'QDI_PRIMITIVE_CALLER_COUNT\t5' "$out/stderr"
+        awk -F '\t' '
+          $1=="QDI_PROVIDER_COUNT" { seen[$2 FS $3]=1 }
+          $1=="QDI_PROVIDER" {
+            n=split($4, owner, ".");
+            if ($5=="External" || ($5=="Internal" && owner[n]+0==$2)) eligible[$2 FS $3]++
+          }
+          END { for (x in seen) if (eligible[x]!=1) exit 1 }
+        ' "$out/stderr"
+        grep -E '^QDI_(PROVIDER|PRIMITIVE_(OWNER|CALLER))' "$out/stderr" | LC_ALL=C sort | sha256sum | grep -F 'df48d5d2ff650c9696f4412604d15d1df657f1c2b1d0d4ded78de3d6b9ea1953'
+    else
+        ! grep -q '^QDI_PROVIDER' "$out/stderr"
+    fi
     grep -E '^QDI_NATIVE_RELOC' "$out/stderr"
 elif [[ $mode == div-bits || $mode == div-ir ]]; then
     test "$(grep -c '^QDI_BIT_EDGE' "$out/stderr")" -eq 13
