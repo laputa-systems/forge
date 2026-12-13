@@ -2721,6 +2721,7 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     use rustc_session::config::Input;
     let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad add inventory refused: {s}")) };
     let sess = tcx.sess;
+    let narrow = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_NARROW_INSTANCE");
     let expected = sess.opts.sysroot.path().join(
         "lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/lib.rs",
     );
@@ -2734,8 +2735,16 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
+    if narrow {
+        if crate::pinned_quad_add_object() || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
+        {
+            refuse("quad narrowing inventory cannot be combined with other quad modes");
+        }
+        pinned_quad_add_closure(tcx, true);
+    }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || crate::pinned_quad_add_object() {
-        pinned_quad_add_closure(tcx);
+        pinned_quad_add_closure(tcx, false);
     }
     if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT") {
         pinned_quad_normalize_probe(tcx);
@@ -2909,13 +2918,15 @@ fn pinned_quad_normalize_probe<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
 // Expand from the actual C root through resolved typed direct calls. Aliased
 // mangled spellings are presentation only; selection and review are by Instance.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
+fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>, narrow: bool) -> ! {
     use rustc_abi::CanonAbi;
     use rustc_hir::def_id::LOCAL_CRATE;
     use rustc_middle::mono::MonoItem;
     use rustc_target::callconv::PassMode;
 
-    let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad add closure refused: {s}")) };
+    let kind = if narrow { "narrowing" } else { "add" };
+    let root_name = if narrow { "__trunctfdf2" } else { "__addtf3" };
+    let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad {kind} closure refused: {s}")) };
     let sess = tcx.sess;
     if sess.panic_strategy().unwinds() || tcx.dep_graph.is_fully_enabled()
         || !matches!(crate::driver::lto_role(tcx), crate::lto::Role::None)
@@ -2927,7 +2938,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
         for (item, _) in cgu.items_in_deterministic_order(tcx) {
             let MonoItem::Fn(instance) = item else { continue };
-            if crate::instance_symbol_name(tcx, instance) != "__addtf3" { continue; }
+            if crate::instance_symbol_name(tcx, instance) != root_name { continue; }
             if !instance.def_id().is_local() || !matches!(instance.def, InstanceKind::Item(_))
                 || !instance.args.is_empty() || chosen.is_some_and(|old| old != instance)
             {
@@ -2936,15 +2947,21 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             chosen = Some(instance);
         }
     }
-    let root = chosen.unwrap_or_else(|| refuse("missing C __addtf3"));
+    let root = chosen.unwrap_or_else(|| refuse("missing pinned C root"));
     let cx = FullyMonomorphizedLayoutCx(tcx);
     let abi = cx.fn_abi_of_instance(root, ty::List::empty());
     let quad = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
         matches!(a.layout.ty.kind(), ty::Float(ty::FloatTy::F128)) && matches!(a.mode, PassMode::Direct(_))
             && a.layout.size.bytes() == 16
     };
+    let (arg_count, returns_expected) = if narrow {
+        (1, matches!(abi.ret.layout.ty.kind(), ty::Float(ty::FloatTy::F64)) && abi.ret.layout.size.bytes() == 8
+            && matches!(abi.ret.mode, PassMode::Direct(_)))
+    } else {
+        (2, quad(&abi.ret))
+    };
     if abi.conv != CanonAbi::C || abi.c_variadic || abi.can_unwind
-        || abi.args.len() != 2 || !abi.args.iter().all(quad) || !quad(&abi.ret)
+        || abi.args.len() != arg_count || !abi.args.iter().all(quad) || !returns_expected
     {
         refuse("root no longer has the pinned non-unwinding scalar C quad contract");
     }
@@ -2966,9 +2983,10 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     let mut seen: FxHashSet<_> = [root].into_iter().collect();
     let mut manifest = std::collections::BTreeSet::new();
     let mut dump = Vec::new();
+    let mut data = std::collections::BTreeSet::new();
     let mut i = 0;
     while i < nodes.len() {
-        if nodes.len() > 64 { refuse("unreviewed closure expansion"); }
+        if nodes.len() > if narrow { 256 } else { 64 } { refuse("unreviewed closure expansion"); }
         let node = nodes[i];
         i += 1;
         let id = identity(node);
@@ -2976,6 +2994,9 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         dump.push(format!("{id}	{}	{}", tcx.def_path_str(node.def_id()), crate::instance_symbol_name(tcx, node)));
         if !matches!(node.def, InstanceKind::Item(_)) { refuse("non-item scheduled for native emission"); }
         let body = tcx.instance_mir(node.def);
+        if narrow {
+            inventory_quad_narrow_constants(tcx, node, body, &id, &mut data).unwrap_or_else(|e| refuse(&e));
+        }
         for (idx, block) in body.basic_blocks.iter_enumerated() {
             let operand = match &block.terminator().kind {
                 TerminatorKind::Call { func, .. } => func,
@@ -2991,6 +3012,26 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             let dest = Instance::try_resolve(tcx, env, def, args).ok().flatten()
                 .unwrap_or_else(|| refuse("unresolved direct call"));
             let dest_id = identity(dest);
+            if narrow && dest.def.requires_caller_location(tcx) {
+                let delivery = if node.def.requires_caller_location(tcx) {
+                    "forward existing location".to_string()
+                } else {
+                    tcx.sess.source_map().span_to_diagnostic_string(block.terminator().source_info.span)
+                };
+                data.insert(format!("CallerLocation\t{id}\t{}\t{dest_id}\t{delivery}", idx.index()));
+            }
+            if narrow && matches!(dest.def, InstanceKind::Item(_)) {
+                // Match the existing compiler-builtins locality check used by
+                // actual call lowering. Reporting a boundary does not prove
+                // it is unreachable or that the target trap is emitted.
+                let upstream = rustc_codegen_ssa::base::is_call_from_compiler_builtins_to_upstream_monomorphization(tcx, dest);
+                let boundary = if upstream { Some("X") } else if !tcx.is_mir_available(dest.def_id()) { Some("B") } else { None };
+                if let Some(boundary) = boundary {
+                    manifest.insert(format!("{boundary}\t{id}\t{}\t{dest_id}\t{}\t{}",
+                        idx.index(), tcx.def_path_str(dest.def_id()), shape(dest)));
+                    continue;
+                }
+            }
             match dest.def {
                 InstanceKind::Item(_) if !tcx.is_foreign_item(dest.def_id())
                     && (dest.def_id().is_local() || tcx.crate_name(dest.def_id().krate).as_str() == "core") => {
@@ -3023,7 +3064,100 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
         tcx.dcx().fatal("quad add closure emitted an isolated scratch object; no archive or guest link");
     }
+    if narrow {
+        for row in &dump { eprintln!("QNC_ITEM\t{row}"); }
+        for row in &manifest { eprintln!("QNC_ROW\t{row}"); }
+        for row in &data { eprintln!("QNC_DATA\t{row}"); }
+        tcx.dcx().fatal("quad narrowing inventory only; no artifact emitted");
+    }
     for row in &dump { eprintln!("QAC_ITEM	{row}"); }
     for row in &manifest { eprintln!("QAC_ROW	{row}"); }
     tcx.dcx().fatal("quad add closure inventory only; no artifact emitted");
+}
+
+/// Request-by-request CTFE data readout for executable MIR operands. This
+/// reports typed references and raw values; LLVM-created caller-location
+/// argument lowering and final object relocation review remain separate.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn inventory_quad_narrow_constants<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    node: Instance<'tcx>,
+    body: &mir::Body<'tcx>,
+    owner: &str,
+    rows: &mut std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    use mir::interpret::{AllocId, GlobalAlloc, Scalar};
+    use mir::visit::Visitor;
+    use mir::{ConstOperand, ConstValue, Location};
+
+    struct Readout<'a, 'tcx> {
+        tcx: TyCtxt<'tcx>,
+        node: Instance<'tcx>,
+        owner: &'a str,
+        rows: &'a mut std::collections::BTreeSet<String>,
+        errors: Vec<String>,
+    }
+    fn memory<'tcx>(tcx: TyCtxt<'tcx>, id: AllocId, depth: u32) -> Result<String, String> {
+        if depth > 5 { return Err("nested allocation exceeds readout bound".to_string()); }
+        Ok(match tcx.global_alloc(id) {
+            GlobalAlloc::Memory(mem) => {
+                let alloc = mem.inner();
+                if alloc.len() > 1024 { return Err("allocation exceeds readout bound".to_string()); }
+                let bytes = alloc.inspect_with_uninit_and_ptr_outside_interpreter(0..alloc.len());
+                let init = alloc.init_mask().range_as_init_chunks(
+                    mir::interpret::alloc_range(rustc_abi::Size::ZERO, alloc.size())
+                ).map(|chunk| match chunk {
+                    mir::interpret::InitChunk::Init(r) => format!("I:{}:{}", r.start.bytes(), r.end.bytes()),
+                    mir::interpret::InitChunk::Uninit(r) => format!("U:{}:{}", r.start.bytes(), r.end.bytes()),
+                }).collect::<Vec<_>>().join(",");
+                let mut relocs = Vec::new();
+                for &(offset, prov) in alloc.provenance().ptrs().iter() {
+                    relocs.push(format!("{}:{}", offset.bytes(), memory(tcx, prov.alloc_id(), depth + 1)?));
+                }
+                format!("Memory/{}/{}/{:?}/{init}/{bytes:02x?}/{}", alloc.size().bytes(),
+                    alloc.align.bytes(), alloc.mutability, relocs.join(";"))
+            }
+            GlobalAlloc::Function { instance } => {
+                let (krate, item) = quad_instance_hash(tcx, instance);
+                format!("Function/{krate}/{item}/{:?}", instance.args)
+            }
+            GlobalAlloc::Static(def) => format!("Static/{:?}", tcx.def_path_hash(def)),
+            GlobalAlloc::VTable(..) | GlobalAlloc::TypeId { .. } => return Err("non-data allocation in readout".to_string()),
+        })
+    }
+    impl<'tcx> Visitor<'tcx> for Readout<'_, 'tcx> {
+        fn visit_const_operand(&mut self, op: &ConstOperand<'tcx>, loc: Location) {
+            let env = ty::TypingEnv::fully_monomorphized();
+            let c = self.node.instantiate_mir_and_normalize_erasing_regions(
+                self.tcx, env, ty::EarlyBinder::bind(self.tcx, op.const_),
+            );
+            // Direct calls are already captured by the typed edge inventory.
+            if matches!(c.ty().kind(), ty::FnDef(..)) { return; }
+            let flavor = match c.eval(self.tcx, env, op.span) {
+                Ok(ConstValue::Scalar(Scalar::Int(raw))) => Ok(format!("Bits/{:x}/{}", raw.to_bits(raw.size()), raw.size().bytes())),
+                Ok(ConstValue::Scalar(Scalar::Ptr(ptr, _))) => {
+                    let (p, offset) = ptr.prov_and_relative_offset();
+                    memory(self.tcx, p.alloc_id(), 0).map(|v| format!("Ptr/{}/{v}", offset.bytes()))
+                }
+                Ok(ConstValue::ZeroSized) => return,
+                Ok(ConstValue::Slice { alloc_id, meta }) => {
+                    memory(self.tcx, alloc_id, 0).map(|v| format!("Slice/{meta}/{v}"))
+                }
+                Ok(ConstValue::Indirect { alloc_id, offset }) => {
+                    memory(self.tcx, alloc_id, 0).map(|v| format!("Indirect/{}/{v}", offset.bytes()))
+                }
+                Err(_) => Err("constant evaluation failed".to_string()),
+            };
+            match flavor {
+                Ok(v) => { self.rows.insert(format!("{}\t{}:{}\t{:?}\t{v}",
+                    self.owner, loc.block.index(), loc.statement_index, c.ty())); }
+                Err(e) => self.errors.push(e),
+            }
+        }
+    }
+    let mut out = Readout { tcx, node, owner, rows, errors: Vec::new() };
+    for (idx, block) in body.basic_blocks.iter_enumerated() {
+        out.visit_basic_block_data(idx, block);
+    }
+    if out.errors.is_empty() { Ok(()) } else { Err(out.errors.join("; ")) }
 }

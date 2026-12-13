@@ -46,3 +46,59 @@ caller-data relocations and core callees. Once a native scratch object
 exists, link exactly one provider with the generated `start.o` and
 `quant.o`, without the LLVM archive, and rerun the same corpus. No
 Forge object, archive, sysroot or guest qualification is claimed here.
+
+## Read-only typed admission checkpoint
+
+Run the pinned compiler capture through the matching locally built Forge
+backend, without fallback or staging:
+
+```sh
+bash tests/asterinas-binary128-narrow/typed-inventory.sh \
+  "$EXACT_OSDK_CAPTURE" "$FRESH_ABSOLUTE_OUTPUT" "$FORGE_BACKEND"
+# Repeat in a fresh directory with a fourth argument: --source-negative
+```
+
+This checks the exact captured argv hash, rustc revision, canonical source,
+target and static/panic/LTO/cache conditions. The real C wrapper admits
+one explicit direct binary128 input (16 bytes, alignment 16), direct
+binary64 return (8 bytes, alignment 8), no unwind or variadics. Each body
+uses DefPathHash, Instance kind, normalized substitutions, and concrete
+FnAbi. The original root's first call reaches the typed C wrapper, then
+the Rust `trunc::<f128,f64>` monomorph. Data records distinguish concrete
+scalar bits, CTFE memory and compiler-provided caller locations.
+
+Two fresh replays matched these byte-for-byte receipts:
+
+| File | Contents | SHA-256 |
+| --- | --- | --- |
+| `items.tsv` | 43 typed bodies | `3a664cf318602cc348bd3a04a695ba98f6db9099ea7eea48cecbdbe5d602f458` |
+| `graph.tsv` | 43 ABI records, 79 ordinary edges, one upstream boundary | `98e40de98d2e517074995b920ca5c8a3db1ea6adfbfc7de3185ee9980293e33d` |
+| `data.tsv` | 107 records: 71 scalar, 35 caller-location, one CTFE slice | `8bff176e2134b6c9c36cfe5d367c6ac5eb012eaaa1178d10e6ae7bf07c024cb9` |
+
+Thirty-two caller-location sites are in the concrete narrowing body.
+This is not a one-to-one map to LLVM's 31 concrete-body data relocations.
+The local `u128::unchecked_shr::precondition_check` block 3 calls
+`panic_nounwind_fmt`: the pinned core metadata does not export its
+optimized MIR, and an unguarded first traversal hit a rustc ICE at that
+exact query. The guarded inventory uses rustc's own compiler-builtins
+upstream-monomorphization predicate, the same one Forge call lowering
+checks. This produces the one `X` row without querying its body. A
+non-policy missing-MIR edge would instead be tagged `B`; none was
+present. The panic FnAbi is a direct Rust call taking a 16-byte pair
+`fmt::Arguments`, direct bool, and a non-null aligned caller-location
+argument, returning never. Its parent reads one 185-byte immutable
+format-diagnostic slice and passes an existing caller location.
+
+Independently, the native LLVM fixture still links the actual localized
+precondition from CGU .06. Shift 127 returned, shift 128 died with
+SIGILL, and its failure arm materializes that format string before
+`ud2`, with no linked `panic_nounwind_fmt` provider. The separate
+`--source-negative` replay passed byte-identical inputs through a
+relocated source path and failed the canonical-source guard before any
+receipt rows. Neither typed run created an object or archive.
+
+The X classification and independent LLVM branch are evidence for
+how to check Forge next, not proof of its emitted call/trap/data
+semantics. Keep this read-only until ordinary typed lowering, reachable
+terminal behavior and every retained caller-data reference have been
+audited and an isolated object passes the native oracle without LLVM.

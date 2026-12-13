@@ -68,3 +68,22 @@ grep -F 'undefined symbol: __trunctfdf2' missing.trace
 [ ! -e missing.elf ]
 sha256sum exact.elf
 echo '299632 conversions matched, including signed NaN payload and midpoint carry'
+
+# The source-bound typed closure points to the localized shift precondition.
+# Call that original LLVM function, not unchecked arithmetic on invalid inputs.
+precondition=_RNvNvMs8_NtCs0A0OkH3uqB4_4core3numo13unchecked_shr18precondition_checkCs2aF6zGDbjex_17compiler_builtins
+as --64 "$script/precondition.S" -o valid-shift.o
+as --64 --defsym BAD_SHIFT=1 "$script/precondition.S" -o invalid-shift.o
+for test in valid-shift invalid-shift; do
+    link "$test" "$test.o" "$a"
+    grep -F "($base.06.rcgu.o):(.text.$precondition)" "$test.map" >/dev/null
+    ! grep -F 'panic_nounwind_fmt' "$test.map"
+done
+objdump -d -Mintel --disassemble="$precondition" invalid-shift.elf >precondition.asm
+grep -qw ud2 precondition.asm
+./valid-shift.elf
+rc=0
+(ulimit -c 0; ./invalid-shift.elf) || rc=$?
+[ "$rc" -eq 132 ]
+echo 'Exact LLVM shift precondition: 127 returns, 128 SIGILL; no panic provider linked'
+sha256sum valid-shift.elf invalid-shift.elf
