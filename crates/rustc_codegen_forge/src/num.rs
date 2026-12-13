@@ -235,6 +235,26 @@ pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs
         let v = fx.lib_call(name, &[Type::I128; 2], &[Type::I128], &[a, b])[0];
         return CValue::by_val(v, lhs.layout());
     }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if crate::pinned_quad_minmax_object() {
+        // Exactly these typed sites in the sealed closure; preserve NaN
+        // selection and canonicalization rather than replacing libm.
+        let (helper, condition) = match (crate::base::quad_instance_hash(fx.tcx, fx.instance), op) {
+            ((487512371845802820, 12008989746701287641), BinOp::Ne) => ("__netf2", Some(IntCC::Ne)),
+            ((487512371845802820, 5827455342702129899), BinOp::Lt) => ("__lttf2", Some(IntCC::Slt)),
+            ((487512371845802820, 3764428897626141790), BinOp::Mul) => ("__multf3", None),
+            _ => fx.tcx.dcx().fatal("quad min/max has an unreviewed primitive lowering"),
+        };
+        let a = lhs.load_scalar(fx);
+        let b = rhs.load_scalar(fx);
+        let ty = if condition.is_some() { Type::I64 } else { Type::I128 };
+        let v = fx.lib_call(helper, &[Type::I128; 2], &[ty], &[a, b])[0];
+        return if let Some(cc) = condition {
+            CValue::by_val(fx.bcx.icmp_imm(cc, v, 0), fx.layout_of(fx.tcx.types.bool))
+        } else {
+            CValue::by_val(v, lhs.layout())
+        };
+    }
     let win64 = crate::is_win64(&fx.tcx.sess.target);
     let cmp = match op {
         BinOp::Eq => Some(("__eqtf2", IntCC::Eq)),

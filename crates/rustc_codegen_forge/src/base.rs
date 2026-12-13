@@ -2748,6 +2748,23 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MINMAX") {
+        let emit = crate::pinned_quad_minmax_object();
+        if (!emit && crate::scratch_quad_transport())
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_WIDE_SHIFT_OBJECT")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
+            || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
+            || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")
+            || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POWI_CLOSURE")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_DIV_OBJECT")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_POWI_OBJECT")
+        {
+            refuse("min/max inventory requires isolated read-only scope");
+        }
+        pinned_quad_scalar_closure(tcx, &["fminf128", "fmaxf128"], emit);
+    }
     // These exact captures are read-only until their separate native data
     // ownership manifests are independently reviewed.
     for (flag, root) in [
@@ -3004,6 +3021,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
 
     let fix = fixti || root_symbols == crate::PINNED_QUAD_FIX_ROOTS;
     let root_symbol = root_symbols[0];
+    let minmax = root_symbols == ["fminf128", "fmaxf128"];
     let width = match root_symbol {
         "__extenddftf2" | "__extendsftf2" | "__trunctfsf2" | "__floatditf" | "__floatunditf" | "__extendhftf2" | "__trunctfhf2" => Some(root_symbol),
         _ => None,
@@ -3311,11 +3329,11 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             checked_trunc = Some(node);
             eprintln!("QTS_LAYOUT	{id}	{}	{}	val@0/f128	status@16/1", layout.size.bytes(), layout.align.bytes());
         }
-        if narrow || trunc_status {
+        if narrow || trunc_status || minmax {
             inventory_quad_narrow_constants(tcx, node, body, &id, &mut data).unwrap_or_else(|e| refuse(&e));
         }
         for (idx, block) in body.basic_blocks.iter_enumerated() {
-            if powi {
+            if powi || minmax {
                 for (stmt_index, stmt) in block.statements.iter().enumerate() {
                     if let StatementKind::Assign(assign) = &stmt.kind
                         && let Rvalue::BinaryOp(op, operands) = &assign.1
@@ -3373,7 +3391,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             let dest = Instance::try_resolve(tcx, env, def, args).ok().flatten()
                 .unwrap_or_else(|| refuse("unresolved direct call"));
             let dest_id = identity(dest);
-            if (narrow || trunc_status) && dest.def.requires_caller_location(tcx) {
+            if (narrow || trunc_status || minmax) && dest.def.requires_caller_location(tcx) {
                 let delivery = if node.def.requires_caller_location(tcx) {
                     "forward existing location".to_string()
                 } else {
@@ -3381,7 +3399,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                 };
                 data.insert(format!("CallerLocation\t{id}\t{}\t{dest_id}\t{delivery}", idx.index()));
             }
-            if (narrow || trunc_status) && matches!(dest.def, InstanceKind::Item(_)) {
+            if (narrow || trunc_status || minmax) && matches!(dest.def, InstanceKind::Item(_)) {
                 // Match the existing compiler-builtins locality check used by
                 // actual call lowering. Reporting a boundary does not prove
                 // it is unreachable or that the target trap is emitted.
@@ -3434,6 +3452,39 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                     tcx.def_path_str(node.def_id()), idx.index(), tcx.def_path_str(dest.def_id()), dest.def)),
             }
         }
+    }
+    if minmax {
+        if emit {
+            use std::io::Write;
+            let tree = sess.opts.sysroot.path().join("lib/rustlib/src/rust/library");
+            for (name, digest) in [
+                ("compiler-builtins/libm/src/math/fmin_fmax.rs", "f1a475b9691a76f9ea8654d69d971a60f3cb807cdedb14f834db53ebde4d8199"),
+                ("compiler-builtins/libm/src/math/generic/fmin.rs", "1162ed5ae261e00dcac9bdb9a15d891135e262153bfe7f608022f04a931b861e"),
+                ("compiler-builtins/libm/src/math/generic/fmax.rs", "437fb1ff7ecf9732d01f310733dbc334d257bd1ce0e58e4bbd2e643ec5ac4377"),
+                ("compiler-builtins/libm/src/math/support/float_traits.rs", "c0b39d9ebeb2fbe65b211eb3f344cf63fd36b57649e40eae57ec9e43a293378e"),
+                ("core/src/num/f128.rs", "85cd3581b266021b8d497aa9681707c74144af4b4b8b4e06446996ef12adfdb5"),
+                ("core/src/cmp.rs", "83904c2ba33241f373aa8c191f7e9c8f17240a5f849ec7d679a5493ecb009d49"),
+                ("core/src/ops/arith.rs", "b80434e9b740dac2e10adadebaa7b39b882dc79a42a8b8b4c5b26932c4f43aa0"),
+            ] {
+                let bytes = std::fs::read(tree.join(name)).unwrap_or_else(|_| refuse("missing pinned min/max source"));
+                if blake3::hash(&bytes).to_hex().as_str() != digest { refuse("changed pinned min/max source"); }
+            }
+            if !manifest.iter().map(String::as_str).eq(include_str!("quad_minmax_typed.txt").lines())
+                || !data.iter().map(String::as_str).eq(include_str!("quad_minmax_ctfe.txt").lines())
+            { refuse("typed min/max closure or constants differ from exact review"); }
+            let bytes = crate::driver::emit_pinned_quad_probe(tcx, &nodes, 2)
+                .unwrap_or_else(|e| refuse(&e.to_string()));
+            let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output required"))
+                .join("forge-quad-minmax-probe.o");
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(out)
+                .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
+            file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
+            tcx.dcx().fatal("quad min/max emitted an isolated object; no archive or guest link");
+        }
+        for row in &dump { eprintln!("QMM_ITEM\t{row}"); }
+        for row in &manifest { eprintln!("QMM_ROW\t{row}"); }
+        for row in &data { eprintln!("QMM_DATA\t{row}"); }
+        tcx.dcx().fatal("quad min/max inventory only; no artifact emitted");
     }
     if trunc_status {
         let status = checked_trunc.unwrap_or_else(|| refuse("missing exact typed trunc_status instance"));

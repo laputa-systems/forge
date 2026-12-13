@@ -72,10 +72,27 @@ case "$mode" in
          flag=ROUND_STATUS_WITNESS=1
          receipt="quad $op status inventory only; no artifact emitted"
          object= ;;
+    minmax-object) scope=FORGE_AUDIT_PINNED_QUAD_MINMAX=1
+         flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_MINMAX_OBJECT=1
+         receipt='quad min/max emitted an isolated object; no archive or guest link'
+         object=forge-quad-minmax-probe.o ;;
+    minmax-missing-scope) scope=MINMAX_WITNESS=1
+         flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_MINMAX_OBJECT=1
+         receipt='pinned scalar emission requires its exact root selector'
+         object= ;;
+    minmax-conflict) scope=FORGE_AUDIT_PINNED_QUAD_MINMAX=1
+         flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_MINMAX_OBJECT=1
+         receipt='quad inventory refuses LLVM fallback, builtins staging, or multiple root scopes'
+         object= ;;
+    minmax-inventory) scope=FORGE_AUDIT_PINNED_QUAD_MINMAX=1
+         flag=MINMAX_WITNESS=1
+         receipt='quad min/max inventory only; no artifact emitted'
+         object= ;;
     *) exit 98 ;;
 esac
 extra=()
 case "$mode" in
+    minmax-conflict) extra=(FORGE_AUDIT_PINNED_QUAD_CMP_INSTANCE=1) ;;
     sub-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT=1) ;;
     wide-shift-refused|div-refused|div-object-refused|powi-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT=1) ;;
 esac

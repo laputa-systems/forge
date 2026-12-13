@@ -516,6 +516,20 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             return Err(forge::Error("quad powi requires only its reviewed native C helper imports".into()));
         }
         verify_pinned_quad_static_data(&mcx.module, "powi", include_str!("quad_powi_data.txt"))?;
+    } else if crate::pinned_quad_minmax_object() {
+        use crate::backend::ir::{Signature, Type};
+        let cmp = Signature::new(&[Type::I128; 2], &[Type::I64]);
+        let mul = Signature::new(&[Type::I128; 2], &[Type::I128]);
+        if imports.len() != 3 || imports.iter().any(|f| f.linkage != Linkage::Import || !f.nounwind
+            || match f.name.as_str() {
+                "__lttf2" | "__netf2" => f.sig != cmp,
+                "__multf3" => f.sig != mul,
+                _ => true,
+            })
+        {
+            return Err(forge::Error("quad min/max requires only its three reviewed native C helper imports".into()));
+        }
+        verify_pinned_quad_static_data(&mcx.module, "min/max", include_str!("quad_minmax_local_data.txt"))?;
     } else if !imports.is_empty() {
         return Err(forge::Error("quad scratch emission requires local function definitions".into()));
     }
@@ -547,12 +561,29 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             "__floatunditf" => verify_pinned_quad_int_to_float_data(&mcx.module, &[(33, 9), (55, 9), (55, 9)])?,
             _ => return Err(forge::Error("unknown selected width root".into())),
         }
-    } else if !crate::pinned_quad_powi_object() && !mcx.module.decls.datas.is_empty() {
+    } else if !crate::pinned_quad_powi_object() && !crate::pinned_quad_minmax_object() && !mcx.module.decls.datas.is_empty() {
         return Err(forge::Error("quad normalize imported unapproved data".into()));
     }
     let mut opts = compile_options(tcx);
     opts.verify = true;
     let bytes = crate::backend::compile_module(mcx.module, &opts)?;
+    if crate::pinned_quad_minmax_object() {
+        use object::{Object, ObjectSymbol};
+        let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
+        let mut roots = Vec::new();
+        let mut missing = Vec::new();
+        for sym in file.symbols() {
+            let name = sym.name().map_err(|e| forge::Error(e.to_string()))?;
+            if name.is_empty() { continue; }
+            if sym.is_undefined() { missing.push(name); }
+            if sym.is_global() && sym.is_definition() { roots.push(name); }
+        }
+        roots.sort_unstable();
+        missing.sort_unstable();
+        if roots != ["fmaxf128", "fminf128"] || missing != ["__lttf2", "__multf3", "__netf2"] {
+            return Err(forge::Error(format!("quad min/max unexpected roots {roots:?} or imports {missing:?}")));
+        }
+    }
     if crate::pinned_quad_width_object()
         && let Ok(root) = std::env::var("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE")
         && matches!(root.as_str(), "__extendhftf2" | "__trunctfhf2")
