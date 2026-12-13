@@ -5,6 +5,24 @@ set -euo pipefail
 capt=${1:?pass the exact OSDK capture directory}
 out=${2:?pass a fresh absolute scratch output directory}
 plugin=${3:?pass the absolute newly built Forge backend}
+mode=${4:-add}
+case "$mode" in
+    add) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT=1
+         receipt='quad add closure emitted an isolated scratch object; no archive or guest link'
+         object=forge-quad-add-probe.o ;;
+    sub) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT=1
+         receipt='quad sub closure emitted an isolated two-root scratch object; no archive or guest link'
+         object=forge-quad-sub-probe.o ;;
+    sub-inventory) flag=FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE=1
+         receipt='quad add closure inventory only; no artifact emitted'
+         object= ;;
+    sub-refused) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT=1
+         receipt='select the isolated subtraction closure without another wire mode'
+         object= ;;
+    *) exit 98 ;;
+esac
+extra=()
+if [[ $mode == sub-refused ]]; then extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT=1); fi
 [[ $capt == /* && $out == /* && $plugin == /* && -f $plugin && ! -e $out ]]
 printf '%s  %s\n' f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$capt/argv.nul" | sha256sum -c -
 IFS= read -r cwd < "$capt/cwd"
@@ -30,10 +48,14 @@ status=0
 env -i PATH=/work/tc09/bin:/usr/bin:/bin \
     LD_LIBRARY_PATH=/work/tc09/lib \
     FORGE_EXPERIMENTAL_X86_NONE=1 FORGE_NO_LLVM_FALLBACK=1 \
-    FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE=1 FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT=1 \
+    FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE=1 "$flag" "${extra[@]}" \
     "${argv[@]}" "-Zcodegen-backend=$plugin" > "$out/stdout" 2> "$out/stderr" || status=$?
 test "$status" = 1
-grep -F 'quad add closure emitted an isolated scratch object; no archive or guest link' "$out/stderr"
-test -f "$out/forge-quad-add-probe.o"
-test "$(find "$out" -maxdepth 1 -type f | wc -l)" -eq 3
-sha256sum "$plugin" "$out/forge-quad-add-probe.o"
+grep -F "$receipt" "$out/stderr"
+if [[ -n $object ]]; then
+    test -f "$out/$object"
+    test "$(find "$out" -maxdepth 1 -type f | wc -l)" -eq 3
+    sha256sum "$plugin" "$out/$object"
+else
+    test "$(find "$out" -maxdepth 1 -type f | wc -l)" -eq 2
+fi

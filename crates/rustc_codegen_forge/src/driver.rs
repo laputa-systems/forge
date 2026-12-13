@@ -496,7 +496,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
         if attrs.flags.contains(CodegenFnAttrFlags::NAKED) || !attrs.foreign_item_symbol_aliases.is_empty() {
             return Err(forge::Error("quad normalize requires ordinary Rust functions".into()));
         }
-        let linkage = if index == 0 { Linkage::Hidden } else { Linkage::Local };
+        let linkage = if index == 0 || (index == 1 && crate::pinned_quad_sub_object()) { Linkage::Hidden } else { Linkage::Local };
         mcx.declare_instance_with_attrs(instance, linkage, &attrs);
     }
     for &instance in instances {

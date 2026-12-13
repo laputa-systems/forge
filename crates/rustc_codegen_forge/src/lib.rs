@@ -3810,7 +3810,13 @@ fn main() {
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn pinned_quad_add_object() -> bool {
-    env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT")
+    env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE")
+        && (env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT") || pinned_quad_sub_object())
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_sub_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT")
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]

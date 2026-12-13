@@ -136,6 +136,53 @@ The original Normalize launcher reproduces its separate object bytes.
 This does not qualify other quad routines, a replacement archive, an OSDK
 guest link, or a production Forge backend.
 
+## Isolated quad subtraction extension
+
+The source-locked `__subtf3` is not a synthesized function. The pinned
+source calls primitive `to_bits`, XORs only the binary128 sign bit, calls
+`from_bits` and enters the actual C add implementation. The two-root
+scratch mode starts from both public roots and compares all resolved
+typed instances, ABI slots, and direct edges against the Add manifest
+plus the independently inspected Sub delta. The Add caller-location
+data gate remains unchanged. Nothing enables whole-crate quad transport.
+
+In the captured Alpine scratch paths, run the existing replay driver
+with fourth argument `sub-inventory` (no emission) or `sub` (fresh
+scratch object only). `sub-refused` adds the conflicting Add mode and
+must produce no object. This shares the exact rustc/source/OSDK invocation
+pins; the compiler also hashes both pinned arithmetic source files.
+
+Generate the original addition corpus with `python3 generate.py`, then
+derive the subtraction corpus with
+`python3 sub-vectors.py vectors.bin sub-vectors.bin`. This changes only
+the second operand's sign in each fixed input record, retaining the
+integer oracle's result and edge coverage without using either compiler
+provider to calculate expectations. The two sign-zero selections, NaN
+payload/quieting, cancellation, ties, boundaries and overflows remain in
+the 108,143 cases. Run:
+
+```sh
+ARCHIVE=/absolute/pinned-llvm.rlib RUST_LLD=/absolute/pinned/rust-lld \
+    sh run-sub.sh /absolute/forge-quad-sub-probe.o /absolute/sub-vectors.bin
+```
+
+The Forge ELF's only non-fixture input is the reviewed two-root Forge
+object. The LLVM reference is linked and run separately. An absent provider
+must leave an unresolved root; a second LLVM provider must be rejected
+before the candidate link. An exact reusable implementation is still
+a scratch experiment, not evidence that the complete Forge archive emits.
+
+On the pinned shared capture, the reviewed delta was two concrete C
+functions plus four call edges, with all 153 existing Add manifest rows
+unchanged. The Forge-only object SHA-256 was
+`23cd798387c30c1ad143a257b835b9e727e1c8c6e0b8bf4abdb98279f47ef6e4`.
+The linked witness reaches private Sub, private Add, then generic Add,
+without an LLVM input, and both isolated Forge and LLVM executables passed
+the 108,143-case subtraction corpus independently. The no-provider,
+competing-provider, conflicting-mode and missing-delta controls refused.
+The unchanged original Add mode emitted byte-identical output and passed
+its 108,143-case replay on the same backend.
+
 ## Independent emitted-object gate
 
 The scratch-only `audit.py` admits a list of **native x86-64 relocatable
