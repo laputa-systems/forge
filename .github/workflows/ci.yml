@@ -87,6 +87,14 @@ jobs:
       - name: cargo clippy
         run: scripts/ci/forge.sh clippy --workspace --all-targets --locked -- -D warnings
 
+      # The freestanding x86-64 target is opt-in: the run above checks the
+      # refusal, this one checks what the opt-in compiles.
+      - name: cargo test (freestanding x86-64 opt-in)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          FORGE_EXPERIMENTAL_X86_NONE: "1"
+        run: scripts/ci/forge.sh test -p forge --test targets --locked
+
       - name: Build the release backend for the wasm end-to-end tests
         run: scripts/ci/forge.sh build --release --locked -p rustc_codegen_forge --target-dir target-plugin
 

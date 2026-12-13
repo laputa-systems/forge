@@ -1089,6 +1089,8 @@ mod tests {
             funclet: false,
             parent_slots: Vec::new(),
             unwind_help: None,
+            bare_metal: false,
+            scalar_move_save: None,
         }
     }
 
