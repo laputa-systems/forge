@@ -146,6 +146,9 @@ pub(crate) fn admit(tcx: TyCtxt<'_>) -> Result<Receipt, String> {
         Err(std::env::VarError::NotPresent) => false,
         _ => return Err("expected FORGE_ALLOW_PINNED_NOV09_PROBESTACK=1 or unset".into()),
     };
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS") {
+        crate::base::audit_pinned_quad_div_owners(tcx);
+    }
     let (audit, names, probe_name) = crate::driver::prepare_builtin_cgus(tcx, allow_probe).map_err(|e| e.to_string())?;
     let probe = probe_name.map(|name| (name.to_string(), outputs.temp_path_ext_for_cgu("asm.o", name.as_str())));
     if let Some((_, path)) = &probe {

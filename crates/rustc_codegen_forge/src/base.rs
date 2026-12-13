@@ -3874,3 +3874,108 @@ fn inventory_quad_narrow_constants<'tcx>(
     }
     if out.errors.is_empty() { Ok(()) } else { Err(out.errors.join("; ")) }
 }
+
+/// Diagnostic-only observation of the three original division entrypoints.
+/// Deliberately stops before IR preparation, native emission, or admission.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
+    use rustc_abi::CanonAbi;
+    use rustc_attr_ir::Linkage as RustLinkage;
+    use rustc_middle::mono::MonoItem;
+    use rustc_target::callconv::{ArgAbi, PassMode};
+
+    const IDS: [u64; 3] = [2978375878768944623, 1240360084284758336, 12569793887556023740];
+    const CRATE_ID: u64 = 1822944698280730987;
+    let refuse = |reason: &str| -> ! { tcx.dcx().fatal(format!("QDI_REFUSED: {reason}")) };
+    if tcx.sess.panic_strategy().unwinds() {
+        refuse("expected panic abort");
+    }
+    let tree = tcx.sess.opts.sysroot.path().join("lib/rustlib/src/rust/library/compiler-builtins");
+    for (path, digest) in [
+        ("compiler-builtins/src/float/div.rs", "70a5e69ade451ed41265b7147bbe8353933e3971a2463e6b409a1e3311a11226"),
+        ("libm/src/math/support/big.rs", "9803eacacd8cbfea11403a94d9b72f836a9b92ba74f820bd0ac1cc69f3f3f220"),
+    ] {
+        let data = std::fs::read(tree.join(path)).unwrap_or_else(|_| refuse("missing division source"));
+        if blake3::hash(&data).to_hex().as_str() != digest {
+            refuse("changed division source");
+        }
+    }
+
+    let cx = FullyMonomorphizedLayoutCx(tcx);
+    let mut picked = [None; 3];
+    let codegen_units = tcx.collect_and_partition_mono_items(()).codegen_units;
+    if codegen_units.len() != 16 {
+        refuse("expected 16 original CGUs");
+    }
+    for cgu in codegen_units {
+        for (item, data) in cgu.items_in_deterministic_order(tcx) {
+            let MonoItem::Fn(instance) = item else { continue };
+            let (krate, item) = quad_instance_hash(tcx, instance);
+            if krate != CRATE_ID { continue; }
+            let Some(i) = IDS.iter().position(|&id| id == item) else { continue };
+            if i == 2 && (instance.args.len() != 1 || instance.args.type_at(0) != tcx.types.f128) {
+                continue;
+            }
+            if !instance.def_id().is_local()
+                || !matches!(instance.def, InstanceKind::Item(_))
+                || (i != 2 && !instance.args.is_empty())
+                || picked[i].replace(instance).is_some()
+            {
+                refuse("non-local, malformed, or duplicate exact Div owner");
+            }
+            let abi = cx.fn_abi_of_instance(instance, ty::List::empty());
+            let quad = |arg: &ArgAbi<'tcx, Ty<'tcx>>| {
+                arg.layout.ty == tcx.types.f128
+                    && arg.layout.size.bytes() == 16
+                    && arg.layout.align.bytes() == 16
+                    && matches!(arg.mode, PassMode::Direct(_))
+            };
+            let conv = if i == 2 { CanonAbi::Rust } else { CanonAbi::C };
+            if abi.conv != conv || abi.c_variadic || abi.can_unwind
+                || abi.args.len() != 2 || !abi.args.iter().all(quad) || !quad(&abi.ret)
+            {
+                refuse("changed Div callable FnAbi");
+            }
+            let symbol = crate::instance_symbol_name(tcx, instance);
+            if (i == 0 && (symbol != "__divtf3" || data.linkage != RustLinkage::WeakAny))
+                || (i == 2 && (cgu.name().as_str() != "compiler_builtins.194c668b7234616b-cgu.14"
+                    || data.linkage != RustLinkage::Internal))
+            {
+                refuse("changed Div public symbol, linkage, or worker owner");
+            }
+            eprintln!(
+                "QDI_OWNER\t{i}\t{item}\t{}\t{:?}\t{:?}\t{symbol}\t{}\t{:?}\t{:?}\t{:?}\t{:?}",
+                cgu.name(), data.linkage, data.visibility, tcx.def_path_str(instance.def_id()),
+                instance.args, abi.conv, abi.args.iter().map(|arg| &arg.mode).collect::<Vec<_>>(),
+                abi.ret.mode,
+            );
+        }
+    }
+    let [Some(root), Some(wrapper), Some(worker)] = picked else { refuse("incomplete Div owners") };
+    let env = ty::TypingEnv::fully_monomorphized();
+    for (source, expected) in [(root, wrapper), (wrapper, worker)] {
+        let body = tcx.instance_mir(source.def);
+        let mut calls = 0;
+        for (bb, block) in body.basic_blocks.iter_enumerated() {
+            let operand = match &block.terminator().kind {
+                TerminatorKind::Call { func, .. } | TerminatorKind::TailCall { func, .. } => func,
+                _ => continue,
+            };
+            let callee_ty = source.instantiate_mir_and_normalize_erasing_regions(
+                tcx, env, ty::EarlyBinder::bind(tcx, operand.ty(body, tcx)),
+            );
+            let ty::FnDef(def, args) = *callee_ty.kind() else { refuse("indirect Div root/wrapper call") };
+            let args = args.no_bound_vars().unwrap_or_else(|| refuse("bound Div call"));
+            let callee = Instance::try_resolve(tcx, env, def, args)
+                .ok().flatten().unwrap_or_else(|| refuse("unresolved Div root/wrapper call"));
+            if callee != expected || bb.index() != 0 {
+                refuse("changed Div root/wrapper outgoing call");
+            }
+            calls += 1;
+            eprintln!("QDI_EDGE\t{:?}\t{}\t{:?}",
+                quad_instance_hash(tcx, source), bb.index(), quad_instance_hash(tcx, callee));
+        }
+        if calls != 1 { refuse("expected exactly one call per Div root/wrapper"); }
+    }
+    tcx.dcx().fatal("QDI_END: 3 original Div owners, 2 exact typed edges; no lowering or artifact");
+}

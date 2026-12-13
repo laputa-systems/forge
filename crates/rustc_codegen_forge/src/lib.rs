@@ -465,6 +465,12 @@ impl CodegenBackend for ForgeCodegenBackend {
             return Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS")
+            && (std::env::var_os(BUILTINS_SCRATCH).is_none() || self.llvm.is_some())
+        {
+            tcx.dcx().fatal("Div owner diagnostic requires trusted Forge scratch admission without LLVM fallback");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP_BIT_TRANSPORT")
             && !crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP")
         {
