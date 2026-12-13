@@ -392,6 +392,7 @@ impl CodegenBackend for ForgeCodegenBackend {
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if std::env::var_os("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE").is_some()
             || std::env::var_os("FORGE_AUDIT_PINNED_QUAD_NARROW_INSTANCE").is_some()
+            || std::env::var_os("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE").is_some()
         {
             if self.llvm.is_some() || std::env::var_os(BUILTINS_SCRATCH).is_some() {
                 tcx.dcx().fatal("pinned quad inventory refuses LLVM fallback or builtins staging");
@@ -3821,6 +3822,11 @@ pub(crate) fn pinned_quad_narrow_object() -> bool {
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_width_object() -> bool {
+    std::env::var_os("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE").is_some()
+        && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_WIDTH_OBJECT")
+}
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn scratch_quad_transport() -> bool {
-    pinned_quad_add_object() || pinned_quad_narrow_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
+    pinned_quad_add_object() || pinned_quad_narrow_object() || pinned_quad_width_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
 }

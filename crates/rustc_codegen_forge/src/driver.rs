@@ -511,7 +511,17 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     if crate::pinned_quad_add_object() {
         verify_pinned_quad_location_data(&mcx.module)?;
     } else if crate::pinned_quad_narrow_object() {
-        verify_pinned_quad_narrow_data(&mcx.module)?;
+        verify_pinned_quad_narrow_data(&mcx.module, false)?;
+    } else if crate::pinned_quad_width_object() {
+        // Resolve only a name admitted by the caller's sealed typed manifest.
+        let root = std::env::var("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE")
+            .map_err(|_| forge::Error("missing selected width root".into()))?;
+        let widen = match root.as_str() {
+            "__extenddftf2" | "__extendsftf2" => true,
+            "__trunctfsf2" => false,
+            _ => return Err(forge::Error("unknown selected width root".into())),
+        };
+        verify_pinned_quad_narrow_data(&mcx.module, widen)?;
     } else if !mcx.module.decls.datas.is_empty() {
         return Err(forge::Error("quad normalize imported unapproved data".into()));
     }
@@ -524,7 +534,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
 /// from the exact LLVM root. Rust CTFE preserves one duplicate source span
 /// at 23:22 that the LLVM object merges; require that bounded multiplicity.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
+fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module, widen: bool) -> Result<(), forge::Error> {
     use crate::backend::ir::{DataKind, Linkage, Symbol};
 
     const PATHS: [&[u8]; 2] = [
@@ -538,10 +548,18 @@ fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result
         (74,94),(78,47),(79,22),(84,26),(84,49),(93,29),(98,52),(99,26),(99,84),(103,17),
         (107,17),(113,70),
     ];
+    const EXTEND_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/extend.rs\0";
+    const EXTEND_MESSAGE: &[u8] = b"unsafe precondition(s) violated: u128::unchecked_shl cannot overflow\n\nThis indicates a bug in the program. This Undefined Behavior check is optional, and cannot be relied on for safety.";
+    const EXTEND_LOCATIONS: [(u32, u32); 11] = [
+        (22,24),(24,24),(41,37),(42,47),(44,9),(50,51),(51,59),(52,47),(61,37),(62,61),(67,61),
+    ];
+    let expected_paths = if widen { [EXTEND_PATH, PATHS[1]] } else { PATHS };
+    let expected_locs: &[(u32, u32)] = if widen { &EXTEND_LOCATIONS } else { &LOCATIONS };
+    let expected_literal = if widen { EXTEND_MESSAGE } else { MESSAGE };
     let refuse = |s: &str| forge::Error(format!("quad narrow caller/diagnostic data: {s}"));
     let datas = &module.decls.datas;
-    if datas.len() != 36 || !module.decls.data_aliases.is_empty() {
-        return Err(refuse("expected exactly two paths, the precondition literal and 33 locations"));
+    if datas.len() != expected_locs.len() + 4 || !module.decls.data_aliases.is_empty() {
+        return Err(refuse("expected exactly two paths, the precondition literal and all location records"));
     }
     let mut kinds = std::collections::BTreeSet::new();
     let mut locations = [Vec::new(), Vec::new()];
@@ -552,7 +570,7 @@ fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result
             return Err(refuse("non-local, retained or writable data"));
         }
         if data.relocs.is_empty() {
-            let classes = [PATHS[0], PATHS[1], MESSAGE];
+            let classes = [expected_paths[0], expected_paths[1], expected_literal];
             let class = classes.iter().position(|&expected| data.bytes == expected)
                 .ok_or_else(|| refuse("unreviewed flat literal"))?;
             if data.align != 1 || !kinds.insert(class) {
@@ -563,11 +581,11 @@ fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result
         let [r] = data.relocs.as_slice() else { return Err(refuse("location needs one relocation")); };
         let Symbol::Data(target) = r.target else { return Err(refuse("location needs a path target")); };
         let target = datas.get(target.index()).ok_or_else(|| refuse("missing path target"))?;
-        let path = PATHS.iter().position(|&expected| target.bytes == expected)
+        let path = expected_paths.iter().position(|&expected| target.bytes == expected)
             .ok_or_else(|| refuse("unreviewed path"))?;
         if data.align != 8 || data.bytes.len() != 24 || r.offset != 0 || r.addend != 0
             || data.bytes[..8] != [0; 8]
-            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (PATHS[path].len() - 1) as u64
+            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (expected_paths[path].len() - 1) as u64
         {
             return Err(refuse("location layout, path length or relocation changed"));
         }
@@ -575,7 +593,7 @@ fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result
             u32::from_le_bytes(data.bytes[20..24].try_into().unwrap())));
     }
     locations[0].sort_unstable();
-    if kinds.len() != 3 || locations[0] != LOCATIONS || locations[1] != [(1363, 5)] {
+    if kinds.len() != 3 || locations[0] != expected_locs || locations[1] != [(1363, 5)] {
         return Err(refuse("source location identity differs from pinned reference"));
     }
     Ok(())

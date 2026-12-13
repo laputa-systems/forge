@@ -1442,7 +1442,7 @@ fn codegen_terminator_inner<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb_data: &'
             fx.bcx.switch_to_block(failure);
             fx.bcx.seal_block(failure);
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-            if crate::pinned_quad_add_object() || crate::pinned_quad_narrow_object() {
+            if crate::pinned_quad_add_object() || crate::pinned_quad_narrow_object() || crate::pinned_quad_width_object() {
                 let lang_item = match &**msg {
                     AssertKind::BoundsCheck { .. } => LangItem::PanicBoundsCheck,
                     AssertKind::MisalignedPointerDereference { .. } => LangItem::PanicMisalignedPointerDereference,
@@ -2721,7 +2721,16 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     use rustc_session::config::Input;
     let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad add inventory refused: {s}")) };
     let sess = tcx.sess;
+    let width = std::env::var_os("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE");
+    let width = match width.as_deref().and_then(|value| value.to_str()) {
+        Some("__extenddftf2") => Some("__extenddftf2"),
+        Some("__extendsftf2") => Some("__extendsftf2"),
+        Some("__trunctfsf2") => Some("__trunctfsf2"),
+        _ if width.is_some() => refuse("unsupported quad width diagnostic root"),
+        _ => None,
+    };
     let narrow = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_NARROW_INSTANCE");
+    if width.is_some() && narrow { refuse("cannot combine width and narrow root selection"); }
     let expected = sess.opts.sysroot.path().join(
         "lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/lib.rs",
     );
@@ -2735,16 +2744,16 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
-    if narrow {
+    if narrow || width.is_some() {
         if crate::pinned_quad_add_object() || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE")
             || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
         {
             refuse("quad narrowing inventory cannot be combined with other quad modes");
         }
-        pinned_quad_add_closure(tcx, true);
+        pinned_quad_add_closure(tcx, true, width);
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || crate::pinned_quad_add_object() {
-        pinned_quad_add_closure(tcx, false);
+        pinned_quad_add_closure(tcx, false, None);
     }
     if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT") {
         pinned_quad_normalize_probe(tcx);
@@ -2918,14 +2927,14 @@ fn pinned_quad_normalize_probe<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
 // Expand from the actual C root through resolved typed direct calls. Aliased
 // mangled spellings are presentation only; selection and review are by Instance.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>, narrow: bool) -> ! {
+fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>, narrow: bool, width: Option<&str>) -> ! {
     use rustc_abi::CanonAbi;
     use rustc_hir::def_id::LOCAL_CRATE;
     use rustc_middle::mono::MonoItem;
     use rustc_target::callconv::PassMode;
 
     let kind = if narrow { "narrowing" } else { "add" };
-    let root_name = if narrow { "__trunctfdf2" } else { "__addtf3" };
+    let root_name = width.unwrap_or(if narrow { "__trunctfdf2" } else { "__addtf3" });
     let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad {kind} closure refused: {s}")) };
     let sess = tcx.sess;
     if sess.panic_strategy().unwinds() || tcx.dep_graph.is_fully_enabled()
@@ -2950,18 +2959,21 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>, narrow: bool) -> ! {
     let root = chosen.unwrap_or_else(|| refuse("missing pinned C root"));
     let cx = FullyMonomorphizedLayoutCx(tcx);
     let abi = cx.fn_abi_of_instance(root, ty::List::empty());
-    let quad = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
-        matches!(a.layout.ty.kind(), ty::Float(ty::FloatTy::F128)) && matches!(a.mode, PassMode::Direct(_))
-            && a.layout.size.bytes() == 16
+    let float = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>, ty: ty::FloatTy, size| {
+        matches!(a.layout.ty.kind(), ty::Float(t) if *t == ty)
+            && matches!(a.mode, PassMode::Direct(_)) && a.layout.size.bytes() == size
     };
-    let (arg_count, returns_expected) = if narrow {
-        (1, matches!(abi.ret.layout.ty.kind(), ty::Float(ty::FloatTy::F64)) && abi.ret.layout.size.bytes() == 8
-            && matches!(abi.ret.mode, PassMode::Direct(_)))
-    } else {
-        (2, quad(&abi.ret))
+    use ty::FloatTy::{F32, F64, F128};
+    let (count, arg_ty, arg_size, ret_ty, ret_size) = match root_name {
+        "__extenddftf2" => (1, F64, 8, F128, 16),
+        "__extendsftf2" => (1, F32, 4, F128, 16),
+        "__trunctfsf2" => (1, F128, 16, F32, 4),
+        "__trunctfdf2" => (1, F128, 16, F64, 8),
+        _ => (2, F128, 16, F128, 16),
     };
     if abi.conv != CanonAbi::C || abi.c_variadic || abi.can_unwind
-        || abi.args.len() != arg_count || !abi.args.iter().all(quad) || !returns_expected
+        || abi.args.len() != count || !abi.args.iter().all(|a| float(a, arg_ty, arg_size))
+        || !float(&abi.ret, ret_ty, ret_size)
     {
         refuse("root no longer has the pinned non-unwinding scalar C quad contract");
     }
@@ -3064,7 +3076,17 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>, narrow: bool) -> ! {
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
         tcx.dcx().fatal("quad add closure emitted an isolated scratch object; no archive or guest link");
     }
-    if narrow && crate::pinned_quad_narrow_object() {
+    if narrow && (crate::pinned_quad_narrow_object() || crate::pinned_quad_width_object()) {
+        let (graph_digest, data_digest) = match (width, crate::pinned_quad_narrow_object(), crate::pinned_quad_width_object()) {
+            (None, true, false) => (
+                "9f990ad4db4d39196dda4edd669cbfa2d4c72f8df8ffca0bcd6c4a978b5e85e4",
+                "ccdedebf2238f657316265afc7417ceb90fe3416fdc1fda3baf5a634220c812c",
+            ),
+            (Some("__extenddftf2"), false, true) => ("808a67f4dc1f38c3d89208c657f7e8c65303622dbb5687ea53441fe2abfe78a5", "b492ea28c725458ec070dc7f9c776430564759d5e67b6d58eb9c7004372acd9c"),
+            (Some("__extendsftf2"), false, true) => ("cd98591bceeaa75f645ca5b0c89d64db76906f38015c9280dbc89f3139b0338d", "57997ded214736e3fd6060f324fd7bbe4a6524541cf21503970d62e0f7a1136a"),
+            (Some("__trunctfsf2"), false, true) => ("d24390428a65cd6468549e644abf9d8b9f39011b651799864050fc02b76f744a", "f485a2e1a2f3386cc99b01aa60fe2471d5b4ede711ed6ab22f90168afcab75b0"),
+            _ => refuse("no sealed native manifest for selected width root"),
+        };
         // Each normalized record (unprefixed TSV) plus one newline, ordered
         // by the exact pinned diagnostic. Hash commits to complete typed graph
         // and data without embedding the 230 human-readable rows.
@@ -3073,20 +3095,23 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>, narrow: bool) -> ! {
             for row in rows { h.update(row.as_bytes()); h.update(b"\n"); }
             h.finalize().to_hex()
         };
-        if digest(&manifest).as_str() != "9f990ad4db4d39196dda4edd669cbfa2d4c72f8df8ffca0bcd6c4a978b5e85e4"
-            || digest(&data).as_str() != "ccdedebf2238f657316265afc7417ceb90fe3416fdc1fda3baf5a634220c812c"
+        if digest(&manifest).as_str() != graph_digest || digest(&data).as_str() != data_digest
         {
             refuse("typed narrow graph or data differs from reviewed manifest");
         }
         let bytes = crate::driver::emit_pinned_quad_probe(tcx, &nodes)
             .unwrap_or_else(|e| refuse(&e.to_string()));
         let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output directory required"))
-            .join("forge-quad-narrow-probe.o");
+            .join(if width.is_some() { "forge-quad-width-probe.o" } else { "forge-quad-narrow-probe.o" });
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
             .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
         use std::io::Write;
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
-        tcx.dcx().fatal("quad narrow closure emitted an isolated scratch object; no archive or guest link");
+        tcx.dcx().fatal(if width.is_some() {
+            "quad width closure emitted an isolated scratch object; no archive or guest link"
+        } else {
+            "quad narrow closure emitted an isolated scratch object; no archive or guest link"
+        });
     }
     if narrow {
         for row in &dump { eprintln!("QNC_ITEM\t{row}"); }
