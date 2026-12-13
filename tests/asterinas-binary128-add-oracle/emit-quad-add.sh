@@ -6,6 +6,7 @@ capt=${1:?pass the exact OSDK capture directory}
 out=${2:?pass a fresh absolute scratch output directory}
 plugin=${3:?pass the absolute newly built Forge backend}
 mode=${4:-add}
+scope=FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE=1
 case "$mode" in
     add) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT=1
          receipt='quad add closure emitted an isolated scratch object; no archive or guest link'
@@ -36,6 +37,10 @@ case "$mode" in
          object= ;;
     sub-refused) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT=1
          receipt='select the isolated subtraction closure without another wire mode'
+         object= ;;
+    trunc-inventory) scope=FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS=1
+         flag=TRUNC_WITNESS=1
+         receipt='quad trunc status inventory only; no artifact emitted'
          object= ;;
     *) exit 98 ;;
 esac
@@ -69,7 +74,7 @@ status=0
 env -i PATH=/work/tc09/bin:/usr/bin:/bin \
     LD_LIBRARY_PATH=/work/tc09/lib \
     FORGE_EXPERIMENTAL_X86_NONE=1 FORGE_NO_LLVM_FALLBACK=1 \
-    FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE=1 "$flag" "${extra[@]}" \
+    "$scope" "$flag" "${extra[@]}" \
     "${argv[@]}" "-Zcodegen-backend=$plugin" > "$out/stdout" 2> "$out/stderr" || status=$?
 test "$status" = 1
 grep -F "$receipt" "$out/stderr"
@@ -82,4 +87,8 @@ else
 fi
 if [[ $mode == div-inventory ]]; then
     test "$(awk -F '\t' '$1=="QAC_ROW" {n[$2]++} END{print n["N"],n["E"],n["I"],n["X"]}' "$out/stderr")" = '104 221 2 14'
+fi
+if [[ $mode == trunc-inventory ]]; then
+    test "$(awk -F '\t' '$1=="QTS_ROW" {n[$2]++} $1=="QTS_DATA" {d++} END{print n["N"],n["E"],d}' "$out/stderr")" = '21 22 16'
+    grep -xF $'QTS_LAYOUT\t1822944698280730987:12325587896976349799:Discriminant(0):[f128]\t32\t16\tval@0/f128\tstatus@16/1' "$out/stderr"
 fi

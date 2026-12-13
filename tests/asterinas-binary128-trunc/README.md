@@ -33,3 +33,17 @@ Check actual typed identities, projections, outgoing calls and constant
 ownership before emitting. Ceil/floor status siblings are the next bounded
 extensions after this layout passes. Do not couple this gate to FMA,
 sqrt, complex arithmetic or unrelated conversion closures.
+
+On the exact captured OSDK invocation, the no-emission diagnostics are
+replayable in the pinned Alpine workbench:
+
+    bash tests/asterinas-binary128-add-oracle/emit-quad-add.sh CAPTURE NEW_OUTPUT DIAGNOSTIC_BACKEND trunc-inventory
+
+The captured closure is 21 typed nodes, 22 resolved direct call sites and
+16 constant/caller-location records. The real concrete status instance
+reports direct f128 input and indirect FpResult<f128> return, with the
+same layout the independent oracle observed. This mode always stops
+before emitting an object. A future candidate must freeze those typed
+rows, reconcile actual read-only native constants and their ownership,
+and pass this fixture while supplying both the actual public and status
+roots with no alternate provider.
