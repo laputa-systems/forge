@@ -135,3 +135,40 @@ and NaN cases. The no-provider link fails at exactly `__addtf3`.
 The original Normalize launcher reproduces its separate object bytes.
 This does not qualify other quad routines, a replacement archive, an OSDK
 guest link, or a production Forge backend.
+
+## Whole-crate staging preflight (refusal only)
+
+The Add scratch provider is not evidence for a Forge-built compiler-builtins
+archive. `FORGE_TRY_PINNED_QUAD_ADD_BUILTINS=1` attempts to admit its wire
+contract through the actual trusted checker/source/output staging front
+door. It verifies the same exact Add manifest, then checks typed concrete
+argument/return layouts and MIR locals of other instances across all CGUs
+before constructing any Forge representation. It deliberately emits no
+CGU or archive; even a zero-count result is not a whole-crate admission.
+Do not combine it with the isolated provider or inventory switches.
+
+Build the pinned Forge backend with
+`FORGE_TRUSTED_BUILTINS_CHECKER_BLAKE3` set to the trusted native checker
+digest, as for the existing staging flow. Check refusals in the private
+scratch root (each test creates a fresh child):
+
+```sh
+bash check-builtins-quad-preflight.sh /work/builtins-osdk-trace.L2cwgi/captured \
+  /absolute/private-root /absolute/private-root/trusted-checker \
+  /absolute/private-root/wrong-checker /absolute/new-forge-backend.so
+```
+
+The exact replay found all 37 Add instances in the whole CGU inventory,
+but recorded 223 other functions with concrete f128 ABI or storage, including
+16 indirect returns. This is not a count of raw v128 IR values or an ordered
+list of later native codegen failures. Unadmitted roots include scalar
+conversion and arithmetic helpers, plus Complex f128 returns; private
+state/status paths include FpResult f128 returns. An intentionally wrong
+checker, a preflight without staging and incompatible stage/isolated switches
+also refuse before emitting files.
+
+`__subtf3` is the narrowest next source candidate: the pinned wrapper
+flips the second f128 sign bit via integer bit transport and calls Add.
+Prove both actual roots and the native edge together before extending
+exact admission; `__multf3`, `__divtf3`, and the aggregate returns need
+separate closure and ABI proofs. No mixed LLVM archive is admitted.

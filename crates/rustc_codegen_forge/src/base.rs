@@ -2719,7 +2719,7 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || crate::pinned_quad_add_object() {
-        pinned_quad_add_closure(tcx);
+        pinned_quad_add_closure(tcx, false);
     }
     if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT") {
         pinned_quad_normalize_probe(tcx);
@@ -2893,7 +2893,7 @@ fn pinned_quad_normalize_probe<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
 // Expand from the actual C root through resolved typed direct calls. Aliased
 // mangled spellings are presentation only; selection and review are by Instance.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
+pub(crate) fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>, whole_preflight: bool) -> ! {
     use rustc_abi::CanonAbi;
     use rustc_hir::def_id::LOCAL_CRATE;
     use rustc_middle::mono::MonoItem;
@@ -2988,7 +2988,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             }
         }
     }
-    if crate::pinned_quad_add_object() {
+    if whole_preflight || crate::pinned_quad_add_object() {
         let expected: std::collections::BTreeSet<_> =
             include_str!("quad_add_typed_closure.txt").lines().collect();
         let current: std::collections::BTreeSet<_> = manifest.iter().map(String::as_str).collect();
@@ -2996,6 +2996,9 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             for row in current.difference(&expected) { eprintln!("QAC_NEW\t{row}"); }
             for row in expected.difference(&current) { eprintln!("QAC_MISSING\t{row}"); }
             refuse("typed closure differs from exact reviewed manifest");
+        }
+        if whole_preflight {
+            preflight_quad_builtins_transport(tcx, &seen);
         }
         let bytes = crate::driver::emit_pinned_quad_probe(tcx, &nodes)
             .unwrap_or_else(|e| refuse(&e.to_string()));
@@ -3010,4 +3013,74 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     for row in &dump { eprintln!("QAC_ITEM	{row}"); }
     for row in &manifest { eprintln!("QAC_ROW	{row}"); }
     tcx.dcx().fatal("quad add closure inventory only; no artifact emitted");
+}
+
+// The isolated add proof is not permission to reinterpret every f128 body in
+// the crate. Before constructing any Forge types or parking audited CGUs,
+// show precisely which other mono instances would use that representation.
+// This diagnostic can only refuse; full ABI/storage/call admission is a
+// separate gate, even if a future source produces zero rows.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn preflight_quad_builtins_transport<'tcx>(tcx: TyCtxt<'tcx>, admitted: &FxHashSet<Instance<'tcx>>) -> ! {
+    use std::ops::ControlFlow;
+    use rustc_middle::mono::MonoItem;
+    use rustc_middle::ty::{TypeSuperVisitable, TypeVisitable, TypeVisitor};
+
+    struct HasQuad<'tcx> {
+        tcx: TyCtxt<'tcx>,
+        visited: FxHashSet<Ty<'tcx>>,
+    }
+    impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for HasQuad<'tcx> {
+        type Result = ControlFlow<()>;
+        fn visit_ty(&mut self, t: Ty<'tcx>) -> Self::Result {
+            if !self.visited.insert(t) { return ControlFlow::Continue(()); }
+            if matches!(t.kind(), ty::Float(ty::FloatTy::F128)) { return ControlFlow::Break(()); }
+            if let ty::Adt(adt, args) = *t.kind() {
+                for field in adt.all_fields() {
+                    field.ty(self.tcx, args).visit_with(self)?;
+                }
+            }
+            t.super_visit_with(self)
+        }
+    }
+
+    let contains_quad = |ty: Ty<'tcx>| ty.visit_with(&mut HasQuad {
+        tcx, visited: FxHashSet::default(),
+    }).is_break();
+    let env = ty::TypingEnv::fully_monomorphized();
+    let cx = FullyMonomorphizedLayoutCx(tcx);
+    let mut outside = std::collections::BTreeSet::new();
+    let mut checked = FxHashSet::default();
+    let mut present = FxHashSet::default();
+    for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
+        for (item, _) in cgu.items_in_deterministic_order(tcx) {
+            let MonoItem::Fn(instance) = item else { continue; };
+            if admitted.contains(&instance) {
+                present.insert(instance);
+                continue;
+            }
+            if !checked.insert(instance) { continue; }
+            let abi = cx.fn_abi_of_instance(instance, ty::List::empty());
+            let ret = contains_quad(abi.ret.layout.ty);
+            let params = abi.args.iter().any(|arg| contains_quad(arg.layout.ty));
+            let body = tcx.instance_mir(instance.def);
+            let locals = body.local_decls.iter().any(|decl| contains_quad(instance.instantiate_mir_and_normalize_erasing_regions(
+                tcx, env, ty::EarlyBinder::bind(tcx, decl.ty),
+            )));
+            if !(ret || params || locals) { continue; }
+            let (krate, def) = quad_instance_hash(tcx, instance);
+            let kind = match (ret, params) {
+                (true, _) => format!("return={:?}/{:?}; arguments={params}", abi.ret.layout.ty, abi.ret.mode),
+                (false, true) => "arguments carry f128".to_owned(),
+                (false, false) => "MIR local carries f128".to_owned(),
+            };
+            outside.insert(format!("{krate}:{def}:{:?}:{:?}\t{}\t{kind}", std::mem::discriminant(&instance.def),
+                instance.args, crate::instance_symbol_name(tcx, instance)));
+        }
+    }
+    for row in &outside { eprintln!("QAB_UNADMITTED\t{row}"); }
+    tcx.dcx().fatal(format!(
+        "quad-add whole-crate preflight: {} audited add instances ({} present in CGUs), {} outside functions with typed f128 ABI or storage; no whole-crate wire admission and no output",
+        admitted.len(), present.len(), outside.len(),
+    ))
 }

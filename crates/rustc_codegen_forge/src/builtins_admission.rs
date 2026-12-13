@@ -51,7 +51,12 @@ pub(crate) fn early(sess: &InitSession, llvm: bool) {
         || std::env::vars_os().any(|(name, _)| {
             name.as_encoded_bytes().starts_with(b"__FORGE_")
                 || matches!(name.to_str(), Some("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER"
-                    | "FORGE_AUDIT_X86_NONE_BUILTINS" | "FORGE_LTO" | "FORGE_STORE" | "FORGE_DUMP_MODULE"))
+                    | "FORGE_AUDIT_X86_NONE_BUILTINS" | "FORGE_LTO" | "FORGE_STORE" | "FORGE_DUMP_MODULE"
+                    | "FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE" | "FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE"
+                    | "FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT"
+                    | "FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT"
+                    | "FORGE_AUDIT_X86_NONE_QUAD_TRANSPORT"
+                    | "FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT"))
         })
     {
         sess.dcx().fatal("Forge builtins scratch mode requires direct Nov 9 x86-none rustc with only --emit=link, -C lto=off, no LLVM fallback, cache, LTO, or diagnostic mode");
@@ -146,6 +151,11 @@ pub(crate) fn admit(tcx: TyCtxt<'_>) -> Result<Receipt, String> {
         Err(std::env::VarError::NotPresent) => false,
         _ => return Err("expected FORGE_ALLOW_PINNED_NOV09_PROBESTACK=1 or unset".into()),
     };
+    match std::env::var("FORGE_TRY_PINNED_QUAD_ADD_BUILTINS") {
+        Ok(value) if value == "1" => crate::base::pinned_quad_add_closure(tcx, true),
+        Err(std::env::VarError::NotPresent) => {}
+        _ => return Err("expected FORGE_TRY_PINNED_QUAD_ADD_BUILTINS=1 or unset".into()),
+    }
     let (audit, names, probe_name) = crate::driver::prepare_builtin_cgus(tcx, allow_probe).map_err(|e| e.to_string())?;
     let probe = probe_name.map(|name| (name.to_string(), outputs.temp_path_ext_for_cgu("asm.o", name.as_str())));
     if let Some((_, path)) = &probe {
