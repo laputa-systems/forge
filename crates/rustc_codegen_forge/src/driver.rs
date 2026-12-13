@@ -486,7 +486,7 @@ fn compile_options(tcx: TyCtxt<'_>) -> crate::backend::CompileOptions {
 // backend without involving rustc's all-CGU publication or archive machinery.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn emit_pinned_quad_probe<'tcx>(
-    tcx: TyCtxt<'tcx>, instances: &[rustc_middle::ty::Instance<'tcx>],
+    tcx: TyCtxt<'tcx>, instances: &[rustc_middle::ty::Instance<'tcx>], roots: usize,
 ) -> Result<Vec<u8>, forge::Error> {
     use crate::backend::ir::Linkage;
     let mut mcx = ModuleCx::new(tcx);
@@ -496,7 +496,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
         if attrs.flags.contains(CodegenFnAttrFlags::NAKED) || !attrs.foreign_item_symbol_aliases.is_empty() {
             return Err(forge::Error("quad normalize requires ordinary Rust functions".into()));
         }
-        let linkage = if index == 0 { Linkage::Hidden } else { Linkage::Local };
+        let linkage = if index < roots { Linkage::Hidden } else { Linkage::Local };
         mcx.declare_instance_with_attrs(instance, linkage, &attrs);
     }
     for &instance in instances {
@@ -508,15 +508,15 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     {
         return Err(forge::Error("quad scratch emission requires local function definitions and no assembly".into()));
     }
-    if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() {
-        verify_pinned_quad_location_data(&mcx.module, crate::pinned_quad_mul_object())?;
+    if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
+        verify_pinned_quad_location_data(&mcx.module)?;
     } else if !mcx.module.decls.datas.is_empty() {
         return Err(forge::Error("quad normalize imported unapproved data".into()));
     }
     let mut opts = compile_options(tcx);
     opts.verify = true;
     let bytes = crate::backend::compile_module(mcx.module, &opts)?;
-    if crate::pinned_quad_mul_object() {
+    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
         use object::{Object, ObjectSymbol};
         let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
         let mut roots = Vec::new();
@@ -527,8 +527,11 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             if sym.is_undefined() { missing.push(name); }
             if sym.is_global() && sym.is_definition() { roots.push(name); }
         }
-        if roots != ["__multf3"] || !missing.is_empty() {
-            return Err(forge::Error(format!("quad mul native object has roots {roots:?} and unresolved symbols {missing:?}")));
+        roots.sort_unstable();
+        let expected: &[&str] = if crate::pinned_quad_cmp_object() { &crate::PINNED_QUAD_CMP_ROOTS }
+            else { &["__multf3"] };
+        if roots != expected || !missing.is_empty() {
+            return Err(forge::Error(format!("quad scalar native object has roots {roots:?} and unresolved symbols {missing:?}")));
         }
     }
     Ok(bytes)
@@ -538,7 +541,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
 /// location payload and in-object relocation topology. Do not trust allocation
 /// IDs or allow arbitrary readonly data when enabling the whole quad fixture.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module, mul: bool) -> Result<(), forge::Error> {
+fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
     use crate::backend::ir::{DataKind, Linkage, Symbol};
     const ADD_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/add.rs\0";
     const ADD_LOCATIONS: [(u32, u32); 32] = [
@@ -555,7 +558,12 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module, mul: bo
         (115,20),(118,42),(119,42),(129,24),(129,46),(130,9),(145,74),(154,22),
         (156,13),(156,48),(156,89),(157,9),(161,25),(161,42),(171,9),(175,9),
     ];
-    let (path_bytes, expected): (&[u8], &[(u32, u32)]) = if mul {
+    // Exact records retained by the separate LLVM comparison-cohort link.
+    const CMP_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/cmp.rs\0";
+    const CMP_LOCATIONS: [(u32, u32); 2] = [(76,20),(125,20)];
+    let (path_bytes, expected): (&[u8], &[(u32, u32)]) = if crate::pinned_quad_cmp_object() {
+        (CMP_PATH, &CMP_LOCATIONS)
+    } else if crate::pinned_quad_mul_object() {
         (MUL_PATH, &MUL_LOCATIONS)
     } else {
         (ADD_PATH, &ADD_LOCATIONS)
