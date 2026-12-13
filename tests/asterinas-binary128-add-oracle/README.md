@@ -176,3 +176,90 @@ a general disassembler, indirect-call proof or guest qualification. The
 `audit-linked-test.sh` controls include a same-section Normalize call with
 no ELF relocation, a successful-but-bypassed Normalize, recursion, indirect
 calls, and a RIP-relative reference outside data.
+
+## From one quad helper to the pinned full archive
+
+The isolated `__addtf3` proof is one root, not a compiler-builtins cutover.
+The exact Nov 9 OSDK invocation targets `x86_64-unknown-none` with
+`cfg(f128_enabled)`, `cfg(f16_enabled)`, `cfg(intrinsics_enabled)` and
+`target-feature=+ermsb`. Do not disable these to make this archive gate pass.
+Reference captures:
+
+| Evidence | SHA-256 |
+| --- | --- |
+| NUL-separated captured rustc argv | `f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c` |
+| NUL-separated captured Cargo environment | `abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c` |
+| Earlier complete Forge all-CGU IR diagnostic stderr | `4349c1553cb9c65710267f0dad0a1d9fa08b6694b533d6610c70d0705f613459` |
+| Pinned LLVM reference compiler-builtins archive | `dd3f2fa73cf382923301557c56e99463bb577f2e46726e0596bd1608e30e4c9a` |
+
+The earlier all-CGU dump has 2,770 function bodies; 205 signatures carry
+`v128`, of which 16 also carry `sret`. Another 62 functions carry `v128`
+in the body but not the signature. These are IR observations, not an
+allowlist or typed classification: `v128` alone cannot distinguish genuine
+vectors from source-typed quad. There are 50 public quad-bearing signature
+roots in that dump. Every one is defined exactly once as a weak text symbol
+in the LLVM reference archive, spread across 15 of the 16 reference CGU members.
+Earlier full native emission first refused the quad add body in CGU .03.
+The first printed IR function is `fma_round::<f128>`; dump order does not
+predict which native post-add site will fail next. The isolated scratch
+provider doesn't itself advance the full replay beyond .03.
+
+Inventory reproduction after verifying those input digests:
+
+```sh
+sed -n 's/^func @\([^ (]*\)(.*v128.*/\1/p' "$IR_STDERR" \
+    | grep -E '^(__|[a-z])' | LC_ALL=C sort -u > quad-public.txt
+nm --defined-only "$ARCHIVE" 2>/dev/null | awk '$2 == "W" {print $3}' \
+    | LC_ALL=C sort > llvm-weak.txt
+test "$(wc -l < quad-public.txt)" -eq 50
+test "$(grep -Fx -f quad-public.txt llvm-weak.txt | wc -l)" -eq 50
+test -z "$(comm -23 quad-public.txt llvm-weak.txt)"
+```
+
+Sequence by dependency rather than predicted error order:
+
+1. **Scalar integer closures.** Admit exact identities for comparison
+   (7 roots), sign/classification and remaining primitive helpers. Follow
+   `__subtf3` into the existing add closure, then `__multf3` and
+   `__divtf3`; qualify `__powitf2` only after its mul/div dependencies.
+   Exercise signed zero, both NaN signs/payloads, infinities, exponent
+   boundaries, ties, underflow, and division's signed zero/overflow cases.
+   Each admitted typed edge must yield local integer operations or an
+   audited direct helper; reject recursive and alternate providers.
+2. **Width and integer conversions.** Three extends and three truncations
+   plus twelve signed/unsigned int↔quad roots form a distinct cohort.
+   Require the true scalar quad calling ABI at each mixed signature.
+   Keep source integer `i128` and floating `f16/f32/f64` separate from
+   quad transport. Use pinned differential controls for ties-to-even,
+   overflow, subnormals, and signed/unsigned boundary or clamp behavior.
+   Do not implement these by blanket recognition of `v128` or unsound casts.
+3. **Concrete aggregate layouts and quad memory, in parallel with 1–2.**
+   The two `__rust_{mul,div}tc3` exports and their private wrappers return
+   `core::num::Complex<f128>` indirectly while passing four direct quad
+   inputs; the hidden result pointer makes the third quad split between
+   R9 and the call stack. The 18 libm exports include `fmaf128`, and
+   real closures under fma, ceil, floor, rint, sqrt and trunc consume
+   `FpResult<f128>` with hidden sret. FMA's `Norm<f128>` is a separate
+   indirect type. Query exact typed layout, slot alignments and field
+   meanings rather than substituting the existing integer Normalize
+   tuple or treating these as a generic aggregate ABI. Prove actual
+   callers, including unaligned/projected-memory refusal before enabling
+   more forms. Stage `fmaf128`, rounding and complex arithmetic after
+   the primitive gates; include fma cases where separate multiply/add
+   double-rounds. No broad vector enablement, SSE or alternate provider.
+4. **Exact archive then guest link.** Run the unchanged captured all-CGU
+   invocation with the staged native backend, auditor and fresh paths.
+   First record the next actual refusal. Only after it emits all 16 CGUs
+   and metadata, independently check members/definitions, executable
+   instructions and code/data ownership, then prove the exact provider in
+   the real guest link, with candidate-absent and competing-provider
+   controls. Full archive emission is not a guest boot claim.
+
+`ARCHIVE=/absolute/pinned.rlib RUST_LLD=/absolute/pinned/rust-lld sh complex-sret.sh`
+checks the pinned LLVM aggregate reference with distinct nonzero low limbs
+on both sides of the register/stack boundary. It verifies multiplication
+and division, the returned pointer, both 16-byte result fields and result
+redzones. A swapped stack-slot build must exit 1. For a non-musl host, pass
+`MUSL_LOADER` and `MUSL_LIBDIR` explicitly. This checks the exact real
+Complex exports, not Forge aggregate emission, `FpResult<f128>`, or
+a general Rust aggregate ABI.
