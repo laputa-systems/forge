@@ -2720,6 +2720,7 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || crate::pinned_quad_add_object()
         || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
+        || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")
     {
         pinned_quad_add_closure(tcx);
     }
@@ -2904,6 +2905,12 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad add closure refused: {s}")) };
     let sess = tcx.sess;
     let subtract = crate::pinned_quad_sub_object() || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE");
+    let divide = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE");
+    if divide && (subtract || crate::pinned_quad_add_object()
+        || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT"))
+    {
+        refuse("select the isolated no-emission division inventory without another wire mode");
+    }
     if subtract {
         if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT")
             || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT")
@@ -2934,7 +2941,8 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         for (item, _) in cgu.items_in_deterministic_order(tcx) {
             let MonoItem::Fn(instance) = item else { continue };
             let index = match crate::instance_symbol_name(tcx, instance) {
-                "__addtf3" => 0,
+                "__divtf3" if divide => 0,
+                "__addtf3" if !divide => 0,
                 "__subtf3" if subtract => 1,
                 _ => continue,
             };
@@ -2946,7 +2954,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             chosen[index] = Some(instance);
         }
     }
-    let roots = [chosen[0].unwrap_or_else(|| refuse("missing C __addtf3")),
+    let roots = [chosen[0].unwrap_or_else(|| refuse("missing the requested C quad root")),
         if subtract { chosen[1].unwrap_or_else(|| refuse("missing C __subtf3")) }
         else { chosen[0].unwrap() }];
     let roots = &roots[..if subtract { 2 } else { 1 }];
@@ -2983,7 +2991,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     let mut dump = Vec::new();
     let mut i = 0;
     while i < nodes.len() {
-        if nodes.len() > 64 { refuse("unreviewed closure expansion"); }
+        if nodes.len() > if divide { 256 } else { 64 } { refuse("unreviewed closure expansion"); }
         let node = nodes[i];
         i += 1;
         let id = identity(node);
@@ -3007,6 +3015,15 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                 .unwrap_or_else(|| refuse("unresolved direct call"));
             let dest_id = identity(dest);
             match dest.def {
+                // The compiler's own builtins locality policy distinguishes
+                // skipped upstream monomorphizations from imported bodies.
+                // Inventory the resolved ABI, but never query unavailable MIR
+                // or silently admit this boundary to a future native link.
+                InstanceKind::Item(_) if divide
+                    && rustc_codegen_ssa::base::is_call_from_compiler_builtins_to_upstream_monomorphization(tcx, dest) => {
+                    manifest.insert(format!("X\t{id}\t{}\t{dest_id}\t{}\t{}",
+                        idx.index(), tcx.def_path_str(dest.def_id()), shape(dest)));
+                }
                 InstanceKind::Item(_) if !tcx.is_foreign_item(dest.def_id())
                     && (dest.def_id().is_local() || tcx.crate_name(dest.def_id().krate).as_str() == "core") => {
                     if seen.insert(dest) { nodes.push(dest); }

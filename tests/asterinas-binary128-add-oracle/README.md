@@ -182,3 +182,66 @@ the 108,143-case subtraction corpus independently. The no-provider,
 competing-provider, conflicting-mode and missing-delta controls refused.
 The unchanged original Add mode emitted byte-identical output and passed
 its 108,143-case replay on the same backend.
+
+## Division: independent reference and typed no-emission inventory
+
+The immediate follow-up to Add/Sub is `__divtf3` from the exact Nov 9
+`compiler-builtins/src/float/div.rs` (source SHA-256
+`86fbee644525dfcd7ea9d1afad378fe97b55e49b33866eeecbd905fc0a0ced2e`).
+It is not subtraction-sized: the native reference uses reciprocal
+iterations, integer `u128`/software `u256` widening, iterator machinery,
+Normalize, and cold control-flow code.
+
+```sh
+python3 div-vectors.py /absolute/new-vectors.bin
+ARCHIVE=/absolute/pinned-llvm.rlib RUST_LLD=/absolute/pinned/rust-lld \
+    sh run-div-reference.sh /absolute/new-vectors.bin
+```
+
+The integer oracle divides exact significands and rounds the quotient
+directly, including subnormal ties and signed/nonfinite cases; it does
+not emulate the reciprocal algorithm in the pinned reference. The
+separate LLVM executable matched 84,716 raw cases and the absent-provider
+negative failed closed. Exact vector SHA-256:
+`80e8698a616a8e2de59382ee3cf004a672ff3bf13a49766bb6d22ee7067d1a18`.
+The static reference executable SHA-256:
+`b893c11ba383a2eeff60533de39070f4f959e3ad9e5abc659beb2de34cbd8f53`.
+
+An auxiliary link with the same ordered inputs and `--emit-relocs`
+also passed the corpus. Starting at the actual `__divtf3` in the link
+trace, the independent linked-code scan found 74 functions, 168 direct
+transfers and 162 local branches. Within those reachable function
+address ranges, retained executable relocations confirmed 168 code
+targets and 62 read-only data references. The latter resolve to 58
+distinct input sections in the linker map, owned by CGUs .00 (52),
+.06 (4), .02 (1) and .15 (1). These are reference observations, not
+permissions for a candidate: do not copy the Add-only path/location
+allowlist or treat a numeric immediate as a proven data pointer.
+
+In the same captured Alpine paths, use `emit-quad-add.sh CAPTURE NEW_OUT
+BACKEND div-inventory` for the exact pre-emission typed inventory. It
+uses the existing instance and ABI visitor and cannot select an object
+output or run with another wire mode. Do not change flags to obtain a
+smaller reference, import the LLVM provider into a candidate, or claim
+that the Forge archive/guest passes this division lane.
+
+The exact typed inventory completed with 104 instances, 221 local direct
+edges, two resolved intrinsics, and 14 upstream-locality boundary rows
+(`X`). Row SHA-256:
+`4c767eb9e53d3a14cd6e194e19c88b0a61d542095775a08d45961c6743eea6aa`.
+The locality predicate is rustc's compiler-builtins
+`is_call_from_compiler_builtins_to_upstream_monomorphization`, also used
+by Forge's direct-call lowering before its trap path. The boundary rows
+carry the exact resolved callee identity, owner, block, and FnAbi and do
+not descend into unavailable upstream MIR. They are not evidence that
+the Forge candidate actually emitted the expected traps. The conflicting
+wire-mode negative recorded only logs and no artifact.
+
+The immediate native gate is a genuine pinned `u256` ABI witness rather
+than a new generic quad mapping. The exact Rust widening helpers take
+two direct `u128` values and return a 32-byte, 16-aligned `u256` indirectly.
+The `u256` shift takes that type as a Rust ABI Pair and returns it
+indirectly as well. Qualify both real call edges, with independently
+checked limb order, before authorizing the Div closure. Then record its
+candidate-only data graph, the resolved cold traps, and run the full raw
+corpus without an LLVM input. This checkpoint emits no Div object.

@@ -16,13 +16,22 @@ case "$mode" in
     sub-inventory) flag=FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE=1
          receipt='quad add closure inventory only; no artifact emitted'
          object= ;;
+    div-inventory) flag=FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE=1
+         receipt='quad add closure inventory only; no artifact emitted'
+         object= ;;
+    div-refused) flag=FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE=1
+         receipt='select the isolated no-emission division inventory without another wire mode'
+         object= ;;
     sub-refused) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT=1
          receipt='select the isolated subtraction closure without another wire mode'
          object= ;;
     *) exit 98 ;;
 esac
 extra=()
-if [[ $mode == sub-refused ]]; then extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT=1); fi
+case "$mode" in
+    sub-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT=1) ;;
+    div-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT=1) ;;
+esac
 [[ $capt == /* && $out == /* && $plugin == /* && -f $plugin && ! -e $out ]]
 printf '%s  %s\n' f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$capt/argv.nul" | sha256sum -c -
 IFS= read -r cwd < "$capt/cwd"
@@ -58,4 +67,7 @@ if [[ -n $object ]]; then
     sha256sum "$plugin" "$out/$object"
 else
     test "$(find "$out" -maxdepth 1 -type f | wc -l)" -eq 2
+fi
+if [[ $mode == div-inventory ]]; then
+    test "$(awk -F '\t' '$1=="QAC_ROW" {n[$2]++} END{print n["N"],n["E"],n["I"],n["X"]}' "$out/stderr")" = '104 221 2 14'
 fi
