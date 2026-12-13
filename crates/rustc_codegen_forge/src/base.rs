@@ -2723,6 +2723,8 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     let sess = tcx.sess;
     let width = std::env::var_os("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE");
     let width = match width.as_deref().and_then(|value| value.to_str()) {
+        Some("__floatditf") => Some("__floatditf"),
+        Some("__floatunditf") => Some("__floatunditf"),
         Some("__extenddftf2") => Some("__extenddftf2"),
         Some("__extendsftf2") => Some("__extendsftf2"),
         Some("__trunctfsf2") => Some("__trunctfsf2"),
@@ -2766,6 +2768,7 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
         || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")
         || crate::pinned_wide_shift_object() || crate::pinned_quad_div_object()
+        || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POWI_CLOSURE") || crate::pinned_quad_powi_object()
     {
         pinned_quad_scalar_closure(tcx, &["__addtf3"], crate::pinned_quad_add_object());
     }
@@ -2838,7 +2841,7 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
 const PINNED_QUAD_NORMALIZE: (u64, u64) = (1822944698280730987, 9013045866712686718);
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn quad_instance_hash<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> (u64, u64) {
+pub(crate) fn quad_instance_hash<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> (u64, u64) {
     let h = tcx.def_path_hash(instance.def_id());
     (h.stable_crate_id().as_u64(), h.local_hash().as_u64())
 }
@@ -2952,18 +2955,22 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     let fix = fixti || root_symbols == crate::PINNED_QUAD_FIX_ROOTS;
     let root_symbol = root_symbols[0];
     let width = match root_symbol {
-        "__extenddftf2" | "__extendsftf2" | "__trunctfsf2" => Some(root_symbol),
+        "__extenddftf2" | "__extendsftf2" | "__trunctfsf2" | "__floatditf" | "__floatunditf" => Some(root_symbol),
         _ => None,
     };
     let narrow = root_symbol == "__trunctfdf2" || width.is_some();
     let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("{root_symbol} closure refused: {s}")) };
     let sess = tcx.sess;
     let multiply = root_symbol == "__multf3";
+    let powi_emit = crate::pinned_quad_powi_object();
+    let powi_inventory = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POWI_CLOSURE");
+    let powi = powi_emit || powi_inventory;
     let subtract = crate::pinned_quad_sub_object() || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE");
     let divide_emit = crate::pinned_quad_div_object();
     let divide = divide_emit || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE");
     let wide_shift = crate::pinned_wide_shift_object();
-    if ((multiply || cmp || narrow)
+    if ((root_symbols != ["__addtf3"]) && (powi || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_POWI_OBJECT")))
+        || ((multiply || cmp || narrow)
         && (divide || wide_shift || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_DIV_OBJECT")
             || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_WIDE_SHIFT_OBJECT")))
         || ((multiply || cmp || narrow) && (subtract || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT")
@@ -2982,6 +2989,22 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         || (width.is_none() && crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_WIDTH_OBJECT"))
     {
         refuse("select exactly one pinned quad scalar experiment");
+    }
+    if powi {
+        if divide || subtract || wide_shift || crate::pinned_quad_add_object()
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
+            || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || (powi_emit && powi_inventory)
+        {
+            refuse("select the isolated power mode without another wire mode");
+        }
+        let source = sess.opts.sysroot.path().join(
+            "lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/pow.rs",
+        );
+        let bytes = std::fs::read(source).unwrap_or_else(|_| refuse("missing pinned integer-power source"));
+        if blake3::hash(&bytes).to_hex().as_str() != "4f68865ac11838ab77ea3f112a11539ecbc618a744ab9b5f55276504b898c2e5" {
+            refuse("changed pinned integer-power source");
+        }
     }
     if wide_shift && (divide || subtract || crate::scratch_quad_transport()
         || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT"))
@@ -3039,17 +3062,29 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     {
         refuse("expected codegen without unwind, LTO, incremental state or native libraries");
     }
-    let root_symbols: &[&str] = if divide { &["__divtf3"] }
+    let root_symbols: &[&str] = if powi { &["__powitf2"] }
+        else if divide { &["__divtf3"] }
         else if subtract { &["__addtf3", "__subtf3"] } else { root_symbols };
     let mut chosen = vec![None; root_symbols.len()];
+    let mut powi_helpers = [None; 2];
     for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
         for (item, _) in cgu.items_in_deterministic_order(tcx) {
             let MonoItem::Fn(instance) = item else { continue };
+            let symbol = crate::instance_symbol_name(tcx, instance);
+            if powi && matches!(symbol, "__multf3" | "__divtf3") {
+                let i = usize::from(symbol == "__divtf3");
+                if !instance.def_id().is_local() || !matches!(instance.def, InstanceKind::Item(_))
+                    || !instance.args.is_empty()
+                    || powi_helpers[i].replace(instance).is_some_and(|old| old != instance)
+                {
+                    refuse("expected exactly one ordinary local source instance for each powi helper");
+                }
+                continue;
+            }
             let slot = if wide_shift {
                 if quad_instance_hash(tcx, instance) != (1822944698280730987, 12108566505596146610) { continue; }
                 0
             } else {
-                let symbol = crate::instance_symbol_name(tcx, instance);
                 let Some(slot) = root_symbols.iter().position(|root| *root == symbol) else { continue; };
                 slot
             };
@@ -3062,6 +3097,20 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         }
     }
     let cx = FullyMonomorphizedLayoutCx(tcx);
+    let quad = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
+        matches!(a.layout.ty.kind(), ty::Float(ty::FloatTy::F128)) && matches!(a.mode, PassMode::Direct(_))
+            && a.layout.size.bytes() == 16
+    };
+    if powi {
+        for helper in powi_helpers {
+            let instance = helper.unwrap_or_else(|| refuse("missing source instance for powi helper"));
+            let abi = cx.fn_abi_of_instance(instance, ty::List::empty());
+            if abi.conv != CanonAbi::C || abi.can_unwind || abi.c_variadic || abi.args.len() != 2
+                || !abi.args.iter().all(quad) || !quad(&abi.ret) {
+                refuse("powi helpers must retain their verified direct two-quad C ABI");
+            }
+        }
+    }
     let mut nodes = Vec::with_capacity(chosen.len());
     for (slot, root) in chosen.into_iter().enumerate() {
         let root = root.unwrap_or_else(|| refuse("missing pinned C root"));
@@ -3089,11 +3138,21 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         };
         use ty::FloatTy::{F32, F64, F128};
         let (count, arg_ty, arg_size, ret_ty, ret_size) = match root_symbol {
+            "__floatditf" | "__floatunditf" => (1, F128, 16, F128, 16),
             "__extenddftf2" => (1, F64, 8, F128, 16),
             "__extendsftf2" => (1, F32, 4, F128, 16),
             "__trunctfsf2" => (1, F128, 16, F32, 4),
             "__trunctfdf2" => (1, F128, 16, F64, 8),
             _ => (2, F128, 16, F128, 16),
+        };
+        let integer_arg = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
+            let exact_type = match root_symbol {
+                "__floatditf" => matches!(a.layout.ty.kind(), ty::Int(ty::IntTy::I64)),
+                "__floatunditf" => matches!(a.layout.ty.kind(), ty::Uint(ty::UintTy::U64)),
+                _ => false,
+            };
+            exact_type && matches!(a.mode, PassMode::Direct(_))
+                && a.layout.size.bytes() == 8 && a.layout.align.bytes() == 8
         };
         let expected_return = if fixti {
             abi.ret.layout.ty == if slot == 0 { tcx.types.i128 } else { tcx.types.u128 }
@@ -3106,7 +3165,16 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                 && matches!(abi.ret.mode, PassMode::Direct(_))
         } else { float(&abi.ret, ret_ty, ret_size) };
         if abi.conv != CanonAbi::C || abi.c_variadic || abi.can_unwind
-            || abi.args.len() != if fix { 1 } else { count } || !abi.args.iter().all(|a| float(a, arg_ty, arg_size)) || !expected_return
+            || if powi {
+                abi.args.len() != 2 || !quad(&abi.args[0]) || abi.args[1].layout.ty != tcx.types.i32
+                    || abi.args[1].layout.size.bytes() != 4 || !matches!(abi.args[1].mode, PassMode::Direct(_))
+                    || !quad(&abi.ret)
+            } else if matches!(root_symbol, "__floatditf" | "__floatunditf") {
+                abi.args.len() != 1 || !integer_arg(&abi.args[0]) || !expected_return
+            } else {
+                abi.args.len() != if fix { 1 } else { count }
+                    || !abi.args.iter().all(|a| float(a, arg_ty, arg_size)) || !expected_return
+            }
         {
             refuse("root no longer has the pinned non-unwinding scalar C quad contract");
         }
@@ -3126,6 +3194,12 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         format!("{:?}/{}/{}	{}	{}", abi.conv, abi.c_variadic, abi.can_unwind,
             abi.args.iter().map(slot).collect::<Vec<_>>().join(";"), slot(&abi.ret))
     };
+    // The pinned signed wrapper passes one concrete function item to
+    // `signed`. The rustc-generated Fn shim for that item is statically
+    // resolved; a function-pointer receiver or another shim remains refused.
+    const SIGNED_CONV: &str = "_RNvNtNtNtCs2aF6zGDbjex_17compiler_builtins5float4conv12int_to_float16u64_to_f128_bits";
+    let is_i64_conv_fn_item_shim = |ins| width == Some("__floatditf")
+        && pinned_quad_fn_item_shim(tcx, ins, SIGNED_CONV);
     let mut seen: FxHashSet<_> = nodes.iter().copied().collect();
     let mut manifest = std::collections::BTreeSet::new();
     let mut dump = Vec::new();
@@ -3138,12 +3212,28 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         let id = identity(node);
         manifest.insert(format!("N	{id}	{}", shape(node)));
         dump.push(format!("{id}	{}	{}", tcx.def_path_str(node.def_id()), crate::instance_symbol_name(tcx, node)));
-        if !matches!(node.def, InstanceKind::Item(_)) { refuse("non-item scheduled for native emission"); }
+        if !matches!(node.def, InstanceKind::Item(_)) && !is_i64_conv_fn_item_shim(node) {
+            refuse("non-item scheduled for native emission");
+        }
         let body = tcx.instance_mir(node.def);
         if narrow {
             inventory_quad_narrow_constants(tcx, node, body, &id, &mut data).unwrap_or_else(|e| refuse(&e));
         }
         for (idx, block) in body.basic_blocks.iter_enumerated() {
+            if powi {
+                for (stmt_index, stmt) in block.statements.iter().enumerate() {
+                    if let StatementKind::Assign(assign) = &stmt.kind
+                        && let Rvalue::BinaryOp(op, operands) = &assign.1
+                    {
+                        let operand_ty = node.instantiate_mir_and_normalize_erasing_regions(
+                            tcx, env, ty::EarlyBinder::bind(tcx, operands.0.ty(body, tcx)),
+                        );
+                        if matches!(operand_ty.kind(), ty::Float(ty::FloatTy::F128)) {
+                            manifest.insert(format!("F\t{id}\t{}\t{stmt_index}\t{op:?}", idx.index()));
+                        }
+                    }
+                }
+            }
             let operand = match &block.terminator().kind {
                 TerminatorKind::Call { func, .. } => func,
                 TerminatorKind::Drop { place, .. } if fix => {
@@ -3159,6 +3249,19 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                             tcx.def_path_str(node.def_id()), idx.index()));
                     }
                     manifest.insert(format!("D\t{id}\t{}\t{place_ty:?}", idx.index()));
+                    continue;
+                }
+                TerminatorKind::Drop { place, target, .. } if width == Some("__floatditf") => {
+                    let ty = node.instantiate_mir_and_normalize_erasing_regions(
+                        tcx, env, ty::EarlyBinder::bind(tcx, place.ty(body, tcx).ty),
+                    );
+                    if !place.projection.is_empty() || !pinned_quad_fn_item(tcx, ty, SIGNED_CONV)
+                        || !matches!(Instance::resolve_drop_glue(tcx, ty).def,
+                        InstanceKind::Shim(ty::ShimKind::DropGlue(_, None)))
+                    {
+                        refuse(&format!("unreviewed drop of {ty:?} in {}", tcx.def_path_str(node.def_id())));
+                    }
+                    manifest.insert(format!("D\t{id}\t{}\t{}\t{ty:?}", idx.index(), target.index()));
                     continue;
                 }
                 TerminatorKind::TailCall { .. } | TerminatorKind::InlineAsm { .. } | TerminatorKind::Drop { .. } =>
@@ -3209,7 +3312,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                 // skipped upstream monomorphizations from imported bodies.
                 // Inventory the resolved ABI, but never query unavailable MIR
                 // or silently admit this boundary to a future native link.
-                InstanceKind::Item(_) if (divide || wide_shift)
+                InstanceKind::Item(_) if (divide || wide_shift || powi)
                     && rustc_codegen_ssa::base::is_call_from_compiler_builtins_to_upstream_monomorphization(tcx, dest) => {
                     manifest.insert(format!("X\t{id}\t{}\t{dest_id}\t{}\t{}",
                         idx.index(), tcx.def_path_str(dest.def_id()), shape(dest)));
@@ -3220,19 +3323,29 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                     if seen.insert(dest) { nodes.push(dest); }
                     manifest.insert(format!("E	{id}	{}	{dest_id}", idx.index()));
                 }
+                _ if is_i64_conv_fn_item_shim(dest) => {
+                    if seen.insert(dest) { nodes.push(dest); }
+                    manifest.insert(format!("E\t{id}\t{}\t{dest_id}", idx.index()));
+                }
                 InstanceKind::Intrinsic(_) => {
                     manifest.insert(format!("I	{id}	{}	{dest_id}	{}", idx.index(), tcx.item_name(dest.def_id())));
                 }
+                _ if matches!(width, Some("__floatditf" | "__floatunditf")) => refuse(&format!(
+                    "unreviewed signed/unsigned integer widening call {} block {} -> {}: {:?}; ABI {}",
+                    tcx.def_path_str(node.def_id()), idx.index(), tcx.def_path_str(dest.def_id()), dest.def, shape(dest),
+                )),
                 _ => refuse(&format!("foreign target or unreviewed instance kind in {} bb{}: {}; {:?}",
                     tcx.def_path_str(node.def_id()), idx.index(), tcx.def_path_str(dest.def_id()), dest.def)),
             }
         }
     }
-    if (emit || wide_shift || divide_emit) && !narrow {
+    if (emit || wide_shift || divide_emit || powi_emit) && !narrow {
         let (manifest_text, object) = if wide_shift {
             (include_str!("wide_shift_typed_closure.txt"), "forge-wide-shift-probe.o")
         } else if divide_emit {
             (include_str!("quad_div_typed_closure.txt"), "forge-quad-div-probe.o")
+        } else if powi_emit {
+            (include_str!("quad_powi_typed_closure.txt"), "forge-quad-powi-probe.o")
         } else if fixti {
             (include_str!("quad_fixti_typed_closure.txt"), "forge-quad-fixti-probe.o")
         } else if fix {
@@ -3268,7 +3381,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         if divide_emit {
             tcx.dcx().fatal("quad div closure emitted an isolated scratch object; no archive or guest link");
         }
-        let label = if fixti { "quad fixti" } else if fix { "quad fix" } else if cmp { "quad cmp" } else if multiply { "quad mul" } else { "quad add" };
+        let label = if powi_emit { "quad powi" } else if fixti { "quad fixti" } else if fix { "quad fix" } else if cmp { "quad cmp" } else if multiply { "quad mul" } else { "quad add" };
         if subtract {
             tcx.dcx().fatal("quad sub closure emitted an isolated two-root scratch object; no archive or guest link");
         }
@@ -3280,6 +3393,8 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                 "9f990ad4db4d39196dda4edd669cbfa2d4c72f8df8ffca0bcd6c4a978b5e85e4",
                 "ccdedebf2238f657316265afc7417ceb90fe3416fdc1fda3baf5a634220c812c",
             ),
+            (Some("__floatditf"), false, true) => ("23e9e97c734e0029068380d293851888577b087b6f1021d5db3a0e02e4b9b8fe", "20e0fbc3d1af2ca8b4b561a163ee5bc2b41215168cc22aadf1fe689b213a48a6"),
+            (Some("__floatunditf"), false, true) => ("f20fdf8ebc5d278e1ba94159b7210ea04c48bd4d1660390ac7f3ecfc080b484b", "5ec5e7217d5c0205021ac8b1aa457964479830f4fe8f9665ea4744f425940bc4"),
             (Some("__extenddftf2"), false, true) => ("808a67f4dc1f38c3d89208c657f7e8c65303622dbb5687ea53441fe2abfe78a5", "b492ea28c725458ec070dc7f9c776430564759d5e67b6d58eb9c7004372acd9c"),
             (Some("__extendsftf2"), false, true) => ("cd98591bceeaa75f645ca5b0c89d64db76906f38015c9280dbc89f3139b0338d", "57997ded214736e3fd6060f324fd7bbe4a6524541cf21503970d62e0f7a1136a"),
             (Some("__trunctfsf2"), false, true) => ("d24390428a65cd6468549e644abf9d8b9f39011b651799864050fc02b76f744a", "f485a2e1a2f3386cc99b01aa60fe2471d5b4ede711ed6ab22f90168afcab75b0"),
@@ -3319,8 +3434,27 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     }
     for row in &dump { eprintln!("QAC_ITEM	{row}"); }
     for row in &manifest { eprintln!("QAC_ROW	{row}"); }
-    let label = if fixti { "quad fixti" } else if fix { "quad fix" } else if cmp { "quad cmp" } else if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
+    let label = if powi { "quad powi" } else if fixti { "quad fixti" } else if fix { "quad fix" } else if cmp { "quad cmp" } else if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
     tcx.dcx().fatal(format!("{label} closure inventory only; no artifact emitted"));
+}
+
+/// Match only the local, nongeneric concrete function item sealed for this root.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn pinned_quad_fn_item<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, expected_symbol: &str) -> bool {
+    let ty::FnDef(def, args) = *ty.kind() else { return false; };
+    let Some(args) = args.no_bound_vars() else { return false; };
+    def.is_local() && args.is_empty()
+        && crate::instance_symbol_name(tcx, Instance::new_raw(def, args)) == expected_symbol
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn pinned_quad_fn_item_shim<'tcx>(
+    tcx: TyCtxt<'tcx>, ins: Instance<'tcx>, expected_symbol: &str,
+) -> bool {
+    let InstanceKind::Shim(ty::ShimKind::FnPtr(method, receiver)) = ins.def else { return false; };
+    tcx.item_name(method).as_str() == "call"
+        && tcx.fn_trait_kind_from_def_id(tcx.parent(method)) == Some(ty::ClosureKind::Fn)
+        && pinned_quad_fn_item(tcx, receiver, expected_symbol)
 }
 
 /// Request-by-request CTFE data readout for executable MIR operands. This

@@ -23,7 +23,7 @@ TRUNC = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-bui
 CORE = b"/work/tc09/lib/rustlib/src/rust/library/core/src/num/mod.rs"
 
 
-def walk(members):
+def walk(members, *, root=None, paths=None, literal_required=True):
     exported = defaultdict(list)
     rels = {}
     for key, elf in members.items():
@@ -47,7 +47,7 @@ def walk(members):
         name, _, _, _, sec, off, _ = elf.sym[info >> 32]
         return (key, sec, off) if sec else resolve(name)
 
-    root, sec, _ = resolve(ROOT)
+    root, sec, _ = resolve(root or ROOT)
     seen = set()
     pending = [(root, sec)]
     while pending:
@@ -87,9 +87,10 @@ def walk(members):
         require(0 <= address and address + size < len(raw_path)
                 and raw_path[address + size] == 0, "path out of bounds")
         path = raw_path[address:address + size]
-        require(path in (TRUNC, CORE), "unexpected source path")
+        require(path in (paths or (TRUNC, CORE)), "unexpected source path")
         locs[path, line, col] += 1
-    require(flat.count(LITERAL) == 1, "precondition literal differs")
+    if literal_required:
+        require(flat.count(LITERAL) == 1, "precondition literal differs")
     return seen, native_data, locs, flat
 
 

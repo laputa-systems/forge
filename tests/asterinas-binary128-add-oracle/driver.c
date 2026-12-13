@@ -3,7 +3,11 @@
 typedef __uint128_t Q;
 typedef struct {uint64_t alo,ahi,blo,bhi,wlo,whi;} vec;
 extern const vec vectors_begin[], vectors_end[];
+#ifdef TEST_POWI
+extern Q __powitf2(Q,int32_t);
+#else
 extern Q __addtf3(Q,Q);
+#endif
 #ifdef WRAP_NORM
 extern volatile uint64_t quad_norm_hits;
 #endif
@@ -31,7 +35,12 @@ int run_vectors(void) {
     for(size_t i=0;i<(size_t)(vectors_end-vectors_begin);++i) {
         const vec *v=&vectors_begin[i];
         Q a=q(v->ahi,v->alo), b=q(v->bhi,v->blo);
-        Q want=q(v->whi,v->wlo), got=__addtf3(a,b);
+        Q want=q(v->whi,v->wlo);
+#ifdef TEST_POWI
+        Q got=__powitf2(a,(int32_t)b);
+#else
+        Q got=__addtf3(a,b);
+#endif
         if(got!=want) {diagnostic(i,a,b,want,got);return 10;}
     }
     return 0;

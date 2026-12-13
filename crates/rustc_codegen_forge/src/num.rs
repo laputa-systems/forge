@@ -220,6 +220,21 @@ fn int_min_max(fx: &mut FunctionCx<'_, '_, '_>, ty: Type, signed: bool) -> (Valu
 /// Win64 passes operands by address and uses sret for a binary128 result;
 /// AAPCS64 and SysV x86-64 pass and return binary128 directly in `q0..q7` / `xmm0..xmm7` (`Type::V128`).
 pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs: CValue<'tcx>, rhs: CValue<'tcx>) -> CValue<'tcx> {
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if crate::pinned_quad_powi_object() {
+        // The pre-emission typed manifest has exactly these two primitive
+        // quad sites. Two fresh integer-carried quads use four GPRs, so
+        // there is no register/stack split to choose in this call shape.
+        let name = match (crate::base::quad_instance_hash(fx.tcx, fx.instance), op) {
+            ((487512371845802820, 7874044970876521936), BinOp::Mul) => "__multf3",
+            ((487512371845802820, 13207065961367959220), BinOp::Div) => "__divtf3",
+            _ => fx.tcx.dcx().fatal("quad powi has an unreviewed primitive lowering"),
+        };
+        let a = lhs.load_scalar(fx);
+        let b = rhs.load_scalar(fx);
+        let v = fx.lib_call(name, &[Type::I128; 2], &[Type::I128], &[a, b])[0];
+        return CValue::by_val(v, lhs.layout());
+    }
     let win64 = crate::is_win64(&fx.tcx.sess.target);
     let cmp = match op {
         BinOp::Eq => Some(("__eqtf2", IntCC::Eq)),
