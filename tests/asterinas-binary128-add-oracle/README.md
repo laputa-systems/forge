@@ -388,3 +388,22 @@ The probe checks both redzones; swapped dividend limbs are rejected.
 The retained pair implementation contains real calls to the arch-specific
 `u128_by_u64_div_rem` leaf, whose assembled body contains hardware
 `divq`. This is the pinned LLVM baseline, not a native Forge claim.
+
+Opt-in Forge replay: `emit-quad-add.sh CAPTURE NEW_OUT FORGE i128-div`
+inside the pinned Alpine receipt environment. The manifest admits 18
+typed instances, 26 local direct edges, two intrinsics and one precise
+in-place inline assembly terminator. Its only assembler input is the
+upstream three-operand `div` site, with explicit RAX/RDX late outputs
+and no relocations. The harness selects the pinned Alpine GCC 15.2
+driver and GNU assembler 2.45.1 by digest for that instruction; no LLVM
+compiler/runtime provider or assembly sidecar is linked. The Rust pair
+worker and unsigned remainder implementation remain private to the
+object. At emission, the only source-owned read-only data accepted is
+the exact path to `specialized_div_rem/mod.rs`, one record at 200:18
+and 15 separately owned records at the macro invocation (219:1).
+
+Run `./run-i128-div-reference.sh FORGE_OBJECT` to verify the native
+C surface on the same 228,900 cases, excluding any LLVM link input.
+Set `KEEP_PROOF` to a new absolute directory to keep the linked images,
+maps and symbol traces. This is not a complete compiler-builtins archive
+or an OSDK boot claim.

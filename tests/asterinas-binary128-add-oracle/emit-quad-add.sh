@@ -28,6 +28,15 @@ case "$mode" in
     div-object-refused) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_DIV_OBJECT=1
          receipt='select the isolated division mode without another wire mode'
          object= ;;
+    i128-div) flag=FORGE_EXPERIMENTAL_X86_NONE_I128_DIV_OBJECT=1
+         receipt='i128 div closure emitted an isolated scratch object; no archive or guest link'
+         object=forge-i128-div-probe.o ;;
+    i128-div-conflict) flag=FORGE_EXPERIMENTAL_X86_NONE_I128_DIV_OBJECT=1
+         receipt='select isolated i128 division without another wire mode'
+         object= ;;
+    i128-div-inventory) flag=FORGE_AUDIT_PINNED_I128_DIV_CLOSURE=1
+         receipt='quad add closure inventory only; no artifact emitted'
+         object= ;;
     div-inventory) flag=FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE=1
          receipt='quad add closure inventory only; no artifact emitted'
          object= ;;
@@ -42,9 +51,16 @@ esac
 extra=()
 case "$mode" in
     sub-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT=1) ;;
-    wide-shift-refused|div-refused|div-object-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT=1) ;;
+    i128-div) extra=(CC_x86_64_unknown_none_elf=/usr/bin/gcc CC_x86_64_unknown_none=/usr/bin/gcc) ;;
+    i128-div-conflict|wide-shift-refused|div-refused|div-object-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT=1) ;;
 esac
 [[ $capt == /* && $out == /* && $plugin == /* && -f $plugin && ! -e $out ]]
+if [[ $mode == i128-div ]]; then
+    sha256sum -c <<'SHA'
+d44e2fec81dd67b0be9608ea49eb995dd182f906b53025c3ecb1dbc036e33e8a  /usr/bin/gcc
+de886b8a70a35803ec72072d716461d14bbb526fc7bc8184f8e463da524bb057  /usr/bin/as
+SHA
+fi
 printf '%s  %s\n' f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$capt/argv.nul" | sha256sum -c -
 IFS= read -r cwd < "$capt/cwd"
 [[ $cwd == /work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins ]]

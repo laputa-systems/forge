@@ -8,8 +8,14 @@ provider=${1:-}
 case "$archive:$lld:$provider" in /*:/*:|/*:/*:/*) ;; *) exit 92;; esac
 printf '%s  %s\n' dd3f2fa73cf382923301557c56e99463bb577f2e46726e0596bd1608e30e4c9a "$archive" | sha256sum -c -
 printf '%s  %s\n' 60af7aeccb86fd2592997a17197ffd2d3f5e121a9d7953459d6825d0f70667e9 "$lld" | sha256sum -c -
-out=$(mktemp -d)
-trap 'rm -rf -- "$out"' EXIT
+if [ -n "${KEEP_PROOF:-}" ]; then
+    case "$KEEP_PROOF" in /*) ;; *) exit 92;; esac
+    out=$KEEP_PROOF
+    mkdir -m 700 -- "$out"
+else
+    out=$(mktemp -d)
+    trap 'rm -rf -- "$out"' EXIT
+fi
 cd "$out"
 python3 "$src/i128-div-vectors.py" .
 sha256sum -c <<'SHA'
@@ -61,6 +67,7 @@ for item in '01 __divti3' '15 __modti3' '09 __udivti3'; do
         }
         check_one "$provider"
         if check_one "$provider" competitor.o; then exit 96; fi
+        echo "competing pinned LLVM $root refused before candidate link"
         probe "$provider" -o image > image.trace
         grep -Fx "$provider: definition of $root" image.trace
     fi
@@ -75,6 +82,9 @@ for item in '01 __divti3' '15 __modti3' '09 __udivti3'; do
     grep -E '[[:space:]]divq?[[:space:]]+%r' helper.dis
     timeout 10s ./image
     sha256sum image
+    if [ -n "${KEEP_PROOF:-}" ]; then
+        for file in image image.trace image.map helper.dis pair.dis; do mv "$file" "$root.$file"; done
+    fi
 done
 echo '76,300 signed/unsigned integer cases per actual helper passed'
 if [ -z "$provider" ]; then

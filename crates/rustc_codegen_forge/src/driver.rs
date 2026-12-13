@@ -496,22 +496,40 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
         if attrs.flags.contains(CodegenFnAttrFlags::NAKED) || !attrs.foreign_item_symbol_aliases.is_empty() {
             return Err(forge::Error("quad normalize requires ordinary Rust functions".into()));
         }
-        let linkage = if index == 0 || (index == 1 && crate::pinned_quad_sub_object()) { Linkage::Hidden } else { Linkage::Local };
+        let linkage = if index == 0 || (index == 1 && crate::pinned_quad_sub_object())
+            || (index < 3 && crate::pinned_i128_div_object()) { Linkage::Hidden } else { Linkage::Local };
         mcx.declare_instance_with_attrs(instance, linkage, &attrs);
     }
     for &instance in instances {
         crate::base::codegen_fn(&mut mcx, instance);
     }
     mcx.finalize_constants();
-    if !mcx.asm.is_empty() || !mcx.asm_syms.is_empty()
-        || mcx.module.decls.funcs.iter().any(|f| !f.linkage.is_definition())
-    {
-        return Err(forge::Error("quad scratch emission requires local function definitions and no assembly".into()));
+    if !mcx.asm.is_empty() || !mcx.asm_syms.is_empty() {
+        return Err(forge::Error("scratch emission requires no assembly sidecar or assembly symbols".into()));
     }
-    if crate::pinned_wide_shift_object() {
+    let mut imports = mcx.module.decls.funcs.iter().filter(|f| !f.linkage.is_definition());
+    if crate::pinned_i128_div_object() {
+        use crate::backend::ir::{Signature, Type};
+        // GNU assembler independently produces 49 f7 f2 = div r10.
+        // These exact in-place register timings are checked again after
+        // emission; the descriptor must not become a linker import.
+        let sig = Signature::new(&[Type::I64; 3], &[Type::I64; 2]);
+        let Some(asm) = imports.next() else {
+            return Err(forge::Error("i128 div requires the exact decoded native asm carrier".into()));
+        };
+        if asm.name != "__forge_x86_asm_49f7f2_iq10_iq0_oq0_iq2_oq2"
+            || asm.linkage != Linkage::Import || !asm.nounwind || asm.sig != sig || imports.next().is_some()
+        {
+            eprintln!("I128_ASM {:?} {:?}", asm.name, asm.sig);
+            return Err(forge::Error("i128 div requires the exact decoded native asm carrier and no other imports".into()));
+        }
+        verify_pinned_quad_static_data(&mcx.module, "i128 division", include_str!("i128_div_data.txt"))?;
+    } else if imports.next().is_some() {
+        return Err(forge::Error("quad scratch emission requires local function definitions".into()));
+    } else if crate::pinned_wide_shift_object() {
         verify_pinned_wide_shift_data(&mcx.module)?;
     } else if crate::pinned_quad_div_object() {
-        verify_pinned_quad_div_data(&mcx.module)?;
+        verify_pinned_quad_static_data(&mcx.module, "division", include_str!("quad_div_data.txt"))?;
     } else if crate::pinned_quad_add_object() {
         verify_pinned_quad_location_data(&mcx.module)?;
     } else if !mcx.module.decls.datas.is_empty() {
@@ -526,9 +544,9 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
 // not by allocation IDs. Keep duplicates: locally owning the same path at
 // distinct sites is relevant to the exact scratch emission.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn verify_pinned_quad_div_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
+fn verify_pinned_quad_static_data(module: &crate::backend::ir::Module, role: &str, expected: &str) -> Result<(), forge::Error> {
     use crate::backend::ir::{DataKind, Linkage, Symbol};
-    let error = |s: &str| forge::Error(format!("quad division data: {s}"));
+    let error = |s: &str| forge::Error(format!("quad {role} data: {s}"));
     let decls = &module.decls;
     let datas = &decls.datas;
     if datas.len() > 256 || !decls.data_aliases.is_empty() {
@@ -558,7 +576,7 @@ fn verify_pinned_quad_div_data(module: &crate::backend::ir::Module) -> Result<()
         rows.push(format!("{}\t{}\t{}\t{pointers}", data.align, data.bytes.len(), blake3::hash(&data.bytes)));
     }
     rows.sort();
-    let expected = include_str!("quad_div_data.txt").lines().collect::<Vec<_>>();
+    let expected = expected.lines().collect::<Vec<_>>();
     if !rows.iter().map(String::as_str).eq(expected) {
         for row in rows { eprintln!("QDD_ROW\t{row}"); }
         return Err(error("data differs from exact reviewed ownership manifest"));

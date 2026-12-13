@@ -2722,6 +2722,7 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
         || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")
         || crate::pinned_wide_shift_object() || crate::pinned_quad_div_object()
+        || crate::env_flag("FORGE_AUDIT_PINNED_I128_DIV_CLOSURE") || crate::pinned_i128_div_object()
     {
         pinned_quad_add_closure(tcx);
     }
@@ -2905,10 +2906,33 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
 
     let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad add closure refused: {s}")) };
     let sess = tcx.sess;
+    let int_div_emit = crate::pinned_i128_div_object();
+    let int_div_inventory = crate::env_flag("FORGE_AUDIT_PINNED_I128_DIV_CLOSURE");
+    let int_div = int_div_emit || int_div_inventory;
     let subtract = crate::pinned_quad_sub_object() || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE");
     let divide_emit = crate::pinned_quad_div_object();
     let divide = divide_emit || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE");
     let wide_shift = crate::pinned_wide_shift_object();
+    if int_div {
+        if divide || subtract || wide_shift || crate::scratch_quad_transport()
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
+            || (int_div_emit && int_div_inventory)
+        {
+            refuse("select isolated i128 division without another wire mode");
+        }
+        let dir = sess.opts.sysroot.path().join(
+            "lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/int",
+        );
+        for (path, digest) in [
+            ("sdiv.rs", "7b312d579d8959416ffe180b20c5a534ebd9ad28f239e368c5ad9ef0ca3e0bea"),
+            ("udiv.rs", "55bcee9781c494f650223a8d419feb1d435ac9f11cf668994d40d6ad522f53b8"),
+            ("specialized_div_rem/mod.rs", "e6ff982e7157aa1b739e4405be5caf1949b6df09f2275a34b13405825e45df9d"),
+            ("specialized_div_rem/asymmetric.rs", "405fc17cca251b6c57839ff62e5fb7ce476b2638bb6938d48b0b6b2238432089"),
+        ] {
+            let bytes = std::fs::read(dir.join(path)).unwrap_or_else(|_| refuse("missing pinned i128 division source"));
+            if blake3::hash(&bytes).to_hex().as_str() != digest { refuse("changed pinned i128 division source"); }
+        }
+    }
     if wide_shift && (divide || subtract || crate::scratch_quad_transport()
         || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT"))
     {
@@ -2965,14 +2989,17 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected codegen without unwind, LTO, incremental state or native libraries");
     }
-    let mut chosen = [None; 2];
+    let mut chosen = [None; 3];
     for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
         for (item, _) in cgu.items_in_deterministic_order(tcx) {
             let MonoItem::Fn(instance) = item else { continue };
             let index = match crate::instance_symbol_name(tcx, instance) {
                 _ if wide_shift && quad_instance_hash(tcx, instance) == (1822944698280730987, 12108566505596146610) => 0,
+                "__divti3" if int_div => 0,
+                "__modti3" if int_div => 1,
+                "__udivti3" if int_div => 2,
                 "__divtf3" if divide => 0,
-                "__addtf3" if !divide && !wide_shift => 0,
+                "__addtf3" if !divide && !wide_shift && !int_div => 0,
                 "__subtf3" if subtract => 1,
                 _ => continue,
             };
@@ -2984,17 +3011,32 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             chosen[index] = Some(instance);
         }
     }
-    let roots = [chosen[0].unwrap_or_else(|| refuse("missing the requested C quad root")),
-        if subtract { chosen[1].unwrap_or_else(|| refuse("missing C __subtf3")) }
-        else { chosen[0].unwrap() }];
-    let roots = &roots[..if subtract { 2 } else { 1 }];
+    let count = if int_div { 3 } else if subtract { 2 } else { 1 };
+    let roots = chosen[..count].iter().map(|root|
+        root.unwrap_or_else(|| refuse("missing a requested exact C root"))
+    ).collect::<Vec<_>>();
+    let roots = roots.as_slice();
     let cx = FullyMonomorphizedLayoutCx(tcx);
     let quad = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
         matches!(a.layout.ty.kind(), ty::Float(ty::FloatTy::F128)) && matches!(a.mode, PassMode::Direct(_))
             && a.layout.size.bytes() == 16
     };
-    for &root in roots {
+    for (index, &root) in roots.iter().enumerate() {
         let abi = cx.fn_abi_of_instance(root, ty::List::empty());
+        if int_div {
+            let t = if index < 2 { tcx.types.i128 } else { tcx.types.u128 };
+            if abi.conv != CanonAbi::C || abi.can_unwind || abi.c_variadic || abi.args.len() != 2
+                || std::iter::once(&abi.ret).chain(&abi.args).any(|a|
+                    a.layout.ty != t || !matches!(a.mode, PassMode::Direct(_))
+                    || a.layout.size.bytes() != 16 || a.layout.align.bytes() != 16)
+            {
+                for arg in abi.args.iter().chain(std::iter::once(&abi.ret)) {
+                    eprintln!("I128_ABI {:?} {:?}", arg.layout.ty, arg.mode);
+                }
+                refuse("i128 division root no longer has exact direct C integer ABI");
+            }
+            continue;
+        }
         if wide_shift {
             use rustc_abi::{BackendRepr, Primitive, Scalar};
             let is_u128 = |scalar: Scalar| matches!(scalar.primitive(), Primitive::Int(rustc_abi::Integer::I128, false));
@@ -3037,7 +3079,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     let mut dump = Vec::new();
     let mut i = 0;
     while i < nodes.len() {
-        if nodes.len() > if divide { 256 } else { 64 } { refuse("unreviewed closure expansion"); }
+        if nodes.len() > if divide || int_div { 256 } else { 64 } { refuse("unreviewed closure expansion"); }
         let node = nodes[i];
         i += 1;
         let id = identity(node);
@@ -3048,6 +3090,10 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         for (idx, block) in body.basic_blocks.iter_enumerated() {
             let operand = match &block.terminator().kind {
                 TerminatorKind::Call { func, .. } => func,
+                TerminatorKind::InlineAsm { template, operands, options, targets, unwind, .. } if int_div => {
+                    manifest.insert(format!("A\t{id}\t{}\t{template:?}\t{operands:?}\t{options:?}\t{targets:?}\t{unwind:?}", idx.index()));
+                    continue;
+                }
                 TerminatorKind::TailCall { .. } | TerminatorKind::InlineAsm { .. } | TerminatorKind::Drop { .. } =>
                     refuse("tail call, assembly or drop in the pinned closure"),
                 _ => continue,
@@ -3065,7 +3111,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                 // skipped upstream monomorphizations from imported bodies.
                 // Inventory the resolved ABI, but never query unavailable MIR
                 // or silently admit this boundary to a future native link.
-                InstanceKind::Item(_) if (divide || wide_shift)
+                InstanceKind::Item(_) if (divide || wide_shift || int_div)
                     && rustc_codegen_ssa::base::is_call_from_compiler_builtins_to_upstream_monomorphization(tcx, dest) => {
                     manifest.insert(format!("X\t{id}\t{}\t{dest_id}\t{}\t{}",
                         idx.index(), tcx.def_path_str(dest.def_id()), shape(dest)));
@@ -3082,11 +3128,13 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             }
         }
     }
-    if crate::pinned_quad_add_object() || wide_shift || divide_emit {
+    if crate::pinned_quad_add_object() || wide_shift || divide_emit || int_div_emit {
         let mut expected: std::collections::BTreeSet<_> = if wide_shift {
             include_str!("wide_shift_typed_closure.txt")
         } else if divide_emit {
             include_str!("quad_div_typed_closure.txt")
+        } else if int_div_emit {
+            include_str!("i128_div_typed_closure.txt")
         } else {
             include_str!("quad_add_typed_closure.txt")
         }.lines().collect();
@@ -3102,6 +3150,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output directory required"))
             .join(if wide_shift { "forge-wide-shift-probe.o" }
                 else if divide_emit { "forge-quad-div-probe.o" }
+                else if int_div_emit { "forge-i128-div-probe.o" }
                 else if subtract { "forge-quad-sub-probe.o" } else { "forge-quad-add-probe.o" });
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
             .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
@@ -3109,6 +3158,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
         tcx.dcx().fatal(if wide_shift { "wide shift emitted an isolated integer-only scratch object; no archive or guest link" }
             else if divide_emit { "quad div closure emitted an isolated scratch object; no archive or guest link" }
+            else if int_div_emit { "i128 div closure emitted an isolated scratch object; no archive or guest link" }
             else if subtract { "quad sub closure emitted an isolated two-root scratch object; no archive or guest link" }
             else { "quad add closure emitted an isolated scratch object; no archive or guest link" });
     }
