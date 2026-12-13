@@ -366,3 +366,21 @@ nor change the guest or its default codegen.
 On the final backend the previous Add, Sub and standalone wide-shift
 objects were byte-identical and passed their full native replays. The
 read-only diagnostic remained byte-identical at stable typed-row scope.
+
+### Integer exponent: pinned LLVM baseline
+
+Use `ARCHIVE`, `RUST_LLD` and optionally `MUSL_LOADER`/`MUSL_LIBDIR`
+as for division, then run `./run-powi.sh`. The reference links the pinned
+archive exclusively. Its public `__powitf2` is from CGU .13 and the private
+wrapper from .14. The actual generic Rust power body invokes
+`MulAssign<f128>` twice and `Div<f128>` once; following those trait
+implementations reaches `__multf3` .01 and `__divtf3` .06. The
+signed exponent travels in EDX after the two integer-carried quad limbs.
+
+The independent oracle uses staged integer binary128 rounding (not one
+correctly rounded mathematical power): product and square are rounded
+before the next step, and negative exponents reciprocate the computed
+power. The 44,560 cases include both signs of zero, subnormal/normal
+boundaries, signaling NaN payloads, infinities, zero exponent, and signed
+exponents at and around every power of two through INT_MIN/INT_MAX.
+There is no Forge proof implied by a successful LLVM replay.
