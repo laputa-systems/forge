@@ -1442,6 +1442,20 @@ fn codegen_terminator_inner<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb_data: &'
             fx.bcx.switch_to_block(failure);
             fx.bcx.seal_block(failure);
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            if crate::pinned_quad_add_object() {
+                let lang_item = match &**msg {
+                    AssertKind::BoundsCheck { .. } => LangItem::PanicBoundsCheck,
+                    AssertKind::MisalignedPointerDereference { .. } => LangItem::PanicMisalignedPointerDereference,
+                    _ => msg.panic_function(),
+                };
+                let def = fx.tcx.require_lang_item(lang_item, source_info.span);
+                let panic = Instance::mono(fx.tcx, def);
+                if rustc_codegen_ssa::base::is_call_from_compiler_builtins_to_upstream_monomorphization(fx.tcx, panic) {
+                    fx.bcx.trap(2);
+                    return;
+                }
+            }
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE")
                 && crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
                 && quad_instance_hash(fx.tcx, fx.instance) == PINNED_QUAD_NORMALIZE
@@ -2720,6 +2734,9 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || crate::pinned_quad_add_object() {
+        pinned_quad_add_closure(tcx);
+    }
     if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT") {
         pinned_quad_normalize_probe(tcx);
     }
@@ -2881,10 +2898,132 @@ fn pinned_quad_normalize_probe<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     let [Some(clz), Some(usub), Some(isub)] = operations else { refuse("missing normalize callee") };
     let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output directory required"))
         .join("forge-quad-normalize-probe.o");
-    let bytes = crate::driver::emit_quad_normalize_probe(tcx, &[normalized, clz, usub, isub])
+    let bytes = crate::driver::emit_pinned_quad_probe(tcx, &[normalized, clz, usub, isub])
         .unwrap_or_else(|e| refuse(&e.to_string()));
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
         .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
     file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
     tcx.dcx().fatal("quad normalize probe emitted an isolated object; no rlib, link or provider");
+}
+
+// Expand from the actual C root through resolved typed direct calls. Aliased
+// mangled spellings are presentation only; selection and review are by Instance.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
+    use rustc_abi::CanonAbi;
+    use rustc_hir::def_id::LOCAL_CRATE;
+    use rustc_middle::mono::MonoItem;
+    use rustc_target::callconv::PassMode;
+
+    let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad add closure refused: {s}")) };
+    let sess = tcx.sess;
+    if sess.panic_strategy().unwinds() || tcx.dep_graph.is_fully_enabled()
+        || !matches!(crate::driver::lto_role(tcx), crate::lto::Role::None)
+        || !tcx.native_libraries(LOCAL_CRATE).is_empty()
+    {
+        refuse("expected codegen without unwind, LTO, incremental state or native libraries");
+    }
+    let mut chosen = None;
+    for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
+        for (item, _) in cgu.items_in_deterministic_order(tcx) {
+            let MonoItem::Fn(instance) = item else { continue };
+            if crate::instance_symbol_name(tcx, instance) != "__addtf3" { continue; }
+            if !instance.def_id().is_local() || !matches!(instance.def, InstanceKind::Item(_))
+                || !instance.args.is_empty() || chosen.is_some_and(|old| old != instance)
+            {
+                refuse("expected exactly one ordinary local C root");
+            }
+            chosen = Some(instance);
+        }
+    }
+    let root = chosen.unwrap_or_else(|| refuse("missing C __addtf3"));
+    let cx = FullyMonomorphizedLayoutCx(tcx);
+    let abi = cx.fn_abi_of_instance(root, ty::List::empty());
+    let quad = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
+        matches!(a.layout.ty.kind(), ty::Float(ty::FloatTy::F128)) && matches!(a.mode, PassMode::Direct(_))
+            && a.layout.size.bytes() == 16
+    };
+    if abi.conv != CanonAbi::C || abi.c_variadic || abi.can_unwind
+        || abi.args.len() != 2 || !abi.args.iter().all(quad) || !quad(&abi.ret)
+    {
+        refuse("root no longer has the pinned non-unwinding scalar C quad contract");
+    }
+    let env = ty::TypingEnv::fully_monomorphized();
+    let identity = |ins: Instance<'tcx>| {
+        let (krate, item) = quad_instance_hash(tcx, ins);
+        let args = tcx.normalize_erasing_regions(env, ty::Unnormalized::new_wip(ins.args));
+        format!("{krate}:{item}:{:?}:{args:?}", std::mem::discriminant(&ins.def))
+    };
+    let shape = |ins: Instance<'tcx>| {
+        let abi = cx.fn_abi_of_instance(ins, ty::List::empty());
+        let slot = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
+            format!("{:?}/{:?}/{}/{}", a.layout.ty, a.mode, a.layout.size.bytes(), a.layout.align.bytes())
+        };
+        format!("{:?}/{}/{}	{}	{}", abi.conv, abi.c_variadic, abi.can_unwind,
+            abi.args.iter().map(slot).collect::<Vec<_>>().join(";"), slot(&abi.ret))
+    };
+    let mut nodes = vec![root];
+    let mut seen: FxHashSet<_> = [root].into_iter().collect();
+    let mut manifest = std::collections::BTreeSet::new();
+    let mut dump = Vec::new();
+    let mut i = 0;
+    while i < nodes.len() {
+        if nodes.len() > 64 { refuse("unreviewed closure expansion"); }
+        let node = nodes[i];
+        i += 1;
+        let id = identity(node);
+        manifest.insert(format!("N	{id}	{}", shape(node)));
+        dump.push(format!("{id}	{}	{}", tcx.def_path_str(node.def_id()), crate::instance_symbol_name(tcx, node)));
+        if !matches!(node.def, InstanceKind::Item(_)) { refuse("non-item scheduled for native emission"); }
+        let body = tcx.instance_mir(node.def);
+        for (idx, block) in body.basic_blocks.iter_enumerated() {
+            let operand = match &block.terminator().kind {
+                TerminatorKind::Call { func, .. } => func,
+                TerminatorKind::TailCall { .. } | TerminatorKind::InlineAsm { .. } | TerminatorKind::Drop { .. } =>
+                    refuse("tail call, assembly or drop in the pinned closure"),
+                _ => continue,
+            };
+            let sig = node.instantiate_mir_and_normalize_erasing_regions(
+                tcx, env, ty::EarlyBinder::bind(tcx, operand.ty(body, tcx)),
+            );
+            let ty::FnDef(def, args) = *sig.kind() else { refuse("indirect call") };
+            let args = args.no_bound_vars().unwrap_or_else(|| refuse("bound direct call"));
+            let dest = Instance::try_resolve(tcx, env, def, args).ok().flatten()
+                .unwrap_or_else(|| refuse("unresolved direct call"));
+            let dest_id = identity(dest);
+            match dest.def {
+                InstanceKind::Item(_) if !tcx.is_foreign_item(dest.def_id())
+                    && (dest.def_id().is_local() || tcx.crate_name(dest.def_id().krate).as_str() == "core") => {
+                    if seen.insert(dest) { nodes.push(dest); }
+                    manifest.insert(format!("E	{id}	{}	{dest_id}", idx.index()));
+                }
+                InstanceKind::Intrinsic(_) => {
+                    manifest.insert(format!("I	{id}	{}	{dest_id}	{}", idx.index(), tcx.item_name(dest.def_id())));
+                }
+                _ => refuse("foreign target or unreviewed instance kind"),
+            }
+        }
+    }
+    if crate::pinned_quad_add_object() {
+        let expected: std::collections::BTreeSet<_> =
+            include_str!("quad_add_typed_closure.txt").lines().collect();
+        let current: std::collections::BTreeSet<_> = manifest.iter().map(String::as_str).collect();
+        if current != expected {
+            for row in current.difference(&expected) { eprintln!("QAC_NEW\t{row}"); }
+            for row in expected.difference(&current) { eprintln!("QAC_MISSING\t{row}"); }
+            refuse("typed closure differs from exact reviewed manifest");
+        }
+        let bytes = crate::driver::emit_pinned_quad_probe(tcx, &nodes)
+            .unwrap_or_else(|e| refuse(&e.to_string()));
+        let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output directory required"))
+            .join("forge-quad-add-probe.o");
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
+            .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
+        use std::io::Write;
+        file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
+        tcx.dcx().fatal("quad add closure emitted an isolated scratch object; no archive or guest link");
+    }
+    for row in &dump { eprintln!("QAC_ITEM	{row}"); }
+    for row in &manifest { eprintln!("QAC_ROW	{row}"); }
+    tcx.dcx().fatal("quad add closure inventory only; no artifact emitted");
 }
