@@ -1791,6 +1791,126 @@ pub(crate) fn audit_original_mul_assign<'tcx>(
     Ok(())
 }
 
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_original_pow_stage<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    pow: [rustc_middle::ty::Instance<'tcx>; 3],
+    div: rustc_middle::ty::Instance<'tcx>,
+    mul_assign: rustc_middle::ty::Instance<'tcx>,
+    mul: rustc_middle::ty::Instance<'tcx>,
+    integer: [rustc_middle::ty::Instance<'tcx>; 3],
+) -> Result<(), forge::Error> {
+    use forge_ir::{InstData, Linkage, Type};
+    use object::{Object, ObjectSymbol};
+    let fail = |s: &str| forge::Error(format!("original Pow stage: {s}"));
+    let names = pow.map(|i| crate::instance_symbol_name(tcx, i));
+    let div_name = crate::instance_symbol_name(tcx, div);
+    let assign_name = crate::instance_symbol_name(tcx, mul_assign);
+    for (i, group, link, visibility) in [
+        (pow[0], 13, RLinkage::WeakAny, Visibility::Default),
+        (pow[1], 15, RLinkage::External, Visibility::Hidden),
+        (pow[2], 15, RLinkage::Internal, Visibility::Default),
+    ] {
+        let mut count = 0;
+        for unit in tcx.collect_and_partition_mono_items(()).codegen_units {
+            if let Some(data) = unit.items().get(&MonoItem::Fn(i)) {
+                count += 1;
+                if unit.name().as_str() != format!("compiler_builtins.194c668b7234616b-cgu.{group:02}")
+                    || data.linkage != link || data.visibility != visibility
+                { return Err(fail("changed original Pow owner")); }
+            }
+        }
+        if count != 1 { return Err(fail("missing or duplicate Pow owner")); }
+    }
+    let export = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_TEST_OBJECTS");
+    let mut groups = vec![(13, vec![(pow[0], Linkage::Weak)]),
+        (15, vec![(pow[1], Linkage::Hidden), (pow[2], Linkage::Local)])];
+    if export {
+        for (id, unit, link, visibility) in [
+            (integer[0], 1, RLinkage::External, Visibility::Default),
+            (integer[1], 2, RLinkage::External, Visibility::Hidden),
+            (integer[2], 2, RLinkage::Internal, Visibility::Default),
+        ] {
+            let cgus = tcx.collect_and_partition_mono_items(()).codegen_units;
+            let owner = format!("compiler_builtins.194c668b7234616b-cgu.{unit:02}");
+            let count = cgus.iter().filter(|cgu| cgu.name().as_str() == owner
+                && cgu.items().get(&MonoItem::Fn(id)).is_some_and(|d| d.linkage == link && d.visibility == visibility)).count();
+            if count != 1 { return Err(fail("missing original Pow integer helper owner")); }
+        }
+        groups.extend([(1, vec![(integer[0], Linkage::Hidden)]),
+            (2, vec![(integer[1], Linkage::Hidden), (integer[2], Linkage::Local)])]);
+    }
+    let mut objects = Vec::new();
+    let mut observed = [0; 4];
+    let mut opts = compile_options(tcx);
+    opts.verify = true;
+    for (group, items) in &groups {
+        let mut cx = ModuleCx::new(tcx);
+        cx.quad_pow_stage.extend(pow);
+        cx.quad_div_stage.insert(div);
+        cx.quad_mul_assign_primitive = Some((mul_assign, mul));
+        for &(item, linkage) in items { cx.declare_instance(item, linkage); }
+        for &(item, _) in items { crate::base::codegen_fn(&mut cx, item); }
+        cx.finalize_constants();
+        forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+        for (id, body) in cx.module.defined_funcs() {
+            let decl = cx.module.decls.func(id);
+            let Some(source) = names.iter().position(|&name| name == decl.name) else {
+                if *group <= 2 && items.iter().any(|&(i, _)| crate::instance_symbol_name(tcx, i) == decl.name)
+                    && decl.sig.params.iter().map(|a| a.ty).eq([Type::I32; 2])
+                    && decl.sig.returns.iter().map(|a| a.ty).eq([Type::I32])
+                { continue; }
+                return Err(fail("unexpected definition"));
+            };
+            if !decl.nounwind || !decl.sig.params.iter().map(|a| a.ty).eq([Type::I64, Type::I64, Type::I32])
+                || !decl.sig.returns.iter().map(|a| a.ty).eq([Type::I64; 2])
+            { return Err(fail(&format!("wrong Pow wire or exponent ABI {:?}", decl.sig))); }
+            for (_, inst) in body.layout_insts() {
+                let InstData::Call { callee, .. } = *body.inst(inst) else { continue };
+                let target = cx.module.decls.func(callee);
+                let slot = match (source, target.name.as_str()) {
+                    (0, n) if n == names[1] && target.linkage == Linkage::Import && target.sig == decl.sig => Some(0),
+                    (1, n) if n == names[2] && target.linkage == Linkage::Local && target.sig == decl.sig => Some(1),
+                    (2, n) if n == div_name && target.linkage == Linkage::Import
+                        && target.sig.params.iter().map(|a| a.ty).eq([Type::I64; 4])
+                        && target.sig.returns.iter().map(|a| a.ty).eq([Type::I64; 2]) => Some(2),
+                    (2, n) if n == assign_name && target.linkage == Linkage::Import
+                        && target.sig.params.iter().map(|a| a.ty).eq([Type::I64; 4])
+                        && target.sig.returns.is_empty() => Some(3),
+                    _ => None,
+                };
+                if let Some(i) = slot { observed[i] += 1; }
+            }
+        }
+        let bytes = crate::backend::compile_module(cx.module, &opts)
+            .map_err(|e| fail(&format!("native .{group:02}: {e}")))?;
+        let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+        if obj.format() != object::BinaryFormat::Elf || obj.kind() != object::ObjectKind::Relocatable
+            || obj.architecture() != object::Architecture::X86_64
+        { return Err(fail("unexpected native object format")); }
+        for symbol in obj.symbols().filter(|s| s.is_undefined()) {
+            if let Ok(name) = symbol.name() && !name.is_empty() {
+                eprintln!("QPI_STAGE_NATIVE_IMPORT\t{group}\t{name}");
+            }
+        }
+        eprintln!("QPI_STAGE_NATIVE\t{group}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+        if export { objects.push((*group, bytes)); }
+    }
+    if observed != [1, 1, 1, 2] { return Err(fail(&format!("unexpected routed direct edges: {observed:?}"))); }
+    eprintln!("QPI_STAGE_WIRES\t1\t1\t1\t2");
+    if export {
+        use std::io::Write;
+        let dir = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing admitted output dir"))?.join("pow-numeric-witness");
+        std::fs::create_dir(&dir).map_err(|e| fail(&e.to_string()))?;
+        for (group, bytes) in objects {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(format!("pow-{group:02}.o")))
+                .and_then(|mut file| file.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
 fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
     codegen_cgu_with_cmp(tcx, cgu_name, None, false)
 }

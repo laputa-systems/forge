@@ -753,6 +753,27 @@ pub(crate) fn pinned_mul_assign_wire_abi<'tcx>(
     wire
 }
 
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_pow_wire_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,
+) -> FnAbi<'tcx, Ty<'tcx>> {
+    use rustc_target::callconv::Uniform;
+    let [base, exponent] = &*abi.args else { tcx.dcx().fatal("wrong Pow argument count"); };
+    let quad = |a: &ArgAbi<'tcx, Ty<'tcx>>| a.layout.ty == tcx.types.f128 && a.layout.size.bytes() == 16
+        && a.layout.align.bytes() == 16 && matches!(a.mode, PassMode::Direct(_));
+    if !matches!(abi.conv, CanonAbi::Rust | CanonAbi::C) || abi.c_variadic || abi.can_unwind
+        || !quad(base) || !quad(&abi.ret) || exponent.layout.ty != tcx.types.i32 || !matches!(exponent.mode, PassMode::Direct(_))
+    { tcx.dcx().fatal("wrong original Pow ABI"); }
+    let mut wire = abi.clone();
+    for a in [&mut wire.args[0], &mut wire.ret] {
+        a.mode = PassMode::Cast {
+            cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+            pad_i32_count: 0,
+        };
+    }
+    wire
+}
+
 pub(crate) fn sig_from_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, fn_abi: &FnAbi<'tcx, Ty<'tcx>>) -> Signature {
     let call_conv = match fn_abi.conv {
         CanonAbi::Rust | CanonAbi::RustCold | CanonAbi::C | CanonAbi::Custom => forge_ir::CallConv::Default,
@@ -1706,10 +1727,31 @@ fn codegen_call<'tcx>(
     }
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     let div_wire = instance.filter(|callee| fx.mcx.quad_div_stage.contains(callee)).map(|callee| {
-        if !fx.mcx.quad_div_stage.contains(&fx.instance) {
+        let pow_div = fx.mcx.quad_pow_stage.contains(&fx.instance)
+            && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 17224833958289670274)
+            && crate::base::quad_instance_hash(fx.tcx, callee) == (487512371845802820, 13207065961367959220)
+            && _site.is_some_and(|site| site.index() == 8);
+        if !fx.mcx.quad_div_stage.contains(&fx.instance) && !pow_div {
             fx.tcx.dcx().fatal(format!("selected Div has unreviewed caller {:?}", callee));
         }
         pinned_div_wire_abi(fx.tcx, fn_abi)
+    });
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    let pow_wire = instance.filter(|callee| fx.mcx.quad_pow_stage.contains(callee)).map(|_| {
+        if !fx.mcx.quad_pow_stage.contains(&fx.instance) {
+            fx.tcx.dcx().fatal("selected Pow function has an unreviewed caller");
+        }
+        pinned_pow_wire_abi(fx.tcx, fn_abi)
+    });
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    let mul_assign_wire = instance.filter(|callee| fx.mcx.quad_mul_assign_primitive.is_some_and(|(assign, _)| assign == *callee)).map(|_| {
+        if !fx.mcx.quad_pow_stage.contains(&fx.instance)
+            || crate::base::quad_instance_hash(fx.tcx, fx.instance) != (1822944698280730987, 17224833958289670274)
+            || !_site.is_some_and(|site| matches!(site.index(), 3 | 7))
+        {
+            fx.tcx.dcx().fatal("selected MulAssign has an unreviewed caller");
+        }
+        pinned_mul_assign_wire_abi(fx.tcx, fn_abi)
     });
     let stage_cmp = instance.is_some_and(|callee| fx.mcx.quad_cmp_stage.contains(&callee));
     if stage_cmp && !fx.mcx.quad_cmp_stage.contains(&fx.instance)
@@ -1725,7 +1767,7 @@ fn codegen_call<'tcx>(
     }
     let fn_abi = native_fn_abi(fx.tcx, fn_abi, stage_cmp);
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-    let fn_abi = div_wire.as_ref().unwrap_or(fn_abi);
+    let fn_abi = div_wire.as_ref().or(pow_wire.as_ref()).or(mul_assign_wire.as_ref()).unwrap_or(fn_abi);
     let is_cold = fn_sig.abi() == ExternAbi::RustCold
         || instance.is_some_and(|i| fx.tcx.codegen_instance_attrs(i.def).flags.contains(CodegenFnAttrFlags::COLD));
     if is_cold {

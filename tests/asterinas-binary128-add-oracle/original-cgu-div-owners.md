@@ -245,3 +245,28 @@ Native MulAssign SHA-256:
 `cd40429c8f78d1e6ae8f29096c4951f17fe15bafea226f530b0cd4e0860957a1`.
 Pinned Alpine linked numeric test SHA-256:
 `87a334d717b52f8998791a69ec0759753d74ed8a6905929301d38a651f814fda`.
+
+### Linked native original Pow
+
+`pow-stage` selects the original .13 weak root and .15 hidden wrapper and
+worker, preserving the signed i32 exponent and the two-limb binary128
+argument and result. The worker must call the verified original Div at
+bb8 and the verified in-place MulAssign at bb3 and bb7. The staged native
+objects retain the original integer abs_diff dependency, too.
+`pow-objects` emits only four private witness fragments (.13, .15, plus
+the integer helper owners .01 and .02). The default and ordinary staged
+refusals are unchanged.
+
+On pinned Alpine, run `run-original-powi-numeric.sh` with the private Pow
+witness directory, the verified `primitive-objects` Div directory, the
+standalone original MulAssign object, the checksum-pinned isolated Forge
+Mul provider, and the pinned Pow vector file. It rejects absent Pow,
+missing Mul/Div, and competing LLVM providers, and checks final native
+calls before running. All 44,560 independent cases passed with no LLVM
+linked. The test does not qualify the full original-CGU Mul closure or
+the other four original Div call sites, and emits no archive.
+
+Exact backend SHA-256:
+`9c92ab738823f5e91ba5760e1a7b057391408ac18c0702464fa393f3faff616f`.
+Linked Pow test SHA-256:
+`cfe8ed1a3afbd5b77a413285ad0042e3cacd3dd9890bc6d186a6e5dcd7da30cb`.

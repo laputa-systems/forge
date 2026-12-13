@@ -465,6 +465,19 @@ impl CodegenBackend for ForgeCodegenBackend {
             return Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_TEST_OBJECTS")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_STAGE")
+        {
+            tcx.dcx().fatal("Pow numeric witness requires the selected original Pow stage");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_STAGE")
+            && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_TEST_OBJECT"))
+        {
+            tcx.dcx().fatal("Pow native stage requires the selected MulAssign without object export");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL") && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL"))
             || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_TEST_OBJECT") && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL"))
         {

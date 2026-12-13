@@ -83,6 +83,8 @@ pub(crate) struct ModuleCx<'tcx> {
     pub(crate) quad_div_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_mul_assign_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_pow_stage: FxHashSet<Instance<'tcx>>,
     /// Hoisted `+fp16` / `-fp16` from `-C target-feature` (AArch64 only).
     explicit_fp16: Option<bool>,
     /// `-Z stack-protector`, given to every function (the backend decides
@@ -221,6 +223,8 @@ impl<'tcx> ModuleCx<'tcx> {
             quad_div_primitive: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_mul_assign_primitive: None,
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_pow_stage: FxHashSet::default(),
             explicit_fp16,
             stack_protector,
         }
@@ -263,6 +267,10 @@ impl<'tcx> ModuleCx<'tcx> {
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if self.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance) {
             wire = self.tcx.arena.alloc(crate::abi::pinned_mul_assign_wire_abi(self.tcx, abi));
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if self.quad_pow_stage.contains(&instance) {
+            wire = self.tcx.arena.alloc(crate::abi::pinned_pow_wire_abi(self.tcx, abi));
         }
         let abi = wire;
         self.fn_abis.borrow_mut().insert(instance, abi);
@@ -1074,6 +1082,7 @@ pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx
             fn drop(&mut self) { QUAD_WIRE_BODY.set(self.0); }
         }
         Scope(QUAD_WIRE_BODY.replace(mcx.quad_cmp_stage.contains(&instance) || mcx.quad_div_stage.contains(&instance)
+            || mcx.quad_pow_stage.contains(&instance)
             || mcx.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)))
     };
 
@@ -4394,6 +4403,16 @@ fn audit_original_powi_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) {
         eprintln!("QPI_MULASSIGN_MIR\t{:?}", body.basic_blocks[START_BLOCK].statements.iter()
             .map(|s| &s.kind).collect::<Vec<_>>());
         crate::driver::audit_original_mul_assign(tcx, caller, mul_root).unwrap_or_else(|e| refuse(&e.to_string()));
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_STAGE") {
+            let get = |id| seen.iter().copied().find(|&i| quad_instance_hash(tcx, i) == (1822944698280730987, id))
+                .unwrap_or_else(|| refuse("missing exact original Pow role"));
+            let core = |id| seen.iter().copied().find(|&i| quad_instance_hash(tcx, i) == (487512371845802820, id))
+                .unwrap_or_else(|| refuse("missing exact original Pow integer helper"));
+            crate::driver::audit_original_pow_stage(tcx, [root, get(3193990663339673977), get(17224833958289670274)],
+                div, caller, mul_root, [get(9297343990630623925), core(18224026742918036917), core(18281391047822416097)])
+                .unwrap_or_else(|e| refuse(&e.to_string()));
+            tcx.dcx().fatal("QPI_STAGE_END: original native Pow routed to both primitives; no archive");
+        }
         tcx.dcx().fatal("QPI_MULASSIGN_END: selected original MulAssign native relocation; no archive");
     }
 

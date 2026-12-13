@@ -9,7 +9,7 @@ out=$root/$mode
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "693dff5238ca956a7c4224a71469e04f2e9876723fa32c51a1d464b6d1257372" "$plugin" | sha256sum -c -
+  "9c92ab738823f5e91ba5760e1a7b057391408ac18c0702464fa393f3faff616f" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -24,6 +24,10 @@ case $mode in
  staged) args=("${stage[@]}"); receipt='freestanding x86-64 supports integer ABI and values only';;
  div-bits) args=("${bits[@]}"); receipt='QDI_BITS_END:';;
  div-bits-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_BITS=1); receipt='Div bit diagnostic requires the shared Div diagnostic';;
+ pow-objects) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL=1 FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL=1 FORGE_AUDIT_PINNED_QUAD_POW_STAGE=1 FORGE_AUDIT_PINNED_QUAD_POW_TEST_OBJECTS=1 FORGE_VERIFY=1); receipt='QPI_STAGE_END:';;
+ pow-objects-naked) args=(FORGE_AUDIT_PINNED_QUAD_POW_TEST_OBJECTS=1); receipt='Pow numeric witness requires the selected original Pow stage';;
+ pow-stage) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL=1 FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL=1 FORGE_AUDIT_PINNED_QUAD_POW_STAGE=1 FORGE_VERIFY=1); receipt='QPI_STAGE_END:';;
+ pow-stage-naked) args=(FORGE_AUDIT_PINNED_QUAD_POW_STAGE=1); receipt='Pow native stage requires the selected MulAssign without object export';;
  mulassign) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL=1 FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL=1 FORGE_VERIFY=1); receipt='QPI_MULASSIGN_END:';;
  mulassign-object) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL=1 FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL=1 FORGE_AUDIT_PINNED_QUAD_MULASSIGN_TEST_OBJECT=1 FORGE_VERIFY=1); receipt='QPI_MULASSIGN_END:';;
  mulassign-naked) args=(FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL=1); receipt='MulAssign diagnostic requires the original Pow and Div census';;
@@ -68,7 +72,10 @@ env -i PATH=/work/tc09/bin:/usr/bin:/bin LD_LIBRARY_PATH=/work/tc09/lib \
     "${argv[@]}" "-Zcodegen-backend=$plugin" -Clto=off "${extra[@]}" >"$out/stdout" 2>"$out/stderr" || rc=$?
 test "$rc" -eq 1
 grep -F "$receipt" "$out/stderr"
-if [[ $mode == mulassign-object ]]; then
+if [[ $mode == pow-objects ]]; then
+    test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name pow-numeric-witness -print)"
+    test "$(find "$out/pow-numeric-witness" -mindepth 1 -maxdepth 1 -type f -name 'pow-*.o' | wc -l)" -eq 4
+elif [[ $mode == mulassign-object ]]; then
     test -f "$out/mulassign-12.o"
     test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name mulassign-12.o -print)"
 elif [[ $mode == div-objects || $mode == primitive-objects ]]; then
@@ -90,6 +97,10 @@ if [[ $mode == div ]]; then
     grep -F $'QDI_OWNER\t1\t1240360084284758336\tcompiler_builtins.194c668b7234616b-cgu.14\tExternal\tHidden\t' "$out/stderr"
     grep -F $'QDI_OWNER\t2\t12569793887556023740\tcompiler_builtins.194c668b7234616b-cgu.14\tInternal\tDefault\t' "$out/stderr"
     grep -E '^QDI_EDGE' "$out/stderr"
+elif [[ $mode == pow-stage || $mode == pow-objects ]]; then
+    grep -Fx $'QPI_STAGE_WIRES\t1\t1\t1\t2' "$out/stderr"
+    test "$(grep -c '^QPI_STAGE_NATIVE[[:space:]]' "$out/stderr")" -eq "$([[ $mode == pow-objects ]] && printf 4 || printf 2)"
+    grep -E '^QPI_STAGE_NATIVE[[:space:]]' "$out/stderr"
 elif [[ $mode == mulassign || $mode == mulassign-object ]]; then
     grep -E '^QPI_(MUL_ROOT_OWNER|MULASSIGN_(MIR|NATIVE))' "$out/stderr"
     test "$(grep -c '^QPI_MULASSIGN_NATIVE' "$out/stderr")" -eq 1
@@ -154,6 +165,6 @@ elif [[ $mode == div-shared ]]; then
     ! grep -q QDI_REFUSED "$out/stderr"
     grep -E '^QDI_SHARED_(EDGE|OWNER|OWNER_COUNT)' "$out/stderr"
 else
-    ! grep -Eq 'QDI_END|QDI_SHARED_END|QDI_BITS_END|QDI_IR_END|QDI_NATIVE_END|QDI_CLOSURE_END|QDI_NUMERIC_OBJECTS_END|QDI_PRIMITIVE_END|QPI_END|QPI_MULASSIGN_END' "$out/stderr"
+    ! grep -Eq 'QDI_END|QDI_SHARED_END|QDI_BITS_END|QDI_IR_END|QDI_NATIVE_END|QDI_CLOSURE_END|QDI_NUMERIC_OBJECTS_END|QDI_PRIMITIVE_END|QPI_END|QPI_MULASSIGN_END|QPI_STAGE_END' "$out/stderr"
 fi
 sha256sum "$out/stderr"
