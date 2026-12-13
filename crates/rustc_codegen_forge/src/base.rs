@@ -4200,6 +4200,14 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_IR") {
                 crate::driver::audit_original_div_ir(tcx, [root, wrapper, worker], [normalize, widen, next, shift])
                     .unwrap_or_else(|e| refuse(&e.to_string()));
+                if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED") {
+                    crate::driver::audit_original_div_closure(tcx, [root, wrapper, worker], next)
+                        .unwrap_or_else(|e| refuse(&e.to_string()));
+                    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS") {
+                        tcx.dcx().fatal("QDI_NUMERIC_OBJECTS_END: private witness objects only; no linked provider or archive");
+                    }
+                    tcx.dcx().fatal("QDI_CLOSURE_END: selected native symbols have unique ELF providers; no link or archive");
+                }
                 if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE") {
                     tcx.dcx().fatal("QDI_NATIVE_END: two selected units compiled in memory; no published objects or archive");
                 }

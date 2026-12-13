@@ -133,3 +133,38 @@ Provider-census diagnostic backend:
 `2a39b6190ba3b85e80528a54910c74399012891d2552a91bf51ee0dfe099b66d`.
 Both native object digests are unchanged. The script additionally checks
 the complete sorted provider/primitive ledger and rejects naked scope.
+
+### Closed original-owner numeric witness
+
+`div-closure` follows actual ELF imports, admitting only original owners
+with exact types and FnAbi rows in the pinned Div manifest. No symbol may
+use a local copy from the wrong CGU. Six expansion rounds reach 102
+selected items in 12 original CGUs, 70 named native definitions and 44
+cross-CGU symbol imports, each with an eligible native definition.
+Ordinary scratch and default behavior remain unchanged.
+
+`div-objects` writes the final 12 objects only into a new private numeric
+witness directory under the admitted scratch output. It does not build
+an archive. Pass that directory and the pinned Div vector file to
+`run-original-div-numeric.sh` with the same linker and LLVM reference
+variables as `run-div-reference.sh`. The reference archive is used to
+test rejection of a competing provider; it is not linked into the
+Forge candidate.
+
+The Forge-only coalesced object and freestanding final test program
+have no undefined symbols. The linked next_guess-to-u256-shift call
+survives. All 84,716 binary128 inputs match the independent integer-ratio
+oracle. Omitting .01 leaves 19 unsatisfied symbols; the no-provider and
+competing-LLVM controls refuse before a candidate can pass.
+
+Exact Nov 9 x86-64 musl backend:
+`ccb8da237df4d37a1d2b5d8f584e94823f48b780220af354aa8b18ad1abf7221`.
+Forge-only coalesced object SHA-256 (pinned rust-lld, GNU objcopy 2.44):
+`fb161977eb4400b14df802b4b17cdde31db418635766dda32287982644675d4d`.
+Linked test SHA-256:
+`5867eaa5b6882335cbbb53bcdc305c0d5bf86f9d4ee320636290d64d2002e8a1`.
+
+This qualifies the selected Div provider, not the compiler-builtins
+archive: the original .12 primitive still emits the V128 call and its
+five inbound sites retain the original ABI. An archive integration
+must reconcile those exact callers before emitting an archive.

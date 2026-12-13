@@ -1505,6 +1505,156 @@ pub(crate) fn audit_original_div_ir<'tcx>(
     Ok(())
 }
 
+
+// Compile only actual ELF import providers already present in the sealed Div
+// manifest. Keep identical local symbols in their original units. This is a
+// bounded diagnostic, not rustc's object or archive publication path.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_original_div_closure<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    div: [rustc_middle::ty::Instance<'tcx>; 3],
+    next: rustc_middle::ty::Instance<'tcx>,
+) -> Result<(), forge::Error> {
+    use object::{Object, ObjectSymbol};
+    use rustc_middle::ty::{self, Instance};
+    use std::collections::{BTreeMap, BTreeSet};
+    type Item<'a> = (Instance<'a>, RLinkage, Visibility);
+    let error = |message: &str| forge::Error(format!("Div native closure: {message}"));
+    let cgus = tcx.collect_and_partition_mono_items(()).codegen_units;
+    let mut original: BTreeMap<String, Vec<(String, Item<'tcx>)>> = BTreeMap::new();
+    for unit in cgus {
+        for (item, attrs) in unit.items_in_deterministic_order(tcx) {
+            let MonoItem::Fn(instance) = item else { continue };
+            let symbol = crate::instance_symbol_name(tcx, instance).to_string();
+            original.entry(symbol).or_default().push((
+                unit.name().as_str().to_owned(), (instance, attrs.linkage, attrs.visibility),
+            ));
+        }
+    }
+    let pinned = include_str!("quad_div_typed_closure.txt");
+    let baseline = ModuleCx::new(tcx);
+    let env = ty::TypingEnv::fully_monomorphized();
+    let authorize = |instance: Instance<'tcx>| {
+        let (krate, item) = crate::base::quad_instance_hash(tcx, instance);
+        let args = tcx.normalize_erasing_regions(env, ty::Unnormalized::new_wip(instance.args));
+        let abi = baseline.fn_abi(instance);
+        let shape = |a: &rustc_target::callconv::ArgAbi<'tcx, ty::Ty<'tcx>>| {
+            format!("{:?}/{:?}/{}/{}", a.layout.ty, a.mode, a.layout.size.bytes(), a.layout.align.bytes())
+        };
+        let row = format!("N\t{krate}:{item}:{:?}:{args:?}\t{:?}/{}/{}\t{}\t{}",
+            std::mem::discriminant(&instance.def), abi.conv, abi.c_variadic, abi.can_unwind,
+            abi.args.iter().map(shape).collect::<Vec<_>>().join(";"), shape(&abi.ret));
+        let is_unadmitted_quad = !div.contains(&instance)
+            && std::iter::once(&abi.ret).chain(abi.args.iter()).any(|a| a.layout.ty == tcx.types.f128);
+        let attrs = tcx.codegen_instance_attrs(instance.def);
+        !is_unadmitted_quad && !abi.c_variadic && !abi.can_unwind
+            && pinned.lines().any(|s| s == row)
+            && !attrs.flags.contains(CodegenFnAttrFlags::NAKED)
+            && attrs.foreign_item_symbol_aliases.is_empty()
+    };
+
+    let mut selected: BTreeMap<String, BTreeMap<String, Item<'tcx>>> = BTreeMap::new();
+    for instance in div.into_iter().chain([next]) {
+        let name = crate::instance_symbol_name(tcx, instance).to_string();
+        let Some([(group, item)]) = original.get(&name).map(Vec::as_slice) else {
+            return Err(error("ambiguous selected seed"));
+        };
+        if item.0 != instance || !authorize(instance) {
+            return Err(error("seed differs from the original typed manifest"));
+        }
+        selected.entry(group.clone()).or_default().insert(name, *item);
+    }
+    let mut opts = compile_options(tcx);
+    opts.verify = true;
+    let export_test = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS");
+    for round in 0..8 {
+        let mut test_objects = Vec::new();
+        let mut additions = BTreeMap::new();
+        let mut native_defs = BTreeSet::new();
+        let mut needs = BTreeSet::new();
+
+        for (group, items) in &selected {
+            let mut cx = ModuleCx::new(tcx);
+            cx.quad_div_stage.extend(div);
+            for &(instance, link, vis) in items.values() {
+                cx.declare_instance(instance, linkage_for(link, vis, true));
+            }
+            for &(instance, _, _) in items.values() {
+                crate::base::codegen_fn(&mut cx, instance);
+            }
+            cx.finalize_constants();
+            let bits = if group.ends_with(".14") { 0x1fff } else { 0 };
+            if cx.quad_div_projected_sites != bits || !cx.asm.is_empty() || !cx.asm_syms.is_empty() {
+                return Err(error("unexpected projection coverage or assembly"));
+            }
+            let bytes = crate::backend::compile_module(cx.module, &opts)
+                .map_err(|e| error(&format!("{group}: {e}")))?;
+            let obj = object::File::parse(&*bytes).map_err(|e| error(&format!("{e}")))?;
+            if obj.format() != object::BinaryFormat::Elf || obj.architecture() != object::Architecture::X86_64
+                || obj.kind() != object::ObjectKind::Relocatable
+            { return Err(error("unexpected native object format")); }
+            for symbol in obj.symbols() {
+                let name = symbol.name().map_err(|e| error(&format!("{e}")))?;
+                if name.is_empty() { continue; }
+                if symbol.is_definition() && items.contains_key(name) {
+                    native_defs.insert((group.clone(), name.to_owned(), symbol.is_global()));
+                }
+                if !symbol.is_undefined() { continue; }
+                let Some(owners) = original.get(name) else {
+                    return Err(error(&format!("{group}: no original provider for {name}")));
+                };
+                let mut eligible = owners.iter().filter(|(target, (_, link, _))|
+                    *link == RLinkage::External || (target == group && *link == RLinkage::Internal));
+                let Some((target, item)) = eligible.next() else {
+                    return Err(error(&format!("{group}: no eligible provider for {name}")));
+                };
+                if eligible.next().is_some() || !authorize(item.0) {
+                    return Err(error(&format!("{group}: ambiguous or unreviewed typed provider {name}")));
+                }
+                needs.insert((group.clone(), target.clone(), name.to_owned()));
+                if !selected.get(target).is_some_and(|items| items.contains_key(name)) {
+                    additions.insert((target.clone(), name.to_owned()), *item);
+                }
+            }
+            eprintln!("QDI_CLOSURE_UNIT\t{round}\t{group}\t{}\t{}\t{}", items.len(), bytes.len(), blake3::hash(&bytes).to_hex());
+            if export_test {
+                test_objects.push((group.clone(), bytes));
+            }
+        }
+
+        if additions.is_empty() {
+            for (source, target, symbol) in &needs {
+                if source == target || !native_defs.contains(&(target.clone(), symbol.clone(), true)) {
+                    return Err(error(&format!("native definition missing or not eligible: {source} -> {target}: {symbol}")));
+                }
+            }
+            eprintln!("QDI_CLOSURE_SUMMARY\t{round}\t{}\t{}\t{}", selected.len(), native_defs.len(), needs.len());
+            if export_test {
+                use std::io::Write;
+                let out = tcx.sess.io.output_dir.as_ref().ok_or_else(|| error("missing admitted test directory"))?;
+                let out = out.join("div-numeric-witness");
+                std::fs::create_dir(&out).map_err(|e| error(&format!("new numeric witness directory: {e}")))?;
+                for (group, bytes) in test_objects {
+                    let id = group.rsplit_once('.').and_then(|(_, s)| s.parse::<u8>().ok())
+                        .filter(|&n| n < 16).ok_or_else(|| error("invalid original CGU suffix"))?;
+                    let file = out.join(format!("div-{id:02}.o"));
+                    std::fs::OpenOptions::new().write(true).create_new(true).open(file)
+                        .and_then(|mut dest| dest.write_all(&bytes))
+                        .map_err(|e| error(&format!("private Div test object: {e}")))?;
+                }
+            }
+            return Ok(());
+        }
+        if selected.values().map(BTreeMap::len).sum::<usize>() + additions.len() > 104 {
+            return Err(error("pinned 104-node selection bound exceeded"));
+        }
+        for ((group, name), instance) in additions {
+            selected.entry(group).or_default().insert(name, instance);
+        }
+    }
+    Err(error("native imports did not converge in eight bounded passes"))
+}
+
 fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
     codegen_cgu_with_cmp(tcx, cgu_name, None, false)
 }

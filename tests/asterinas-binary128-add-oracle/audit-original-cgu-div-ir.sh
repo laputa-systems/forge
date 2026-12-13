@@ -9,7 +9,7 @@ out=$root/$mode
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "2a39b6190ba3b85e80528a54910c74399012891d2552a91bf51ee0dfe099b66d" "$plugin" | sha256sum -c -
+  "ccb8da237df4d37a1d2b5d8f584e94823f48b780220af354aa8b18ad1abf7221" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -24,6 +24,10 @@ case $mode in
  staged) args=("${stage[@]}"); receipt='freestanding x86-64 supports integer ABI and values only';;
  div-bits) args=("${bits[@]}"); receipt='QDI_BITS_END:';;
  div-bits-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_BITS=1); receipt='Div bit diagnostic requires the shared Div diagnostic';;
+ div-objects) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS=1 FORGE_VERIFY=1); receipt='QDI_NUMERIC_OBJECTS_END:';;
+ div-objects-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS=1); receipt='Div numeric witness requires the selected native closure';;
+ div-closure) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_VERIFY=1); receipt='QDI_CLOSURE_END:';;
+ div-closure-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1); receipt='Div closure diagnostic requires the original provider census';;
  div-providers) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_VERIFY=1); receipt='QDI_NATIVE_END:';;
  div-providers-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1); receipt='Div provider census requires the native diagnostic';;
  div-native) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_VERIFY=1); receipt='QDI_NATIVE_END:';;
@@ -56,7 +60,12 @@ env -i PATH=/work/tc09/bin:/usr/bin:/bin LD_LIBRARY_PATH=/work/tc09/lib \
     "${argv[@]}" "-Zcodegen-backend=$plugin" -Clto=off "${extra[@]}" >"$out/stdout" 2>"$out/stderr" || rc=$?
 test "$rc" -eq 1
 grep -F "$receipt" "$out/stderr"
+if [[ $mode == div-objects ]]; then
+    test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name div-numeric-witness -print)"
+    test "$(find "$out/div-numeric-witness" -mindepth 1 -maxdepth 1 -type f -name 'div-*.o' | wc -l)" -eq 12
+else
 test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout -print)"
+fi
 if [[ $mode == div ]]; then
     test "$(grep -c '^QDI_OWNER' "$out/stderr")" -eq 3
     test "$(grep -c '^QDI_EDGE' "$out/stderr")" -eq 2
@@ -65,6 +74,9 @@ if [[ $mode == div ]]; then
     grep -F $'QDI_OWNER\t1\t1240360084284758336\tcompiler_builtins.194c668b7234616b-cgu.14\tExternal\tHidden\t' "$out/stderr"
     grep -F $'QDI_OWNER\t2\t12569793887556023740\tcompiler_builtins.194c668b7234616b-cgu.14\tInternal\tDefault\t' "$out/stderr"
     grep -E '^QDI_EDGE' "$out/stderr"
+elif [[ $mode == div-closure || $mode == div-objects ]]; then
+    grep -Fx $'QDI_CLOSURE_SUMMARY\t6\t12\t70\t44' "$out/stderr"
+    grep -E '^QDI_CLOSURE_(UNIT|SUMMARY)' "$out/stderr" | sha256sum | grep -F '2408dd1d4d16fdb051011a703899aa59d81763b02191d62ddc4282ddc3f6dedb'
 elif [[ $mode == div-native || $mode == div-providers ]]; then
     test "$(grep -c '^QDI_NATIVE_OBJ' "$out/stderr")" -eq 2
     grep -Fx $'QDI_NATIVE_OBJ\t6\t2096\t92c901cecc8afe267bb5a6232bd4d785cf6b64d8f063464f3d057342d809046d' "$out/stderr"
@@ -110,6 +122,6 @@ elif [[ $mode == div-shared ]]; then
     ! grep -q QDI_REFUSED "$out/stderr"
     grep -E '^QDI_SHARED_(EDGE|OWNER|OWNER_COUNT)' "$out/stderr"
 else
-    ! grep -Eq 'QDI_END|QDI_SHARED_END|QDI_BITS_END|QDI_IR_END|QDI_NATIVE_END' "$out/stderr"
+    ! grep -Eq 'QDI_END|QDI_SHARED_END|QDI_BITS_END|QDI_IR_END|QDI_NATIVE_END|QDI_CLOSURE_END|QDI_NUMERIC_OBJECTS_END' "$out/stderr"
 fi
 sha256sum "$out/stderr"
