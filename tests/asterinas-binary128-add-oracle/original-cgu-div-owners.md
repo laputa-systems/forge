@@ -93,3 +93,19 @@ Backend SHA-256:
 `c213b4971edb854bcab2ab421cccd94c0748027cf1d64bbd1408ea8eec0113e2`.
 Selected IR stderr SHA-256:
 `44869d495df4b3fb7cc4b80a771ae85f227bf3258790bcd24382bfa9d3c02b0b`.
+
+### Selected native object diagnostic
+
+`div-native` runs the same selected IR through the real Forge compiler.
+Two x86-64 ELF relocatables are created in memory and discarded. The .06
+weak public root relocates to the .14 wrapper, the wrapper relocates to
+the local worker, and all seven shared integer-helper relocations survive.
+The partial .14 object deliberately has 54 unresolved symbols, including
+the original .00 helper imports. This is not a closed linked provider or
+a substitute for the numerical oracle. It does not install, link, or
+publish any object.
+
+Native diagnostic backend SHA-256:
+`d1a0d037cc502a7f15ef2e6b4938fc79ad74042ff77f8cc5eae472165ac1b3ed`.
+The script pins both object digests and checks the selected relocation
+count, weak provider and unresolved-symbol count.

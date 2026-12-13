@@ -9,7 +9,7 @@ out=$root/$mode
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "c213b4971edb854bcab2ab421cccd94c0748027cf1d64bbd1408ea8eec0113e2" "$plugin" | sha256sum -c -
+  "d1a0d037cc502a7f15ef2e6b4938fc79ad74042ff77f8cc5eae472165ac1b3ed" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -24,6 +24,8 @@ case $mode in
  staged) args=("${stage[@]}"); receipt='freestanding x86-64 supports integer ABI and values only';;
  div-bits) args=("${bits[@]}"); receipt='QDI_BITS_END:';;
  div-bits-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_BITS=1); receipt='Div bit diagnostic requires the shared Div diagnostic';;
+ div-native) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_VERIFY=1); receipt='QDI_NATIVE_END:';;
+ div-native-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1); receipt='Div native diagnostic requires the selected IR diagnostic';;
  div-ir) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_VERIFY=1); receipt='QDI_IR_END:';;
  div-ir-wrong-cgu) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1); extra=(-Ccodegen-units=1); receipt='QDI_REFUSED: expected 16 original CGUs';;
  div-ir-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_IR=1); receipt='Div IR diagnostic requires the exact bit and inbound diagnostics';;
@@ -61,6 +63,15 @@ if [[ $mode == div ]]; then
     grep -F $'QDI_OWNER\t1\t1240360084284758336\tcompiler_builtins.194c668b7234616b-cgu.14\tExternal\tHidden\t' "$out/stderr"
     grep -F $'QDI_OWNER\t2\t12569793887556023740\tcompiler_builtins.194c668b7234616b-cgu.14\tInternal\tDefault\t' "$out/stderr"
     grep -E '^QDI_EDGE' "$out/stderr"
+elif [[ $mode == div-native ]]; then
+    test "$(grep -c '^QDI_NATIVE_OBJ' "$out/stderr")" -eq 2
+    grep -Fx $'QDI_NATIVE_OBJ\t6\t2096\t92c901cecc8afe267bb5a6232bd4d785cf6b64d8f063464f3d057342d809046d' "$out/stderr"
+    grep -Fx $'QDI_NATIVE_OBJ\t14\t34248\t418d3b2b7e82af6208981cec5cfeff0522632422eaf09640662da4d2e7f3d137' "$out/stderr"
+    grep -Fx $'QDI_NATIVE_SYMBOL\t6\t__divtf3\tDynamic\ttrue\tfalse' "$out/stderr"
+    test "$(grep -c '^QDI_NATIVE_RELOC' "$out/stderr")" -eq 9
+    test "$(awk -F '\t' '$1=="QDI_NATIVE_SYMBOL" && $2==14 && $6=="true"{++n} END{print n}' "$out/stderr")" -eq 54
+    ! grep -E '^QDI_NATIVE_RELOC.*__divtf3[[:space:]]' "$out/stderr" | grep -q -F $'\t__divtf3\t'
+    grep -E '^QDI_NATIVE_RELOC' "$out/stderr"
 elif [[ $mode == div-bits || $mode == div-ir ]]; then
     test "$(grep -c '^QDI_BIT_EDGE' "$out/stderr")" -eq 13
     test "$(grep -c '^QDI_WIRE' "$out/stderr")" -eq 3
@@ -81,6 +92,6 @@ elif [[ $mode == div-shared ]]; then
     ! grep -q QDI_REFUSED "$out/stderr"
     grep -E '^QDI_SHARED_(EDGE|OWNER|OWNER_COUNT)' "$out/stderr"
 else
-    ! grep -Eq 'QDI_END|QDI_SHARED_END|QDI_BITS_END|QDI_IR_END' "$out/stderr"
+    ! grep -Eq 'QDI_END|QDI_SHARED_END|QDI_BITS_END|QDI_IR_END|QDI_NATIVE_END' "$out/stderr"
 fi
 sha256sum "$out/stderr"

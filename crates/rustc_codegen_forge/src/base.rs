@@ -4179,6 +4179,9 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_IR") {
                 crate::driver::audit_original_div_ir(tcx, [root, wrapper, worker], [normalize, widen, next, shift])
                     .unwrap_or_else(|e| refuse(&e.to_string()));
+                if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE") {
+                    tcx.dcx().fatal("QDI_NATIVE_END: two selected units compiled in memory; no published objects or archive");
+                }
                 tcx.dcx().fatal("QDI_IR_END: three original owners lowered in selected IR only; no object or archive");
             }
             tcx.dcx().fatal("QDI_BITS_END: 13 exact typed bit edges and Div inbound census; no lowering or artifact");

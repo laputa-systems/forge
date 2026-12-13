@@ -1387,6 +1387,7 @@ pub(crate) fn audit_original_div_ir<'tcx>(
         }
         if n != 1 { return Err(err("missing or duplicate original item")); }
     }
+    let mut staged = Vec::new();
     let mut wire = [[0u8; 3]; 3];
     let mut calls = [[0u8; 4]; 4];
     for (group, items, projection) in [
@@ -1440,12 +1441,46 @@ pub(crate) fn audit_original_div_ir<'tcx>(
             }
         }
         eprintln!("QDI_IR_CGU	{group}	{}	{projection:#06x}", cx.module.defined_funcs().count());
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE") {
+            staged.push((group, cx.module));
+        }
     }
     if wire != [[0, 1, 0], [0, 0, 1], [0, 0, 0]] {
         return Err(err(&format!("wrong wire edges: {wire:?}")));
     }
     if calls != [[0, 0, 0, 0], [0, 0, 0, 0], [2, 1, 1, 0], [0, 2, 0, 1]] {
         return Err(err(&format!("wrong integer helper edges: {calls:?}")));
+    }
+    for (group, module) in staged {
+        use object::{Object, ObjectKind, ObjectSection, ObjectSymbol, RelocationTarget};
+        let mut options = compile_options(tcx);
+        options.verify = true;
+        let bytes = crate::backend::compile_module(module, &options)
+            .map_err(|e| err(&format!("native .{group:02}: {e}")))?;
+        let obj = object::File::parse(&*bytes).map_err(|e| err(&format!("{e}")))?;
+        if obj.kind() != ObjectKind::Relocatable || obj.architecture() != object::Architecture::X86_64
+            || obj.format() != object::BinaryFormat::Elf
+        { return Err(err("wrong native object format")); }
+        for sym in obj.symbols() {
+            let name = sym.name().map_err(|e| err(&format!("{e}")))?;
+            if name.is_empty() { continue; }
+            if sym.is_undefined() || ((names.iter().any(|n| n == name) || helper_names.iter().any(|n| n == name)) && sym.is_definition())
+            {
+                eprintln!("QDI_NATIVE_SYMBOL\t{group}\t{name}\t{:?}\t{}\t{}",
+                    sym.scope(), sym.is_weak(), sym.is_undefined());
+            }
+        }
+        for section in obj.sections().filter(|s| s.kind() == object::SectionKind::Text) {
+            for (_, rel) in section.relocations() {
+                let RelocationTarget::Symbol(id) = rel.target() else { continue; };
+                let target = obj.symbol_by_index(id).map_err(|e| err(&format!("{e}")))?;
+                let name = target.name().map_err(|e| err(&format!("{e}")))?;
+                if names.iter().any(|n| n == name) || helper_names.iter().any(|n| n == name) {
+                    eprintln!("QDI_NATIVE_RELOC\t{group}\t{name}\t{:?}", rel.kind());
+                }
+            }
+        }
+        eprintln!("QDI_NATIVE_OBJ\t{group}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
     }
     Ok(())
 }
