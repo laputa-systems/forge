@@ -384,3 +384,21 @@ power. The 44,560 cases include both signs of zero, subnormal/normal
 boundaries, signaling NaN payloads, infinities, zero exponent, and signed
 exponents at and around every power of two through INT_MIN/INT_MAX.
 There is no Forge proof implied by a successful LLVM replay.
+
+For the opt-in native proof, run `emit-quad-add.sh CAPTURE OUT FORGE powi`
+inside the exact pinned Alpine receipt environment. Its typed manifest
+contains eight concrete bodies, nine direct edges, and exactly two
+primitive operation sites (one Mul and one Div), with no skipped upstream
+boundary. The actual helper source ABIs are checked independently as
+non-unwinding direct C two-quad inputs and a quad output. The only admitted
+source-level read-only data are the NUL-terminated `pow.rs` path and three
+immutable location records: 11:13 and 17:9 for `MulAssign`, and 13:9 for
+the fixed single-bit shift assertion. The latter is included in the
+compiler data inventory even if not referenced by retained machine code.
+
+Use `./run-powi.sh POWI_OBJECT NATIVE_MUL_OBJECT NATIVE_DIV_OBJECT` to
+link only the three exact Forge providers (no LLVM input). Checks cover
+missing PowI/Mul/Div and competing real LLVM weak providers. Set
+`KEEP_PROOF` to an absolute nonexistent directory to preserve the
+static candidate image and linker map. This is not a builtins archive or
+full guest build.

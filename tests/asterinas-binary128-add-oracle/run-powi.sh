@@ -9,8 +9,14 @@ case "$#" in 0|3) ;; *) exit 92;; esac
 for arg; do case "$arg" in /*) ;; *) exit 92;; esac; done
 printf '%s  %s\n' dd3f2fa73cf382923301557c56e99463bb577f2e46726e0596bd1608e30e4c9a "$archive" | sha256sum -c -
 printf '%s  %s\n' 60af7aeccb86fd2592997a17197ffd2d3f5e121a9d7953459d6825d0f70667e9 "$lld" | sha256sum -c -
-out=$(mktemp -d)
-trap 'rm -rf -- "$out"' EXIT
+if [ -n "${KEEP_PROOF:-}" ]; then
+    case "$KEEP_PROOF" in /*) ;; *) exit 92;; esac
+    out=$KEEP_PROOF
+    mkdir -m 700 -- "$out"
+else
+    out=$(mktemp -d)
+    trap 'rm -rf -- "$out"' EXIT
+fi
 cd "$out"
 PYTHONDONTWRITEBYTECODE=1 python3 "$src/powi-vectors.py" vectors.bin
 printf '%s  %s\n' 914a7236cf76b6e5b04439536ef7a2122b514c27cc4101ac89be756a41cec9de vectors.bin | sha256sum -c -
@@ -46,12 +52,23 @@ case "$#" in
         test "$(nm -u "$1" | awk '{print $NF}')" = "$(printf '__divtf3\n__multf3')"
         test "$(nm -g --defined-only "$2" | awk '{print $NF}')" = __multf3
         test "$(nm -g --defined-only "$3" | awk '{print $NF}')" = __divtf3
-        test -z "$(nm -u "$2" "$3" | awk '$1 == "U"')"
+        test -z "$(nm -u "$2")"
+        test -z "$(nm -u "$3")"
+        for candidate; do
+            readelf -hW "$candidate" > candidate.header
+            grep -Eq 'Type:.*REL ' candidate.header
+            grep -Fq 'Advanced Micro Devices X86-64' candidate.header
+        done
         for member_symbol in '13 __powitf2' '01 __multf3' '06 __divtf3'; do
             member_no=${member_symbol%% *}; symbol=${member_symbol#* }
             ar p "$archive" "compiler_builtins-ec5498c06180fc36.compiler_builtins.194c668b7234616b-cgu.$member_no.rcgu.o" > competitor.o
             test "$(nm -g --defined-only competitor.o | awk -v n="$symbol" '$NF == n { print $2 }')" = W
-            test "$(nm -g --defined-only "$@" competitor.o | awk -v n="$symbol" '$NF == n { c++ } END { print c }')" -eq 2
+            check_provider_count() {
+                nm -g --defined-only "$@" | awk -v n="$symbol" '$NF == n { c++ } END { exit c != 1 }'
+            }
+            check_provider_count "$@"
+            if check_provider_count "$@" competitor.o; then exit 96; fi
+            echo "competing pinned LLVM $symbol refused before candidate link"
         done
         if link_probe "$1" "$3" -o no-mul > no-mul.log 2>&1; then exit 93; fi
         if link_probe "$1" "$2" -o no-div > no-div.log 2>&1; then exit 93; fi

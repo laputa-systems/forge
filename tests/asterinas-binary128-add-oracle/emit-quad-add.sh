@@ -28,6 +28,15 @@ case "$mode" in
     div-object-refused) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_DIV_OBJECT=1
          receipt='select the isolated division mode without another wire mode'
          object= ;;
+    powi) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_POWI_OBJECT=1
+          receipt='quad powi closure emitted an isolated scratch object; no archive or guest link'
+          object=forge-quad-powi-probe.o ;;
+    powi-refused) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_POWI_OBJECT=1
+          receipt='select the isolated power mode without another wire mode'
+          object= ;;
+    powi-inventory) flag=FORGE_AUDIT_PINNED_QUAD_POWI_CLOSURE=1
+         receipt='quad add closure inventory only; no artifact emitted'
+         object= ;;
     div-inventory) flag=FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE=1
          receipt='quad add closure inventory only; no artifact emitted'
          object= ;;
@@ -42,7 +51,7 @@ esac
 extra=()
 case "$mode" in
     sub-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT=1) ;;
-    wide-shift-refused|div-refused|div-object-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT=1) ;;
+    wide-shift-refused|div-refused|div-object-refused|powi-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT=1) ;;
 esac
 [[ $capt == /* && $out == /* && $plugin == /* && -f $plugin && ! -e $out ]]
 printf '%s  %s\n' f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$capt/argv.nul" | sha256sum -c -
