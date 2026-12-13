@@ -183,6 +183,190 @@ competing-provider, conflicting-mode and missing-delta controls refused.
 The unchanged original Add mode emitted byte-identical output and passed
 its 108,143-case replay on the same backend.
 
+## Division: independent reference and typed no-emission inventory
+
+The immediate follow-up to Add/Sub is `__divtf3` from the exact Nov 9
+`compiler-builtins/src/float/div.rs` (source SHA-256
+`86fbee644525dfcd7ea9d1afad378fe97b55e49b33866eeecbd905fc0a0ced2e`).
+It is not subtraction-sized: the native reference uses reciprocal
+iterations, integer `u128`/software `u256` widening, iterator machinery,
+Normalize, and cold control-flow code.
+
+```sh
+python3 div-vectors.py /absolute/new-vectors.bin
+ARCHIVE=/absolute/pinned-llvm.rlib RUST_LLD=/absolute/pinned/rust-lld \
+    sh run-div-reference.sh /absolute/new-vectors.bin
+```
+
+The integer oracle divides exact significands and rounds the quotient
+directly, including subnormal ties and signed/nonfinite cases; it does
+not emulate the reciprocal algorithm in the pinned reference. The
+separate LLVM executable matched 84,716 raw cases and the absent-provider
+negative failed closed. Exact vector SHA-256:
+`80e8698a616a8e2de59382ee3cf004a672ff3bf13a49766bb6d22ee7067d1a18`.
+The static reference executable SHA-256:
+`b893c11ba383a2eeff60533de39070f4f959e3ad9e5abc659beb2de34cbd8f53`.
+
+An auxiliary link with the same ordered inputs and `--emit-relocs`
+also passed the corpus. Starting at the actual `__divtf3` in the link
+trace, the independent linked-code scan found 74 functions, 168 direct
+transfers and 162 local branches. Within those reachable function
+address ranges, retained executable relocations confirmed 168 code
+targets and 62 read-only data references. The latter resolve to 58
+distinct input sections in the linker map, owned by CGUs .00 (52),
+.06 (4), .02 (1) and .15 (1). These are reference observations, not
+permissions for a candidate: do not copy the Add-only path/location
+allowlist or treat a numeric immediate as a proven data pointer.
+
+In the same captured Alpine paths, use `emit-quad-add.sh CAPTURE NEW_OUT
+BACKEND div-inventory` for the exact pre-emission typed inventory. It
+uses the existing instance and ABI visitor and cannot select an object
+output or run with another wire mode. Do not change flags to obtain a
+smaller reference, import the LLVM provider into a candidate, or claim
+that the Forge archive/guest passes this division lane.
+
+The exact typed inventory completed with 104 instances, 221 local direct
+edges, two resolved intrinsics, and 14 upstream-locality boundary rows
+(`X`). Row SHA-256:
+`4c767eb9e53d3a14cd6e194e19c88b0a61d542095775a08d45961c6743eea6aa`.
+The locality predicate is rustc's compiler-builtins
+`is_call_from_compiler_builtins_to_upstream_monomorphization`, also used
+by Forge's direct-call lowering before its trap path. The boundary rows
+carry the exact resolved callee identity, owner, block, and FnAbi and do
+not descend into unavailable upstream MIR. They are not evidence that
+the Forge candidate actually emitted the expected traps. The conflicting
+wire-mode negative recorded only logs and no artifact.
+
+The immediate native gate is a genuine pinned `u256` ABI witness rather
+than a new generic quad mapping. The exact Rust widening helpers take
+two direct `u128` values and return a 32-byte, 16-aligned `u256` indirectly.
+The `u256` shift takes that type as a Rust ABI Pair and returns it
+indirectly as well. Qualify both real call edges, with independently
+checked limb order, before authorizing the Div closure. Then record its
+candidate-only data graph, the resolved cold traps, and run the full raw
+corpus without an LLVM input. This checkpoint emits no Div object.
+
+### Real pinned `u256` shift wire witness
+
+The Div reference's linked `next_guess::<u128>` calls the real .02
+`<u256 as Shr<u32>>::shr` with 127 in R9D. Its input comes from the
+genuine widening multiply's indirect output. The shift receives an
+aligned result pointer in RDI, the high `u128` low/high words in RSI/RDX,
+the low `u128` low/high words in RCX/R8, and the count in R9D. It returns
+that pointer in RAX and writes high `u128` at offsets 0/8 and low
+`u128` at 16/24.
+
+`ARCHIVE=/absolute/pinned-llvm.rlib RUST_LLD=/absolute/pinned/rust-lld sh run-wide-shift-reference.sh`
+calls the actual archive symbol and proves its selected member in every
+link. It checks 48 independent inputs at **every** count 0–255 (12,288
+cases), with distinct four-word sentinels, exact integer expected values,
+result pointer identity and redzones. The swapped Pair input exits 1.
+The invalid count 256 triggers SIGILL in the exact pinned callee; linked
+disassembly contains its `ud2`, and there is no undefined panic symbol.
+Removing the provider fails closed. The existing Div reference replay
+also rechecks the actual caller's count setup and direct call before all
+84,716 arithmetic cases.
+
+This is the real LLVM-side contract for one concrete rustc layout.
+It is not permission to enable generic aggregate or vector transport, and
+it does not prove that Forge emits the same ABI or cold trap.
+
+### Forge-only isolated wide shift
+
+On the captured Alpine paths, select `wide-shift` as the fourth replay
+argument. The scratch emitter locks the real .02 implementation by
+DefPathHash, exact pinned source contents, pure integer Pair/indirect
+FnAbi, and the five-instance typed closure including the one upstream
+panic boundary. Quad transport remains off. Its explicit data gate
+accepts only the exact immutable overflow message, two source paths
+and seven owned location pointers: six at the `impl_common!(u256)`
+expansion and one from `fmt::Arguments::from_str`. The initial
+overly narrow message-only gate returned a diagnostic and no object.
+
+```sh
+bash emit-quad-add.sh /absolute/capture /absolute/new-out /absolute/backend.so wide-shift
+ARCHIVE=/absolute/pinned-llvm.rlib RUST_LLD=/absolute/pinned/rust-lld \
+    sh run-wide-shift-reference.sh /absolute/new-out/forge-wide-shift-probe.o
+```
+
+The reference archive in candidate mode only supplies the rejected
+competition control, never a candidate link input. The native object
+retained two local call edges, one code-to-message reference, and the
+seven pinned read-only location pointers. It had no undefined symbols,
+SIMD or dynamic dependence. All 12,288 exact results matched the LLVM
+reference and integer oracle; the Pair swap exited 1, out-of-range 256
+trapped with SIGILL, and no-provider and conflicting-mode controls
+refused. The Forge candidate object SHA-256 is
+`6d8f7ffad34a207ed1f7680bd8de742af9947be6b169b970b51466a02b9c9cbd`.
+
+A second, supplemental outgoing-call witness uses the checked-in
+`wide-caller.rs` with the same Forge backend (target
+`x86_64-unknown-none`, edition 2024, library object, static relocations,
+no red zone, panic abort, no LLVM fallback and no quad transport):
+the optional second argument to the harness is that object. The
+Forge-emitted caller reached the real Forge-emitted pinned shift and
+passed the same 12,288 cases. It is an ABI-only caller, not a claim that
+Forge has emitted Div's real `next_guess`. The validated Add output
+stayed byte-identical and the Div diagnostic receipt did not change.
+This mode publishes no archive or guest artifact.
+
+### Forge-only isolated division
+
+The fourth replay argument `div` emits only the source-locked actual
+`__divtf3` closure. It checks the captured 341-row typed manifest,
+including its exact previously verified wide-shift identity, and
+uses the backend's normal compiler-builtins cold-boundary trap rule.
+The first data-gated replay refused with no object. Review then
+reconstructed all 117 hashed declarations against their independently
+decoded contents: 103 source locations with exact zero-addend pointers,
+eight source paths and six static panic/precondition strings. This
+authorization is not allocation-ID based, and does not admit unrelated
+data, imports, assembly, aliases, mutable data or dynamic linkage.
+
+```sh
+bash emit-quad-add.sh /absolute/capture /absolute/new-out /absolute/backend.so div
+ARCHIVE=/absolute/pinned-llvm.rlib RUST_LLD=/absolute/pinned/rust-lld \
+    sh run-div-reference.sh /absolute/div-vectors.bin /absolute/new-out/forge-quad-div-probe.o
+```
+
+The LLVM archive supplies the explicit rejected-competition control,
+not an input to the candidate link. The candidate object SHA-256 is
+`2b8cf8f707c851ef1ecb905354938127a69e26e1519f109d770333f505741a7e`.
+The exact candidate-only ELF
+`b0a21f42de93349de941230c32e47edd63a893556fdf7bb9b9d95dd5f26cdaa7`
+and a relocation-preserving audit link both matched all 84,716 raw
+integer-oracle divisions; the separately linked LLVM reference also
+passed. The independent linked scanner traversed 74 functions, 158 local
+direct transfers, 180 local branches and 60 RIP-relative read-only data
+references, with no unresolved symbol or SIMD. The readback proved the
+actual private division chain reaches the qualified wide shift and its
+two retained Normalize call sites. Missing, competing and conflicting
+mode controls refuse.
+
+The emitted object contains 103 data-to-path relocations. Its 218 code
+relocations are 158 local code calls and 60 reads of immutable local
+data; the linked input map matches 54 source locations and all six
+message starts exactly, with no address-like immediates counted as
+proof. The literal origins in candidate machine-code offsets are:
+
+| Literal owner | Body offset | Bytes |
+| --- | --- | --- |
+| `reciprocal_precision::<f128>`, full iteration | `0x0f` | 37 |
+| `reciprocal_precision::<f128>`, invalid iterations | `0x98` | 28 |
+| `<u256 as Shr<u32>>::shr`, overflow | `0x2b` | 36 |
+| `u128::unchecked_shr` precondition | `0x0d` | 185 |
+| `u128::unchecked_shl` precondition | `0x0d` | 185 |
+| `usize::unchecked_add` precondition | `0x15` | 186 |
+
+These are exact scratch receipts, not generic promotion or valid
+execution of cold trap paths. The reviewed placement and contents are
+version-bound. They neither stage the complete compiler-builtins archive
+nor change the guest or its default codegen.
+
+On the final backend the previous Add, Sub and standalone wide-shift
+objects were byte-identical and passed their full native replays. The
+read-only diagnostic remained byte-identical at stable typed-row scope.
+
 ## Independent emitted-object gate
 
 The scratch-only `audit.py` admits a list of **native x86-64 relocatable

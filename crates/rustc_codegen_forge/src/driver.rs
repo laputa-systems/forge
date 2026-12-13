@@ -508,7 +508,11 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     {
         return Err(forge::Error("quad scratch emission requires local function definitions and no assembly".into()));
     }
-    if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
+    if crate::pinned_wide_shift_object() {
+        verify_pinned_wide_shift_data(&mcx.module)?;
+    } else if crate::pinned_quad_div_object() {
+        verify_pinned_quad_div_data(&mcx.module)?;
+    } else if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
         verify_pinned_quad_location_data(&mcx.module)?;
     } else if crate::pinned_quad_narrow_object() {
         verify_pinned_quad_narrow_data(&mcx.module)?;
@@ -597,6 +601,99 @@ fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result
     if kinds.len() != 3 || locations[0] != LOCATIONS || locations[1] != [(1363, 5)] {
         return Err(refuse("source location identity differs from pinned reference"));
     }
+    Ok(())
+}
+
+// Each vertex is hashed by contents, alignment and its pointer topology,
+// not by allocation IDs. Keep duplicates: locally owning the same path at
+// distinct sites is relevant to the exact scratch emission.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn verify_pinned_quad_div_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
+    use crate::backend::ir::{DataKind, Linkage, Symbol};
+    let error = |s: &str| forge::Error(format!("quad division data: {s}"));
+    let decls = &module.decls;
+    let datas = &decls.datas;
+    if datas.len() > 256 || !decls.data_aliases.is_empty() {
+        return Err(error("unreviewed aliases or data count"));
+    }
+    let mut rows = Vec::new();
+    for data in datas {
+        if data.linkage != Linkage::Local || data.kind != DataKind::ReadOnly
+            || data.used || data.compiler_used || data.section.is_some()
+            || data.bytes.len() > 4096 || data.relocs.len() > 8
+        {
+            return Err(error("non-local, retained, mutable or unexpectedly large data"));
+        }
+        let mut fields = Vec::new();
+        for r in &data.relocs {
+            let Symbol::Data(target) = r.target else { return Err(error("non-data pointer")); };
+            let dest = datas.get(target.index()).ok_or_else(|| error("invalid pointer owner"))?;
+            if !dest.relocs.is_empty() || r.addend != 0 || data.align != 8 || r.offset != 0
+                || data.bytes.get(r.offset as usize..r.offset as usize+8) != Some(&[0; 8])
+            {
+                return Err(error("pointer target must be flat, aligned at a zeroed slot, and have no addend"));
+            }
+            fields.push(format!("{}:{}:{}:{}", r.offset, dest.align, dest.bytes.len(), blake3::hash(&dest.bytes)));
+        }
+        fields.sort();
+        let pointers = if fields.is_empty() { "-".to_owned() } else { fields.join(";") };
+        rows.push(format!("{}\t{}\t{}\t{pointers}", data.align, data.bytes.len(), blake3::hash(&data.bytes)));
+    }
+    rows.sort();
+    let expected = include_str!("quad_div_data.txt").lines().collect::<Vec<_>>();
+    if !rows.iter().map(String::as_str).eq(expected) {
+        for row in rows { eprintln!("QDD_ROW\t{row}"); }
+        return Err(error("data differs from exact reviewed ownership manifest"));
+    }
+    Ok(())
+}
+
+// Match source-owned native data by contents and relocations, never allocation IDs.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn verify_pinned_wide_shift_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
+    use crate::backend::ir::{DataKind, Linkage, Symbol};
+    const MESSAGE: &[u8] = b"attempt to shift right with overflow";
+    const FMT: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/core/src/fmt/mod.rs\0";
+    const BIG: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/math/../../../libm/src/math/support/big.rs\0";
+    let error = |msg: &str| forge::Error(format!("wide shift caller data: {msg}"));
+    let decls = &module.decls;
+    let datas = &decls.datas;
+    if datas.len() != 10 || !decls.data_aliases.is_empty() {
+        return Err(error("expected only the message, two source paths, and seven locations"));
+    }
+    let flat = |bytes: &[u8]| datas.iter().position(|d| d.bytes == bytes)
+        .ok_or_else(|| error("missing exact message or source path"));
+    let message = flat(MESSAGE)?;
+    let fmt = flat(FMT)?;
+    let big = flat(BIG)?;
+    let mut locations = [0_u8; 2];
+    for (i, data) in datas.iter().enumerate() {
+        if data.linkage != Linkage::Local || data.kind != DataKind::ReadOnly
+            || data.used || data.compiler_used || data.section.is_some()
+        {
+            return Err(error("non-local, retained, or mutable data"));
+        }
+        if [message, fmt, big].contains(&i) {
+            if data.align != 1 || !data.relocs.is_empty() {
+                return Err(error("message and paths must be flat align-1 strings"));
+            }
+            continue;
+        }
+        let [r] = data.relocs.as_slice() else { return Err(error("location must have exactly one pointer")); };
+        let (n, len, line, col) = match r.target {
+            Symbol::Data(d) if d.index() == big => (0, BIG.len() - 1, 189_u32, 1_u32),
+            Symbol::Data(d) if d.index() == fmt => (1, FMT.len() - 1, 820_u32, 38_u32),
+            _ => return Err(error("unreviewed source path or pointer owner")),
+        };
+        if data.align != 8 || r.offset != 0 || r.addend != 0 || data.bytes.len() != 24
+            || data.bytes[..8] != [0; 8] || data.bytes[8..16] != (len as u64).to_le_bytes()
+            || data.bytes[16..20] != line.to_le_bytes() || data.bytes[20..24] != col.to_le_bytes()
+        {
+            return Err(error("unreviewed source location bytes or relocation"));
+        }
+        locations[n] += 1;
+    }
+    if locations != [6, 1] { return Err(error("changed exact source-location multiplicity")); }
     Ok(())
 }
 

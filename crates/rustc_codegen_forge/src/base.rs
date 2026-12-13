@@ -2746,6 +2746,8 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || crate::pinned_quad_add_object()
         || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
+        || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")
+        || crate::pinned_wide_shift_object() || crate::pinned_quad_div_object()
     {
         pinned_quad_scalar_closure(tcx, &["__addtf3"], crate::pinned_quad_add_object());
     }
@@ -2934,7 +2936,13 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     let sess = tcx.sess;
     let multiply = root_symbol == "__multf3";
     let subtract = crate::pinned_quad_sub_object() || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE");
-    if ((multiply || cmp || narrow) && (subtract || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT")
+    let divide_emit = crate::pinned_quad_div_object();
+    let divide = divide_emit || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE");
+    let wide_shift = crate::pinned_wide_shift_object();
+    if ((multiply || cmp || narrow)
+        && (divide || wide_shift || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_DIV_OBJECT")
+            || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_WIDE_SHIFT_OBJECT")))
+        || ((multiply || cmp || narrow) && (subtract || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT")
             || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT")
             || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE")
             || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
@@ -2944,6 +2952,37 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         || (!narrow && crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NARROW_OBJECT"))
     {
         refuse("select exactly one pinned quad scalar experiment");
+    }
+    if wide_shift && (divide || subtract || crate::scratch_quad_transport()
+        || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT"))
+    {
+        refuse("wide shift requires standalone integer-only mode");
+    }
+    if wide_shift {
+        let source = sess.opts.sysroot.path().join(
+            "lib/rustlib/src/rust/library/compiler-builtins/libm/src/math/support/big.rs",
+        );
+        let data = std::fs::read(source).unwrap_or_else(|_| refuse("missing pinned wide shift source"));
+        if blake3::hash(&data).to_hex().as_str() != "9803eacacd8cbfea11403a94d9b72f836a9b92ba74f820bd0ac1cc69f3f3f220" {
+            refuse("changed pinned wide shift source");
+        }
+    }
+    if divide && (subtract || crate::pinned_quad_add_object()
+        || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT")
+        || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
+        || (divide_emit && crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")))
+    {
+        refuse("select the isolated division mode without another wire mode");
+    }
+    if divide_emit {
+        let tree = sess.opts.sysroot.path().join("lib/rustlib/src/rust/library/compiler-builtins");
+        for (relative, digest) in [
+            ("compiler-builtins/src/float/div.rs", "70a5e69ade451ed41265b7147bbe8353933e3971a2463e6b409a1e3311a11226"),
+            ("libm/src/math/support/big.rs", "9803eacacd8cbfea11403a94d9b72f836a9b92ba74f820bd0ac1cc69f3f3f220"),
+        ] {
+            let bytes = std::fs::read(tree.join(relative)).unwrap_or_else(|_| refuse("missing pinned division source"));
+            if blake3::hash(&bytes).to_hex().as_str() != digest { refuse("changed pinned division source"); }
+        }
     }
     if subtract {
         if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT")
@@ -2970,13 +3009,20 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     {
         refuse("expected codegen without unwind, LTO, incremental state or native libraries");
     }
-    let root_symbols: &[&str] = if subtract { &["__addtf3", "__subtf3"] } else { root_symbols };
+    let root_symbols: &[&str] = if divide { &["__divtf3"] }
+        else if subtract { &["__addtf3", "__subtf3"] } else { root_symbols };
     let mut chosen = vec![None; root_symbols.len()];
     for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
         for (item, _) in cgu.items_in_deterministic_order(tcx) {
             let MonoItem::Fn(instance) = item else { continue };
-            let symbol = crate::instance_symbol_name(tcx, instance);
-            let Some(slot) = root_symbols.iter().position(|root| *root == symbol) else { continue; };
+            let slot = if wide_shift {
+                if quad_instance_hash(tcx, instance) != (1822944698280730987, 12108566505596146610) { continue; }
+                0
+            } else {
+                let symbol = crate::instance_symbol_name(tcx, instance);
+                let Some(slot) = root_symbols.iter().position(|root| *root == symbol) else { continue; };
+                slot
+            };
             if !instance.def_id().is_local() || !matches!(instance.def, InstanceKind::Item(_))
                 || !instance.args.is_empty() || chosen[slot].is_some_and(|old| old != instance)
             {
@@ -2994,6 +3040,23 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     for root in chosen {
         let root = root.unwrap_or_else(|| refuse("missing pinned C root"));
         let abi = cx.fn_abi_of_instance(root, ty::List::empty());
+        if wide_shift {
+            use rustc_abi::{BackendRepr, Primitive, Scalar};
+            let is_u128 = |scalar: Scalar| matches!(scalar.primitive(), Primitive::Int(rustc_abi::Integer::I128, false));
+            let [pair, shift] = &abi.args[..] else { refuse("wide shift requires exactly two arguments") };
+            if abi.conv != CanonAbi::Rust || abi.c_variadic || abi.can_unwind
+                || pair.layout.ty != abi.ret.layout.ty || !matches!(pair.mode, PassMode::Pair(..))
+                || !matches!(pair.layout.backend_repr, BackendRepr::ScalarPair { a, b, .. } if is_u128(a) && is_u128(b))
+                || pair.layout.size.bytes() != 32 || pair.layout.align.bytes() != 16
+                || shift.layout.ty != tcx.types.u32 || !matches!(shift.mode, PassMode::Direct(_))
+                || !matches!(abi.ret.mode, PassMode::Indirect { .. })
+                || abi.ret.layout.size.bytes() != 32 || abi.ret.layout.align.bytes() != 16
+            {
+                refuse("wide shift no longer has the exact integer Pair/indirect ABI");
+            }
+            nodes.push(root);
+            continue;
+        }
         let expected_return = if narrow {
             abi.ret.layout.ty == tcx.types.f64 && abi.ret.layout.size.bytes() == 8
                 && matches!(abi.ret.mode, PassMode::Direct(_))
@@ -3028,7 +3091,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     let mut data = std::collections::BTreeSet::new();
     let mut i = 0;
     while i < nodes.len() {
-        if nodes.len() > if narrow { 256 } else if multiply { 96 } else { 64 } { refuse("unreviewed closure expansion"); }
+        if nodes.len() > if narrow || divide { 256 } else if multiply { 96 } else { 64 } { refuse("unreviewed closure expansion"); }
         let node = nodes[i];
         i += 1;
         let id = identity(node);
@@ -3075,6 +3138,15 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                 }
             }
             match dest.def {
+                // The compiler's own builtins locality policy distinguishes
+                // skipped upstream monomorphizations from imported bodies.
+                // Inventory the resolved ABI, but never query unavailable MIR
+                // or silently admit this boundary to a future native link.
+                InstanceKind::Item(_) if (divide || wide_shift)
+                    && rustc_codegen_ssa::base::is_call_from_compiler_builtins_to_upstream_monomorphization(tcx, dest) => {
+                    manifest.insert(format!("X\t{id}\t{}\t{dest_id}\t{}\t{}",
+                        idx.index(), tcx.def_path_str(dest.def_id()), shape(dest)));
+                }
                 InstanceKind::Item(_) if !tcx.is_foreign_item(dest.def_id())
                     && (dest.def_id().is_local() || tcx.crate_name(dest.def_id().krate).as_str() == "core") => {
                     if seen.insert(dest) { nodes.push(dest); }
@@ -3087,8 +3159,12 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             }
         }
     }
-    if emit && !narrow {
-        let (manifest_text, object) = if cmp {
+    if (emit || wide_shift || divide_emit) && !narrow {
+        let (manifest_text, object) = if wide_shift {
+            (include_str!("wide_shift_typed_closure.txt"), "forge-wide-shift-probe.o")
+        } else if divide_emit {
+            (include_str!("quad_div_typed_closure.txt"), "forge-quad-div-probe.o")
+        } else if cmp {
             (include_str!("quad_cmp_typed_closure.txt"), "forge-quad-cmp-probe.o")
         } else if multiply {
             (include_str!("quad_mul_typed_closure.txt"), "forge-quad-mul-probe.o")
@@ -3113,6 +3189,12 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
         use std::io::Write;
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
+        if wide_shift {
+            tcx.dcx().fatal("wide shift emitted an isolated integer-only scratch object; no archive or guest link");
+        }
+        if divide_emit {
+            tcx.dcx().fatal("quad div closure emitted an isolated scratch object; no archive or guest link");
+        }
         let label = if cmp { "quad cmp" } else if multiply { "quad mul" } else { "quad add" };
         if subtract {
             tcx.dcx().fatal("quad sub closure emitted an isolated two-root scratch object; no archive or guest link");
