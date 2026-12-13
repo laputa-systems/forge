@@ -1442,7 +1442,7 @@ fn codegen_terminator_inner<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb_data: &'
             fx.bcx.switch_to_block(failure);
             fx.bcx.seal_block(failure);
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-            if crate::pinned_quad_add_object() {
+            if crate::pinned_quad_add_object() || crate::pinned_quad_narrow_object() {
                 let lang_item = match &**msg {
                     AssertKind::BoundsCheck { .. } => LangItem::PanicBoundsCheck,
                     AssertKind::MisalignedPointerDereference { .. } => LangItem::PanicMisalignedPointerDereference,
@@ -3063,6 +3063,30 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>, narrow: bool) -> ! {
         use std::io::Write;
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
         tcx.dcx().fatal("quad add closure emitted an isolated scratch object; no archive or guest link");
+    }
+    if narrow && crate::pinned_quad_narrow_object() {
+        // Each normalized record (unprefixed TSV) plus one newline, ordered
+        // by the exact pinned diagnostic. Hash commits to complete typed graph
+        // and data without embedding the 230 human-readable rows.
+        let digest = |rows: &std::collections::BTreeSet<String>| {
+            let mut h = blake3::Hasher::new();
+            for row in rows { h.update(row.as_bytes()); h.update(b"\n"); }
+            h.finalize().to_hex()
+        };
+        if digest(&manifest).as_str() != "9f990ad4db4d39196dda4edd669cbfa2d4c72f8df8ffca0bcd6c4a978b5e85e4"
+            || digest(&data).as_str() != "ccdedebf2238f657316265afc7417ceb90fe3416fdc1fda3baf5a634220c812c"
+        {
+            refuse("typed narrow graph or data differs from reviewed manifest");
+        }
+        let bytes = crate::driver::emit_pinned_quad_probe(tcx, &nodes)
+            .unwrap_or_else(|e| refuse(&e.to_string()));
+        let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output directory required"))
+            .join("forge-quad-narrow-probe.o");
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
+            .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
+        use std::io::Write;
+        file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
+        tcx.dcx().fatal("quad narrow closure emitted an isolated scratch object; no archive or guest link");
     }
     if narrow {
         for row in &dump { eprintln!("QNC_ITEM\t{row}"); }

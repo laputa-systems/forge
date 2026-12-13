@@ -7,7 +7,7 @@ out=${2:?pass a fresh absolute scratch directory}
 plugin=${3:?pass the absolute Forge backend with narrow inventory enabled}
 negative=${4:-}
 [[ $capt == /* && $out == /* && $plugin == /* && -f $plugin && ! -e $out ]]
-[[ -z $negative || $negative == --source-negative ]]
+[[ -z $negative || $negative == --source-negative || $negative == --native ]]
 printf '%s  %s\n' f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$capt/argv.nul" | sha256sum -c -
 IFS= read -r cwd < "$capt/cwd"
 [[ $cwd == /work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins ]]
@@ -31,7 +31,7 @@ for i in "${!argv[@]}"; do
         *:--emit=*) argv[$i]=--emit=link=$out/must-not-exist.rlib; ((++emits));;
         *:"$cwd/src/lib.rs")
             ((++sources))
-            if [[ -n $negative ]]; then argv[$i]=$out/lookalike/compiler-builtins/src/lib.rs; fi;;
+            if [[ $negative == --source-negative ]]; then argv[$i]=$out/lookalike/compiler-builtins/src/lib.rs; fi;;
         *:-Zcodegen-backend=*|*:-Cincremental=*|*:-Clto=*|*:--out-dir=*) exit 98;;
     esac
     previous=$arg
@@ -39,16 +39,24 @@ done
 (( emits == 1 && dirs == 1 && sources == 1 ))
 cd "$cwd"
 status=0
+native=()
+if [[ $negative == --native ]]; then native=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_NARROW_OBJECT=1); fi
 env -i PATH=/work/tc09/bin:/usr/bin:/bin LD_LIBRARY_PATH=/work/tc09/lib \
     FORGE_EXPERIMENTAL_X86_NONE=1 FORGE_NO_LLVM_FALLBACK=1 \
-    FORGE_AUDIT_PINNED_QUAD_NARROW_INSTANCE=1 \
+    FORGE_AUDIT_PINNED_QUAD_NARROW_INSTANCE=1 "${native[@]}" \
     "${argv[@]}" "-Zcodegen-backend=$plugin" > "$out/stdout" 2> "$out/stderr" || status=$?
 test "$status" = 1
-test "$(find "$out" -maxdepth 1 -type f | wc -l)" -eq 2
-if [[ -n $negative ]]; then
+if [[ $negative == --native ]]; then
+    grep -F 'quad narrow closure emitted an isolated scratch object; no archive or guest link' "$out/stderr"
+    test -s "$out/forge-quad-narrow-probe.o"
+    test "$(find "$out" -maxdepth 1 -type f | wc -l)" -eq 3
+    sha256sum "$out/forge-quad-narrow-probe.o"
+elif [[ $negative == --source-negative ]]; then
+    test "$(find "$out" -maxdepth 1 -type f | wc -l)" -eq 2
     grep -F 'expected exact pinned freestanding compiler_builtins source entry' "$out/stderr"
     ! grep -q '^QNC_' "$out/stderr"
 else
+    test "$(find "$out" -maxdepth 1 -type f | wc -l)" -eq 2
     grep -F 'quad narrowing inventory only; no artifact emitted' "$out/stderr"
     grep '^QNC_ITEM' "$out/stderr" >"$out/items.tsv"
     grep '^QNC_ROW' "$out/stderr" >"$out/graph.tsv"

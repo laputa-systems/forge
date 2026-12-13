@@ -102,3 +102,47 @@ how to check Forge next, not proof of its emitted call/trap/data
 semantics. Keep this read-only until ordinary typed lowering, reachable
 terminal behavior and every retained caller-data reference have been
 audited and an isolated object passes the native oracle without LLVM.
+The following isolated checkpoint does that for this root only.
+
+## Isolated native Forge checkpoint
+
+```sh
+bash tests/asterinas-binary128-narrow/typed-inventory.sh \
+  "$EXACT_OSDK_CAPTURE" "$FRESH_ABSOLUTE_OUTPUT" "$FORGE_BACKEND" --native
+CANDIDATE="$FRESH_ABSOLUTE_OUTPUT/forge-quad-narrow-probe.o"
+python3 tests/asterinas-binary128-narrow/audit-data.py "$EXACT_OSDK_LLVM_RLIB" "$CANDIDATE"
+sh tests/asterinas-binary128-narrow/forge-candidate.sh \
+  "$CANDIDATE" "$PINNED_NOV9_RUST_LLD" "$SECOND_FRESH_OUTPUT"
+```
+
+The optional native arm compares complete typed graph and data digests
+before lowering. Its post-lowering data guard admits exactly two pinned
+source paths, the immutable 185-byte precondition diagnostic, and the
+reviewed 33 caller-location structures. All are local read-only data;
+every location carries exactly one relocation to its correct path.
+Forge preserves one second copy of trunc.rs:23:22; LLVM merges it and
+pools source strings. An independent native relocation walk from the
+public symbol reaches 68 LLVM sections, including 35 data sections,
+and 69 Forge sections, including 36 data sections. The reachable
+location payload and message match after accounting for that duplicate.
+A copied Forge object with one location column flipped fails the
+relocation audit.
+
+Two independent captured invocations emitted byte-identical Forge
+objects, SHA-256
+`6cefb1b2b7f44d753b585d2d18d946a4b09a19572af5e7745595ee2e02fc8ebc`.
+Using only that isolated object and the freestanding harness, both
+native links passed all 299,632 bit-exact tests with executable SHA-256
+`43f92fea47e65b8b415ffe9f92a497a1264398af6e85b8ba50bce654295fa1a6`.
+The provider exports only `__trunctfdf2`, has no undefined symbols or
+vector-register instructions, and is the sole definition observed
+during link. Removing it fails before producing an ELF.
+
+The exact Forge local shift-precondition code was also reachable using
+a diagnostic copy where only that symbol was made global; its native
+instruction bytes are checked unchanged. Shift 127 returned; shift
+128 hit SIGILL with the real Forge `ud2` and no panic provider. The
+source-bound refusal and no-output inventory still behave the same.
+This is one exact reducing conversion with a standalone trap check,
+not evidence for other widths/operators, a full compiler-builtins
+archive, a Forge sysroot, or a guest. Neither default nor KVM changed.
