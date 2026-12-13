@@ -396,6 +396,9 @@ impl CodegenBackend for ForgeCodegenBackend {
                 "FORGE_AUDIT_PINNED_QUAD_MUL_INSTANCE",
                 "FORGE_AUDIT_PINNED_QUAD_CMP_INSTANCE",
                 "FORGE_AUDIT_PINNED_QUAD_NARROW_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_FIX_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_FIXTI_INSTANCE",
             ].into_iter().filter(|key| std::env::var_os(key).is_some()).count();
             if scopes != 0 {
                 if self.llvm.is_some() || std::env::var_os(BUILTINS_SCRATCH).is_some() || scopes != 1 {
@@ -3843,8 +3846,30 @@ pub(crate) const PINNED_QUAD_CMP_ROOTS: [&str; 7] = [
 ];
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) const PINNED_QUAD_FIX_ROOTS: [&str; 2] = ["__fixtfdi", "__fixunstfdi"];
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_fix_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_FIX_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_FIX_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) const PINNED_QUAD_FIXTI_ROOTS: [&str; 2] = ["__fixtfti", "__fixunstfti"];
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_fixti_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_FIXTI_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_FIXTI_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn pinned_quad_narrow_object() -> bool {
     env_flag("FORGE_AUDIT_PINNED_QUAD_NARROW_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NARROW_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_width_object() -> bool {
+    std::env::var_os("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE").is_some()
+        && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_WIDTH_OBJECT")
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
@@ -3859,5 +3884,5 @@ pub(crate) fn pinned_quad_div_object() -> bool {
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn scratch_quad_transport() -> bool {
-    pinned_quad_add_object() || pinned_quad_div_object() || pinned_quad_mul_object() || pinned_quad_cmp_object() || pinned_quad_narrow_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
+    pinned_quad_add_object() || pinned_quad_div_object() || pinned_quad_mul_object() || pinned_quad_cmp_object() || pinned_quad_fix_object() || pinned_quad_fixti_object() || pinned_quad_narrow_object() || pinned_quad_width_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
 }

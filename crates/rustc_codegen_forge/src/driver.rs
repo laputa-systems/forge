@@ -512,17 +512,27 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
         verify_pinned_wide_shift_data(&mcx.module)?;
     } else if crate::pinned_quad_div_object() {
         verify_pinned_quad_div_data(&mcx.module)?;
-    } else if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
+    } else if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() {
         verify_pinned_quad_location_data(&mcx.module)?;
     } else if crate::pinned_quad_narrow_object() {
-        verify_pinned_quad_narrow_data(&mcx.module)?;
+        verify_pinned_quad_narrow_data(&mcx.module, false)?;
+    } else if crate::pinned_quad_width_object() {
+        // Resolve only a name admitted by the caller's sealed typed manifest.
+        let root = std::env::var("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE")
+            .map_err(|_| forge::Error("missing selected width root".into()))?;
+        let widen = match root.as_str() {
+            "__extenddftf2" | "__extendsftf2" => true,
+            "__trunctfsf2" => false,
+            _ => return Err(forge::Error("unknown selected width root".into())),
+        };
+        verify_pinned_quad_narrow_data(&mcx.module, widen)?;
     } else if !mcx.module.decls.datas.is_empty() {
         return Err(forge::Error("quad normalize imported unapproved data".into()));
     }
     let mut opts = compile_options(tcx);
     opts.verify = true;
     let bytes = crate::backend::compile_module(mcx.module, &opts)?;
-    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
+    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() {
         use object::{Object, ObjectSymbol};
         let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
         let mut roots = Vec::new();
@@ -534,7 +544,9 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             if sym.is_global() && sym.is_definition() { roots.push(name); }
         }
         roots.sort_unstable();
-        let expected: &[&str] = if crate::pinned_quad_cmp_object() { &crate::PINNED_QUAD_CMP_ROOTS }
+        let expected: &[&str] = if crate::pinned_quad_fixti_object() { &crate::PINNED_QUAD_FIXTI_ROOTS }
+            else if crate::pinned_quad_fix_object() { &crate::PINNED_QUAD_FIX_ROOTS }
+            else if crate::pinned_quad_cmp_object() { &crate::PINNED_QUAD_CMP_ROOTS }
             else { &["__multf3"] };
         if roots != expected || !missing.is_empty() {
             return Err(forge::Error(format!("quad scalar native object has roots {roots:?} and unresolved symbols {missing:?}")));
@@ -547,7 +559,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
 /// from the exact LLVM root. Rust CTFE preserves one duplicate source span
 /// at 23:22 that the LLVM object merges; require that bounded multiplicity.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
+fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module, widen: bool) -> Result<(), forge::Error> {
     use crate::backend::ir::{DataKind, Linkage, Symbol};
 
     const PATHS: [&[u8]; 2] = [
@@ -561,10 +573,18 @@ fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result
         (74,94),(78,47),(79,22),(84,26),(84,49),(93,29),(98,52),(99,26),(99,84),(103,17),
         (107,17),(113,70),
     ];
+    const EXTEND_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/extend.rs\0";
+    const EXTEND_MESSAGE: &[u8] = b"unsafe precondition(s) violated: u128::unchecked_shl cannot overflow\n\nThis indicates a bug in the program. This Undefined Behavior check is optional, and cannot be relied on for safety.";
+    const EXTEND_LOCATIONS: [(u32, u32); 11] = [
+        (22,24),(24,24),(41,37),(42,47),(44,9),(50,51),(51,59),(52,47),(61,37),(62,61),(67,61),
+    ];
+    let expected_paths = if widen { [EXTEND_PATH, PATHS[1]] } else { PATHS };
+    let expected_locs: &[(u32, u32)] = if widen { &EXTEND_LOCATIONS } else { &LOCATIONS };
+    let expected_literal = if widen { EXTEND_MESSAGE } else { MESSAGE };
     let refuse = |s: &str| forge::Error(format!("quad narrow caller/diagnostic data: {s}"));
     let datas = &module.decls.datas;
-    if datas.len() != 36 || !module.decls.data_aliases.is_empty() {
-        return Err(refuse("expected exactly two paths, the precondition literal and 33 locations"));
+    if datas.len() != expected_locs.len() + 4 || !module.decls.data_aliases.is_empty() {
+        return Err(refuse("expected exactly two paths, the precondition literal and all location records"));
     }
     let mut kinds = std::collections::BTreeSet::new();
     let mut locations = [Vec::new(), Vec::new()];
@@ -575,7 +595,7 @@ fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result
             return Err(refuse("non-local, retained or writable data"));
         }
         if data.relocs.is_empty() {
-            let classes = [PATHS[0], PATHS[1], MESSAGE];
+            let classes = [expected_paths[0], expected_paths[1], expected_literal];
             let class = classes.iter().position(|&expected| data.bytes == expected)
                 .ok_or_else(|| refuse("unreviewed flat literal"))?;
             if data.align != 1 || !kinds.insert(class) {
@@ -586,11 +606,11 @@ fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result
         let [r] = data.relocs.as_slice() else { return Err(refuse("location needs one relocation")); };
         let Symbol::Data(target) = r.target else { return Err(refuse("location needs a path target")); };
         let target = datas.get(target.index()).ok_or_else(|| refuse("missing path target"))?;
-        let path = PATHS.iter().position(|&expected| target.bytes == expected)
+        let path = expected_paths.iter().position(|&expected| target.bytes == expected)
             .ok_or_else(|| refuse("unreviewed path"))?;
         if data.align != 8 || data.bytes.len() != 24 || r.offset != 0 || r.addend != 0
             || data.bytes[..8] != [0; 8]
-            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (PATHS[path].len() - 1) as u64
+            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (expected_paths[path].len() - 1) as u64
         {
             return Err(refuse("location layout, path length or relocation changed"));
         }
@@ -598,7 +618,7 @@ fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result
             u32::from_le_bytes(data.bytes[20..24].try_into().unwrap())));
     }
     locations[0].sort_unstable();
-    if kinds.len() != 3 || locations[0] != LOCATIONS || locations[1] != [(1363, 5)] {
+    if kinds.len() != 3 || locations[0] != expected_locs || locations[1] != [(1363, 5)] {
         return Err(refuse("source location identity differs from pinned reference"));
     }
     Ok(())
@@ -721,48 +741,76 @@ fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Resu
     // Exact records retained by the separate LLVM comparison-cohort link.
     const CMP_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/cmp.rs\0";
     const CMP_LOCATIONS: [(u32, u32); 2] = [(76,20),(125,20)];
-    let (path_bytes, expected): (&[u8], &[(u32, u32)]) = if crate::pinned_quad_cmp_object() {
-        (CMP_PATH, &CMP_LOCATIONS)
+    // Two paths retained by the pinned reference link, not discovered from Forge output.
+    const CONV_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/conv.rs\0";
+    const INT_PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/math/../../../libm/src/math/support/int_traits.rs\0";
+    type Locations = &'static [(u32, u32)];
+    let groups: &[(&[u8], Locations)] = if crate::pinned_quad_fixti_object() {
+        // Here 128 >= 128 and the wider-destination arm is the live path.
+        // The retained 405:42 location belongs to the other generic arm.
+        &[(CONV_PATH, &[(368,42),(400,23),(403,13),(405,42),(409,30),(412,33),(412,48),(414,24)]),
+          (INT_PATH, &[(303,1)])]
+    } else if crate::pinned_quad_fix_object() {
+        // The exact instantiated MIR also retains caller locations from the
+        // dead wider-destination arm at 403:13 (64 < 128). LLVM drops them.
+        &[(CONV_PATH, &[(368,42),(400,23),(403,13),(405,42),(409,30),(412,33),(412,48),(414,24)]),
+          (INT_PATH, &[(302,1)])]
+    } else if crate::pinned_quad_cmp_object() {
+        &[(CMP_PATH, &CMP_LOCATIONS)]
     } else if crate::pinned_quad_mul_object() {
-        (MUL_PATH, &MUL_LOCATIONS)
+        &[(MUL_PATH, &MUL_LOCATIONS)]
     } else {
-        (ADD_PATH, &ADD_LOCATIONS)
+        &[(ADD_PATH, &ADD_LOCATIONS)]
     };
     let error = |s: &str| forge::Error(format!("quad scratch caller locations: {s}"));
     let datas = &module.decls.datas;
-    if datas.len() != expected.len() + 1 || !module.decls.data_aliases.is_empty() {
-        return Err(error("expected one pinned path and every distinct location"));
+    let expected: std::collections::BTreeMap<_, _> = groups.iter().enumerate().flat_map(|(i, (_, loc))|
+        loc.iter().map(move |&(line,col)| {
+            let count = if crate::pinned_quad_fix_object() || crate::pinned_quad_fixti_object() {
+                match (i, line, col) {
+                    (0, 368, 42) => 1,
+                    (0, 400, 23) | (0, 403, 13) => 4,
+                    _ => 2,
+                }
+            } else { 1 };
+            ((i, line, col), count)
+        })).collect();
+    if datas.len() != expected.values().sum::<usize>() + groups.len() || !module.decls.data_aliases.is_empty() {
+        return Err(error(&format!("expected exactly the pinned paths and caller-location multiplicities (got {} allocations, expected {})",
+            datas.len(), expected.values().sum::<usize>() + groups.len())));
     }
-    let path = datas.iter().position(|d| d.bytes == path_bytes).ok_or_else(|| error("missing exact path"))?;
-    let mut locations = std::collections::BTreeSet::new();
+    let paths = groups.iter().map(|(bytes, _)| datas.iter().position(|d| d.bytes == *bytes)
+        .ok_or_else(|| error("missing exact path"))).collect::<Result<Vec<_>, _>>()?;
+    let mut locations = std::collections::BTreeMap::new();
     for (i, data) in datas.iter().enumerate() {
         if data.linkage != Linkage::Local || data.kind != DataKind::ReadOnly
             || data.used || data.compiler_used || data.section.is_some()
         {
             return Err(error("non-local, retained, or writable data"));
         }
-        if i == path {
+        if paths.contains(&i) {
             if data.align != 1 || !data.relocs.is_empty() {
                 return Err(error("path no longer a flat align-1 byte string"));
             }
             continue;
         }
         let [r] = data.relocs.as_slice() else { return Err(error("location must have exactly one pointer")); };
+        let path = match r.target {
+            Symbol::Data(d) => paths.iter().position(|&path| path == d.index()),
+            _ => None,
+        }.ok_or_else(|| error("location does not point to a pinned path"))?;
         if data.align != 8 || data.bytes.len() != 24 || r.offset != 0 || r.addend != 0
-            || !matches!(r.target, Symbol::Data(d) if d.index() == path)
             || data.bytes[..8] != [0; 8]
-            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (path_bytes.len() - 1) as u64
+            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (groups[path].0.len() - 1) as u64
         {
             return Err(error("location layout, path length or relocation changed"));
         }
         let line = u32::from_le_bytes(data.bytes[16..20].try_into().unwrap());
         let col = u32::from_le_bytes(data.bytes[20..24].try_into().unwrap());
-        if !locations.insert((line, col)) {
-            return Err(error("duplicate location"));
-        }
+        *locations.entry((path, line, col)).or_insert(0) += 1;
     }
-    if locations.into_iter().ne(expected.iter().copied()) {
-        return Err(error("line and column set differs from pinned LLVM reference"));
+    if locations != expected {
+        return Err(error(&format!("caller-location inventory differs from pinned source and reference: {locations:?}")));
     }
     Ok(())
 }
