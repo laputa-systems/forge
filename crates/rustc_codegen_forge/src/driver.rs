@@ -516,18 +516,61 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
         // Resolve only a name admitted by the caller's sealed typed manifest.
         let root = std::env::var("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE")
             .map_err(|_| forge::Error("missing selected width root".into()))?;
-        let widen = match root.as_str() {
-            "__extenddftf2" | "__extendsftf2" => true,
-            "__trunctfsf2" => false,
+        match root.as_str() {
+            "__extenddftf2" | "__extendsftf2" => verify_pinned_quad_narrow_data(&mcx.module, true)?,
+            "__trunctfsf2" => verify_pinned_quad_narrow_data(&mcx.module, false)?,
+            "__floatditf" => verify_pinned_quad_int_to_float_data(&mcx.module, &[(33, 9), (55, 9), (55, 9), (76, 24), (76, 48)])?,
+            "__floatunditf" => verify_pinned_quad_int_to_float_data(&mcx.module, &[(33, 9), (55, 9), (55, 9)])?,
             _ => return Err(forge::Error("unknown selected width root".into())),
-        };
-        verify_pinned_quad_narrow_data(&mcx.module, widen)?;
+        }
     } else if !mcx.module.decls.datas.is_empty() {
         return Err(forge::Error("quad normalize imported unapproved data".into()));
     }
     let mut opts = compile_options(tcx);
     opts.verify = true;
     crate::backend::compile_module(mcx.module, &opts)
+}
+
+/// Exact integer widening roots have only const caller locations into conv.rs.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn verify_pinned_quad_int_to_float_data(
+    module: &crate::backend::ir::Module, expected: &[(u32, u32)],
+) -> Result<(), forge::Error> {
+    use crate::backend::ir::{DataKind, Linkage, Symbol};
+    const PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/conv.rs\0";
+    let refuse = || forge::Error("quad integer widening: unexpected caller location payload or relocation".into());
+    let datas = &module.decls.datas;
+    if datas.len() != expected.len() + 1 || !module.decls.data_aliases.is_empty() {
+        return Err(refuse());
+    }
+    let path = datas.iter().position(|d| d.bytes == PATH).ok_or_else(refuse)?;
+    let mut locations = Vec::new();
+    for (index, data) in datas.iter().enumerate() {
+        if data.linkage != Linkage::Local || data.kind != DataKind::ReadOnly
+            || data.used || data.compiler_used || data.section.is_some()
+        {
+            return Err(refuse());
+        }
+        if index == path {
+            if data.align != 1 || !data.relocs.is_empty() {
+                return Err(refuse());
+            }
+            continue;
+        }
+        let [reloc] = data.relocs.as_slice() else { return Err(refuse()); };
+        if data.align != 8 || data.bytes.len() != 24 || reloc.offset != 0 || reloc.addend != 0
+            || !matches!(reloc.target, Symbol::Data(id) if id.index() == path)
+            || data.bytes[..8] != [0; 8]
+            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (PATH.len() - 1) as u64
+        {
+            return Err(refuse());
+        }
+        locations.push((u32::from_le_bytes(data.bytes[16..20].try_into().unwrap()),
+            u32::from_le_bytes(data.bytes[20..24].try_into().unwrap())));
+    }
+    locations.sort_unstable();
+    if locations != expected { return Err(refuse()); }
+    Ok(())
 }
 
 /// Narrowing-only relocatable payload, cross-checked against data reached
