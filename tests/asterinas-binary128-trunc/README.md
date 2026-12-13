@@ -86,3 +86,32 @@ status instance agreed with the exact ABI: a direct scalar quad input,
 an indirect 32-byte align-16 return, quad payload at +0, and status byte
 at +16. Native Forge emission still needs separate reviewed source and
 data ownership manifests, plus both results on the provider-only runner.
+
+### Isolated Forge ceil/floor object replay
+
+In the pinned Alpine replay environment, use
+`../asterinas-binary128-add-oracle/emit-quad-add.sh CAPTURE NEW_OUT BACKEND ceil-object`
+and then `floor-object` in a distinct output directory. The companion
+`ceil-inventory` and `floor-inventory` modes emit typed/CTFE receipts only.
+Each object has only the public root and hidden status witness as exports.
+Use `nm --defined-only` for the hidden status symbol and pass that as
+`FORGE_TRUNC_STATUS`, with the exact object's path and digest passed as
+`FORGE_OBJECT` and `FORGE_OBJECT_SHA256`, to `run.sh` with the matching
+`ceil` or `floor` argument. The pinned LLVM archive is then read only for
+layout metadata; it is not supplied to the Forge link.
+
+Each native candidate passed 393,216 encodings through the named public
+and exact hidden-sret roots. Wrong status byte and swapped limb controls
+returned 24 and 23; missing provider failed the link. Independently, the
+existing archive-native checker passed two roots and 27 (ceil) or 25
+(floor) reachable native functions in single-object test archives. This is
+not a complete runtime-archive or guest-boot qualification.
+
+Only the exact typed closures and their local read-only data are admitted.
+Besides the independently decoded LLVM caller paths, both Forge variants
+materialize the pinned core `src/num/f128.rs:402:27` sign-mask caller
+location. Its exact source content, flat path bytes and 24-byte record are
+checked; this is not an external core/alloc link dependency. An earlier
+build without those two ownership rows was rejected in both cases without
+emitting an object. Replaying trunc produced its previously qualified
+byte-identical object.

@@ -2742,7 +2742,17 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         ("FORGE_AUDIT_PINNED_QUAD_FLOOR_STATUS", "floorf128"),
     ] {
         if crate::env_flag(flag) {
-            if crate::scratch_quad_transport() || crate::pinned_wide_shift_object()
+            let emit = crate::pinned_quad_ceil_floor_object() == Some(root);
+            if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT")
+                || crate::pinned_wide_shift_object()
+                || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
+                || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE")
+                || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_MUL_OBJECT")
+                || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_CMP_OBJECT")
+                || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NARROW_OBJECT")
+                || (!emit && (crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_CEIL_OBJECT")
+                    || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_FLOOR_OBJECT")))
                 || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRUNC_STATUS_OBJECT")
                 || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
                 || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")
@@ -2751,7 +2761,7 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             {
                 refuse("ceil/floor status inventory requires isolated read-only scope");
             }
-            pinned_quad_scalar_closure(tcx, &[root], false);
+            pinned_quad_scalar_closure(tcx, &[root], emit);
         }
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS") {
@@ -3136,7 +3146,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         dump.push(format!("{id}	{}	{}", tcx.def_path_str(node.def_id()), crate::instance_symbol_name(tcx, node)));
         if !matches!(node.def, InstanceKind::Item(_)) { refuse("non-item scheduled for native emission"); }
         let body = tcx.instance_mir(node.def);
-        if status_name == Some(tcx.item_name(node.def_id()).as_str()) {
+        if status_name.is_some_and(|name| tcx.item_name(node.def_id()).as_str() == name) {
             let abi = cx.fn_abi_of_instance(node, ty::List::empty());
             let layout = abi.ret.layout;
             let ty::Adt(adt, args) = *layout.ty.kind() else { refuse("expected a concrete FpResult ADT") };
@@ -3219,20 +3229,55 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     if trunc_status {
         let status = checked_trunc.unwrap_or_else(|| refuse("missing exact typed trunc_status instance"));
         if emit {
-            if root_symbol != "truncf128" { refuse("ceil/floor status emits no artifacts"); }
             use std::io::Write;
             let tree = sess.opts.sysroot.path().join("lib/rustlib/src/rust/library/compiler-builtins/libm/src/math");
-            for (name, digest) in [
-                ("trunc.rs", "4c9598e1e1caa0567ef3482aaaf6d0d6c197768ab52198c70ad22ec633571e87"),
-                ("generic/trunc.rs", "61f74ea313f454ce7e4dd03f233993b54738203f117c2680fa044bdd5ef82e27"),
-                ("support/env.rs", "e0e763d9466c0afb63f57893218ed103c0289ff25045bce694dcdb47ff431182"),
-            ] {
-                let bytes = std::fs::read(tree.join(name)).unwrap_or_else(|_| refuse("missing pinned trunc status source"));
-                if blake3::hash(&bytes).to_hex().as_str() != digest { refuse("changed pinned trunc status source"); }
+            let (hash, mut sources, typed, ctfe, object) = match root_symbol {
+                "ceilf128" => (
+                    683524138755185802,
+                    [
+                        ("ceil.rs", "4ac76b9127d42fc97a3a93ce4b1bc64f78aadd31e0781e622873ed057648e5b4"),
+                        ("generic/ceil.rs", "432444d1d38a1875a5b1e1b50d10fdfdb6750b3bd1ec4cc769acb414eb9d19aa"),
+                    ],
+                    include_str!("quad_ceil_status_typed.txt"), include_str!("quad_ceil_status_ctfe.txt"),
+                    "forge-quad-ceil-status-probe.o",
+                ),
+                "floorf128" => (
+                    5241780792256337040,
+                    [
+                        ("floor.rs", "99f4314417541932fba2887797fa5d8a6e82138723df45cffba511f5e2d4ace4"),
+                        ("generic/floor.rs", "53c58f8273006232d4784570a8d91363b86002a8a39b00b501e56b96b2a9c79d"),
+                    ],
+                    include_str!("quad_floor_status_typed.txt"), include_str!("quad_floor_status_ctfe.txt"),
+                    "forge-quad-floor-status-probe.o",
+                ),
+                "truncf128" => (
+                    12325587896976349799,
+                    [
+                        ("trunc.rs", "4c9598e1e1caa0567ef3482aaaf6d0d6c197768ab52198c70ad22ec633571e87"),
+                        ("generic/trunc.rs", "61f74ea313f454ce7e4dd03f233993b54738203f117c2680fa044bdd5ef82e27"),
+                    ],
+                    include_str!("quad_trunc_status_typed.txt"), include_str!("quad_trunc_status_ctfe.txt"),
+                    "forge-quad-trunc-status-probe.o",
+                ),
+                _ => unreachable!(),
+            };
+            if root_symbol != "truncf128" {
+                let core_f128 = sess.opts.sysroot.path().join("lib/rustlib/src/rust/library/core/src/num/f128.rs");
+                let bytes = std::fs::read(core_f128).unwrap_or_else(|_| refuse("missing pinned source of sign caller location"));
+                if blake3::hash(&bytes).to_hex().as_str() != "85cd3581b266021b8d497aa9681707c74144af4b4b8b4e06446996ef12adfdb5" {
+                    refuse("changed pinned source of sign caller location");
+                }
             }
-            if quad_instance_hash(tcx, status) != (1822944698280730987, 12325587896976349799)
-                || !manifest.iter().map(String::as_str).eq(include_str!("quad_trunc_status_typed.txt").lines())
-                || !data.iter().map(String::as_str).eq(include_str!("quad_trunc_status_ctfe.txt").lines())
+            sources.sort_unstable();
+            for (name, digest) in sources.into_iter().chain([
+                ("support/env.rs", "e0e763d9466c0afb63f57893218ed103c0289ff25045bce694dcdb47ff431182"),
+            ]) {
+                let bytes = std::fs::read(tree.join(name)).unwrap_or_else(|_| refuse("missing pinned rounding status source"));
+                if blake3::hash(&bytes).to_hex().as_str() != digest { refuse("changed pinned rounding status source"); }
+            }
+            if quad_instance_hash(tcx, status) != (1822944698280730987, hash)
+                || !manifest.iter().map(String::as_str).eq(typed.lines())
+                || !data.iter().map(String::as_str).eq(ctfe.lines())
             {
                 refuse("typed trunc status closure or constants differ from exact review");
             }
@@ -3241,11 +3286,12 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             let bytes = crate::driver::emit_pinned_quad_probe(tcx, &nodes, 2)
                 .unwrap_or_else(|e| refuse(&e.to_string()));
             let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output required"))
-                .join("forge-quad-trunc-status-probe.o");
+                .join(object);
             let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(out)
                 .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
             file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
-            tcx.dcx().fatal("quad trunc status emitted an isolated object; no archive or guest link");
+            let op = status_name.unwrap().strip_suffix("_status").unwrap();
+            tcx.dcx().fatal(format!("quad {op} status emitted an isolated object; no archive or guest link"));
         }
         for row in &dump { eprintln!("QTS_ITEM	{row}"); }
         for row in &manifest { eprintln!("QTS_ROW	{row}"); }

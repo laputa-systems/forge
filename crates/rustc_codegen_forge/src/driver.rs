@@ -512,6 +512,13 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
         verify_pinned_wide_shift_data(&mcx.module)?;
     } else if crate::pinned_quad_div_object() {
         verify_pinned_quad_ro_data(&mcx.module, include_str!("quad_div_data.txt"), "quad division data", "QDD_ROW")?;
+    } else if let Some(root) = crate::pinned_quad_ceil_floor_object() {
+        let data = match root {
+            "ceilf128" => include_str!("quad_ceil_status_local_data.txt"),
+            "floorf128" => include_str!("quad_floor_status_local_data.txt"),
+            _ => unreachable!(),
+        };
+        verify_pinned_quad_ro_data(&mcx.module, data, "quad ceil/floor status data", "QTS_NATIVE_DATA")?;
     } else if crate::pinned_quad_trunc_status_object() {
         verify_pinned_quad_ro_data(&mcx.module, include_str!("quad_trunc_status_local_data.txt"), "quad trunc status data", "QTS_NATIVE_DATA")?;
     } else if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
@@ -524,7 +531,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     let mut opts = compile_options(tcx);
     opts.verify = true;
     let bytes = crate::backend::compile_module(mcx.module, &opts)?;
-    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_trunc_status_object() {
+    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_trunc_status_object() || crate::pinned_quad_ceil_floor_object().is_some() {
         use object::{Object, ObjectSymbol};
         let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
         let mut roots = Vec::new();
@@ -540,7 +547,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             crate::instance_symbol_name(tcx, instances[1])];
         trunc_roots.sort_unstable();
         let expected: &[&str] = if crate::pinned_quad_cmp_object() { &crate::PINNED_QUAD_CMP_ROOTS }
-            else if crate::pinned_quad_trunc_status_object() { &trunc_roots }
+            else if crate::pinned_quad_trunc_status_object() || crate::pinned_quad_ceil_floor_object().is_some() { &trunc_roots }
             else { &["__multf3"] };
         if roots != expected || !missing.is_empty() {
             return Err(forge::Error(format!("quad scalar native object has roots {roots:?} and unresolved symbols {missing:?}")));

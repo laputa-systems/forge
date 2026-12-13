@@ -46,6 +46,17 @@ case "$mode" in
          flag=TRUNC_WITNESS=1
          receipt='quad trunc status inventory only; no artifact emitted'
          object= ;;
+    ceil-object|floor-object|ceil-data-refused|floor-data-refused)
+         op=${mode%%-*}
+         scope=FORGE_AUDIT_PINNED_QUAD_${op^^}_STATUS=1
+         flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_${op^^}_OBJECT=1
+         if [[ $mode == *-object ]]; then
+             receipt="quad $op status emitted an isolated object; no archive or guest link"
+             object="forge-quad-$op-status-probe.o"
+         else
+             receipt='quad ceil/floor status data: data differs from exact reviewed ownership manifest'
+             object=
+         fi ;;
     ceil-inventory|floor-inventory)
          op=${mode%-inventory}
          scope=FORGE_AUDIT_PINNED_QUAD_${op^^}_STATUS=1
