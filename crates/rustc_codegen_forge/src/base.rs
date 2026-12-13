@@ -1442,7 +1442,7 @@ fn codegen_terminator_inner<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb_data: &'
             fx.bcx.switch_to_block(failure);
             fx.bcx.seal_block(failure);
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-            if crate::pinned_quad_add_object() {
+            if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() {
                 let lang_item = match &**msg {
                     AssertKind::BoundsCheck { .. } => LangItem::PanicBoundsCheck,
                     AssertKind::MisalignedPointerDereference { .. } => LangItem::PanicMisalignedPointerDereference,
@@ -2718,8 +2718,11 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
+    if std::env::var_os("FORGE_AUDIT_PINNED_QUAD_MUL_INSTANCE").is_some() {
+        pinned_quad_scalar_closure(tcx, "__multf3", crate::pinned_quad_mul_object());
+    }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || crate::pinned_quad_add_object() {
-        pinned_quad_add_closure(tcx);
+        pinned_quad_scalar_closure(tcx, "__addtf3", crate::pinned_quad_add_object());
     }
     if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT") {
         pinned_quad_normalize_probe(tcx);
@@ -2893,13 +2896,13 @@ fn pinned_quad_normalize_probe<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
 // Expand from the actual C root through resolved typed direct calls. Aliased
 // mangled spellings are presentation only; selection and review are by Instance.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
+fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbol: &str, emit: bool) -> ! {
     use rustc_abi::CanonAbi;
     use rustc_hir::def_id::LOCAL_CRATE;
     use rustc_middle::mono::MonoItem;
     use rustc_target::callconv::PassMode;
 
-    let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad add closure refused: {s}")) };
+    let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("{root_symbol} closure refused: {s}")) };
     let sess = tcx.sess;
     if sess.panic_strategy().unwinds() || tcx.dep_graph.is_fully_enabled()
         || !matches!(crate::driver::lto_role(tcx), crate::lto::Role::None)
@@ -2911,7 +2914,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
         for (item, _) in cgu.items_in_deterministic_order(tcx) {
             let MonoItem::Fn(instance) = item else { continue };
-            if crate::instance_symbol_name(tcx, instance) != "__addtf3" { continue; }
+            if crate::instance_symbol_name(tcx, instance) != root_symbol { continue; }
             if !instance.def_id().is_local() || !matches!(instance.def, InstanceKind::Item(_))
                 || !instance.args.is_empty() || chosen.is_some_and(|old| old != instance)
             {
@@ -2920,7 +2923,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             chosen = Some(instance);
         }
     }
-    let root = chosen.unwrap_or_else(|| refuse("missing C __addtf3"));
+    let root = chosen.unwrap_or_else(|| refuse("missing pinned C root"));
     let cx = FullyMonomorphizedLayoutCx(tcx);
     let abi = cx.fn_abi_of_instance(root, ty::List::empty());
     let quad = |a: &rustc_target::callconv::ArgAbi<'tcx, Ty<'tcx>>| {
@@ -2952,7 +2955,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     let mut dump = Vec::new();
     let mut i = 0;
     while i < nodes.len() {
-        if nodes.len() > 64 { refuse("unreviewed closure expansion"); }
+        if nodes.len() > if root_symbol == "__multf3" { 96 } else { 64 } { refuse("unreviewed closure expansion"); }
         let node = nodes[i];
         i += 1;
         let id = identity(node);
@@ -2988,9 +2991,13 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             }
         }
     }
-    if crate::pinned_quad_add_object() {
-        let expected: std::collections::BTreeSet<_> =
-            include_str!("quad_add_typed_closure.txt").lines().collect();
+    if emit {
+        let (manifest_text, object) = if root_symbol == "__multf3" {
+            (include_str!("quad_mul_typed_closure.txt"), "forge-quad-mul-probe.o")
+        } else {
+            (include_str!("quad_add_typed_closure.txt"), "forge-quad-add-probe.o")
+        };
+        let expected: std::collections::BTreeSet<_> = manifest_text.lines().collect();
         let current: std::collections::BTreeSet<_> = manifest.iter().map(String::as_str).collect();
         if current != expected {
             for row in current.difference(&expected) { eprintln!("QAC_NEW\t{row}"); }
@@ -3000,14 +3007,16 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         let bytes = crate::driver::emit_pinned_quad_probe(tcx, &nodes)
             .unwrap_or_else(|e| refuse(&e.to_string()));
         let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output directory required"))
-            .join("forge-quad-add-probe.o");
+            .join(object);
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
             .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
         use std::io::Write;
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
-        tcx.dcx().fatal("quad add closure emitted an isolated scratch object; no archive or guest link");
+        let label = if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
+        tcx.dcx().fatal(format!("{label} closure emitted an isolated scratch object; no archive or guest link"));
     }
     for row in &dump { eprintln!("QAC_ITEM	{row}"); }
     for row in &manifest { eprintln!("QAC_ROW	{row}"); }
-    tcx.dcx().fatal("quad add closure inventory only; no artifact emitted");
+    let label = if root_symbol == "__addtf3" { "quad add" } else { "quad mul" };
+    tcx.dcx().fatal(format!("{label} closure inventory only; no artifact emitted"));
 }
