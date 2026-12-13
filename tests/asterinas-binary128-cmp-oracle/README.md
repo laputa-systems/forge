@@ -63,3 +63,32 @@ The previously verified Add and Mul probe object bytes do not change.
 
 This does not qualify a full compiler-builtins archive, a guest link,
 other architectures, or the default Forge backend.
+
+### No-output original-CGU preflight
+
+On pinned Nov 9 Alpine, run `./collect-stage.sh CAPTURE NEW_OUT BACKEND`
+with the 71a4c151-code diagnostic backend (built with a docs-only
+checkpoint); it verifies the exact source and captured argv/env digests
+and the observed backend SHA. The captured environment is hashed, not
+inherited. The existing no-output compare inventory is combined with
+rustc's original mono-item ownership readout. No archive admission,
+compiler rewrite, object, or guest link occurs. On the host use
+`python3 verify-stage.py NEW_OUT --test-negatives`.
+
+The replay reproduces the existing exact typed closure SHA
+`8afcd2e625c6a25931fe600a5cd9777866b8e1db7f7c58f98d21ec6029ea13ee`
+(32 nodes, 47 edges) and adds 16 original owner records, including both
+internal .13 workers. Six .13 source wrapper bodies call the enum
+worker. The separate unord wrapper calls the bool/Zext worker. Their
+seven weak entrypoints belong to five other original Forge CGUs; the
+stock LLVM object's internal comparator is in .05, not .13. The
+canonical negative-tested JSON SHA is
+`b103fc231666fa69cfb111daf04163787474442ab96feecb535a3a791f5c8c21`.
+
+The validator mutates copies of the captured receipt: same-size unsigned
+integer and vector arguments, an incorrectly widened result, a missing
+owner, duplicate owner and stock LLVM owner substituted for the Forge
+one all fail. These are receipt-contract tests, not yet native ABI
+differentials. The standalone candidate SHA above remains valid evidence
+for that separate object only; it keeps its workers local and does not
+replace the source-owner routing proof for a staged candidate.
