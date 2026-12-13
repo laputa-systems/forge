@@ -88,3 +88,50 @@ intentional out-of-domain shift-overflow case. Without either definition
 the link refuses to construct an ELF. The actual `__addtf3` path and other
 helper bodies, data references, archive admission and whole guest are not
 qualified by this normalize-only object.
+
+## Real pinned `__addtf3` (isolated Forge candidate)
+
+Build the plugin from this source with the pinned Nov 9 compiler. Replay the
+original captured OSDK invocation in its Alpine paths using a fresh scratch
+output directory:
+
+```sh
+bash emit-quad-add.sh /work/builtins-osdk-trace.L2cwgi/captured \
+  /absolute/fresh-output-dir /absolute/new-forge-backend.so
+RUST_LLD=/absolute/pinned/rust-lld sh run-forge-candidate.sh \
+  /absolute/fresh-output-dir/forge-quad-add-probe.o /absolute/vectors.bin
+```
+
+Run `generate.py` separately to make the pinned integer-model vectors.
+The launcher's only target file is a new ET_REL; the compiler aborts before
+ordinary rustc publication. The default backend, compiler-builtins archive,
+and OSDK guest do not load this object. This scratch mode is not enabled by
+the earlier scalar transport experiment alone.
+
+The exact local C root is walked through its fully resolved mono instances.
+The reviewed receipt freezes 37 ordinary typed nodes, 115 direct call
+sites, and one intrinsic (`ctlz::<u128>`), including concrete FnAbis and
+the Rust hidden Normalize return. The graph is acyclic. Twenty-seven
+of the 30 native LLVM reference functions have exactly the same object
+spelling; the three different spellings are the known identity-checked
+inner C wrapper and two Float wrappers. Seven additional core integer
+methods inline locally. No padding guessed from a mangled name authorizes
+either a function or a relocation.
+
+The IR gate permits only the actual 32 pinned LLVM line/column tuples,
+with exact 24-byte align-8 layout and one offset-zero, addend-zero local
+pointer each, and the shared align-1 92-byte path slice ending before the
+stored NUL. Zero imports or assembly are allowed. The Forge candidate
+emits 30 native functions and the 33 read-only data objects, with one
+externally linkable hidden `__addtf3`. The 96 direct text calls account to
+29 reviewed typed caller/callee pairs. All 32 text-to-data relocations
+and 32 data-to-path pointers stayed local; no undefined symbols remained.
+
+Clean replay reproduced the Forge object SHA-256
+`8186f7c7dea2a3834ff3bd8035b6d24d6e9af3e98c20b3cd17a3b7a2c443ef0e`.
+The Forge-only static replay passed all 108,143 independent vectors,
+including the subnormal, cancellation, overflow, signed-zero, infinity,
+and NaN cases. The no-provider link fails at exactly `__addtf3`.
+The original Normalize launcher reproduces its separate object bytes.
+This does not qualify other quad routines, a replacement archive, an OSDK
+guest link, or a production Forge backend.

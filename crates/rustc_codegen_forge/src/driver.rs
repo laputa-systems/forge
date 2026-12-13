@@ -485,7 +485,7 @@ fn compile_options(tcx: TyCtxt<'_>) -> crate::backend::CompileOptions {
 // Isolated experiment: pass a verified typed subset through the actual Forge
 // backend without involving rustc's all-CGU publication or archive machinery.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-pub(crate) fn emit_quad_normalize_probe<'tcx>(
+pub(crate) fn emit_pinned_quad_probe<'tcx>(
     tcx: TyCtxt<'tcx>, instances: &[rustc_middle::ty::Instance<'tcx>],
 ) -> Result<Vec<u8>, forge::Error> {
     use crate::backend::ir::Linkage;
@@ -503,17 +503,71 @@ pub(crate) fn emit_quad_normalize_probe<'tcx>(
         crate::base::codegen_fn(&mut mcx, instance);
     }
     mcx.finalize_constants();
-    if !mcx.asm.is_empty() || !mcx.module.decls.datas.is_empty()
-        || mcx.module.decls.funcs.iter().any(|f| f.linkage == Linkage::Import)
+    if !mcx.asm.is_empty() || !mcx.asm_syms.is_empty()
+        || mcx.module.decls.funcs.iter().any(|f| !f.linkage.is_definition())
     {
-        let data = mcx.module.decls.datas.iter().map(|d| d.name.as_str()).collect::<Vec<_>>();
-        let imports = mcx.module.decls.funcs.iter().filter(|f| f.linkage == Linkage::Import)
-            .map(|f| f.name.as_str()).collect::<Vec<_>>();
-        return Err(forge::Error(format!("quad normalize imported {imports:?}, data {data:?}, asm {}", mcx.asm.len())));
+        return Err(forge::Error("quad scratch emission requires local function definitions and no assembly".into()));
+    }
+    if crate::pinned_quad_add_object() {
+        verify_pinned_quad_location_data(&mcx.module)?;
+    } else if !mcx.module.decls.datas.is_empty() {
+        return Err(forge::Error("quad normalize imported unapproved data".into()));
     }
     let mut opts = compile_options(tcx);
     opts.verify = true;
     crate::backend::compile_module(mcx.module, &opts)
+}
+
+/// Cross-check typed caller-location data against the exact LLVM source-path,
+/// location payload and in-object relocation topology. Do not trust allocation
+/// IDs or allow arbitrary readonly data when enabling the whole quad fixture.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn verify_pinned_quad_location_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
+    use crate::backend::ir::{DataKind, Linkage, Symbol};
+    const PATH: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/add.rs\0";
+    const LOCATIONS: [(u32, u32); 32] = [
+        (14,32),(21,20),(24,21),(33,35),(33,79),(83,31),(83,77),(84,31),(84,77),(109,21),
+        (110,21),(114,53),(118,17),(118,34),(120,29),(120,47),(134,28),(136,19),(137,13),
+        (142,9),(146,28),(148,29),(161,38),(163,13),(163,31),(165,25),(165,43),(174,22),
+        (177,15),(177,26),(183,9),(186,9),
+    ];
+    let error = |s: &str| forge::Error(format!("quad add caller locations: {s}"));
+    let datas = &module.decls.datas;
+    if datas.len() != LOCATIONS.len() + 1 || !module.decls.data_aliases.is_empty() {
+        return Err(error("expected one pinned path and all 32 distinct locations"));
+    }
+    let path = datas.iter().position(|d| d.bytes == PATH).ok_or_else(|| error("missing exact path"))?;
+    let mut locations = std::collections::BTreeSet::new();
+    for (i, data) in datas.iter().enumerate() {
+        if data.linkage != Linkage::Local || data.kind != DataKind::ReadOnly
+            || data.used || data.compiler_used || data.section.is_some()
+        {
+            return Err(error("non-local, retained, or writable data"));
+        }
+        if i == path {
+            if data.align != 1 || !data.relocs.is_empty() {
+                return Err(error("path no longer a flat align-1 byte string"));
+            }
+            continue;
+        }
+        let [r] = data.relocs.as_slice() else { return Err(error("location must have exactly one pointer")); };
+        if data.align != 8 || data.bytes.len() != 24 || r.offset != 0 || r.addend != 0
+            || !matches!(r.target, Symbol::Data(d) if d.index() == path)
+            || data.bytes[..8] != [0; 8]
+            || u64::from_le_bytes(data.bytes[8..16].try_into().unwrap()) != (PATH.len() - 1) as u64
+        {
+            return Err(error("location layout, path length or relocation changed"));
+        }
+        let line = u32::from_le_bytes(data.bytes[16..20].try_into().unwrap());
+        let col = u32::from_le_bytes(data.bytes[20..24].try_into().unwrap());
+        if !locations.insert((line, col)) {
+            return Err(error("duplicate location"));
+        }
+    }
+    if locations.into_iter().ne(LOCATIONS) {
+        return Err(error("line and column set differs from pinned LLVM reference"));
+    }
+    Ok(())
 }
 
 /// Thread-local models of this output, from rustc's PIE level and `dso_local` rules (`codegen_llvm` context.rs, mono_item.rs).
