@@ -482,6 +482,40 @@ fn compile_options(tcx: TyCtxt<'_>) -> crate::backend::CompileOptions {
     }
 }
 
+// Isolated experiment: pass a verified typed subset through the actual Forge
+// backend without involving rustc's all-CGU publication or archive machinery.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn emit_quad_normalize_probe<'tcx>(
+    tcx: TyCtxt<'tcx>, instances: &[rustc_middle::ty::Instance<'tcx>],
+) -> Result<Vec<u8>, forge::Error> {
+    use crate::backend::ir::Linkage;
+    let mut mcx = ModuleCx::new(tcx);
+    mcx.reserve_mono_items(instances.len());
+    for (&instance, index) in instances.iter().zip(0..) {
+        let attrs = tcx.codegen_instance_attrs(instance.def);
+        if attrs.flags.contains(CodegenFnAttrFlags::NAKED) || !attrs.foreign_item_symbol_aliases.is_empty() {
+            return Err(forge::Error("quad normalize requires ordinary Rust functions".into()));
+        }
+        let linkage = if index == 0 { Linkage::Hidden } else { Linkage::Local };
+        mcx.declare_instance_with_attrs(instance, linkage, &attrs);
+    }
+    for &instance in instances {
+        crate::base::codegen_fn(&mut mcx, instance);
+    }
+    mcx.finalize_constants();
+    if !mcx.asm.is_empty() || !mcx.module.decls.datas.is_empty()
+        || mcx.module.decls.funcs.iter().any(|f| f.linkage == Linkage::Import)
+    {
+        let data = mcx.module.decls.datas.iter().map(|d| d.name.as_str()).collect::<Vec<_>>();
+        let imports = mcx.module.decls.funcs.iter().filter(|f| f.linkage == Linkage::Import)
+            .map(|f| f.name.as_str()).collect::<Vec<_>>();
+        return Err(forge::Error(format!("quad normalize imported {imports:?}, data {data:?}, asm {}", mcx.asm.len())));
+    }
+    let mut opts = compile_options(tcx);
+    opts.verify = true;
+    crate::backend::compile_module(mcx.module, &opts)
+}
+
 /// Thread-local models of this output, from rustc's PIE level and `dso_local` rules (`codegen_llvm` context.rs, mono_item.rs).
 fn tls_options(tcx: TyCtxt<'_>) -> crate::backend::TlsOptions {
     use rustc_target::spec::{RelocModel, TlsModel as R};

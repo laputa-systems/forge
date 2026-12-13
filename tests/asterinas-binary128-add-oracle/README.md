@@ -52,3 +52,39 @@ and final call/data relocation coverage must still be proved. In particular,
 comparing the reference wrapper types rather than the integer values can
 introduce O0 local calls, despite returning the same values and having no
 undefined symbols.
+
+## Exact pinned Normalize instance (isolated object)
+
+With the patched Forge plugin built for the Nov 9 musl rustc, run the
+following on the host with the exact captured OSDK inputs mounted at their
+original paths. These commands emit and test an experimental side object,
+not an rlib, guest provider, or replacement sysroot:
+
+```sh
+bash emit-normalize.sh /work/builtins-osdk-trace.L2cwgi/captured \
+  /absolute/fresh-output-dir /absolute/new-forge-backend.so
+ARCHIVE=/absolute/reference-builtins.rlib RUST_LLD=/absolute/rust-lld \
+  sh normalize-probe.sh /absolute/fresh-output-dir/forge-quad-normalize-probe.o
+```
+
+The opt-in probe keys the selected real MonoItem and its three resolved integer
+callees by the pinned DefPathHash and ordinary, empty instance substitutions.
+It checks each concrete FnAbi, including the hidden 16-byte-aligned return
+pointer for the Rust `(i32, u128)` tuple. The scratch driver compiles only these
+four instances. Their primitive operations inline; the sole global definition
+is the exact hidden Normalize symbol already referenced by the pinned add
+body. No function import, assembly, data dependency or code relocation is
+needed. Debug and EH metadata can still relocate to the sole function.
+The original source still checks overflow. Forge already turns an upstream
+panic into a trap in compiler-builtins; this probe applies the same verified
+predicate before allocating a caller location the trap cannot consume.
+
+The only target output is the named scratch object (created without clobber;
+the compiler invocation deliberately aborts before any normal link or archive).
+The two test links each use exactly one definition: the new Forge object
+or the pinned original .04 LLVM member. Both pass 65,648 nonzero subnormal
+inputs checked by an independent integer limb oracle, and trap on the
+intentional out-of-domain shift-overflow case. Without either definition
+the link refuses to construct an ELF. The actual `__addtf3` path and other
+helper bodies, data references, archive admission and whole guest are not
+qualified by this normalize-only object.

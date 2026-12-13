@@ -1441,6 +1441,21 @@ fn codegen_terminator_inner<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb_data: &'
             }
             fx.bcx.switch_to_block(failure);
             fx.bcx.seal_block(failure);
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE")
+                && crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
+                && quad_instance_hash(fx.tcx, fx.instance) == PINNED_QUAD_NORMALIZE
+                && matches!(&**msg, AssertKind::Overflow(BinOp::Shl, _, _))
+            {
+                // Same trap as codegen_panic_inner, but prove it before
+                // materializing the unused caller-location allocation.
+                let def = fx.tcx.require_lang_item(LangItem::PanicShlOverflow, source_info.span);
+                let panic = Instance::mono(fx.tcx, def);
+                if rustc_codegen_ssa::base::is_call_from_compiler_builtins_to_upstream_monomorphization(fx.tcx, panic) {
+                    fx.bcx.trap(2);
+                    return;
+                }
+            }
             match &**msg {
                 AssertKind::BoundsCheck { len, index } => {
                     let len = codegen_operand(fx, len).load_scalar(fx);
@@ -2689,6 +2704,9 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
+    if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT") {
+        pinned_quad_normalize_probe(tcx);
+    }
     let wanted: std::collections::BTreeSet<_> = include_str!("quad_add_reference_symbols.txt").lines().collect();
     let mut receipts = std::collections::BTreeSet::new();
     let cx = FullyMonomorphizedLayoutCx(tcx);
@@ -2749,4 +2767,108 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     }
     for row in receipts { eprintln!("{row}"); }
     tcx.dcx().fatal("quad add inventory: diagnostic only, no artifact emitted")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+const PINNED_QUAD_NORMALIZE: (u64, u64) = (1822944698280730987, 9013045866712686718);
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn quad_instance_hash<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> (u64, u64) {
+    let h = tcx.def_path_hash(instance.def_id());
+    (h.stable_crate_id().as_u64(), h.local_hash().as_u64())
+}
+
+// Emit only the actual pinned Rust normalize instance plus the three exact
+// local integer operations it resolves. This is not an __addtf3 provider.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn pinned_quad_normalize_probe<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
+    use rustc_abi::CanonAbi;
+    use rustc_middle::mono::MonoItem;
+    use rustc_target::callconv::PassMode;
+    use std::io::Write;
+
+    const OPS: [(u64, u64); 3] = [
+        (487512371845802820, 17899843629365198545), // u128::leading_zeros
+        (487512371845802820, 18281391047822416097), // u32::wrapping_sub
+        (487512371845802820, 3411202643312610827),  // i32::wrapping_sub
+    ];
+    let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad normalize probe refused: {s}")) };
+    let sess = tcx.sess;
+    if sess.panic_strategy().unwinds()
+        || tcx.dep_graph.is_fully_enabled()
+        || !matches!(crate::driver::lto_role(tcx), crate::lto::Role::None)
+        || !tcx.native_libraries(rustc_hir::def_id::LOCAL_CRATE).is_empty()
+        || crate::scratch_quad_transport()
+    {
+        refuse("expected bare non-unwinding codegen without LTO, incremental state, native libraries or quad transport");
+    }
+    let ordinary = |instance: Instance<'tcx>| {
+        matches!(instance.def, InstanceKind::Item(_)) && instance.args.is_empty()
+    };
+    let mut normalized = None;
+    for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
+        for (item, _) in cgu.items_in_deterministic_order(tcx) {
+            if let MonoItem::Fn(instance) = item && quad_instance_hash(tcx, instance) == PINNED_QUAD_NORMALIZE {
+                if !ordinary(instance) || normalized.is_some_and(|old| old != instance) {
+                    refuse("normalize no longer has one concrete ordinary instance");
+                }
+                normalized = Some(instance);
+            }
+        }
+    }
+    let normalized = normalized.unwrap_or_else(|| refuse("missing exact normalize instance"));
+    let cx = FullyMonomorphizedLayoutCx(tcx);
+    let abi = cx.fn_abi_of_instance(normalized, ty::List::empty());
+    if abi.conv != CanonAbi::Rust || abi.c_variadic || abi.args.len() != 1
+        || abi.args[0].layout.ty != tcx.types.u128 || !matches!(abi.args[0].mode, PassMode::Direct(_))
+        || !matches!(abi.ret.layout.ty.kind(), ty::Tuple(ts)
+            if ts.len() == 2 && ts[0] == tcx.types.i32 && ts[1] == tcx.types.u128)
+        || !matches!(abi.ret.mode, PassMode::Indirect { .. }) || abi.ret.layout.align.bytes() != 16
+    {
+        refuse("normalize no longer matches the reviewed x86 hidden-return ABI");
+    }
+    let env = ty::TypingEnv::fully_monomorphized();
+    let body = tcx.instance_mir(normalized.def);
+    let mut operations = [None; 3];
+    for block in body.basic_blocks.iter() {
+        let func = match &block.terminator().kind {
+            TerminatorKind::Call { func, .. } => func,
+            TerminatorKind::TailCall { .. } | TerminatorKind::InlineAsm { .. } => refuse("unexpected tail call or assembly"),
+            _ => continue,
+        };
+        let callee = normalized.instantiate_mir_and_normalize_erasing_regions(
+            tcx, env, ty::EarlyBinder::bind(tcx, func.ty(body, tcx)),
+        );
+        let ty::FnDef(def, args) = *callee.kind() else { refuse("unexpected indirect call") };
+        let args = args.no_bound_vars().unwrap_or_else(|| refuse("bound call target"));
+        let instance = Instance::try_resolve(tcx, env, def, args).ok().flatten()
+            .unwrap_or_else(|| refuse("unresolved call target"));
+        let pos = OPS.iter().position(|h| *h == quad_instance_hash(tcx, instance))
+            .unwrap_or_else(|| refuse("unexpected normalize callee identity"));
+        if !ordinary(instance) || operations[pos].replace(instance).is_some() {
+            refuse("callee no longer has exactly one ordinary call site");
+        }
+        let expected = match pos {
+            0 => (tcx.types.u128, tcx.types.u32, 1),
+            1 => (tcx.types.u32, tcx.types.u32, 2),
+            2 => (tcx.types.i32, tcx.types.i32, 2),
+            _ => unreachable!(),
+        };
+        let abi = cx.fn_abi_of_instance(instance, ty::List::empty());
+        if abi.conv != CanonAbi::Rust || abi.c_variadic || abi.args.len() != expected.2
+            || abi.args.iter().any(|a| a.layout.ty != expected.0 || !matches!(a.mode, PassMode::Direct(_)))
+            || abi.ret.layout.ty != expected.1 || !matches!(abi.ret.mode, PassMode::Direct(_))
+        {
+            refuse("integer callee ABI changed");
+        }
+    }
+    let [Some(clz), Some(usub), Some(isub)] = operations else { refuse("missing normalize callee") };
+    let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output directory required"))
+        .join("forge-quad-normalize-probe.o");
+    let bytes = crate::driver::emit_quad_normalize_probe(tcx, &[normalized, clz, usub, isub])
+        .unwrap_or_else(|e| refuse(&e.to_string()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
+        .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
+    file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
+    tcx.dcx().fatal("quad normalize probe emitted an isolated object; no rlib, link or provider");
 }
