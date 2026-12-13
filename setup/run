@@ -4,9 +4,9 @@ set -euo pipefail
 fail() { printf 'Forge setup: %s\n' "$*" >&2; exit 1; }
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-case "$(uname -s):$(uname -m)" in
-    Linux:x86_64) host=x86_64-unknown-linux-musl ;;
-    Linux:aarch64) host=aarch64-unknown-linux-musl ;;
+arch=$(uname -m)
+case "$(uname -s):$arch" in
+    Linux:x86_64|Linux:aarch64) host=$arch-unknown-linux-musl ;;
     *) fail 'supported runner hosts are Linux x86_64 and arm64' ;;
 esac
 for tool in jq rustup; do
@@ -27,6 +27,9 @@ jq -e --arg host "$host" --arg name "forge-$version-$host.tar.xz" \
     '.tools.forge.assets[$host] | .name == $name' "$lock" >/dev/null ||
     fail "no compatible Forge asset in the lock for $host"
 
+loader=/lib/ld-musl-$arch.so.1
+[[ -x "$loader" ]] || fail "missing the native musl loader at $loader"
+
 case "${1:-}" in
     preflight) exit 0 ;;
     install|verify) ;;
@@ -46,7 +49,10 @@ if [[ "$1" == install ]]; then
     # change out of the runner's normal Rustup state and other toolchains.
     RUSTUP_HOME=$(mktemp -d "$RUNNER_TEMP/forge-rustup.XXXXXX")
     export RUSTUP_HOME
-    rustup toolchain install "$toolchain" --profile minimal --no-self-update
+    # Rustup checks its own libc ABI, even on a same-architecture Linux
+    # runner with the musl interpreter installed. Verify the actual compiler
+    # and execute the offline smoke below before exporting anything.
+    rustup toolchain install "$toolchain" --profile minimal --no-self-update --force-non-host
 fi
 rustc=$(rustup which --toolchain "$toolchain" rustc)
 cargo=$(rustup which --toolchain "$toolchain" cargo)

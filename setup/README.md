@@ -1,8 +1,11 @@
 # Fleet Forge setup
 
 Use this composite action in a checked-out Linux x86-64 or arm64 job with
-Rustup and jq available. Pin the action by commit and the Forge archive
-by exact release in the caller's Buildlib tools lock:
+Rustup, jq, a C linker and the native musl loader available. Alpine includes
+the loader; the Ubuntu-hosted compatibility smoke installs the distribution's
+`musl` package before invoking the action. The action does not install OS
+packages or change the runner's libc. Pin the action by commit and the Forge
+archive by exact release in the caller's Buildlib tools lock:
 
 ```yaml
 - uses: laputa-systems/forge/setup@<reviewed-commit-sha>
