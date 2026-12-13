@@ -9,7 +9,7 @@ import re
 import struct
 import subprocess
 
-from audit import ALLOC, ELF, ET_EXEC, EXEC, FUNC, ROOT, ROOTS, digest, require, sub
+from audit import ALLOC, ELF, ET_EXEC, EXEC, FUNC, ROOT, ROOTS, WRITE, digest, require, sub
 
 INSN = re.compile(r"^\s*([0-9a-f]+):\s*(\S+)(?:\s+(.*))?$")
 TARGET = re.compile(r"^([0-9a-f]+)(?:\s+<[^>]+>)?$")
@@ -18,7 +18,7 @@ PADDING = {"nop", "nopl", "nopw", "xchg"}
 PREFIX = {"addr32", "bnd", "cs", "data16", "notrack", "rep", "repz", "repnz", "rex", "rex.W"}
 
 
-def inspect(path, root=ROOT):
+def inspect(path, root=ROOT, inline_data=()):
     elf = ELF(path.read_bytes(), ET_EXEC)
     require(not elf.undefined(), "linked image has undefined symbols")
     rows = [p for p in elf.sym if p[2] == FUNC and 0 < p[4] < len(elf.sh) and p[6]]
@@ -30,6 +30,24 @@ def inspect(path, root=ROOT):
             functions.setdefault(start, []).append((name, sec, size))
     require(names[root][5] in functions, "linked root is not executable")
     active, done = set(), {}
+    literal_ranges = {}
+    for function, off, hex_bytes in inline_data:
+        require(sum(row[0] == function for row in rows) == 1 and function not in literal_ranges,
+                "unknown or duplicate inline-data function")
+        sym = names[function]
+        _, _, _, _, sec, start, size = sym
+        require(functions.get(start) == [(function, sec, size)], "inline data needs one unambiguous executable owner")
+        offset, payload = int(off, 0), bytes.fromhex(hex_bytes)
+        require(0 < offset < size and 0 < len(payload) <= 64 and offset + len(payload) == size,
+                "inline data must be a small exact function tail")
+        section = elf.sh[sec]
+        require(not section[2] & WRITE, "inline data section is writable")
+        require(sub(elf.contents(sec), start + offset - section[3], len(payload)) == payload,
+                "inline data literal bytes differ")
+        require(not any(start + offset <= addr < start + size for addr in functions),
+                "inline data overlaps a function entry")
+        literal_ranges[function] = (start + offset, start + size)
+    used_literals = set()
 
     def data_ref(address):
         owners = [i for i, t in enumerate(elf.sh)
@@ -50,17 +68,18 @@ def inspect(path, root=ROOT):
         section = elf.sh[sec]
         stop = start + size
         body = sub(elf.contents(sec), start - section[3], size)
+        code_stop = literal_ranges.get(name, (stop, stop))[0]
         edges, branches, rip, immediates = [], [], [], []
         text = subprocess.check_output(
             ["objdump", "-d", "-z", "-w", "--no-show-raw-insn", f"--start-address={start}",
-             f"--stop-address={stop}", "--", path], text=True, env={**os.environ, "LC_ALL": "C"})
+             f"--stop-address={code_stop}", "--", path], text=True, env={**os.environ, "LC_ALL": "C"})
         decoded = {}
         for line in text.splitlines():
             m = INSN.match(line)
             if not m:
                 continue
             addr, op, args = int(m[1], 16), m[2], m[3] or ""
-            require(start <= addr < stop and addr not in decoded, f"{name}: invalid instruction address")
+            require(start <= addr < code_stop and addr not in decoded, f"{name}: invalid instruction address")
             while op in PREFIX and args:
                 parts = args.split(maxsplit=1)
                 op, args = parts[0], parts[1] if len(parts) == 2 else ""
@@ -73,7 +92,9 @@ def inspect(path, root=ROOT):
                 target = TARGET.fullmatch(operands)
                 require(target is not None, f"{name}+0x{addr-start:x}: indirect/unknown transfer")
                 dest = int(target[1], 16)
-                if start <= dest < stop:
+                require(not any(lo <= dest < hi for lo, hi in literal_ranges.values()),
+                        f"{name}: control transfer into declared data")
+                if start <= dest < code_stop:
                     require(not op.startswith("call"), f"{name}: intra-function call/recursion")
                     branches.append((addr - start, dest - start))
                 else:
@@ -83,7 +104,13 @@ def inspect(path, root=ROOT):
                     edges.append((addr - start, op, functions[dest][0][0]))
             if "%rip" in operands:
                 target = comment.strip().split(maxsplit=1)
-                owner = data_ref(int(target[0], 16)) if target else None
+                address = int(target[0], 16) if target else None
+                owner = data_ref(address) if address is not None else None
+                if not owner and name in literal_ranges:
+                    lo, hi = literal_ranges[name]
+                    if address == lo and op == "lea":
+                        used_literals.add(name)
+                        owner = f"inline-data:{name}", address - start
                 require(owner, f"{name}+0x{addr-start:x}: unresolved RIP-relative data owner")
                 rip.append((addr - start, *owner))
             # An address-sized immediate in a linked data section is only a
@@ -102,6 +129,7 @@ def inspect(path, root=ROOT):
         active.remove(start)
 
     walk(names[root][5])
+    require(used_literals == literal_ranges.keys(), "unused inline data declaration")
     return {"format": 1, "image-sha256": digest(elf.data),
             "functions": sorted(done.values(), key=lambda row: row["function"])}
 
@@ -109,11 +137,13 @@ def inspect(path, root=ROOT):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", choices=ROOTS, default=ROOT, help="selected freestanding scalar helper")
+    ap.add_argument("--inline-data", nargs=3, action="append", default=[], metavar=("FUNCTION", "OFFSET", "HEX"),
+                    help="independently reviewed fixed read-only bytes at the end of one function")
     ap.add_argument("--require-edge", nargs=3, action="append", default=[], metavar=("FROM", "TO", "COUNT"))
     ap.add_argument("--expected", type=Path, help="independent reviewed inventory")
     ap.add_argument("elf", type=Path)
     a = ap.parse_args()
-    result = inspect(a.elf, a.root)
+    result = inspect(a.elf, a.root, a.inline_data)
     calls = Counter((row["function"], target)
                     for row in result["functions"] for _, _, target in row["transfers"])
     for caller, callee, count in a.require_edge:

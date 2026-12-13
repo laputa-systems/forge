@@ -270,7 +270,11 @@ range. Use the exact pre-link object/data relocation audit for their actual
 ownership, and use the explicit linker trace/input record to disprove a
 competing provider. A final ELF alone cannot show which archives the linker
 ignored. This is a narrow Freestanding x86-64 check using GNU `objdump`, not
-a general disassembler, indirect-call proof or guest qualification. The
-`audit-linked-test.sh` controls include a same-section Normalize call with
+a general disassembler, indirect-call proof or guest qualification. A
+reviewer can pass `--inline-data FUNCTION OFFSET HEX` only for exact fixed
+literal bytes at the end of a named executable function; an unused policy,
+byte change, or branch into the declared literal fails closed. This names
+literal storage, not a proof of indexed loads or arbitrary executable data.
+The `audit-linked-test.sh` controls include a same-section Normalize call with
 no ELF relocation, a successful-but-bypassed Normalize, recursion, indirect
 calls, and a RIP-relative reference outside data.
