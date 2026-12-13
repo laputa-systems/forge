@@ -221,6 +221,29 @@ fn int_min_max(fx: &mut FunctionCx<'_, '_, '_>, ty: Type, signed: bool) -> (Valu
 /// AAPCS64 and SysV x86-64 pass and return binary128 directly in `q0..q7` / `xmm0..xmm7` (`Type::V128`).
 pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs: CValue<'tcx>, rhs: CValue<'tcx>) -> CValue<'tcx> {
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if let Some((primitive, root)) = fx.mcx.quad_div_primitive && fx.instance == primitive {
+        if op != BinOp::Div || lhs.layout().ty != fx.tcx.types.f128 || rhs.layout().ty != fx.tcx.types.f128 {
+            fx.tcx.dcx().fatal("unreviewed scalar operation in the exact Div primitive");
+        }
+        let mut lanes = [lhs.load_scalar(fx), rhs.load_scalar(fx)].into_iter().flat_map(|value| {
+            if fx.bcx.ty(value) != Type::I128 { fx.tcx.dcx().fatal("missing integer carrier in Div primitive"); }
+            let lo = fx.bcx.int_cast(value, Type::I64, false);
+            let shift = fx.bcx.iconst(Type::I128, 64);
+            let hi = fx.bcx.ushr(value, shift);
+            [lo, fx.bcx.int_cast(hi, Type::I64, false)]
+        });
+        let args = std::array::from_fn::<_, 4, _>(|_| lanes.next().unwrap());
+        let callee = fx.mcx.get_func(root);
+        let inst = fx.bcx.call(callee, &args, &[Type::I64; 2]);
+        let results: smallvec::SmallVec<[Value; 2]> = fx.bcx.func.inst_results(inst).collect();
+        let lo = fx.bcx.int_cast(results[0], Type::I128, false);
+        let hi = fx.bcx.int_cast(results[1], Type::I128, false);
+        let shift = fx.bcx.iconst(Type::I128, 64);
+        let hi = fx.bcx.ishl(hi, shift);
+        let result = fx.bcx.bor(lo, hi);
+        return CValue::by_val(result, lhs.layout());
+    }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     if crate::pinned_quad_powi_object() {
         // The pre-emission typed manifest has exactly these two primitive
         // quad sites. Two fresh integer-carried quads use four GPRs, so

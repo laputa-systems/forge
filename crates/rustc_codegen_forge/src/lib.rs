@@ -465,6 +465,12 @@ impl CodegenBackend for ForgeCodegenBackend {
             return Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED")
+        {
+            tcx.dcx().fatal("Div primitive requires the selected original native closure");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS")
             && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED")
         {

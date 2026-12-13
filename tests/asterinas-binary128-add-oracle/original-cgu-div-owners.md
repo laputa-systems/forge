@@ -168,3 +168,32 @@ This qualifies the selected Div provider, not the compiler-builtins
 archive: the original .12 primitive still emits the V128 call and its
 five inbound sites retain the original ABI. An archive integration
 must reconcile those exact callers before emitting an archive.
+
+### Original core primitive to provider
+
+`primitive` extends the selected-closure diagnostic with the exact
+`.12` core `<f128 as Div>::div` definition. Its one-block MIR must be the
+direct division of its two input locals and return that result. Its
+selected ABI and the original weak `.06` provider now both use four
+I64 argument lanes and two I64 result lanes. Forge IR must contain one
+direct call; the selected native ELF must define only the primitive
+and have exactly one unresolved `__divtf3` text relocation.
+
+`primitive-objects` adds one separately named primitive object to the
+private numeric witness. `run-original-div-primitive-numeric.sh` links
+the 12 Div objects and that real primitive, without LLVM. Only the
+test entry names are renamed in copies of the objects, so all vectors
+enter the primitive before reaching the reviewed Div provider. It
+preserves the native relocation and rejects missing or competing
+providers. All 84,716 independent vectors passed.
+
+Exact Nov 9 x86-64 musl backend SHA-256:
+`3f7c8e2ad3f4c6b625adbcac642d0f38c7557201830193d828b69fedb80a0e28`.
+Primitive object BLAKE3:
+`d437e4bcf2c98b7c6dbc2dc6fb9b8c458e75c6744a71180b049915d1cccd1a3b`.
+Forge-only final test SHA-256:
+`42dfc40e160acb2d4acf2728255477a6624f656a155c3153f1d6916b7d00ac32`.
+
+The primitive-to-provider edge is verified. The five inbound calls
+from four bodies are not switched by this diagnostic. Default and
+ordinary staged refusals remain in place; no archive is emitted.

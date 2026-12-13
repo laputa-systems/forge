@@ -79,6 +79,8 @@ pub(crate) struct ModuleCx<'tcx> {
     pub(crate) quad_div_stage: FxHashSet<Instance<'tcx>>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_div_projected_sites: u16,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_div_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
     /// Hoisted `+fp16` / `-fp16` from `-C target-feature` (AArch64 only).
     explicit_fp16: Option<bool>,
     /// `-Z stack-protector`, given to every function (the backend decides
@@ -213,6 +215,8 @@ impl<'tcx> ModuleCx<'tcx> {
             quad_div_stage: FxHashSet::default(),
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_div_projected_sites: 0,
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_div_primitive: None,
             explicit_fp16,
             stack_protector,
         }
@@ -4135,7 +4139,7 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             let mut seen = FxHashSet::default();
             let mut direct = FxHashSet::default();
             let census_primitive = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS");
-            let mut primitive = 0;
+            let mut primitive = None;
             let mut primitive_inbound = 0;
             for cgu in codegen_units {
                 for (item, _) in cgu.items_in_deterministic_order(tcx) {
@@ -4151,7 +4155,9 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                                     tcx, env, ty::EarlyBinder::bind(tcx, op.ty(body, tcx))
                                 );
                                 if normalize(&operands.0) == tcx.types.f128 && normalize(&operands.1) == tcx.types.f128 {
-                                    primitive += 1;
+                                    if primitive.replace((source, bb.index(), stmt_index)).is_some() {
+                                        refuse("multiple original f128 division primitive statements");
+                                    }
                                     if census_primitive {
                                         eprintln!("QDI_PRIMITIVE_OWNER\t{}\t{}", cgu.name(), crate::instance_symbol_name(tcx, source));
                                     }
@@ -4194,7 +4200,7 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             }
             if direct.len() != 2 { refuse("incomplete Div direct call census"); }
             if census_primitive {
-                if primitive != 1 { refuse("expected one original f128 primitive"); }
+                if primitive.is_none() { refuse("expected one original f128 primitive"); }
                 eprintln!("QDI_PRIMITIVE_CALLER_COUNT\t{primitive_inbound}");
             }
             if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_IR") {
@@ -4203,6 +4209,27 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                 if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED") {
                     crate::driver::audit_original_div_closure(tcx, [root, wrapper, worker], next)
                         .unwrap_or_else(|e| refuse(&e.to_string()));
+                    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE") {
+                        let Some((primitive, 0, 0)) = primitive else { refuse("changed primitive statement identity"); };
+                        if quad_instance_hash(tcx, primitive) != (487512371845802820, 13207065961367959220)
+                            || !primitive.args.is_empty() || primitive_inbound != 5
+                        { refuse("unexpected original primitive instance or inbound census"); }
+                        let body = tcx.instance_mir(primitive.def);
+                        let direct = |p: &Place<'tcx>, n| p.projection.is_empty() && p.local.index() == n;
+                        let operand = |op: &Operand<'tcx>, n| matches!(op, Operand::Copy(p) | Operand::Move(p) if direct(p, n));
+                        if body.arg_count != 2 || body.basic_blocks.len() != 1
+                            || body.local_decls.len() != 3
+                            || body.local_decls.iter().any(|d| d.ty != tcx.types.f128)
+                            || !matches!(body.basic_blocks[START_BLOCK].terminator().kind, TerminatorKind::Return)
+                            || !matches!(body.basic_blocks[START_BLOCK].statements.as_slice(), [stmt]
+                                if matches!(&stmt.kind, StatementKind::Assign(pair)
+                                    if direct(&pair.0, 0) && matches!(&pair.1, Rvalue::BinaryOp(BinOp::Div, ops)
+                                        if operand(&ops.0, 1) && operand(&ops.1, 2))))
+                        { refuse("changed original primitive MIR body"); }
+                        crate::driver::audit_original_div_primitive(tcx, primitive, root)
+                            .unwrap_or_else(|e| refuse(&e.to_string()));
+                        tcx.dcx().fatal("QDI_PRIMITIVE_END: original .12 primitive uses native integer lanes; no archive");
+                    }
                     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS") {
                         tcx.dcx().fatal("QDI_NUMERIC_OBJECTS_END: private witness objects only; no linked provider or archive");
                     }

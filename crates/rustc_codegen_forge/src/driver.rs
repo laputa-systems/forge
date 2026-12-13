@@ -1655,6 +1655,78 @@ pub(crate) fn audit_original_div_closure<'tcx>(
     Err(error("native imports did not converge in eight bounded passes"))
 }
 
+// This selected original .12 function is not installed in the archive.
+// Its call and native relocation must agree with the audited Div root.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_original_div_primitive<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    primitive: rustc_middle::ty::Instance<'tcx>,
+    root: rustc_middle::ty::Instance<'tcx>,
+) -> Result<(), forge::Error> {
+    use forge_ir::{InstData, Linkage, Type};
+    use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget};
+    let fail = |why: &str| forge::Error(format!("original Div primitive: {why}"));
+    let mut owner_count = 0;
+    for unit in tcx.collect_and_partition_mono_items(()).codegen_units {
+        if let Some(data) = unit.items().get(&MonoItem::Fn(primitive)) {
+            owner_count += 1;
+            if unit.name().as_str() != "compiler_builtins.194c668b7234616b-cgu.12"
+                || data.linkage != RLinkage::External || data.visibility != Visibility::Hidden
+            { return Err(fail(&format!("changed primitive owner: {} {:?} {:?}", unit.name(), data.linkage, data.visibility))); }
+        }
+    }
+    if owner_count != 1 { return Err(fail("expected exactly one primitive owner")); }
+    let mut cx = ModuleCx::new(tcx);
+    cx.quad_div_stage.extend([primitive, root]);
+    cx.quad_div_primitive = Some((primitive, root));
+    let root_id = cx.declare_instance(root, Linkage::Import);
+    let caller_id = cx.declare_instance(primitive, Linkage::Hidden);
+    crate::base::codegen_fn(&mut cx, primitive);
+    cx.finalize_constants();
+    forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+    let root_sig = &cx.module.decls.func(root_id).sig;
+    let primitive_sig = &cx.module.decls.func(caller_id).sig;
+    if root_sig != primitive_sig || !root_sig.params.iter().map(|a| a.ty).eq([Type::I64; 4])
+        || !root_sig.returns.iter().map(|a| a.ty).eq([Type::I64; 2])
+    { return Err(fail("provider and primitive integer lane signatures differ")); }
+    let funcs: Vec<_> = cx.module.defined_funcs().collect();
+    let [(id, body)] = funcs.as_slice() else { return Err(fail("expected the one original body")); };
+    if *id != caller_id
+        || body.layout_insts().filter(|&(_, inst)| {
+            matches!(*body.inst(inst), InstData::Call { callee, .. } if callee == root_id)
+        }).count() != 1
+    { return Err(fail("expected exactly one direct primitive call to Div root")); }
+    let mut options = compile_options(tcx);
+    options.verify = true;
+    let bytes = crate::backend::compile_module(cx.module, &options).map_err(|e| fail(&e.to_string()))?;
+    let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+    if obj.format() != object::BinaryFormat::Elf || obj.kind() != object::ObjectKind::Relocatable
+        || obj.architecture() != object::Architecture::X86_64
+    { return Err(fail("wrong primitive object format")); }
+    let actual = crate::instance_symbol_name(tcx, primitive);
+    let defined: Vec<_> = obj.symbols().filter(|sym| sym.is_definition() && sym.is_global())
+        .filter_map(|sym| sym.name().ok()).collect();
+    let missing: Vec<_> = obj.symbols().filter(|sym| sym.is_undefined())
+        .filter_map(|sym| sym.name().ok()).filter(|n| !n.is_empty()).collect();
+    let relocs = obj.sections().filter(|s| s.kind() == object::SectionKind::Text)
+        .flat_map(|s| s.relocations()).filter(|(_, r)| {
+            matches!(r.target(), RelocationTarget::Symbol(id)
+                if obj.symbol_by_index(id).ok().and_then(|s| s.name().ok()) == Some("__divtf3"))
+        }).count();
+    if defined != [actual] || missing != ["__divtf3"] || relocs != 1 {
+        return Err(fail(&format!("unexpected primitive symbols or relocations: {defined:?}, {missing:?}, {relocs}")));
+    }
+    eprintln!("QDI_PRIMITIVE_NATIVE\t{actual}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS") {
+        use std::io::Write;
+        let out = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing approved scratch output"))?;
+        let private = out.join("div-numeric-witness").join("primitive-12.o");
+        std::fs::OpenOptions::new().write(true).create_new(true).open(private)
+            .and_then(|mut file| file.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
     codegen_cgu_with_cmp(tcx, cgu_name, None, false)
 }
