@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Replay the exact Nov 9 Asterinas compiler-builtins input. No archive publication.
+set -euo pipefail
+cap=${1:?CAPTURE} root=${2:?PRIVATE_SCRATCH_ROOT}
+plugin=${3:?EXACT_BACKEND} checker=${4:?PRIVATE_EXISTING_CHECKER}
+mode=${5:?REPLAY_MODE}
+[[ $cap == /* && $root == /* && $plugin == /* && $checker == "$root/"* && -f $plugin && -f $checker ]]
+out=$root/$mode
+printf '%s  %s\n' \
+  f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
+  abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
+  "c213b4971edb854bcab2ab421cccd94c0748027cf1d64bbd1408ea8eec0113e2" "$plugin" | sha256sum -c -
+IFS= read -r cwd < "$cap/cwd"
+readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
+[[ $cwd == "$expected" ]]
+mapfile -d '' argv < "$cap/argv.nul"
+[[ ${argv[0]} == /work/tc09/bin/rustc ]]
+test "$("${argv[0]}" -vV | sed -n 's/^commit-hash: //p')" = 5b7b37aefcb5b2fba3c2392bc9065b9e4602d494
+stage=(FORGE_SCRATCH_X86_NONE_BUILTINS=1 "FORGE_BUILTINS_SCRATCH_ROOT=$root" "FORGE_BUILTINS_CHECKER=$checker" FORGE_ALLOW_PINNED_NOV09_PROBESTACK=1)
+extra=()
+bits=("${stage[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_SHARED=1 FORGE_AUDIT_PINNED_QUAD_DIV_BITS=1)
+case $mode in
+ default) args=(); receipt='recursive freestanding soft-float lowering';;
+ staged) args=("${stage[@]}"); receipt='freestanding x86-64 supports integer ABI and values only';;
+ div-bits) args=("${bits[@]}"); receipt='QDI_BITS_END:';;
+ div-bits-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_BITS=1); receipt='Div bit diagnostic requires the shared Div diagnostic';;
+ div-ir) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_VERIFY=1); receipt='QDI_IR_END:';;
+ div-ir-wrong-cgu) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1); extra=(-Ccodegen-units=1); receipt='QDI_REFUSED: expected 16 original CGUs';;
+ div-ir-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_IR=1); receipt='Div IR diagnostic requires the exact bit and inbound diagnostics';;
+ div) args=("${stage[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS=1); receipt='QDI_END:';;
+ div-shared) args=("${stage[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_SHARED=1); receipt='QDI_SHARED_END:';;
+ div-shared-wrong-cgu) args=("${stage[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_SHARED=1); extra=(-Ccodegen-units=1); receipt='QDI_REFUSED: expected 16 original CGUs';;
+ div-shared-naked) args=(FORGE_AUDIT_PINNED_QUAD_DIV_SHARED=1); receipt='Shared Div diagnostic requires the original Div owner diagnostic';;
+ *) exit 98;;
+esac
+mkdir -m 700 "$out"
+prev=; dirs=0; emits=0
+for i in "${!argv[@]}"; do
+ arg=${argv[$i]}
+ case "$prev:$arg" in
+   --out-dir:*) argv[$i]=$out; ((++dirs));;
+   *:--emit=*) argv[$i]=--emit=link; ((++emits));;
+   *:-Zcodegen-backend=*|*:-Cincremental=*|*:--out-dir=*) exit 98;;
+ esac
+ prev=$arg
+done
+(( dirs==1 && emits==1 ))
+cd "$cwd"
+rc=0
+env -i PATH=/work/tc09/bin:/usr/bin:/bin LD_LIBRARY_PATH=/work/tc09/lib \
+    FORGE_EXPERIMENTAL_X86_NONE=1 FORGE_NO_LLVM_FALLBACK=1 "${args[@]}" \
+    "${argv[@]}" "-Zcodegen-backend=$plugin" -Clto=off "${extra[@]}" >"$out/stdout" 2>"$out/stderr" || rc=$?
+test "$rc" -eq 1
+grep -F "$receipt" "$out/stderr"
+test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout -print)"
+if [[ $mode == div ]]; then
+    test "$(grep -c '^QDI_OWNER' "$out/stderr")" -eq 3
+    test "$(grep -c '^QDI_EDGE' "$out/stderr")" -eq 2
+    ! grep -q QDI_REFUSED "$out/stderr"
+    grep -F $'QDI_OWNER\t0\t2978375878768944623\tcompiler_builtins.194c668b7234616b-cgu.06\tWeakAny\tDefault\t__divtf3\t' "$out/stderr"
+    grep -F $'QDI_OWNER\t1\t1240360084284758336\tcompiler_builtins.194c668b7234616b-cgu.14\tExternal\tHidden\t' "$out/stderr"
+    grep -F $'QDI_OWNER\t2\t12569793887556023740\tcompiler_builtins.194c668b7234616b-cgu.14\tInternal\tDefault\t' "$out/stderr"
+    grep -E '^QDI_EDGE' "$out/stderr"
+elif [[ $mode == div-bits || $mode == div-ir ]]; then
+    test "$(grep -c '^QDI_BIT_EDGE' "$out/stderr")" -eq 13
+    test "$(grep -c '^QDI_WIRE' "$out/stderr")" -eq 3
+    test "$(grep -c '^QDI_DIRECT_INBOUND' "$out/stderr")" -eq 2
+    test "$(grep -c '^QDI_PRIMITIVE_INBOUND' "$out/stderr")" -eq 1
+    grep -Fx $'QDI_PRIMITIVE_INBOUND\t13207065961367959220\t<f128 as Div>::div\t0\t0' "$out/stderr"
+    if [[ $mode == div-ir ]]; then
+        grep -Fx $'QDI_IR_CGU\t6\t1\t0x0000' "$out/stderr"
+        grep -Fx $'QDI_IR_CGU\t14\t3\t0x1fff' "$out/stderr"
+        ! grep -q 'QDI_BITS_END' "$out/stderr"
+    else
+        ! grep -Eq 'QDI_IR_CGU|QDI_IR_END' "$out/stderr"
+    fi
+elif [[ $mode == div-shared ]]; then
+    test "$(grep -c '^QDI_SHARED_EDGE' "$out/stderr")" -eq 7
+    test "$(grep -c '^QDI_SHARED_ABI' "$out/stderr")" -eq 7
+    test "$(grep -c '^QDI_SHARED_OWNER_COUNT' "$out/stderr")" -eq 4
+    ! grep -q QDI_REFUSED "$out/stderr"
+    grep -E '^QDI_SHARED_(EDGE|OWNER|OWNER_COUNT)' "$out/stderr"
+else
+    ! grep -Eq 'QDI_END|QDI_SHARED_END|QDI_BITS_END|QDI_IR_END' "$out/stderr"
+fi
+sha256sum "$out/stderr"

@@ -75,6 +75,10 @@ pub(crate) struct ModuleCx<'tcx> {
     pub(crate) quad_cmp_stage: FxHashSet<Instance<'tcx>>,
     pub(crate) quad_cmp_projection: bool,
     pub(crate) quad_cmp_projected_sites: u8,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_div_stage: FxHashSet<Instance<'tcx>>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_div_projected_sites: u16,
     /// Hoisted `+fp16` / `-fp16` from `-C target-feature` (AArch64 only).
     explicit_fp16: Option<bool>,
     /// `-Z stack-protector`, given to every function (the backend decides
@@ -205,6 +209,10 @@ impl<'tcx> ModuleCx<'tcx> {
             quad_cmp_stage: FxHashSet::default(),
             quad_cmp_projection: false,
             quad_cmp_projected_sites: 0,
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_div_stage: FxHashSet::default(),
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_div_projected_sites: 0,
             explicit_fp16,
             stack_protector,
         }
@@ -238,11 +246,13 @@ impl<'tcx> ModuleCx<'tcx> {
         if let Some(&abi) = self.fn_abis.borrow().get(&instance) {
             return abi;
         }
-        let abi = crate::abi::native_fn_abi(
-            self.tcx,
-            FullyMonomorphizedLayoutCx(self.tcx).fn_abi_of_instance(instance, ty::List::empty()),
-            self.quad_cmp_stage.contains(&instance),
-        );
+        let abi = FullyMonomorphizedLayoutCx(self.tcx).fn_abi_of_instance(instance, ty::List::empty());
+        let mut wire = crate::abi::native_fn_abi(self.tcx, abi, self.quad_cmp_stage.contains(&instance));
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if self.quad_div_stage.contains(&instance) {
+            wire = self.tcx.arena.alloc(crate::abi::pinned_div_wire_abi(self.tcx, abi));
+        }
+        let abi = wire;
         self.fn_abis.borrow_mut().insert(instance, abi);
         abi
     }
@@ -332,7 +342,7 @@ impl<'tcx> ModuleCx<'tcx> {
             // comparator owner and typed proof are in this CGU route.
             // Missing unwind tables alone never prove an import nounwind.
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-            if (linkage.is_definition() || self.quad_cmp_stage.contains(&instance))
+            if (linkage.is_definition() || self.quad_cmp_stage.contains(&instance) || self.quad_div_stage.contains(&instance))
                 && instance.def_id().is_local()
                 && tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
                 && tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
@@ -538,7 +548,7 @@ pub(crate) fn try_scalar_to_ir(tcx: TyCtxt<'_>, s: Scalar) -> Option<Type> {
             Float::F32 => Type::F32,
             Float::F64 => Type::F64,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-            Float::F128 if crate::scratch_quad_transport() || quad_cmp_body_active() => Type::I128,
+            Float::F128 if crate::scratch_quad_transport() || quad_wire_body_active() => Type::I128,
             Float::F128 if matches!(tcx.sess.target.arch, rustc_target::spec::Arch::AArch64 | rustc_target::spec::Arch::X86_64) => Type::V128,
             _ => return None,
         },
@@ -1034,12 +1044,12 @@ fn record_debug_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx>, fun
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 thread_local! {
-    static QUAD_CMP_BODY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static QUAD_WIRE_BODY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn quad_cmp_body_active() -> bool {
-    QUAD_CMP_BODY.get()
+fn quad_wire_body_active() -> bool {
+    QUAD_WIRE_BODY.get()
 }
 
 pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx>) {
@@ -1047,9 +1057,9 @@ pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx
     let _quad_scope = {
         struct Scope(bool);
         impl Drop for Scope {
-            fn drop(&mut self) { QUAD_CMP_BODY.set(self.0); }
+            fn drop(&mut self) { QUAD_WIRE_BODY.set(self.0); }
         }
-        Scope(QUAD_CMP_BODY.replace(mcx.quad_cmp_stage.contains(&instance)))
+        Scope(QUAD_WIRE_BODY.replace(mcx.quad_cmp_stage.contains(&instance) || mcx.quad_div_stage.contains(&instance)))
     };
 
     let tcx = mcx.tcx;
@@ -3878,6 +3888,9 @@ fn inventory_quad_narrow_constants<'tcx>(
 /// Diagnostic-only observation of the three original division entrypoints.
 /// Deliberately stops before IR preparation, native emission, or admission.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) const DIV_BIT_SITES: [usize; 13] = [11, 12, 38, 42, 47, 49, 52, 57, 58, 62, 155, 165, 208];
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     use rustc_abi::CanonAbi;
     use rustc_attr_ir::Linkage as RustLinkage;
@@ -4037,6 +4050,138 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             }
             // No owner found does not prove that any call was inlined.
             eprintln!("QDI_SHARED_OWNER_COUNT\t{id}\t{owners}");
+        }
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_BITS") {
+            let callee_at = |source: Instance<'tcx>, site: usize| {
+                let body = tcx.instance_mir(source.def);
+                let (_, block) = body.basic_blocks.iter_enumerated().find(|(bb, _)| bb.index() == site)
+                    .unwrap_or_else(|| refuse("missing Div bit call block"));
+                let TerminatorKind::Call { func, args, destination, target: Some(_), .. } =
+                    &block.terminator().kind else { refuse("unexpected Div bit call form") };
+                if !destination.projection.is_empty()
+                    || !matches!(&**args, [a] if matches!(a.node, Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty()))
+                { refuse("non-local Div bit transfer"); }
+                let ty = source.instantiate_mir_and_normalize_erasing_regions(
+                    tcx, env, ty::EarlyBinder::bind(tcx, func.ty(body, tcx)),
+                );
+                let ty::FnDef(def, args) = *ty.kind() else { refuse("indirect Div bit call") };
+                Instance::try_resolve(tcx, env, def, args.no_bound_vars().unwrap_or_else(|| refuse("bound Div bit call")))
+                    .ok().flatten().unwrap_or_else(|| refuse("unresolved Div bit call"))
+            };
+            for (sites, wrapper_id, core_id, from, to) in [
+                (&DIV_BIT_SITES[..2], 16999325499369699601, 18445420168947002041, tcx.types.f128, tcx.types.u128),
+                (&DIV_BIT_SITES[2..], 17590633265264641392, 18169631924350735896, tcx.types.u128, tcx.types.f128),
+            ] {
+                let wrapper = callee_at(worker, sites[0]);
+                let core = callee_at(wrapper, 0);
+                if quad_instance_hash(tcx, wrapper) != (CRATE_ID, wrapper_id)
+                    || quad_instance_hash(tcx, core) != (487512371845802820, core_id)
+                    || [wrapper, core].iter().any(|i| !i.args.is_empty() || !matches!(i.def, InstanceKind::Item(_)))
+                { refuse("wrong Div bit wrapper or primitive"); }
+                let w = tcx.instance_mir(wrapper.def);
+                let c = tcx.instance_mir(core.def);
+                let is_local = |p: &Place<'tcx>, local| p.local.index() == local && p.projection.is_empty();
+                let returns = |block: &BasicBlockData<'tcx>| matches!(block.terminator().kind, TerminatorKind::Return);
+                let w_blocks: Vec<_> = w.basic_blocks.iter().collect();
+                let c_blocks: Vec<_> = c.basic_blocks.iter().collect();
+                let [entry, end] = w_blocks.as_slice() else { refuse("changed Div bit wrapper blocks") };
+                let [prim] = c_blocks.as_slice() else { refuse("changed Div bit primitive blocks") };
+                if w.arg_count != 1 || c.arg_count != 1 || w.local_decls.len() != 2 || c.local_decls.len() != 2
+                    || [&w.local_decls, &c.local_decls].iter().any(|decls| {
+                        decls[RETURN_PLACE].ty != to || decls[Local::from_usize(1)].ty != from
+                    })
+                    || !entry.statements.is_empty() || !end.statements.is_empty() || !returns(end) || !returns(prim)
+                    || !matches!(&entry.terminator().kind, TerminatorKind::Call {
+                        args, destination, target: Some(target), unwind: UnwindAction::Unreachable, ..
+                    } if target.index() == 1 && is_local(destination, 0)
+                        && matches!(&**args, [a] if matches!(&a.node, Operand::Copy(p) if is_local(p, 1))))
+                    || !matches!(prim.statements.as_slice(), [stmt] if matches!(&stmt.kind,
+                        StatementKind::Assign(a) if matches!(&**a, (dest, Rvalue::Cast(CastKind::Transmute, Operand::Copy(src), cast_to))
+                            if is_local(dest, 0) && is_local(src, 1) && *cast_to == to)))
+                { refuse("Div bit route is not an exact straight-line transmute"); }
+                for instance in [wrapper, core] {
+                    let abi = cx.fn_abi_of_instance(instance, ty::List::empty());
+                    let direct = |a: &ArgAbi<'tcx, Ty<'tcx>>, ty| {
+                        a.layout.ty == ty && a.layout.size.bytes() == 16 && a.layout.align.bytes() == 16
+                            && matches!(a.mode, PassMode::Direct(_))
+                    };
+                    if abi.conv != CanonAbi::Rust || abi.c_variadic || abi.can_unwind
+                        || !matches!(&*abi.args, [arg] if direct(arg, from)) || !direct(&abi.ret, to)
+                    { refuse("changed Div bit transfer FnAbi"); }
+                    let body = tcx.instance_mir(instance.def);
+                    for (bb, block) in body.basic_blocks.iter_enumerated() {
+                        eprintln!("QDI_BIT_MIR\t{}\t{}\t{:?}\t{:?}", quad_instance_hash(tcx, instance).1,
+                            bb.index(), block.statements.iter().map(|s| &s.kind).collect::<Vec<_>>(), block.terminator().kind);
+                    }
+                }
+                for &site in sites {
+                    if callee_at(worker, site) != wrapper { refuse("changed Div bit call target"); }
+                    eprintln!("QDI_BIT_EDGE\t{site}\t{wrapper_id}\t{core_id}");
+                }
+            }
+
+            for instance in [root, wrapper, worker] {
+                let abi = cx.fn_abi_of_instance(instance, ty::List::empty());
+                let stock = crate::abi::sig_from_fn_abi(tcx, abi);
+                let wire = crate::abi::sig_from_fn_abi(tcx, &crate::abi::pinned_div_wire_abi(tcx, abi));
+                if !stock.params.iter().map(|a| a.ty).eq([Type::V128; 2])
+                    || !stock.returns.iter().map(|a| a.ty).eq([Type::V128])
+                    || !wire.params.iter().map(|a| a.ty).eq([Type::I64; 4])
+                    || !wire.returns.iter().map(|a| a.ty).eq([Type::I64; 2])
+                    || stock.call_conv != wire.call_conv
+                { refuse("unexpected Div wire/stock signature"); }
+                eprintln!("QDI_WIRE	{}	4xI64 -> 2xI64", quad_instance_hash(tcx, instance).1);
+            }
+            let mut seen = FxHashSet::default();
+            let mut direct = FxHashSet::default();
+            for cgu in codegen_units {
+                for (item, _) in cgu.items_in_deterministic_order(tcx) {
+                    let MonoItem::Fn(source) = item else { continue };
+                    if !seen.insert(source) { continue; }
+                    let body = tcx.instance_mir(source.def);
+                    for (bb, block) in body.basic_blocks.iter_enumerated() {
+                        for (stmt_index, statement) in block.statements.iter().enumerate() {
+                            if let StatementKind::Assign(assign) = &statement.kind
+                                && let Rvalue::BinaryOp(BinOp::Div, operands) = &assign.1
+                            {
+                                let normalize = |op: &Operand<'tcx>| source.instantiate_mir_and_normalize_erasing_regions(
+                                    tcx, env, ty::EarlyBinder::bind(tcx, op.ty(body, tcx))
+                                );
+                                if normalize(&operands.0) == tcx.types.f128 && normalize(&operands.1) == tcx.types.f128 {
+                                    eprintln!("QDI_PRIMITIVE_INBOUND	{}	{}	{}	{}",
+                                        quad_instance_hash(tcx, source).1, tcx.def_path_str(source.def_id()),
+                                        bb.index(), stmt_index);
+                                }
+                            }
+                        }
+                        let operand = match &block.terminator().kind {
+                            TerminatorKind::Call { func, .. } | TerminatorKind::TailCall { func, .. } => func,
+                            _ => continue,
+                        };
+                        let ty = source.instantiate_mir_and_normalize_erasing_regions(
+                            tcx, env, ty::EarlyBinder::bind(tcx, operand.ty(body, tcx)),
+                        );
+                        let ty::FnDef(def, args) = *ty.kind() else { continue };
+                        if ![root, wrapper, worker].iter().any(|t| t.def_id() == def) { continue; }
+                        let target = Instance::try_resolve(tcx, env, def, args.no_bound_vars()
+                            .unwrap_or_else(|| refuse("bound direct inbound Div call")))
+                            .ok().flatten().unwrap_or_else(|| refuse("unresolved direct inbound Div call"));
+                        if ![root, wrapper, worker].contains(&target) { continue; }
+                        if !matches!((source, target), pair if pair == (root, wrapper) || pair == (wrapper, worker))
+                            || bb.index() != 0 || !direct.insert((source, target))
+                        { refuse("unreviewed direct inbound Div caller"); }
+                        eprintln!("QDI_DIRECT_INBOUND\t{}\t{}\t{}",
+                            tcx.def_path_str(source.def_id()), bb.index(), quad_instance_hash(tcx, target).1);
+                    }
+                }
+            }
+            if direct.len() != 2 { refuse("incomplete Div direct call census"); }
+            if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_IR") {
+                crate::driver::audit_original_div_ir(tcx, [root, wrapper, worker], [normalize, widen, next, shift])
+                    .unwrap_or_else(|e| refuse(&e.to_string()));
+                tcx.dcx().fatal("QDI_IR_END: three original owners lowered in selected IR only; no object or archive");
+            }
+            tcx.dcx().fatal("QDI_BITS_END: 13 exact typed bit edges and Div inbound census; no lowering or artifact");
         }
         tcx.dcx().fatal("QDI_SHARED_END: 7 exact typed edges, 4 owner inventories; no lowering or artifact");
     }

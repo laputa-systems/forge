@@ -465,6 +465,18 @@ impl CodegenBackend for ForgeCodegenBackend {
             return Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_IR")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_BITS")
+        {
+            tcx.dcx().fatal("Div IR diagnostic requires the exact bit and inbound diagnostics");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_BITS")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_SHARED")
+        {
+            tcx.dcx().fatal("Div bit diagnostic requires the shared Div diagnostic");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_SHARED")
             && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS")
         {

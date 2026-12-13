@@ -67,3 +67,29 @@ Backend SHA-256:
 `b4f289440d9f0d15356ee08dba009c53a9f0edbc038d3b72fc5c20ee2cc4f017`.
 Shared positive stderr SHA-256:
 `94cee27477520fe55985dc7e443dcad7993ec6fa90d415acdc922b1f754bcce4`.
+
+## Original-owner Div IR replay
+
+`audit-original-cgu-div-ir.sh` uses the same pinned capture and trusted
+scratch entry. `div-bits` checks 13 exact bit-transfer sites, two
+straight-line core transmutations, and four integer argument lanes plus
+two integer return lanes for each selected function. `div-ir` checks
+their lowered IR and all seven shared integer-helper edges without changing
+those signatures. The .00 helpers remain imports; next_guess keeps its
+local .14 owner. This lowers selected items, not entire CGUs.
+
+The inbound census found two explicit MIR calls (root to wrapper and
+wrapper to worker) and one primitive f128 division site, the monomorphic
+`<f128 as Div>::div` at bb0 statement 0. Ordinary Forge lowering turns that
+primitive into a V128 `__divtf3` call. The integer ABI must not enter a
+provider archive before reconciling that caller, verifying the native
+link and call edges, and passing the division oracle.
+
+Wrong CGU count, naked selectors, unchanged default recursion refusal,
+and the ordinary staged ABI refusal are negative controls. Both selected
+diagnostics stop before emitting an object or archive.
+
+Backend SHA-256:
+`c213b4971edb854bcab2ab421cccd94c0748027cf1d64bbd1408ea8eec0113e2`.
+Selected IR stderr SHA-256:
+`44869d495df4b3fb7cc4b80a771ae85f227bf3258790bcd24382bfa9d3c02b0b`.

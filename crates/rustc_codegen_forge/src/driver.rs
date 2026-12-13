@@ -1347,6 +1347,109 @@ fn colocate_freestanding_x86_asm(triple: &str) -> bool {
     matches!(triple, "x86_64-unknown-none" | "x86_64-unknown-none-elf")
 }
 
+// Diagnostic only: retain the original owners/linkage of the selected
+// definitions, but do not lower unrelated items or hand anything to rustc's
+// archive pipeline. In particular the .00 shared helpers remain imports.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_original_div_ir<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    div: [rustc_middle::ty::Instance<'tcx>; 3],
+    helpers: [rustc_middle::ty::Instance<'tcx>; 4],
+) -> Result<(), forge::Error> {
+    use forge_ir::{InstData, Linkage, Type};
+    let err = |reason: &str| forge::Error(format!("Div original IR: {reason}"));
+    let names = div.map(|i| crate::instance_symbol_name(tcx, i).to_string());
+    let helper_names = helpers.map(|i| crate::instance_symbol_name(tcx, i).to_string());
+    let baseline = ModuleCx::new(tcx);
+    let helper_sigs = helpers.map(|i| crate::abi::sig_from_fn_abi(tcx, baseline.fn_abi(i)));
+    let cgus = tcx.collect_and_partition_mono_items(()).codegen_units;
+    let stem = "compiler_builtins.194c668b7234616b-cgu.";
+    let specs = [
+        (div[0], 6, RLinkage::WeakAny, Visibility::Default),
+        (div[1], 14, RLinkage::External, Visibility::Hidden),
+        (div[2], 14, RLinkage::Internal, Visibility::Default),
+        (helpers[0], 0, RLinkage::External, Visibility::Default),
+        (helpers[1], 0, RLinkage::External, Visibility::Default),
+        (helpers[2], 14, RLinkage::Internal, Visibility::Default),
+        (helpers[3], 0, RLinkage::External, Visibility::Default),
+    ];
+    for (instance, group, linkage, visibility) in specs {
+        let mut n = 0;
+        for cgu in cgus {
+            if let Some(data) = cgu.items().get(&MonoItem::Fn(instance)) {
+                n += 1;
+                let attrs = tcx.codegen_instance_attrs(instance.def);
+                if cgu.name().as_str() != format!("{stem}{group:02}") || data.linkage != linkage
+                    || data.visibility != visibility || attrs.flags.contains(CodegenFnAttrFlags::NAKED)
+                    || !attrs.foreign_item_symbol_aliases.is_empty()
+                { return Err(err("invalid original ownership attributes")); }
+            }
+        }
+        if n != 1 { return Err(err("missing or duplicate original item")); }
+    }
+    let mut wire = [[0u8; 3]; 3];
+    let mut calls = [[0u8; 4]; 4];
+    for (group, items, projection) in [
+        (6, &[(div[0], Linkage::Weak)][..], 0),
+        (14, &[(div[1], Linkage::Hidden), (div[2], Linkage::Local), (helpers[2], Linkage::Local)][..], 0x1fff),
+    ] {
+        let mut cx = ModuleCx::new(tcx);
+        cx.quad_div_stage.extend(div);
+        for &(item, linkage) in items {
+            cx.declare_instance(item, linkage);
+        }
+        for &(item, _) in items {
+            crate::base::codegen_fn(&mut cx, item);
+        }
+        cx.finalize_constants();
+        if cx.quad_div_projected_sites != projection || !cx.asm.is_empty() || !cx.asm_syms.is_empty() {
+            return Err(err("wrong bit projection count or unexpected assembly"));
+        }
+        forge_ir::verify::verify_module(&cx.module).map_err(|e| err(&format!("{e}")))?;
+        let valid_wire = |decl: &forge_ir::FuncDecl| {
+            decl.nounwind && decl.sig.params.iter().map(|a| a.ty).eq([Type::I64; 4])
+                && decl.sig.returns.iter().map(|a| a.ty).eq([Type::I64; 2])
+        };
+        for (id, body) in cx.module.defined_funcs() {
+            let def = cx.module.decls.func(id);
+            let source = if let Some(i) = names.iter().position(|x| x == &def.name) {
+                if def.linkage != [Linkage::Weak, Linkage::Hidden, Linkage::Local][i] || !valid_wire(def) {
+                    return Err(err(&format!("wrong selected Div definition: {:?}", def.sig)));
+                }
+                i
+            } else if def.name == helper_names[2] && def.sig == helper_sigs[2] && def.linkage == Linkage::Local {
+                3
+            } else { return Err(err("unreviewed diagnostic definition")); };
+            for (_, inst) in body.layout_insts() {
+                let InstData::Call { callee, .. } = *body.inst(inst) else { continue };
+                let dest = cx.module.decls.func(callee);
+                if let Some(i) = names.iter().position(|x| x == &dest.name) {
+                    let linkage = if group == 6 { Linkage::Import } else { Linkage::Local };
+                    if source >= 3 || dest.linkage != linkage || !valid_wire(dest) {
+                        return Err(err("wrong selected Div call ABI or linkage"));
+                    }
+                    wire[source][i] += 1;
+                }
+                if let Some(i) = helper_names.iter().position(|x| x == &dest.name) {
+                    let linkage = if i == 2 { Linkage::Local } else { Linkage::Import };
+                    if dest.linkage != linkage || dest.sig != helper_sigs[i] {
+                        return Err(err(&format!("integer helper ABI changed: {}", dest.name)));
+                    }
+                    calls[source][i] += 1;
+                }
+            }
+        }
+        eprintln!("QDI_IR_CGU	{group}	{}	{projection:#06x}", cx.module.defined_funcs().count());
+    }
+    if wire != [[0, 1, 0], [0, 0, 1], [0, 0, 0]] {
+        return Err(err(&format!("wrong wire edges: {wire:?}")));
+    }
+    if calls != [[0, 0, 0, 0], [0, 0, 0, 0], [2, 1, 1, 0], [0, 2, 0, 1]] {
+        return Err(err(&format!("wrong integer helper edges: {calls:?}")));
+    }
+    Ok(())
+}
+
 fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
     codegen_cgu_with_cmp(tcx, cgu_name, None, false)
 }

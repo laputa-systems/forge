@@ -707,6 +707,30 @@ pub(crate) fn native_fn_abi<'tcx>(
     tcx.arena.alloc(abi)
 }
 
+// The audited Div signature must not depend on whether declaration
+// precedes the per-body f128 carrier scope. This helper is not routed into
+// regular declarations or calls outside the pinned diagnostic.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_div_wire_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,
+) -> FnAbi<'tcx, Ty<'tcx>> {
+    use rustc_target::callconv::Uniform;
+    if !matches!(abi.conv, CanonAbi::C | CanonAbi::Rust) || abi.c_variadic || abi.can_unwind || abi.args.len() != 2 {
+        tcx.dcx().fatal("unexpected original Div callable ABI");
+    }
+    let mut wire = abi.clone();
+    for a in std::iter::once(&mut wire.ret).chain(&mut wire.args) {
+        if a.layout.ty != tcx.types.f128 || a.layout.size.bytes() != 16 || a.layout.align.bytes() != 16
+            || !matches!(a.mode, PassMode::Direct(_))
+        { tcx.dcx().fatal("unexpected original Div scalar ABI"); }
+        a.mode = PassMode::Cast {
+            cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+            pad_i32_count: 0,
+        };
+    }
+    wire
+}
+
 pub(crate) fn sig_from_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, fn_abi: &FnAbi<'tcx, Ty<'tcx>>) -> Signature {
     let call_conv = match fn_abi.conv {
         CanonAbi::Rust | CanonAbi::RustCold | CanonAbi::C | CanonAbi::Custom => forge_ir::CallConv::Default,
@@ -1625,6 +1649,46 @@ fn codegen_call<'tcx>(
             }
         }
     }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if fx.mcx.quad_div_stage.contains(&fx.instance)
+        && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 12569793887556023740)
+        && let Some(site) = _site
+        && let Some(idx) = crate::base::DIV_BIT_SITES.iter().position(|&n| n == site.index())
+    {
+        let callee = instance.unwrap_or_else(|| fx.tcx.dcx().fatal("missing selected Div bit callee"));
+        let to_bits = idx < 2;
+        let (callee_id, from, to) = if to_bits {
+            (16999325499369699601, fx.tcx.types.f128, fx.tcx.types.u128)
+        } else {
+            (17590633265264641392, fx.tcx.types.u128, fx.tcx.types.f128)
+        };
+        let [arg] = args else { fx.tcx.dcx().fatal("selected Div bit call must have one argument") };
+        if crate::base::quad_instance_hash(fx.tcx, callee) != (1822944698280730987, callee_id)
+            || fn_abi.conv != CanonAbi::Rust || fn_abi.c_variadic || fn_abi.can_unwind
+            || !matches!(&arg.node, Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty())
+            || !matches!(&*fn_abi.args, [a] if a.layout.ty == from && matches!(a.mode, PassMode::Direct(_)))
+            || fn_abi.ret.layout.ty != to || !matches!(fn_abi.ret.mode, PassMode::Direct(_))
+            || !destination.projection.is_empty() || ret_place.layout().ty != to
+            || !matches!(exit, CallExit::Jump(Some(_))) || fx.mcx.quad_div_projected_sites & (1 << idx) != 0
+        { fx.tcx.dcx().fatal("changed Div projection site"); }
+        let a = codegen_operand(fx, &arg.node);
+        let v = a.load_scalar(fx);
+        if a.layout().ty != from || fx.bcx.func.value_type(v) != Type::I128 {
+            fx.tcx.dcx().fatal("Div projection lost its exact scalar integer carrier");
+        }
+        let layout = ret_place.layout();
+        ret_place.write_cvalue(fx, CValue::by_val(v, layout));
+        fx.mcx.quad_div_projected_sites |= 1 << idx;
+        exit.finish(fx);
+        return;
+    }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    let div_wire = instance.filter(|callee| fx.mcx.quad_div_stage.contains(callee)).map(|callee| {
+        if !fx.mcx.quad_div_stage.contains(&fx.instance) {
+            fx.tcx.dcx().fatal(format!("selected Div has unreviewed caller {:?}", callee));
+        }
+        pinned_div_wire_abi(fx.tcx, fn_abi)
+    });
     let stage_cmp = instance.is_some_and(|callee| fx.mcx.quad_cmp_stage.contains(&callee));
     if stage_cmp && !fx.mcx.quad_cmp_stage.contains(&fx.instance)
         && fn_abi.args.iter().any(|a| a.layout.ty == fx.tcx.types.f128)
@@ -1638,6 +1702,8 @@ fn codegen_call<'tcx>(
         ));
     }
     let fn_abi = native_fn_abi(fx.tcx, fn_abi, stage_cmp);
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    let fn_abi = div_wire.as_ref().unwrap_or(fn_abi);
     let is_cold = fn_sig.abi() == ExternAbi::RustCold
         || instance.is_some_and(|i| fx.tcx.codegen_instance_attrs(i.def).flags.contains(CodegenFnAttrFlags::COLD));
     if is_cold {
