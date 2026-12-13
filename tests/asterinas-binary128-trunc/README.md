@@ -68,3 +68,21 @@ cbe4d60c2746c0a5265357239225adc70e028845baf6d3a0fc36256eb55895c7.
 Both passed all 393,216 encodings per root and all three negative
 controls. The Forge link did not receive the LLVM archive. No change to
 default quad handling, all-CGU admission, or guest link.
+
+## Exact ceil/floor LLVM references
+
+Pass ceil or floor as the fourth argument to the same runner. Their
+weak public entry points are in .07/.01 respectively, and their exact
+private Rust status bodies in .08/.05. For each operation the independent
+integer oracle checks both entry points on the same 393,216 encodings,
+with directional rounding of the value and exact OK/INEXACT status.
+Separate packed-status, swapped-limb, and missing-provider controls must
+fail for each. The LLVM archive supplies the reference, not a Forge
+provider. No native Forge ceil/floor result is claimed by this fixture.
+
+A no-emission frontend diagnostic captured 27 nodes / 34 direct sites /
+31 typed data rows for ceil and 25 / 33 / 26 for floor. Each concrete
+status instance agreed with the exact ABI: a direct scalar quad input,
+an indirect 32-byte align-16 return, quad payload at +0, and status byte
+at +16. Native Forge emission still needs separate reviewed source and
+data ownership manifests, plus both results on the provider-only runner.

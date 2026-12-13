@@ -12,7 +12,15 @@ probe_public:
     movq %rdi, 0(%rsp)
     movq %rsi, %rdi
     movq %rdx, %rsi
+.ifdef CEIL
+    call ceilf128
+.else
+.ifdef FLOOR
+    call floorf128
+.else
     call truncf128
+.endif
+.endif
     movq 0(%rsp), %rcx
     movq %rax, 0(%rcx)
     movq %rdx, 8(%rcx)

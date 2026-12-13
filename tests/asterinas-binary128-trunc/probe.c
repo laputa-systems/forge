@@ -14,6 +14,18 @@ static int check(Q raw) {
     else if (e < 16383 + 112)
         result = raw & ~(((Q)1 << (16383 + 112 - e)) - 1);
     const unsigned status = result == raw ? 0 : 16;
+#if defined(CEIL) || defined(FLOOR)
+    const int negative = (raw & sign) != 0;
+#ifdef CEIL
+    const int away = !negative;
+#else
+    const int away = negative;
+#endif
+    if (status && away) {
+        if (e < 16383) result = (raw & sign) | ((Q)16383 << 112);
+        else result += (Q)1 << (16383 + 112 - e);
+    }
+#endif
     const U marker = 0xdeadbeef45c3b2a1ULL;
     _Alignas(16) Guarded out = {{marker, marker}, {marker, marker, marker, marker}, {marker, marker}};
     if ((U)out.payload & 15) return 21;
