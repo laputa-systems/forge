@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 
 ROOT = "__addtf3"
+ROOTS = (ROOT, "__subtf3", "__multf3", "__divtf3", "__trunctfdf2")
 ALLOC = 2
 EXEC = 4
 WRITE = 1
@@ -91,8 +92,8 @@ class ELF:
     def section(self, i):
         return [i, self.names[i]]
 
-    def roots(self):
-        return [s for s in self.sym if s[0] == ROOT and s[4] != 0]
+    def roots(self, root=ROOT):
+        return [s for s in self.sym if s[0] == root and s[4] != 0]
 
     def undefined(self):
         return sorted([n, b, t, vis] for n, b, t, vis, sec, _, _ in self.sym if n and sec == 0)
@@ -130,7 +131,7 @@ class ELF:
                 "relocations": relocations}
 
 
-def snapshot(provider, inputs):
+def snapshot(provider, inputs, root=ROOT):
     require(provider in inputs, "selected provider isn't a link input")
     require(len({p.name for p in inputs}) == len(inputs), "duplicate link input basenames")
     objects = [(p.name, p.read_bytes()) for p in inputs]
@@ -141,16 +142,16 @@ def snapshot(provider, inputs):
     graph = {}
     for name, data in objects:
         elf = ELF(data, ET_REL)
-        for root in elf.roots():
+        for symbol in elf.roots(root):
             require(name not in exports, "duplicate root in one object")
-            exports[name] = root
-            require(0 < root[4] < len(elf.sh) and elf.sh[root[4]][2] & EXEC,
+            exports[name] = symbol
+            require(0 < symbol[4] < len(elf.sh) and elf.sh[symbol[4]][2] & EXEC,
                     "root is not in an executable section")
         inventory[name] = elf.inventory()
         for n, b, typ, _, sec, _, _ in elf.sym:
             if n and b in (GLOBAL, WEAK):
                 if sec:
-                    require(n == ROOT or n not in definitions, f"competing definition of {n}")
+                    require(n == root or n not in definitions, f"competing definition of {n}")
                     definitions[n] = (name, typ, sec)
                 else:
                     require(n not in ("_GLOBAL_OFFSET_TABLE_",), "unexpected implicit GOT dependency")
@@ -165,7 +166,7 @@ def snapshot(provider, inputs):
                       if n and t == FUNC and sec == src[0] and start <= offset < start + size]
             if len(owners) == 1:
                 graph.setdefault((name, owners[0]), []).append((target, bind, typ, dest))
-    require(list(exports) == [provider.name], "missing or competing __addtf3 provider")
+    require(list(exports) == [provider.name], f"missing or competing {root} provider")
     _, bind, typ, _, _, _, size = exports[provider.name]
     require(bind in (GLOBAL, WEAK) and typ == FUNC and size > 0,
             "root isn't a native externally linkable function")
@@ -194,12 +195,13 @@ def snapshot(provider, inputs):
 
     for node in edges:
         visit(node)
-    return objects, {"format": 1, "root": ROOT, "provider": provider.name,
+    return objects, {"format": 1, "root": root, "provider": provider.name,
                      "order": [name for name, _ in objects], "objects": inventory}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--root", choices=ROOTS, default=ROOT, help="selected freestanding scalar helper")
     ap.add_argument("--provider", required=True, type=Path)
     ap.add_argument("--expected", type=Path, help="independently reviewed exact input inventory")
     ap.add_argument("--rust-lld", type=Path, help="absolute pinned linker path; requires --expected and --output")
@@ -208,7 +210,7 @@ def main():
     ap.add_argument("--output", type=Path, help="new executable path; existing files are never replaced")
     ap.add_argument("inputs", nargs="+", type=Path)
     a = ap.parse_args()
-    objects, inventory = snapshot(a.provider, a.inputs)
+    objects, inventory = snapshot(a.provider, a.inputs, a.root)
     if a.expected:
         require(json.loads(a.expected.read_text()) == inventory, "exact object or relocation inventory mismatch")
     if a.rust_lld or a.output or a.musl_loader:
@@ -228,13 +230,13 @@ def main():
             names = [f"inputs/{name}" for name, _ in objects]
             result = subprocess.run(
                 [*loader, a.rust_lld, "-flavor", "gnu", "-nostdlib", "-static", "--no-undefined",
-                 "--gc-sections", "-e", "_start", f"--trace-symbol={ROOT}", *names, "-o", "isolated.elf"],
+                 "--gc-sections", "-e", "_start", f"--trace-symbol={a.root}", *names, "-o", "isolated.elf"],
                 cwd=work, check=True, text=True, stdout=subprocess.PIPE, env={"LC_ALL": "C"})
             trace = [line for line in result.stdout.splitlines()
-                     if line.endswith(f"definition of {ROOT}")]
-            require(trace == [f"inputs/{a.provider.name}: definition of {ROOT}"], "wrong final root provider trace")
+                     if line.endswith(f"definition of {a.root}")]
+            require(trace == [f"inputs/{a.provider.name}: definition of {a.root}"], "wrong final root provider trace")
             image = ELF((work / "isolated.elf").read_bytes(), ET_EXEC)
-            require(not image.undefined() and len(image.roots()) == 1, "unresolved or missing root in executable")
+            require(not image.undefined() and len(image.roots(a.root)) == 1, "unresolved or missing root in executable")
             os.link(work / "isolated.elf", a.output)
             inventory["link"] = {"sha256": digest(image.data), "root_trace": trace[0]}
     print(json.dumps(inventory, indent=2, sort_keys=True))

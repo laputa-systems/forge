@@ -9,7 +9,7 @@ import re
 import struct
 import subprocess
 
-from audit import ALLOC, ELF, ET_EXEC, EXEC, FUNC, ROOT, digest, require, sub
+from audit import ALLOC, ELF, ET_EXEC, EXEC, FUNC, ROOT, ROOTS, digest, require, sub
 
 INSN = re.compile(r"^\s*([0-9a-f]+):\s*(\S+)(?:\s+(.*))?$")
 TARGET = re.compile(r"^([0-9a-f]+)(?:\s+<[^>]+>)?$")
@@ -18,17 +18,17 @@ PADDING = {"nop", "nopl", "nopw", "xchg"}
 PREFIX = {"addr32", "bnd", "cs", "data16", "notrack", "rep", "repz", "repnz", "rex", "rex.W"}
 
 
-def inspect(path):
+def inspect(path, root=ROOT):
     elf = ELF(path.read_bytes(), ET_EXEC)
     require(not elf.undefined(), "linked image has undefined symbols")
     rows = [p for p in elf.sym if p[2] == FUNC and 0 < p[4] < len(elf.sh) and p[6]]
     names = {s[0]: s for s in rows}
-    require(len(elf.roots()) == 1 and ROOT in names, "missing or competing linked root")
+    require(len(elf.roots(root)) == 1 and root in names, "missing or competing linked root")
     functions = {}
     for name, _, _, _, sec, start, size in rows:
         if elf.sh[sec][2] & EXEC:
             functions.setdefault(start, []).append((name, sec, size))
-    require(names[ROOT][5] in functions, "linked root is not executable")
+    require(names[root][5] in functions, "linked root is not executable")
     active, done = set(), {}
 
     def data_ref(address):
@@ -101,18 +101,19 @@ def inspect(path):
                        "rip-relative-data": rip, "data-looking-immediates": immediates}
         active.remove(start)
 
-    walk(names[ROOT][5])
+    walk(names[root][5])
     return {"format": 1, "image-sha256": digest(elf.data),
             "functions": sorted(done.values(), key=lambda row: row["function"])}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--root", choices=ROOTS, default=ROOT, help="selected freestanding scalar helper")
     ap.add_argument("--require-edge", nargs=3, action="append", default=[], metavar=("FROM", "TO", "COUNT"))
     ap.add_argument("--expected", type=Path, help="independent reviewed inventory")
     ap.add_argument("elf", type=Path)
     a = ap.parse_args()
-    result = inspect(a.elf)
+    result = inspect(a.elf, a.root)
     calls = Counter((row["function"], target)
                     for row in result["functions"] for _, _, target in row["transfers"])
     for caller, callee, count in a.require_edge:

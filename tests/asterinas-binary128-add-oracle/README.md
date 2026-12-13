@@ -209,6 +209,10 @@ python3 audit.py --provider quad-root.o --expected reviewed.json \
 timeout 12s ./forge-quad.elf
 ```
 
+Both audits accept `--root __multf3` (or another listed scalar helper)
+when replaying a different provider. Review that root's exact object inventory
+and linked control flow separately; do not reuse the Add manifest.
+
 The examples assume that the two candidate objects cover the actual complete
 closure; pass additional separately audited object files if needed. Compile
 the reference fixture's `start.S`, `vdata.S` and uninstrumented driver exactly
