@@ -668,9 +668,11 @@ fn call_arg_abi<'a, 'tcx>(
 
 /// LLVM legalizes a direct fp128 in the Rust ABI to a Win64 pointer (sret
 /// for results). rustc already makes the same adjustment for extern "C".
-pub(crate) fn native_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, abi: &'tcx FnAbi<'tcx, Ty<'tcx>>) -> &'tcx FnAbi<'tcx, Ty<'tcx>> {
+pub(crate) fn native_fn_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &'tcx FnAbi<'tcx, Ty<'tcx>>, _stage_cmp: bool,
+) -> &'tcx FnAbi<'tcx, Ty<'tcx>> {
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-    if crate::scratch_quad_transport() {
+    if crate::scratch_quad_transport() || _stage_cmp {
         use rustc_target::callconv::Uniform;
         let mut wire = abi.clone();
         for arg in &mut wire.args {
@@ -1398,9 +1400,10 @@ pub(crate) fn codegen_terminator_call<'tcx>(
     args: &[Spanned<Operand<'tcx>>],
     destination: Place<'tcx>,
     target: Option<BasicBlock>,
+    site: BasicBlock,
 ) {
     let target = target.map(|t| fx.get_block(t));
-    codegen_call(fx, source_info, func, args, destination, CallExit::Jump(target))
+    codegen_call(fx, source_info, func, args, destination, CallExit::Jump(target), Some(site))
 }
 
 /// `become func(args)`: the callee returns for this function. On wasm32 it
@@ -1411,7 +1414,7 @@ pub(crate) fn codegen_tail_call<'tcx>(
     func: &Operand<'tcx>,
     args: &[Spanned<Operand<'tcx>>],
 ) {
-    codegen_call(fx, source_info, func, args, Place::return_place(), CallExit::Return)
+    codegen_call(fx, source_info, func, args, Place::return_place(), CallExit::Return, None)
 }
 
 /// A call's argument, before the ABI splits it.
@@ -1519,6 +1522,7 @@ fn codegen_call<'tcx>(
     args: &[Spanned<Operand<'tcx>>],
     destination: Place<'tcx>,
     exit: CallExit,
+    _site: Option<BasicBlock>,
 ) {
     let func = codegen_operand(fx, func);
     let fn_sig = func.layout().ty.fn_sig(fx.tcx);
@@ -1574,7 +1578,66 @@ fn codegen_call<'tcx>(
         None => fx.fn_abi_of_fn_ptr(fn_sig, extra_args),
     };
 
-    let fn_abi = native_fn_abi(fx.tcx, fn_abi);
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if fx.mcx.quad_cmp_projection && fx.mcx.quad_cmp_stage.contains(&fx.instance) {
+        if let Some(site) = _site {
+            let key = (crate::base::quad_instance_hash(fx.tcx, fx.instance), site.index());
+            let projection = match key {
+                ((1822944698280730987, 2579177281031528484), 1) => Some((0, false)),
+                ((1822944698280730987, 2579177281031528484), 2) => Some((1, false)),
+                ((1822944698280730987, 2579177281031528484), 14) => Some((2, true)),
+                ((1822944698280730987, 2579177281031528484), 15) => Some((3, true)),
+                ((1822944698280730987, 6742840487164504394), 1) => Some((4, false)),
+                ((1822944698280730987, 6742840487164504394), 2) => Some((5, false)),
+                _ => None,
+            };
+            if let Some((idx, signed)) = projection {
+                let target = if signed { 11810020380763447431 } else { 16999325499369699601 };
+                let ret = if signed { fx.tcx.types.i128 } else { fx.tcx.types.u128 };
+                let callee = instance.unwrap_or_else(|| fx.tcx.dcx().fatal("staged quad projection requires a direct callee"));
+                let [arg] = args else { fx.tcx.dcx().fatal("staged quad projection requires one argument") };
+                let local = matches!(&arg.node, Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty());
+                if crate::base::quad_instance_hash(fx.tcx, callee) != (1822944698280730987, target)
+                    || !local || !destination.projection.is_empty()
+                    || fn_abi.conv != CanonAbi::Rust || fn_abi.c_variadic || fn_abi.can_unwind
+                    || !matches!(&*fn_abi.args, [a] if a.layout.ty == fx.tcx.types.f128
+                        && matches!(a.mode, PassMode::Direct(_)) && a.layout.size.bytes() == 16)
+                    || fn_abi.ret.layout.ty != ret || !matches!(fn_abi.ret.mode, PassMode::Direct(_))
+                    || ret_place.layout().ty != ret || !matches!(exit, CallExit::Jump(Some(_)))
+                    || fx.mcx.quad_cmp_projected_sites & (1 << idx) != 0
+                {
+                    fx.tcx.dcx().fatal("staged quad projection does not match its typed comparison call site");
+                }
+                let a = codegen_operand(fx, &arg.node);
+                if a.layout().ty != fx.tcx.types.f128 {
+                    fx.tcx.dcx().fatal("staged quad projection operand is not a scalar f128");
+                }
+                let value = a.load_scalar(fx);
+                if fx.bcx.func.value_type(value) != Type::I128 {
+                    fx.tcx.dcx().fatal("staged quad projection lost its exact integer carrier");
+                }
+                let layout = ret_place.layout();
+                ret_place.write_cvalue(fx, CValue::by_val(value, layout));
+                fx.mcx.quad_cmp_projected_sites |= 1 << idx;
+                eprintln!("Forge staged cmp projection: {} {site:?} -> {} bits", crate::instance_symbol_name(fx.tcx, fx.instance), if signed { "signed" } else { "unsigned" });
+                exit.finish(fx);
+                return;
+            }
+        }
+    }
+    let stage_cmp = instance.is_some_and(|callee| fx.mcx.quad_cmp_stage.contains(&callee));
+    if stage_cmp && !fx.mcx.quad_cmp_stage.contains(&fx.instance)
+        && fn_abi.args.iter().any(|a| a.layout.ty == fx.tcx.types.f128)
+    {
+        let callee = instance.expect("staged comparison target resolved");
+        fx.tcx.dcx().fatal(format!(
+            "staged comparator has an unreviewed inbound scalar-quad caller: {} -> {} (target {:?})",
+            crate::instance_symbol_name(fx.tcx, fx.instance),
+            crate::instance_symbol_name(fx.tcx, callee),
+            fn_abi.conv,
+        ));
+    }
+    let fn_abi = native_fn_abi(fx.tcx, fn_abi, stage_cmp);
     let is_cold = fn_sig.abi() == ExternAbi::RustCold
         || instance.is_some_and(|i| fx.tcx.codegen_instance_attrs(i.def).flags.contains(CodegenFnAttrFlags::COLD));
     if is_cold {

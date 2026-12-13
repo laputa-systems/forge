@@ -72,6 +72,9 @@ pub(crate) struct ModuleCx<'tcx> {
     /// Per-CGU caches for rustc's `layout_of` and `fn_abi_of_instance` queries.
     layouts: RefCell<FxHashMap<Ty<'tcx>, TyAndLayout<'tcx>>>,
     fn_abis: RefCell<FxHashMap<Instance<'tcx>, &'tcx FnAbi<'tcx, Ty<'tcx>>>>,
+    pub(crate) quad_cmp_stage: FxHashSet<Instance<'tcx>>,
+    pub(crate) quad_cmp_projection: bool,
+    pub(crate) quad_cmp_projected_sites: u8,
     /// Hoisted `+fp16` / `-fp16` from `-C target-feature` (AArch64 only).
     explicit_fp16: Option<bool>,
     /// `-Z stack-protector`, given to every function (the backend decides
@@ -199,6 +202,9 @@ impl<'tcx> ModuleCx<'tcx> {
             x86_detect_kept_mask: None,
             layouts: RefCell::new(FxHashMap::default()),
             fn_abis: RefCell::new(FxHashMap::default()),
+            quad_cmp_stage: FxHashSet::default(),
+            quad_cmp_projection: false,
+            quad_cmp_projected_sites: 0,
             explicit_fp16,
             stack_protector,
         }
@@ -235,6 +241,7 @@ impl<'tcx> ModuleCx<'tcx> {
         let abi = crate::abi::native_fn_abi(
             self.tcx,
             FullyMonomorphizedLayoutCx(self.tcx).fn_abi_of_instance(instance, ty::List::empty()),
+            self.quad_cmp_stage.contains(&instance),
         );
         self.fn_abis.borrow_mut().insert(instance, abi);
         abi
@@ -321,10 +328,11 @@ impl<'tcx> ModuleCx<'tcx> {
             decl.noreturn = fn_abi.ret.layout.is_uninhabited();
             // Scratch archive admission checks the real callee contract even
             // on a target that emits no unwind CFG. Preserve rustc's proven
-            // fact for local definitions only; missing unwind tables alone
-            // do not prove that an imported callee cannot unwind.
+            // fact for local definitions and imports whose exact original
+            // comparator owner and typed proof are in this CGU route.
+            // Missing unwind tables alone never prove an import nounwind.
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-            if linkage.is_definition()
+            if (linkage.is_definition() || self.quad_cmp_stage.contains(&instance))
                 && instance.def_id().is_local()
                 && tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
                 && tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
@@ -530,7 +538,7 @@ pub(crate) fn try_scalar_to_ir(tcx: TyCtxt<'_>, s: Scalar) -> Option<Type> {
             Float::F32 => Type::F32,
             Float::F64 => Type::F64,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-            Float::F128 if crate::scratch_quad_transport() => Type::I128,
+            Float::F128 if crate::scratch_quad_transport() || quad_cmp_body_active() => Type::I128,
             Float::F128 if matches!(tcx.sess.target.arch, rustc_target::spec::Arch::AArch64 | rustc_target::spec::Arch::X86_64) => Type::V128,
             _ => return None,
         },
@@ -1024,7 +1032,26 @@ fn record_debug_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx>, fun
     });
 }
 
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+thread_local! {
+    static QUAD_CMP_BODY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn quad_cmp_body_active() -> bool {
+    QUAD_CMP_BODY.get()
+}
+
 pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx>) {
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    let _quad_scope = {
+        struct Scope(bool);
+        impl Drop for Scope {
+            fn drop(&mut self) { QUAD_CMP_BODY.set(self.0); }
+        }
+        Scope(QUAD_CMP_BODY.replace(mcx.quad_cmp_stage.contains(&instance)))
+    };
+
     let tcx = mcx.tcx;
     let func_id = mcx.get_func(instance);
     let mir = tcx.instance_mir(instance.def);
@@ -1403,7 +1430,7 @@ fn codegen_terminator<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb: BasicBlock, b
         }
         _ => None,
     };
-    codegen_terminator_inner(fx, bb_data);
+    codegen_terminator_inner(fx, bb, bb_data);
     fx.unwind_dest = None;
 }
 
@@ -1416,7 +1443,7 @@ fn wasm_tail_call_enabled(fx: &FunctionCx<'_, '_, '_>) -> bool {
         || fx.tcx.codegen_instance_attrs(fx.instance.def).target_features.iter().any(|f| f.name.as_str() == "tail-call")
 }
 
-fn codegen_terminator_inner<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb_data: &'tcx BasicBlockData<'tcx>) {
+fn codegen_terminator_inner<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb: BasicBlock, bb_data: &'tcx BasicBlockData<'tcx>) {
     let source_info = bb_data.terminator().source_info;
     match &bb_data.terminator().kind {
         TerminatorKind::Goto { target, .. } => {
@@ -1560,6 +1587,7 @@ fn codegen_terminator_inner<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb_data: &'
                 args,
                 *destination,
                 *target,
+                bb,
             );
         }
         TerminatorKind::TailCall { func, args, fn_span } => {
@@ -3026,6 +3054,20 @@ fn pinned_quad_normalize_probe<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
 // mangled spellings are presentation only; selection and review are by Instance.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], emit: bool) -> ! {
+    let _ = pinned_quad_scalar_closure_inner(tcx, root_symbols, emit, false);
+    unreachable!("isolated scalar closure does not return")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn stage_quad_cmp_instances<'tcx>(tcx: TyCtxt<'tcx>) -> Vec<Instance<'tcx>> {
+    pinned_quad_scalar_closure_inner(tcx, &crate::PINNED_QUAD_CMP_ROOTS, false, true)
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn pinned_quad_scalar_closure_inner<'tcx>(
+    tcx: TyCtxt<'tcx>, root_symbols: &[&str], emit: bool, stage_cmp: bool,
+) -> Vec<Instance<'tcx>> {
+
     use rustc_abi::CanonAbi;
     use rustc_hir::def_id::LOCAL_CRATE;
     use rustc_middle::mono::MonoItem;
@@ -3471,6 +3513,14 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
                     tcx.def_path_str(node.def_id()), idx.index(), tcx.def_path_str(dest.def_id()), dest.def)),
             }
         }
+    }
+    if stage_cmp {
+        if !cmp || emit || !manifest.iter().map(String::as_str)
+            .eq(include_str!("quad_cmp_typed_closure.txt").lines())
+        {
+            refuse("staged comparator differs from the exact typed FnAbi/call-edge manifest");
+        }
+        return nodes;
     }
     if sign {
         if manifest.iter().any(|row| row.starts_with("F\t")) {

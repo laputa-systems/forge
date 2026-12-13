@@ -465,6 +465,16 @@ impl CodegenBackend for ForgeCodegenBackend {
             return Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP_BIT_TRANSPORT")
+            && !crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP")
+        {
+            tcx.dcx().fatal("staged quad bit transport requires the exact comparator scope");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP") && std::env::var_os(BUILTINS_SCRATCH).is_none() {
+            tcx.dcx().fatal("staged comparator requires existing trusted compiler-builtins scratch admission");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if std::env::var_os(BUILTINS_SCRATCH).is_some() {
             let receipt = builtins_admission::admit(tcx).unwrap_or_else(|e|
                 tcx.dcx().fatal(format!("Forge builtins scratch admission refused: {e}")));
@@ -567,6 +577,9 @@ impl CodegenBackend for ForgeCodegenBackend {
         if std::env::var_os(BUILTINS_SCRATCH).is_some() {
             let receipt = self.builtins_receipt.lock().unwrap().take().unwrap_or_else(||
                 sess.dcx().fatal("missing Forge builtins scratch receipt at link"));
+            if crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP") {
+                sess.dcx().fatal("staged comparator qualification stops before archive publication: native provider proof required");
+            }
             let archive = receipt.archive(sess, outputs, &crate_info, &compiled_modules).unwrap_or_else(|e|
                 sess.dcx().fatal(format!("Forge builtins scratch link refused: {e}")));
             rustc_codegen_ssa::back::link::link_binary(

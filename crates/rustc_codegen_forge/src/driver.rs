@@ -206,7 +206,15 @@ pub(crate) fn prepare_builtin_cgus(tcx: TyCtxt<'_>, allow_probestack: bool)
     let mut names: Vec<_> = tcx.collect_and_partition_mono_items(()).codegen_units
         .iter().map(|cgu| cgu.name()).collect();
     names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-    let mut lowered: Vec<_> = names.iter().map(|&name| codegen_cgu(tcx, name)).collect();
+    let cmp = if crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP") {
+        Some(QuadCmpStage::prepare(tcx)?)
+    } else { None };
+    let mut lowered: Vec<_> = names.iter().map(|&name|
+        codegen_cgu_with_cmp(tcx, name, cmp.as_ref().map(|p| &p.instances), cmp.as_ref().is_some_and(|p| p.projection))).collect();
+    if let Some(plan) = &cmp {
+        plan.verify_ir(&names, lowered.iter().map(|it| &it.module))?;
+    }
+
     if lowered.is_empty() || lowered.iter().any(|unit| {
         unit.dump_ir || !matches!(unit.lto, crate::lto::Role::None) || !unit.opts.compiler_builtins
     }) {
@@ -219,10 +227,281 @@ pub(crate) fn prepare_builtin_cgus(tcx: TyCtxt<'_>, allow_probestack: bool)
     if legalized.len() != lowered.len() || !(1..=crate::builtins_archive::ROOTS.len()).contains(&counts.0) || counts.1 == 0 {
         return Err(forge::Error("invalid compiler-builtins IR audit receipt".into()));
     }
+    if let Some(plan) = &cmp {
+        plan.verify_ir(&names, legalized.iter())?;
+        eprintln!("Forge staged comparator: 32 typed nodes, 47 calls, 16 original owners and exact routed edges verified before/after prelegalization");
+    }
     for (unit, module) in lowered.iter_mut().zip(legalized) {
         unit.module = module;
     }
     Ok((AuditedBuiltinCgus { modules: names.iter().copied().zip(lowered).collect(), counts }, names, probe_cgu))
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+struct QuadCmpStage<'tcx> {
+    instances: FxHashSet<rustc_middle::ty::Instance<'tcx>>,
+    projection: bool,
+    owners: Vec<(String, Symbol, forge_ir::Linkage, forge_ir::Type)>,
+    edges: Vec<(String, String)>,
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+impl<'tcx> QuadCmpStage<'tcx> {
+    fn prepare(tcx: TyCtxt<'tcx>) -> Result<Self, forge::Error> {
+        use forge_ir::{Linkage, Type};
+        const SOURCE: &str = "8cd4762a755e6c9253beeb31d996a7d92084b5278d3f31b59d461d4dd51b7a95";
+        const CMP: (u64, u64) = (1822944698280730987, 2579177281031528484);
+        const UNORD: (u64, u64) = (1822944698280730987, 6742840487164504394);
+        const CGU: &str = "compiler_builtins.194c668b7234616b-cgu.";
+        let error = |reason: &str| forge::Error(format!("staged comparator: {reason}"));
+        let path = tcx.sess.opts.sysroot.path().join(
+            "lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/float/cmp.rs");
+        let source = std::fs::read(path).map_err(|_| error("missing pinned comparator source"))?;
+        if blake3::hash(&source).to_hex().as_str() != SOURCE {
+            return Err(error("wrong comparator source"));
+        }
+        let instances: FxHashSet<_> = crate::base::stage_quad_cmp_instances(tcx).into_iter().collect();
+        let mut owner_instances = FxHashSet::default();
+        let mut owners = Vec::new();
+        let mut unique = FxHashSet::default();
+        let mut roots = FxHashMap::default();
+        let mut wrappers = FxHashMap::default();
+        let mut workers = FxHashMap::default();
+        for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
+            for (item, data) in cgu.items_in_deterministic_order(tcx) {
+                let MonoItem::Fn(instance) = item else { continue };
+                if !instances.contains(&instance) { continue; }
+                let name = crate::instance_symbol_name(tcx, instance);
+                let path = tcx.def_path_str(instance.def_id());
+                let hash = crate::base::quad_instance_hash(tcx, instance);
+                let expect = match hash {
+                    CMP | UNORD => {
+                        workers.insert(hash, name.to_owned());
+                        Some((13, RLinkage::Internal, Linkage::Local, Type::I8))
+                    }
+                    _ => crate::PINNED_QUAD_CMP_ROOTS.iter().zip([4, 8, 12, 7, 12, 15, 4])
+                        .find_map(|(&root, owner)| {
+                            if name == root {
+                                roots.insert(root, name.to_owned());
+                                Some((owner, RLinkage::WeakAny, Linkage::Weak, Type::I64))
+                            } else if path == format!("float::cmp::{root}") {
+                                wrappers.insert(root, name.to_owned());
+                                Some((13, RLinkage::External, Linkage::Hidden, Type::I64))
+                            } else {
+                                None
+                            }
+                        }),
+                };
+                if let Some((owner, rust_link, ir_link, ret)) = expect {
+                    if cgu.name().as_str() != format!("{CGU}{owner:02}")
+                        || data.linkage != rust_link || !unique.insert(name.to_owned())
+                        || linkage_for(data.linkage, data.visibility, true) != ir_link
+                        || !tcx.codegen_instance_attrs(instance.def).foreign_item_symbol_aliases.is_empty()
+                    {
+                        return Err(error(&format!("wrong or duplicate original owner for {name} in {}", cgu.name())));
+                    }
+                    owner_instances.insert(instance);
+                    owners.push((name.to_owned(), cgu.name(), ir_link, ret));
+                }
+            }
+        }
+        if instances.len() != 32 || owners.len() != 16 || roots.len() != 7 || wrappers.len() != 7 || workers.len() != 2 {
+            return Err(error(&format!("incomplete original owners ({}, {}, {}, {})", owners.len(), roots.len(), wrappers.len(), workers.len())));
+        }
+        if crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP_TRANSPORT_AUDIT") {
+            for instance in instances.iter().copied() {
+                let (_, id) = crate::base::quad_instance_hash(tcx, instance);
+                if ![18445420168947002041, 16999325499369699601, 11810020380763447431,
+                     7046637166595517089].contains(&id) { continue; }
+                let body = tcx.instance_mir(instance.def);
+                eprintln!("QCT_ITEM\t{}\t{}\t{:?}", tcx.def_path_str(instance.def_id()), id, instance.args);
+                for (bb, data) in body.basic_blocks.iter_enumerated() {
+                    eprintln!("QCT_BODY\t{bb:?}\t{:?}\t{:?}", data.statements, data.terminator().kind);
+                }
+                eprintln!("QCT_LOCALS\t{:?}", body.local_decls.iter().map(|local| local.ty).collect::<Vec<_>>());
+            }
+            tcx.dcx().fatal("staged comparator transport inventory; diagnostic only");
+        }
+        if crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP_INBOUND_AUDIT") {
+            use rustc_middle::{mir::TerminatorKind, ty::{self, Instance, InstanceKind}};
+            use std::collections::BTreeSet;
+            const TO_BITS: (u64, u64) = (487512371845802820, 18445420168947002041);
+            let target = instances.iter().copied().find(|&i| crate::base::quad_instance_hash(tcx, i) == TO_BITS)
+                .ok_or_else(|| error("missing exact to_bits instance"))?;
+            let env = ty::TypingEnv::fully_monomorphized();
+            let mut inbound = BTreeSet::new();
+            let mut owners = BTreeSet::new();
+            let mut unresolved = 0;
+            for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
+                for (item, data) in cgu.items_in_deterministic_order(tcx) {
+                    let MonoItem::Fn(caller) = item else { continue };
+                    if caller == target {
+                        owners.insert(format!("{}:{:?}", cgu.name(), data.linkage));
+                    }
+                    if !matches!(caller.def, InstanceKind::Item(_)) || !tcx.is_mir_available(caller.def_id()) { continue; }
+                    let body = tcx.instance_mir(caller.def);
+                    for (idx, bb) in body.basic_blocks.iter_enumerated() {
+                        let term = bb.terminator();
+                        let func = match &term.kind {
+                            TerminatorKind::Call { func, .. } | TerminatorKind::TailCall { func, .. } => func,
+                            _ => continue,
+                        };
+                        let sig = caller.instantiate_mir_and_normalize_erasing_regions(tcx, env,
+                            ty::EarlyBinder::bind(tcx, func.ty(body, tcx)));
+                        let ty::FnDef(def, args) = *sig.kind() else { unresolved += 1; continue };
+                        let Some(args) = args.no_bound_vars() else { unresolved += 1; continue };
+                        let Ok(Some(callee)) = Instance::try_resolve(tcx, env, def, args) else { unresolved += 1; continue };
+                        if callee == target {
+                            inbound.insert(format!("{}\t{:?}\t{}\t{:?}\t{}",
+                                cgu.name(), data.linkage, tcx.def_path_str(caller.def_id()), idx,
+                                instances.contains(&caller)));
+                        }
+                    }
+                }
+            }
+            for owner in owners { eprintln!("QCI_OWNER\t{owner}"); }
+            for row in &inbound { eprintln!("QCI_INBOUND\t{row}"); }
+            tcx.dcx().fatal(format!("staged comparator inbound inventory: {} resolved exact to_bits sites; {unresolved} unclassified call sites across eligible MIR bodies; diagnostic only", inbound.len()));
+        }
+        let mut edges = Vec::new();
+        for root in crate::PINNED_QUAD_CMP_ROOTS {
+            edges.push((roots[root].clone(), wrappers[root].clone()));
+            edges.push((wrappers[root].clone(), workers[&if root == "__unordtf2" { UNORD } else { CMP }].clone()));
+        }
+        let projection = crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP_BIT_TRANSPORT");
+        if !projection {
+            return Err(error("widening the traced closure would change shared .00 to_bits ABI; require proven comparison-only bit transport"));
+        }
+        Self::verify_projection(tcx, &instances)?;
+        Ok(Self { instances: owner_instances, projection, owners, edges })
+    }
+
+    fn verify_projection(
+        tcx: TyCtxt<'tcx>, instances: &FxHashSet<rustc_middle::ty::Instance<'tcx>>,
+    ) -> Result<(), forge::Error> {
+        use rustc_middle::{mir::{CastKind, Operand, Place, Rvalue, StatementKind, TerminatorKind, UnwindAction},
+                           ty::{self, Instance}};
+        let error = |reason| forge::Error(format!("staged comparator projection proof: {reason}"));
+        let tree = tcx.sess.opts.sysroot.path().join("lib/rustlib/src/rust/library");
+        for (file, digest) in [
+            ("core/src/num/f128.rs", "85cd3581b266021b8d497aa9681707c74144af4b4b8b4e06446996ef12adfdb5"),
+            ("compiler-builtins/libm/src/math/support/float_traits.rs", "c0b39d9ebeb2fbe65b211eb3f344cf63fd36b57649e40eae57ec9e43a293378e"),
+            ("compiler-builtins/libm/src/math/support/int_traits.rs", "b412868d39371533574976a89c44627c12867342f175a19fb5d4a82871e8e8e5"),
+        ] {
+            let bytes = std::fs::read(tree.join(file)).map_err(|_| error("missing pinned projection source"))?;
+            if blake3::hash(&bytes).to_hex().as_str() != digest {
+                return Err(error("changed pinned projection source"));
+            }
+        }
+        let find = |hash| instances.iter().copied().find(|&i| crate::base::quad_instance_hash(tcx, i) == hash)
+            .ok_or_else(|| error("missing typed projection identity"));
+        let core = find((487512371845802820, 18445420168947002041))?;
+        let unsigned = find((1822944698280730987, 16999325499369699601))?;
+        let signed = find((1822944698280730987, 11810020380763447431))?;
+        let int_signed = find((1822944698280730987, 7046637166595517089))?;
+        let env = ty::TypingEnv::fully_monomorphized();
+        let place = |p: Place<'tcx>, index: usize| p.local.index() == index && p.projection.is_empty();
+        let operand = |o: &Operand<'tcx>, index| match o {
+            Operand::Copy(p) | Operand::Move(p) => place(*p, index),
+            _ => false,
+        };
+        for (instance, types, blocks) in [
+            (core, vec![tcx.types.u128, tcx.types.f128], 1),
+            (int_signed, vec![tcx.types.i128, tcx.types.u128], 1),
+            (unsigned, vec![tcx.types.u128, tcx.types.f128], 2),
+            (signed, vec![tcx.types.i128, tcx.types.f128, tcx.types.u128], 3),
+        ] {
+            let body = tcx.instance_mir(instance.def);
+            let tys = body.local_decls.iter().map(|local| instance.instantiate_mir_and_normalize_erasing_regions(
+                tcx, env, ty::EarlyBinder::bind(tcx, local.ty)));
+            if body.arg_count != 1 || body.basic_blocks.len() != blocks || !tys.eq(types.iter().copied()) {
+                return Err(error("wrong normalized projection local types or block count"));
+            }
+            for (bb, data) in body.basic_blocks.iter_enumerated() {
+                let i = bb.index();
+                if i + 1 == blocks {
+                    if !matches!(data.terminator().kind, TerminatorKind::Return) {
+                        return Err(error("projection final block does not return"));
+                    }
+                    if blocks == 1 {
+                        let [stmt] = data.statements.as_slice() else { return Err(error("projection leaf is not a single cast")); };
+                        let StatementKind::Assign(pair) = &stmt.kind else { return Err(error("projection leaf is not an assignment")); };
+                        let Rvalue::Cast(kind, o, dst) = &pair.1 else { return Err(error("projection leaf is not a cast")); };
+                        if !matches!((instance == core, kind), (true, CastKind::Transmute) | (false, CastKind::IntToInt))
+                            || *dst != types[0] || !operand(o, 1) || !place(pair.0, 0)
+                        {
+                            return Err(error("projection leaf changes the intended bit interpretation"));
+                        }
+                    } else if !data.statements.is_empty() { return Err(error("unexpected effect in projection return")); }
+                    continue;
+                }
+                let TerminatorKind::Call { func, args, destination, target: Some(next), unwind: UnwindAction::Unreachable, .. }
+                    = &data.terminator().kind else { return Err(error("projection delegation is not a direct non-unwinding call")); };
+                let (callee, source, dest) = if instance == unsigned { (core, 1, 0) }
+                    else if i == 0 { (unsigned, 1, 2) } else { (int_signed, 2, 0) };
+                let sig = instance.instantiate_mir_and_normalize_erasing_regions(
+                    tcx, env, ty::EarlyBinder::bind(tcx, func.ty(body, tcx)));
+                let ty::FnDef(def, substs) = *sig.kind() else { return Err(error("projection delegate is not a function item")); };
+                let Some(substs) = substs.no_bound_vars() else { return Err(error("projection delegate has bound substitutions")); };
+                let called = Instance::try_resolve(tcx, env, def, substs).ok().flatten();
+                if !data.statements.is_empty() || called != Some(callee) || next.index() != i + 1
+                    || !place(*destination, dest) || !matches!(&**args, [a] if operand(&a.node, source))
+                {
+                    return Err(error("wrong projection call target, local wiring or extra effects"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_ir<'a>(
+        &self, names: &[Symbol], modules: impl Iterator<Item = &'a forge_ir::Module>,
+    ) -> Result<(), forge::Error> {
+        use forge_ir::{InstData, Linkage, Type};
+        let error = |reason: &str| forge::Error(format!("staged comparator IR: {reason}"));
+        let mut actual = FxHashSet::default();
+        let mut edges = Vec::new();
+        for (&cgu, module) in names.iter().zip(modules) {
+            for (id, body) in module.defined_funcs() {
+                let decl = module.decls.func(id);
+                if let Some((_, owner, linkage, ret)) = self.owners.iter().find(|x| x.0 == decl.name) {
+                    if cgu != *owner || decl.linkage != *linkage || !decl.nounwind
+                        || !decl.sig.params.iter().map(|arg| arg.ty).eq([Type::I64; 4])
+                        || !decl.sig.returns.iter().map(|arg| arg.ty).eq([*ret])
+                        || !actual.insert(decl.name.clone())
+                    {
+                        return Err(error(&format!("wrong provider or wire FnAbi for {}: {:?}", decl.name, decl.sig)));
+                    }
+                }
+                for (_, inst) in body.layout_insts() {
+                    if let InstData::Call { callee, .. } = *body.inst(inst) {
+                        let target = module.decls.func(callee);
+                        if let Some((_, owner, _, ret)) = self.owners.iter().find(|x| x.0 == target.name)
+                            && self.owners.iter().any(|x| x.0 == decl.name)
+                        {
+                            if target.linkage.is_definition() != (*owner == cgu)
+                                || (!target.linkage.is_definition() && target.linkage != Linkage::Import)
+                                || !target.nounwind
+                                || !target.sig.params.iter().map(|arg| arg.ty).eq([Type::I64; 4])
+                                || !target.sig.returns.iter().map(|arg| arg.ty).eq([*ret])
+                            {
+                                return Err(error(&format!("wrong call ABI or linkage {} in {cgu} -> {} in {owner}: {:?} nounwind={} {:?}",
+                                    decl.name, target.name, target.linkage, target.nounwind, target.sig)));
+                            }
+                            edges.push((decl.name.clone(), target.name.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        edges.sort_unstable();
+        let mut expected = self.edges.clone();
+        expected.sort_unstable();
+        if actual.len() != self.owners.len() || edges != expected {
+            return Err(error(&format!("unexpected original owner/call-edge set ({} owners, {} edges)", actual.len(), edges.len())));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
@@ -1069,9 +1348,19 @@ fn colocate_freestanding_x86_asm(triple: &str) -> bool {
 }
 
 fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
+    codegen_cgu_with_cmp(tcx, cgu_name, None, false)
+}
+
+fn codegen_cgu_with_cmp<'tcx>(
+    tcx: TyCtxt<'tcx>, cgu_name: Symbol,
+    cmp: Option<&FxHashSet<rustc_middle::ty::Instance<'tcx>>>, projection: bool,
+) -> ForgeModule {
+
     let cgu = tcx.codegen_unit(cgu_name);
     let mono_items = cgu.items_in_deterministic_order(tcx);
     let mut mcx = ModuleCx::new(tcx);
+    if let Some(cmp) = cmp { mcx.quad_cmp_stage = cmp.iter().copied().collect(); }
+    mcx.quad_cmp_projection = projection;
     mcx.reserve_mono_items(mono_items.len());
     if let Some(dbg) = mcx.module.decls.debug.as_mut() {
         dbg.name = format!("{}.{}", dbg.name, cgu_name);
@@ -1161,6 +1450,12 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
                 }
             }
             MonoItem::GlobalAsm(item_id) => crate::asm::codegen_global_asm(&mut mcx, item_id),
+        }
+    }
+    if projection {
+        let expect = if cgu_name.as_str() == "compiler_builtins.194c668b7234616b-cgu.13" { 0x3f } else { 0 };
+        if mcx.quad_cmp_projected_sites != expect {
+            tcx.dcx().fatal("staged comparator projection did not consume exactly its six original .13 call sites");
         }
     }
     for (alias_id, aliasee_id) in fn_aliases {
