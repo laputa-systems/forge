@@ -245,3 +245,28 @@ indirectly as well. Qualify both real call edges, with independently
 checked limb order, before authorizing the Div closure. Then record its
 candidate-only data graph, the resolved cold traps, and run the full raw
 corpus without an LLVM input. This checkpoint emits no Div object.
+
+### Real pinned `u256` shift wire witness
+
+The Div reference's linked `next_guess::<u128>` calls the real .02
+`<u256 as Shr<u32>>::shr` with 127 in R9D. Its input comes from the
+genuine widening multiply's indirect output. The shift receives an
+aligned result pointer in RDI, the high `u128` low/high words in RSI/RDX,
+the low `u128` low/high words in RCX/R8, and the count in R9D. It returns
+that pointer in RAX and writes high `u128` at offsets 0/8 and low
+`u128` at 16/24.
+
+`ARCHIVE=/absolute/pinned-llvm.rlib RUST_LLD=/absolute/pinned/rust-lld sh run-wide-shift-reference.sh`
+calls the actual archive symbol and proves its selected member in every
+link. It checks 48 independent inputs at **every** count 0–255 (12,288
+cases), with distinct four-word sentinels, exact integer expected values,
+result pointer identity and redzones. The swapped Pair input exits 1.
+The invalid count 256 triggers SIGILL in the exact pinned callee; linked
+disassembly contains its `ud2`, and there is no undefined panic symbol.
+Removing the provider fails closed. The existing Div reference replay
+also rechecks the actual caller's count setup and direct call before all
+84,716 arithmetic cases.
+
+This is the real LLVM-side contract for one concrete rustc layout.
+It is not permission to enable generic aggregate or vector transport, and
+it does not prove that Forge emits the same ABI or cold trap.

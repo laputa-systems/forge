@@ -33,6 +33,11 @@ readelf -lW reference > reference.phdrs
 if grep -Eq 'INTERP|DYNAMIC' reference.phdrs; then exit 94; fi
 objdump -d reference > reference.dis
 if grep -Eiq '%(xmm|ymm|zmm|mm|k)[0-9]+|%st([[:space:],(]|$)' reference.dis; then exit 95; fi
+wide_shift=_RNvXsB_NtNtNtNtCs2aF6zGDbjex_17compiler_builtins4math9libm_math7support3bigNtB5_4u256INtNtNtCs0A0OkH3uqB4_4core3ops3bit3ShrmE3shr
+next_guess=_RINvNtNtCs2aF6zGDbjex_17compiler_builtins5float3div10next_guessoEB6_
+objdump -d --disassemble="$next_guess" reference > next-guess.dis
+grep -E 'mov.*\$0x7f,%r9d' next-guess.dis
+grep -E "call.*<$wide_shift>" next-guess.dis
 timeout 15s ./reference
 sha256sum reference
 echo '84,716 pinned LLVM binary128 divisions matched independent integer-ratio expectations'
