@@ -245,3 +245,67 @@ indirectly as well. Qualify both real call edges, with independently
 checked limb order, before authorizing the Div closure. Then record its
 candidate-only data graph, the resolved cold traps, and run the full raw
 corpus without an LLVM input. This checkpoint emits no Div object.
+
+### Real pinned `u256` shift wire witness
+
+The Div reference's linked `next_guess::<u128>` calls the real .02
+`<u256 as Shr<u32>>::shr` with 127 in R9D. Its input comes from the
+genuine widening multiply's indirect output. The shift receives an
+aligned result pointer in RDI, the high `u128` low/high words in RSI/RDX,
+the low `u128` low/high words in RCX/R8, and the count in R9D. It returns
+that pointer in RAX and writes high `u128` at offsets 0/8 and low
+`u128` at 16/24.
+
+`ARCHIVE=/absolute/pinned-llvm.rlib RUST_LLD=/absolute/pinned/rust-lld sh run-wide-shift-reference.sh`
+calls the actual archive symbol and proves its selected member in every
+link. It checks 48 independent inputs at **every** count 0–255 (12,288
+cases), with distinct four-word sentinels, exact integer expected values,
+result pointer identity and redzones. The swapped Pair input exits 1.
+The invalid count 256 triggers SIGILL in the exact pinned callee; linked
+disassembly contains its `ud2`, and there is no undefined panic symbol.
+Removing the provider fails closed. The existing Div reference replay
+also rechecks the actual caller's count setup and direct call before all
+84,716 arithmetic cases.
+
+This is the real LLVM-side contract for one concrete rustc layout.
+It is not permission to enable generic aggregate or vector transport, and
+it does not prove that Forge emits the same ABI or cold trap.
+
+### Forge-only isolated wide shift
+
+On the captured Alpine paths, select `wide-shift` as the fourth replay
+argument. The scratch emitter locks the real .02 implementation by
+DefPathHash, exact pinned source contents, pure integer Pair/indirect
+FnAbi, and the five-instance typed closure including the one upstream
+panic boundary. Quad transport remains off. Its explicit data gate
+accepts only the exact immutable overflow message, two source paths
+and seven owned location pointers: six at the `impl_common!(u256)`
+expansion and one from `fmt::Arguments::from_str`. The initial
+overly narrow message-only gate returned a diagnostic and no object.
+
+```sh
+bash emit-quad-add.sh /absolute/capture /absolute/new-out /absolute/backend.so wide-shift
+ARCHIVE=/absolute/pinned-llvm.rlib RUST_LLD=/absolute/pinned/rust-lld \
+    sh run-wide-shift-reference.sh /absolute/new-out/forge-wide-shift-probe.o
+```
+
+The reference archive in candidate mode only supplies the rejected
+competition control, never a candidate link input. The native object
+retained two local call edges, one code-to-message reference, and the
+seven pinned read-only location pointers. It had no undefined symbols,
+SIMD or dynamic dependence. All 12,288 exact results matched the LLVM
+reference and integer oracle; the Pair swap exited 1, out-of-range 256
+trapped with SIGILL, and no-provider and conflicting-mode controls
+refused. The Forge candidate object SHA-256 is
+`6d8f7ffad34a207ed1f7680bd8de742af9947be6b169b970b51466a02b9c9cbd`.
+
+A second, supplemental outgoing-call witness uses the checked-in
+`wide-caller.rs` with the same Forge backend (target
+`x86_64-unknown-none`, edition 2024, library object, static relocations,
+no red zone, panic abort, no LLVM fallback and no quad transport):
+the optional second argument to the harness is that object. The
+Forge-emitted caller reached the real Forge-emitted pinned shift and
+passed the same 12,288 cases. It is an ABI-only caller, not a claim that
+Forge has emitted Div's real `next_guess`. The validated Add output
+stayed byte-identical and the Div diagnostic receipt did not change.
+This mode publishes no archive or guest artifact.

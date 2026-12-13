@@ -16,6 +16,12 @@ case "$mode" in
     sub-inventory) flag=FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE=1
          receipt='quad add closure inventory only; no artifact emitted'
          object= ;;
+    wide-shift) flag=FORGE_EXPERIMENTAL_X86_NONE_WIDE_SHIFT_OBJECT=1
+         receipt='wide shift emitted an isolated integer-only scratch object; no archive or guest link'
+         object=forge-wide-shift-probe.o ;;
+    wide-shift-refused) flag=FORGE_EXPERIMENTAL_X86_NONE_WIDE_SHIFT_OBJECT=1
+         receipt='wide shift requires standalone integer-only mode'
+         object= ;;
     div-inventory) flag=FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE=1
          receipt='quad add closure inventory only; no artifact emitted'
          object= ;;
@@ -30,7 +36,7 @@ esac
 extra=()
 case "$mode" in
     sub-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT=1) ;;
-    div-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT=1) ;;
+    wide-shift-refused|div-refused) extra=(FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT=1) ;;
 esac
 [[ $capt == /* && $out == /* && $plugin == /* && -f $plugin && ! -e $out ]]
 printf '%s  %s\n' f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$capt/argv.nul" | sha256sum -c -

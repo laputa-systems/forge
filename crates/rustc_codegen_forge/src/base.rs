@@ -2721,6 +2721,7 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || crate::pinned_quad_add_object()
         || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
         || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")
+        || crate::pinned_wide_shift_object()
     {
         pinned_quad_add_closure(tcx);
     }
@@ -2906,6 +2907,21 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     let sess = tcx.sess;
     let subtract = crate::pinned_quad_sub_object() || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE");
     let divide = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE");
+    let wide_shift = crate::pinned_wide_shift_object();
+    if wide_shift && (divide || subtract || crate::scratch_quad_transport()
+        || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT"))
+    {
+        refuse("wide shift requires standalone integer-only mode");
+    }
+    if wide_shift {
+        let source = sess.opts.sysroot.path().join(
+            "lib/rustlib/src/rust/library/compiler-builtins/libm/src/math/support/big.rs",
+        );
+        let data = std::fs::read(source).unwrap_or_else(|_| refuse("missing pinned wide shift source"));
+        if blake3::hash(&data).to_hex().as_str() != "9803eacacd8cbfea11403a94d9b72f836a9b92ba74f820bd0ac1cc69f3f3f220" {
+            refuse("changed pinned wide shift source");
+        }
+    }
     if divide && (subtract || crate::pinned_quad_add_object()
         || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT"))
     {
@@ -2941,8 +2957,9 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         for (item, _) in cgu.items_in_deterministic_order(tcx) {
             let MonoItem::Fn(instance) = item else { continue };
             let index = match crate::instance_symbol_name(tcx, instance) {
+                _ if wide_shift && quad_instance_hash(tcx, instance) == (1822944698280730987, 12108566505596146610) => 0,
                 "__divtf3" if divide => 0,
-                "__addtf3" if !divide => 0,
+                "__addtf3" if !divide && !wide_shift => 0,
                 "__subtf3" if subtract => 1,
                 _ => continue,
             };
@@ -2965,6 +2982,22 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     };
     for &root in roots {
         let abi = cx.fn_abi_of_instance(root, ty::List::empty());
+        if wide_shift {
+            use rustc_abi::{BackendRepr, Primitive, Scalar};
+            let is_u128 = |scalar: Scalar| matches!(scalar.primitive(), Primitive::Int(rustc_abi::Integer::I128, false));
+            let [pair, shift] = &abi.args[..] else { refuse("wide shift requires exactly two arguments") };
+            if abi.conv != CanonAbi::Rust || abi.c_variadic || abi.can_unwind
+                || pair.layout.ty != abi.ret.layout.ty || !matches!(pair.mode, PassMode::Pair(..))
+                || !matches!(pair.layout.backend_repr, BackendRepr::ScalarPair { a, b, .. } if is_u128(a) && is_u128(b))
+                || pair.layout.size.bytes() != 32 || pair.layout.align.bytes() != 16
+                || shift.layout.ty != tcx.types.u32 || !matches!(shift.mode, PassMode::Direct(_))
+                || !matches!(abi.ret.mode, PassMode::Indirect { .. })
+                || abi.ret.layout.size.bytes() != 32 || abi.ret.layout.align.bytes() != 16
+            {
+                refuse("wide shift no longer has the exact integer Pair/indirect ABI");
+            }
+            continue;
+        }
         if abi.conv != CanonAbi::C || abi.c_variadic || abi.can_unwind
             || abi.args.len() != 2 || !abi.args.iter().all(quad) || !quad(&abi.ret)
         {
@@ -3019,7 +3052,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                 // skipped upstream monomorphizations from imported bodies.
                 // Inventory the resolved ABI, but never query unavailable MIR
                 // or silently admit this boundary to a future native link.
-                InstanceKind::Item(_) if divide
+                InstanceKind::Item(_) if (divide || wide_shift)
                     && rustc_codegen_ssa::base::is_call_from_compiler_builtins_to_upstream_monomorphization(tcx, dest) => {
                     manifest.insert(format!("X\t{id}\t{}\t{dest_id}\t{}\t{}",
                         idx.index(), tcx.def_path_str(dest.def_id()), shape(dest)));
@@ -3036,9 +3069,12 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             }
         }
     }
-    if crate::pinned_quad_add_object() {
-        let mut expected: std::collections::BTreeSet<_> =
-            include_str!("quad_add_typed_closure.txt").lines().collect();
+    if crate::pinned_quad_add_object() || wide_shift {
+        let mut expected: std::collections::BTreeSet<_> = if wide_shift {
+            include_str!("wide_shift_typed_closure.txt")
+        } else {
+            include_str!("quad_add_typed_closure.txt")
+        }.lines().collect();
         if subtract { expected.extend(include_str!("quad_sub_typed_delta.txt").lines()); }
         let current: std::collections::BTreeSet<_> = manifest.iter().map(String::as_str).collect();
         if current != expected {
@@ -3049,12 +3085,14 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         let bytes = crate::driver::emit_pinned_quad_probe(tcx, &nodes)
             .unwrap_or_else(|e| refuse(&e.to_string()));
         let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output directory required"))
-            .join(if subtract { "forge-quad-sub-probe.o" } else { "forge-quad-add-probe.o" });
+            .join(if wide_shift { "forge-wide-shift-probe.o" }
+                else if subtract { "forge-quad-sub-probe.o" } else { "forge-quad-add-probe.o" });
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
             .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
         use std::io::Write;
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
-        tcx.dcx().fatal(if subtract { "quad sub closure emitted an isolated two-root scratch object; no archive or guest link" }
+        tcx.dcx().fatal(if wide_shift { "wide shift emitted an isolated integer-only scratch object; no archive or guest link" }
+            else if subtract { "quad sub closure emitted an isolated two-root scratch object; no archive or guest link" }
             else { "quad add closure emitted an isolated scratch object; no archive or guest link" });
     }
     for row in &dump { eprintln!("QAC_ITEM	{row}"); }

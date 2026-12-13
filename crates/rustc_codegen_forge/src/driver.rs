@@ -508,7 +508,9 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     {
         return Err(forge::Error("quad scratch emission requires local function definitions and no assembly".into()));
     }
-    if crate::pinned_quad_add_object() {
+    if crate::pinned_wide_shift_object() {
+        verify_pinned_wide_shift_data(&mcx.module)?;
+    } else if crate::pinned_quad_add_object() {
         verify_pinned_quad_location_data(&mcx.module)?;
     } else if !mcx.module.decls.datas.is_empty() {
         return Err(forge::Error("quad normalize imported unapproved data".into()));
@@ -516,6 +518,55 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     let mut opts = compile_options(tcx);
     opts.verify = true;
     crate::backend::compile_module(mcx.module, &opts)
+}
+
+// Match source-owned native data by contents and relocations, never allocation IDs.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn verify_pinned_wide_shift_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
+    use crate::backend::ir::{DataKind, Linkage, Symbol};
+    const MESSAGE: &[u8] = b"attempt to shift right with overflow";
+    const FMT: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/core/src/fmt/mod.rs\0";
+    const BIG: &[u8] = b"/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/math/../../../libm/src/math/support/big.rs\0";
+    let error = |msg: &str| forge::Error(format!("wide shift caller data: {msg}"));
+    let decls = &module.decls;
+    let datas = &decls.datas;
+    if datas.len() != 10 || !decls.data_aliases.is_empty() {
+        return Err(error("expected only the message, two source paths, and seven locations"));
+    }
+    let flat = |bytes: &[u8]| datas.iter().position(|d| d.bytes == bytes)
+        .ok_or_else(|| error("missing exact message or source path"));
+    let message = flat(MESSAGE)?;
+    let fmt = flat(FMT)?;
+    let big = flat(BIG)?;
+    let mut locations = [0_u8; 2];
+    for (i, data) in datas.iter().enumerate() {
+        if data.linkage != Linkage::Local || data.kind != DataKind::ReadOnly
+            || data.used || data.compiler_used || data.section.is_some()
+        {
+            return Err(error("non-local, retained, or mutable data"));
+        }
+        if [message, fmt, big].contains(&i) {
+            if data.align != 1 || !data.relocs.is_empty() {
+                return Err(error("message and paths must be flat align-1 strings"));
+            }
+            continue;
+        }
+        let [r] = data.relocs.as_slice() else { return Err(error("location must have exactly one pointer")); };
+        let (n, len, line, col) = match r.target {
+            Symbol::Data(d) if d.index() == big => (0, BIG.len() - 1, 189_u32, 1_u32),
+            Symbol::Data(d) if d.index() == fmt => (1, FMT.len() - 1, 820_u32, 38_u32),
+            _ => return Err(error("unreviewed source path or pointer owner")),
+        };
+        if data.align != 8 || r.offset != 0 || r.addend != 0 || data.bytes.len() != 24
+            || data.bytes[..8] != [0; 8] || data.bytes[8..16] != (len as u64).to_le_bytes()
+            || data.bytes[16..20] != line.to_le_bytes() || data.bytes[20..24] != col.to_le_bytes()
+        {
+            return Err(error("unreviewed source location bytes or relocation"));
+        }
+        locations[n] += 1;
+    }
+    if locations != [6, 1] { return Err(error("changed exact source-location multiplicity")); }
+    Ok(())
 }
 
 /// Cross-check typed caller-location data against the exact LLVM source-path,
