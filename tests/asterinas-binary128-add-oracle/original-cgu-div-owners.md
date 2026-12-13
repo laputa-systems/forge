@@ -38,3 +38,32 @@ Backend SHA-256:
 `f6f1f556a326cfcd6a18dcd5a3ec080851033f6653d9e62501d3eb3cd23ad31f`.
 Positive stderr SHA-256:
 `ae7e218cbcf8ee6c1a633234880a49a0f7237ee71d561c4cbd7efcd143d34756`.
+
+## Shared helper diagnostic
+
+Use `audit-original-cgu-div-shared.sh` with the same four paths and one of
+`div-shared`, `div-shared-wrong-cgu`, `div-shared-naked`, or `div`.
+The extension resolves seven exact MIR calls and verifies each callee's ABI
+against its pinned typed manifest row. It inventories, but never creates or
+reassigns, original MonoItem owners. Each helper had exactly one owner:
+
+| Helper | Original Forge CGU | Linkage / visibility |
+| --- | --- | --- |
+| f128's integer normalize helper | .00 | External / Default |
+| u128 widen_mul | .00 | External / Default |
+| Div next_guess::<u128> | .14 | Internal / Default |
+| u256 shift | .00 | External / Default |
+
+The two worker normalize calls, the worker and two next_guess widen calls,
+the worker's next_guess call, and its u256 shift call match their existing
+layouts, including the tuple and u256 aggregate return modes. This inventory
+does not validate native relocations, lower Div, or qualify any provider.
+
+Wrong CGU count and a naked shared selector were refused; the original
+owner-only receipt was byte-identical when the shared selector was unset.
+All four cases produced only stdout/stderr and no objects or archive.
+
+Backend SHA-256:
+`b4f289440d9f0d15356ee08dba009c53a9f0edbc038d3b72fc5c20ee2cc4f017`.
+Shared positive stderr SHA-256:
+`94cee27477520fe55985dc7e443dcad7993ec6fa90d415acdc922b1f754bcce4`.

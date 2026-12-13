@@ -465,6 +465,12 @@ impl CodegenBackend for ForgeCodegenBackend {
             return Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_SHARED")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS")
+        {
+            tcx.dcx().fatal("Shared Div diagnostic requires the original Div owner diagnostic");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS")
             && (std::env::var_os(BUILTINS_SCRATCH).is_none() || self.llvm.is_some())
         {

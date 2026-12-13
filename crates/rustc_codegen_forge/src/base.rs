@@ -3977,5 +3977,68 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         }
         if calls != 1 { refuse("expected exactly one call per Div root/wrapper"); }
     }
+
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_SHARED") {
+        const NORMALIZE: u64 = 9013045866712686718;
+        const WIDEN: u64 = 2957655858914811364;
+        const NEXT: u64 = 15718106778624177603;
+        const SHIFT: u64 = 12108566505596146610;
+        let manifest = include_str!("quad_div_typed_closure.txt");
+        let slot = |a: &ArgAbi<'tcx, Ty<'tcx>>| {
+            format!("{:?}/{:?}/{}/{}", a.layout.ty, a.mode, a.layout.size.bytes(), a.layout.align.bytes())
+        };
+        let resolve = |source: Instance<'tcx>, site: usize, id: u64| {
+            let body = tcx.instance_mir(source.def);
+            let (_, block) = body.basic_blocks.iter_enumerated().find(|(bb, _)| bb.index() == site)
+                .unwrap_or_else(|| refuse("missing shared Div call block"));
+            let TerminatorKind::Call { func, .. } = &block.terminator().kind else {
+                refuse("shared Div block is not an ordinary call")
+            };
+            let target = source.instantiate_mir_and_normalize_erasing_regions(
+                tcx, env, ty::EarlyBinder::bind(tcx, func.ty(body, tcx)),
+            );
+            let ty::FnDef(def, args) = *target.kind() else { refuse("indirect shared Div call") };
+            let args = args.no_bound_vars().unwrap_or_else(|| refuse("bound shared Div call"));
+            let callee = Instance::try_resolve(tcx, env, def, args).ok().flatten()
+                .unwrap_or_else(|| refuse("unresolved shared Div call"));
+            if quad_instance_hash(tcx, callee) != (CRATE_ID, id)
+                || !matches!(callee.def, InstanceKind::Item(_))
+                || if id == NEXT { callee.args.len() != 1 || callee.args.type_at(0) != tcx.types.u128 }
+                   else { !callee.args.is_empty() }
+            { refuse("changed shared Div typed callee"); }
+            let abi = cx.fn_abi_of_instance(callee, ty::List::empty());
+            let norm_args = tcx.normalize_erasing_regions(env, ty::Unnormalized::new_wip(callee.args));
+            let line = format!("N\t{CRATE_ID}:{id}:{:?}:{norm_args:?}\t{:?}/{}/{}\t{}\t{}",
+                std::mem::discriminant(&callee.def), abi.conv, abi.c_variadic, abi.can_unwind,
+                abi.args.iter().map(slot).collect::<Vec<_>>().join(";"), slot(&abi.ret));
+            if !manifest.lines().any(|prior| prior == line) { refuse("changed shared Div FnAbi/layout"); }
+            eprintln!("QDI_SHARED_EDGE\t{}\t{site}\t{id}", quad_instance_hash(tcx, source).1);
+            eprintln!("QDI_SHARED_ABI\t{line}");
+            callee
+        };
+        let normalize = resolve(worker, 65, NORMALIZE);
+        if normalize != resolve(worker, 70, NORMALIZE) { refuse("split normalize Instance"); }
+        let widen = resolve(worker, 136, WIDEN);
+        let next = resolve(worker, 128, NEXT);
+        if widen != resolve(next, 0, WIDEN) || widen != resolve(next, 3, WIDEN) {
+            refuse("split widen Instance");
+        }
+        let shift = resolve(next, 5, SHIFT);
+        for callee in [normalize, widen, next, shift] {
+            let id = quad_instance_hash(tcx, callee).1;
+            let mut owners = 0;
+            for cgu in codegen_units {
+                for (item, data) in cgu.items_in_deterministic_order(tcx) {
+                    if item != MonoItem::Fn(callee) { continue }
+                    owners += 1;
+                    eprintln!("QDI_SHARED_OWNER\t{id}\t{}\t{:?}\t{:?}\t{}", cgu.name(),
+                        data.linkage, data.visibility, crate::instance_symbol_name(tcx, callee));
+                }
+            }
+            // No owner found does not prove that any call was inlined.
+            eprintln!("QDI_SHARED_OWNER_COUNT\t{id}\t{owners}");
+        }
+        tcx.dcx().fatal("QDI_SHARED_END: 7 exact typed edges, 4 owner inventories; no lowering or artifact");
+    }
     tcx.dcx().fatal("QDI_END: 3 original Div owners, 2 exact typed edges; no lowering or artifact");
 }
