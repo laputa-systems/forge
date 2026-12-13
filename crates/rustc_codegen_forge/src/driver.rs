@@ -510,6 +510,8 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     }
     if crate::pinned_wide_shift_object() {
         verify_pinned_wide_shift_data(&mcx.module)?;
+    } else if crate::pinned_quad_div_object() {
+        verify_pinned_quad_div_data(&mcx.module)?;
     } else if crate::pinned_quad_add_object() {
         verify_pinned_quad_location_data(&mcx.module)?;
     } else if !mcx.module.decls.datas.is_empty() {
@@ -518,6 +520,50 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     let mut opts = compile_options(tcx);
     opts.verify = true;
     crate::backend::compile_module(mcx.module, &opts)
+}
+
+// Each vertex is hashed by contents, alignment and its pointer topology,
+// not by allocation IDs. Keep duplicates: locally owning the same path at
+// distinct sites is relevant to the exact scratch emission.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn verify_pinned_quad_div_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
+    use crate::backend::ir::{DataKind, Linkage, Symbol};
+    let error = |s: &str| forge::Error(format!("quad division data: {s}"));
+    let decls = &module.decls;
+    let datas = &decls.datas;
+    if datas.len() > 256 || !decls.data_aliases.is_empty() {
+        return Err(error("unreviewed aliases or data count"));
+    }
+    let mut rows = Vec::new();
+    for data in datas {
+        if data.linkage != Linkage::Local || data.kind != DataKind::ReadOnly
+            || data.used || data.compiler_used || data.section.is_some()
+            || data.bytes.len() > 4096 || data.relocs.len() > 8
+        {
+            return Err(error("non-local, retained, mutable or unexpectedly large data"));
+        }
+        let mut fields = Vec::new();
+        for r in &data.relocs {
+            let Symbol::Data(target) = r.target else { return Err(error("non-data pointer")); };
+            let dest = datas.get(target.index()).ok_or_else(|| error("invalid pointer owner"))?;
+            if !dest.relocs.is_empty() || r.addend != 0 || data.align != 8 || r.offset != 0
+                || data.bytes.get(r.offset as usize..r.offset as usize+8) != Some(&[0; 8])
+            {
+                return Err(error("pointer target must be flat, aligned at a zeroed slot, and have no addend"));
+            }
+            fields.push(format!("{}:{}:{}:{}", r.offset, dest.align, dest.bytes.len(), blake3::hash(&dest.bytes)));
+        }
+        fields.sort();
+        let pointers = if fields.is_empty() { "-".to_owned() } else { fields.join(";") };
+        rows.push(format!("{}\t{}\t{}\t{pointers}", data.align, data.bytes.len(), blake3::hash(&data.bytes)));
+    }
+    rows.sort();
+    let expected = include_str!("quad_div_data.txt").lines().collect::<Vec<_>>();
+    if !rows.iter().map(String::as_str).eq(expected) {
+        for row in rows { eprintln!("QDD_ROW\t{row}"); }
+        return Err(error("data differs from exact reviewed ownership manifest"));
+    }
+    Ok(())
 }
 
 // Match source-owned native data by contents and relocations, never allocation IDs.

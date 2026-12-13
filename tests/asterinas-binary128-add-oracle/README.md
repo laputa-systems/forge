@@ -309,3 +309,60 @@ passed the same 12,288 cases. It is an ABI-only caller, not a claim that
 Forge has emitted Div's real `next_guess`. The validated Add output
 stayed byte-identical and the Div diagnostic receipt did not change.
 This mode publishes no archive or guest artifact.
+
+### Forge-only isolated division
+
+The fourth replay argument `div` emits only the source-locked actual
+`__divtf3` closure. It checks the captured 341-row typed manifest,
+including its exact previously verified wide-shift identity, and
+uses the backend's normal compiler-builtins cold-boundary trap rule.
+The first data-gated replay refused with no object. Review then
+reconstructed all 117 hashed declarations against their independently
+decoded contents: 103 source locations with exact zero-addend pointers,
+eight source paths and six static panic/precondition strings. This
+authorization is not allocation-ID based, and does not admit unrelated
+data, imports, assembly, aliases, mutable data or dynamic linkage.
+
+```sh
+bash emit-quad-add.sh /absolute/capture /absolute/new-out /absolute/backend.so div
+ARCHIVE=/absolute/pinned-llvm.rlib RUST_LLD=/absolute/pinned/rust-lld \
+    sh run-div-reference.sh /absolute/div-vectors.bin /absolute/new-out/forge-quad-div-probe.o
+```
+
+The LLVM archive supplies the explicit rejected-competition control,
+not an input to the candidate link. The candidate object SHA-256 is
+`2b8cf8f707c851ef1ecb905354938127a69e26e1519f109d770333f505741a7e`.
+The exact candidate-only ELF
+`b0a21f42de93349de941230c32e47edd63a893556fdf7bb9b9d95dd5f26cdaa7`
+and a relocation-preserving audit link both matched all 84,716 raw
+integer-oracle divisions; the separately linked LLVM reference also
+passed. The independent linked scanner traversed 74 functions, 158 local
+direct transfers, 180 local branches and 60 RIP-relative read-only data
+references, with no unresolved symbol or SIMD. The readback proved the
+actual private division chain reaches the qualified wide shift and its
+two retained Normalize call sites. Missing, competing and conflicting
+mode controls refuse.
+
+The emitted object contains 103 data-to-path relocations. Its 218 code
+relocations are 158 local code calls and 60 reads of immutable local
+data; the linked input map matches 54 source locations and all six
+message starts exactly, with no address-like immediates counted as
+proof. The literal origins in candidate machine-code offsets are:
+
+| Literal owner | Body offset | Bytes |
+| --- | --- | --- |
+| `reciprocal_precision::<f128>`, full iteration | `0x0f` | 37 |
+| `reciprocal_precision::<f128>`, invalid iterations | `0x98` | 28 |
+| `<u256 as Shr<u32>>::shr`, overflow | `0x2b` | 36 |
+| `u128::unchecked_shr` precondition | `0x0d` | 185 |
+| `u128::unchecked_shl` precondition | `0x0d` | 185 |
+| `usize::unchecked_add` precondition | `0x15` | 186 |
+
+These are exact scratch receipts, not generic promotion or valid
+execution of cold trap paths. The reviewed placement and contents are
+version-bound. They neither stage the complete compiler-builtins archive
+nor change the guest or its default codegen.
+
+On the final backend the previous Add, Sub and standalone wide-shift
+objects were byte-identical and passed their full native replays. The
+read-only diagnostic remained byte-identical at stable typed-row scope.

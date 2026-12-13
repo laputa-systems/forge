@@ -2721,7 +2721,7 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE") || crate::pinned_quad_add_object()
         || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
         || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")
-        || crate::pinned_wide_shift_object()
+        || crate::pinned_wide_shift_object() || crate::pinned_quad_div_object()
     {
         pinned_quad_add_closure(tcx);
     }
@@ -2906,7 +2906,8 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     let refuse = |s: &str| -> ! { tcx.dcx().fatal(format!("quad add closure refused: {s}")) };
     let sess = tcx.sess;
     let subtract = crate::pinned_quad_sub_object() || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE");
-    let divide = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE");
+    let divide_emit = crate::pinned_quad_div_object();
+    let divide = divide_emit || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE");
     let wide_shift = crate::pinned_wide_shift_object();
     if wide_shift && (divide || subtract || crate::scratch_quad_transport()
         || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT"))
@@ -2923,9 +2924,21 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         }
     }
     if divide && (subtract || crate::pinned_quad_add_object()
-        || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT"))
+        || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT")
+        || crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT")
+        || (divide_emit && crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")))
     {
-        refuse("select the isolated no-emission division inventory without another wire mode");
+        refuse("select the isolated division mode without another wire mode");
+    }
+    if divide_emit {
+        let tree = sess.opts.sysroot.path().join("lib/rustlib/src/rust/library/compiler-builtins");
+        for (relative, digest) in [
+            ("compiler-builtins/src/float/div.rs", "70a5e69ade451ed41265b7147bbe8353933e3971a2463e6b409a1e3311a11226"),
+            ("libm/src/math/support/big.rs", "9803eacacd8cbfea11403a94d9b72f836a9b92ba74f820bd0ac1cc69f3f3f220"),
+        ] {
+            let bytes = std::fs::read(tree.join(relative)).unwrap_or_else(|_| refuse("missing pinned division source"));
+            if blake3::hash(&bytes).to_hex().as_str() != digest { refuse("changed pinned division source"); }
+        }
     }
     if subtract {
         if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT")
@@ -3069,9 +3082,11 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             }
         }
     }
-    if crate::pinned_quad_add_object() || wide_shift {
+    if crate::pinned_quad_add_object() || wide_shift || divide_emit {
         let mut expected: std::collections::BTreeSet<_> = if wide_shift {
             include_str!("wide_shift_typed_closure.txt")
+        } else if divide_emit {
+            include_str!("quad_div_typed_closure.txt")
         } else {
             include_str!("quad_add_typed_closure.txt")
         }.lines().collect();
@@ -3086,12 +3101,14 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             .unwrap_or_else(|e| refuse(&e.to_string()));
         let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output directory required"))
             .join(if wide_shift { "forge-wide-shift-probe.o" }
+                else if divide_emit { "forge-quad-div-probe.o" }
                 else if subtract { "forge-quad-sub-probe.o" } else { "forge-quad-add-probe.o" });
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
             .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
         use std::io::Write;
         file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
         tcx.dcx().fatal(if wide_shift { "wide shift emitted an isolated integer-only scratch object; no archive or guest link" }
+            else if divide_emit { "quad div closure emitted an isolated scratch object; no archive or guest link" }
             else if subtract { "quad sub closure emitted an isolated two-root scratch object; no archive or guest link" }
             else { "quad add closure emitted an isolated scratch object; no archive or guest link" });
     }
