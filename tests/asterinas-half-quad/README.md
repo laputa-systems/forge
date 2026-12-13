@@ -27,3 +27,24 @@ The sealed typed graph has 32/43 MIR instances for widen/narrow and one
 upstream non-returning panic boundary per root. The reference data audit
 expects 39/68 reachable sections respectively. Forge preserves one extra
 identity-equal `trunc.rs:23:22` location relative to the LLVM narrow object.
+
+## Clean replay result
+
+The sealed Nov 9 backend built from the first checkpoint on this branch
+(`0f81ec08a0b273db71a2c0a14eec8c530171b638`) with SHA-256
+`514d61f822b8ac493a257af72879f7cab7bbbacb18ae689894d4656901902644`.
+Its clean replay matched the earlier isolated objects and witness ELFs
+byte for byte.
+
+| Root | Object SHA-256 | Static oracle ELF SHA-256 |
+| --- | --- | --- |
+| `__extendhftf2` | `c01c2d4d0a8ea542c3ab159b3ecd4778456e592760b4853d7d2f2b51c3e4d0ae` | `6270f854156855aca6157a8ca313835071c706a71d2689220bdaf702407140de` |
+| `__trunctfhf2` | `57e3b7d00ced7d52241c4d6a712b29cbbcf30f9c1aca215faedc8a1f97b2027b` | `4b4bc6e493db8345c32897eaabdf08f04ebdd185898b995cd4c12b7641304e1a` |
+
+Both comparison sets passed. Both omitted-provider links were rejected;
+wrong NaN and tie-even controls exited 11 and 13 respectively. The
+canonical source guard refused a byte-identical relocated source before
+emission. The separate exact LLVM archive passed the same integer
+oracle. Static data audits matched source paths, caller coordinates,
+diagnostics and expected multiplicities on both roots. This is isolated
+provider verification, not production archive, guest, or KVM evidence.
