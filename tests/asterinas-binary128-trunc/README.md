@@ -24,7 +24,7 @@ FORGE_OBJECT_SHA256, and FORGE_TRUNC_STATUS (the exact emitted internal
 symbol). Supply an absolute object path. The candidate link has no LLVM
 archive input; the pinned archive in this invocation is reference data
 only. This does not authorize codegen, qualify any broader aggregate ABI,
-or prove full archive emission. No Forge object has passed this fixture.
+or prove full archive emission.
 
 The intended first Forge closure is the real weak root and its Rust status
 helper. It uses integer bit extraction, masks and shifts, scalar quad
@@ -47,3 +47,24 @@ before emitting an object. A future candidate must freeze those typed
 rows, reconcile actual read-only native constants and their ownership,
 and pass this fixture while supplying both the actual public and status
 roots with no alternate provider.
+
+Use trunc-object in the same capture runner to produce the isolated
+Forge provider. The pinned native gate requires the exact 21-node typed
+closure and 16 CTFE/caller-location records, exact truncation source files,
+and six reviewed native read-only data rows: two location path literals
+and float_traits.rs 186:24, 186:9, 191:9 plus generic/trunc.rs 22:9.
+An empty native data manifest refused without emitting an object.
+The candidate exports exactly the public root and the distinct hidden
+status witness, without unresolved symbols. Existing archive code/data
+audit reports two roots and 21 reachable functions for a test wrapper
+archive; the actual candidate remains one object, not a sysroot archive.
+
+Pinned Alpine replay: Forge object SHA-256
+6b6a2ea6e8db73724c2d3806d8c44eed39e56a22f4ed3ea059455324a12aefb0,
+isolated Forge-only oracle ELF
+d982c41238b18c5b866448aa0addda76e1383621ee5a386afbeb550c21f3c1ca,
+LLVM reference ELF
+cbe4d60c2746c0a5265357239225adc70e028845baf6d3a0fc36256eb55895c7.
+Both passed all 393,216 encodings per root and all three negative
+controls. The Forge link did not receive the LLVM archive. No change to
+default quad handling, all-CGU admission, or guest link.

@@ -511,7 +511,9 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     if crate::pinned_wide_shift_object() {
         verify_pinned_wide_shift_data(&mcx.module)?;
     } else if crate::pinned_quad_div_object() {
-        verify_pinned_quad_div_data(&mcx.module)?;
+        verify_pinned_quad_ro_data(&mcx.module, include_str!("quad_div_data.txt"), "quad division data", "QDD_ROW")?;
+    } else if crate::pinned_quad_trunc_status_object() {
+        verify_pinned_quad_ro_data(&mcx.module, include_str!("quad_trunc_status_local_data.txt"), "quad trunc status data", "QTS_NATIVE_DATA")?;
     } else if crate::pinned_quad_add_object() || crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
         verify_pinned_quad_location_data(&mcx.module)?;
     } else if crate::pinned_quad_narrow_object() {
@@ -522,7 +524,7 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
     let mut opts = compile_options(tcx);
     opts.verify = true;
     let bytes = crate::backend::compile_module(mcx.module, &opts)?;
-    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() {
+    if crate::pinned_quad_mul_object() || crate::pinned_quad_cmp_object() || crate::pinned_quad_trunc_status_object() {
         use object::{Object, ObjectSymbol};
         let file = object::File::parse(&*bytes).map_err(|e| forge::Error(e.to_string()))?;
         let mut roots = Vec::new();
@@ -534,7 +536,11 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             if sym.is_global() && sym.is_definition() { roots.push(name); }
         }
         roots.sort_unstable();
+        let mut trunc_roots = [crate::instance_symbol_name(tcx, instances[0]),
+            crate::instance_symbol_name(tcx, instances[1])];
+        trunc_roots.sort_unstable();
         let expected: &[&str] = if crate::pinned_quad_cmp_object() { &crate::PINNED_QUAD_CMP_ROOTS }
+            else if crate::pinned_quad_trunc_status_object() { &trunc_roots }
             else { &["__multf3"] };
         if roots != expected || !missing.is_empty() {
             return Err(forge::Error(format!("quad scalar native object has roots {roots:?} and unresolved symbols {missing:?}")));
@@ -608,9 +614,11 @@ fn verify_pinned_quad_narrow_data(module: &crate::backend::ir::Module) -> Result
 // not by allocation IDs. Keep duplicates: locally owning the same path at
 // distinct sites is relevant to the exact scratch emission.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-fn verify_pinned_quad_div_data(module: &crate::backend::ir::Module) -> Result<(), forge::Error> {
+fn verify_pinned_quad_ro_data(
+    module: &crate::backend::ir::Module, expected: &str, label: &str, marker: &str,
+) -> Result<(), forge::Error> {
     use crate::backend::ir::{DataKind, Linkage, Symbol};
-    let error = |s: &str| forge::Error(format!("quad division data: {s}"));
+    let error = |s: &str| forge::Error(format!("{label}: {s}"));
     let decls = &module.decls;
     let datas = &decls.datas;
     if datas.len() > 256 || !decls.data_aliases.is_empty() {
@@ -640,9 +648,9 @@ fn verify_pinned_quad_div_data(module: &crate::backend::ir::Module) -> Result<()
         rows.push(format!("{}\t{}\t{}\t{pointers}", data.align, data.bytes.len(), blake3::hash(&data.bytes)));
     }
     rows.sort();
-    let expected = include_str!("quad_div_data.txt").lines().collect::<Vec<_>>();
-    if !rows.iter().map(String::as_str).eq(expected) {
-        for row in rows { eprintln!("QDD_ROW\t{row}"); }
+    let expected = expected.lines().collect::<Vec<_>>();
+    if expected.is_empty() || !rows.iter().map(String::as_str).eq(expected) {
+        for row in rows { eprintln!("{marker}\t{row}"); }
         return Err(error("data differs from exact reviewed ownership manifest"));
     }
     Ok(())

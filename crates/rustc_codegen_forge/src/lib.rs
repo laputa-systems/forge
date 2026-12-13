@@ -3859,6 +3859,11 @@ pub(crate) fn pinned_quad_div_object() -> bool {
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_trunc_status_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRUNC_STATUS_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn scratch_quad_transport() -> bool {
-    pinned_quad_add_object() || pinned_quad_div_object() || pinned_quad_mul_object() || pinned_quad_cmp_object() || pinned_quad_narrow_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
+    pinned_quad_trunc_status_object() || pinned_quad_add_object() || pinned_quad_div_object() || pinned_quad_mul_object() || pinned_quad_cmp_object() || pinned_quad_narrow_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
 }

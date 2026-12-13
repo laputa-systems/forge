@@ -38,6 +38,10 @@ case "$mode" in
     sub-refused) flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT=1
          receipt='select the isolated subtraction closure without another wire mode'
          object= ;;
+    trunc-object) scope=FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS=1
+         flag=FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRUNC_STATUS_OBJECT=1
+         receipt='quad trunc status emitted an isolated object; no archive or guest link'
+         object=forge-quad-trunc-status-probe.o ;;
     trunc-inventory) scope=FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS=1
          flag=TRUNC_WITNESS=1
          receipt='quad trunc status inventory only; no artifact emitted'

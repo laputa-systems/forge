@@ -2736,10 +2736,14 @@ pub(crate) fn inventory_pinned_quad_add<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         refuse("expected exact pinned freestanding compiler_builtins source entry");
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS") {
-        if crate::scratch_quad_transport() || crate::pinned_wide_shift_object() {
-            refuse("trunc status inventory requires standalone diagnostic mode");
+        if crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT")
+            || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE")
+            || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE")
+            || crate::pinned_wide_shift_object()
+        {
+            refuse("trunc status requires isolated scalar wire mode");
         }
-        pinned_quad_scalar_closure(tcx, &["truncf128"], false);
+        pinned_quad_scalar_closure(tcx, &["truncf128"], crate::pinned_quad_trunc_status_object());
     }
     if narrow {
         pinned_quad_scalar_closure(tcx, &["__trunctfdf2"], crate::pinned_quad_narrow_object());
@@ -3096,7 +3100,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
     let mut manifest = std::collections::BTreeSet::new();
     let mut dump = Vec::new();
     let mut data = std::collections::BTreeSet::new();
-    let mut checked_trunc = false;
+    let mut checked_trunc = None;
     let mut i = 0;
     while i < nodes.len() {
         if nodes.len() > if narrow || divide { 256 } else if multiply { 96 } else { 64 } { refuse("unreviewed closure expansion"); }
@@ -3111,7 +3115,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             let abi = cx.fn_abi_of_instance(node, ty::List::empty());
             let layout = abi.ret.layout;
             let ty::Adt(adt, args) = *layout.ty.kind() else { refuse("expected a concrete FpResult ADT") };
-            if checked_trunc || abi.conv != CanonAbi::Rust || abi.c_variadic || abi.can_unwind
+            if checked_trunc.is_some() || abi.conv != CanonAbi::Rust || abi.c_variadic || abi.can_unwind
                 || abi.args.len() != 1 || !abi.args.iter().all(quad)
                 || !matches!(abi.ret.mode, PassMode::Indirect { .. })
                 || tcx.item_name(adt.did()).as_str() != "FpResult" || !adt.is_struct()
@@ -3124,7 +3128,7 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
             {
                 refuse("trunc_status concrete FpResult ABI or field layout changed");
             }
-            checked_trunc = true;
+            checked_trunc = Some(node);
             eprintln!("QTS_LAYOUT	{id}	{}	{}	val@0/f128	status@16/1", layout.size.bytes(), layout.align.bytes());
         }
         if narrow || trunc_status {
@@ -3188,7 +3192,35 @@ fn pinned_quad_scalar_closure<'tcx>(tcx: TyCtxt<'tcx>, root_symbols: &[&str], em
         }
     }
     if trunc_status {
-        if !checked_trunc { refuse("missing exact typed trunc_status instance"); }
+        let status = checked_trunc.unwrap_or_else(|| refuse("missing exact typed trunc_status instance"));
+        if emit {
+            use std::io::Write;
+            let tree = sess.opts.sysroot.path().join("lib/rustlib/src/rust/library/compiler-builtins/libm/src/math");
+            for (name, digest) in [
+                ("trunc.rs", "4c9598e1e1caa0567ef3482aaaf6d0d6c197768ab52198c70ad22ec633571e87"),
+                ("generic/trunc.rs", "61f74ea313f454ce7e4dd03f233993b54738203f117c2680fa044bdd5ef82e27"),
+                ("support/env.rs", "e0e763d9466c0afb63f57893218ed103c0289ff25045bce694dcdb47ff431182"),
+            ] {
+                let bytes = std::fs::read(tree.join(name)).unwrap_or_else(|_| refuse("missing pinned trunc status source"));
+                if blake3::hash(&bytes).to_hex().as_str() != digest { refuse("changed pinned trunc status source"); }
+            }
+            if quad_instance_hash(tcx, status) != (1822944698280730987, 12325587896976349799)
+                || !manifest.iter().map(String::as_str).eq(include_str!("quad_trunc_status_typed.txt").lines())
+                || !data.iter().map(String::as_str).eq(include_str!("quad_trunc_status_ctfe.txt").lines())
+            {
+                refuse("typed trunc status closure or constants differ from exact review");
+            }
+            let index = nodes.iter().position(|&n| n == status).expect("recorded status node");
+            nodes.swap(1, index);
+            let bytes = crate::driver::emit_pinned_quad_probe(tcx, &nodes, 2)
+                .unwrap_or_else(|e| refuse(&e.to_string()));
+            let out = sess.io.output_dir.as_ref().unwrap_or_else(|| refuse("explicit scratch output required"))
+                .join("forge-quad-trunc-status-probe.o");
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(out)
+                .unwrap_or_else(|e| refuse(&format!("scratch output not created: {e}")));
+            file.write_all(&bytes).unwrap_or_else(|e| refuse(&format!("scratch output write failed: {e}")));
+            tcx.dcx().fatal("quad trunc status emitted an isolated object; no archive or guest link");
+        }
         for row in &dump { eprintln!("QTS_ITEM	{row}"); }
         for row in &manifest { eprintln!("QTS_ROW	{row}"); }
         for row in &data { eprintln!("QTS_DATA	{row}"); }
