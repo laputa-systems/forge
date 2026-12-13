@@ -1,5 +1,14 @@
 Prefix: FRG
-Next: 3
+Next: 4
+
+### FRG-3 · P2 · Releases cannot compile for x86_64-unknown-none, so the Asterinas guest kernel has no released backend
+
+- **Area:** target support, release contents
+- **Where:** `crates/rustc_codegen_forge` target table; branch `review/asterinas-freestanding-x86` (`b7efc558`)
+- **Problem:** `release-f69f189183dca49437143aad9144c8ffb0cbc62e` (x86_64 musl archive `05e4883e…`, backend `71afc2dd…`) rejects the Asterinas guest target: `rustc --target x86_64-unknown-none -Zcodegen-backend=…/librustc_codegen_forge.so` fails with "target `x86_64-unknown-none-elf` is not supported by Forge yet", with or without `FORGE_EXPERIMENTAL_X86_NONE` (neither the backend nor `bin/forge` contains that string; the earlier release backend `e8e4a2a0…` does not either). The Asterinas Forge PVH kernels qualified in November used an unreleased backend (`8c65638e…`) whose build is lost, so no released Forge can rebuild a Forge-codegen Asterinas kernel. Found by crabc's joint guest qualification (step 2, vary only the kernel), which needs a control and Forge-runtime kernel pair built with the same pinned backend as the XSH userspace.
+- **Recommendation:** Land the freestanding x86 work from `review/asterinas-freestanding-x86` and publish a release that supports `x86_64-unknown-none`. Acceptance: that release builds the Asterinas PVH guest kernel through OSDK with `--no-llvm-fallback`, and two fresh builds are byte-identical.
+- **Fix with:** root-cause
+- **Effort:** L
 
 ### FRG-2 · P2 · A Forge store build's whole-program executable differs from a --no-store build of the same inputs
 
