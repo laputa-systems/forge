@@ -18,7 +18,7 @@ pub extern "C" fn none_sum(p: *const u64, n: usize) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn none_table(i: usize) -> u32 {
-    TABLE[i & 7].rotate_left(i as u32 & 31) ^ none_collatz(i as u64 + 1)
+    unsafe { *TABLE.as_ptr().add(i & 7) }.rotate_left(i as u32 & 31) ^ none_collatz((i as u64).wrapping_add(1))
 }
 
 #[unsafe(no_mangle)]
