@@ -3834,6 +3834,12 @@ pub(crate) fn pinned_i128_div_object() -> bool {
     env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_I128_DIV_OBJECT")
 }
 
+/// Export the existing unsigned remainder worker as the fourth pinned C root.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_i128_div_quartet() -> bool {
+    pinned_i128_div_object() && env_flag("FORGE_EXPERIMENTAL_X86_NONE_I128_DIV_QUARTET")
+}
+
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn scratch_quad_transport() -> bool {
     pinned_quad_add_object() || pinned_quad_div_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")

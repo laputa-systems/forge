@@ -5,6 +5,14 @@ src=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 archive=${ARCHIVE:?set exact pinned compiler_builtins archive}
 lld=${RUST_LLD:?set exact pinned rust-lld}
 provider=${1:-}
+quartet=${I128_DIV_QUARTET:-0}
+case "$quartet" in 0|1) ;; *) exit 92;; esac
+items="01:__divti3 15:__modti3 09:__udivti3"
+exports=$(printf '__divti3\n__modti3\n__udivti3')
+if [ "$quartet" = 1 ]; then
+    items="$items 15:__umodti3"
+    exports=$(printf '%s\n__umodti3' "$exports")
+fi
 case "$archive:$lld:$provider" in /*:/*:|/*:/*:/*) ;; *) exit 92;; esac
 printf '%s  %s\n' dd3f2fa73cf382923301557c56e99463bb577f2e46726e0596bd1608e30e4c9a "$archive" | sha256sum -c -
 printf '%s  %s\n' 60af7aeccb86fd2592997a17197ffd2d3f5e121a9d7953459d6825d0f70667e9 "$lld" | sha256sum -c -
@@ -38,7 +46,7 @@ probe() {
 }
 if [ -n "$provider" ]; then
     test -z "$(nm -u "$provider")"
-    test "$(nm -g --defined-only "$provider" | awk '{ print $NF }')" = "$(printf '__divti3\n__modti3\n__udivti3')"
+    test "$(nm -g --defined-only "$provider" | awk '{ print $NF }')" = "$exports"
     readelf -hW "$provider" > provider.header
     grep -Eq 'Type:.*REL ' provider.header
     grep -Fq 'Advanced Micro Devices X86-64' provider.header
@@ -46,9 +54,12 @@ fi
 pair=_RNvNtNtCs2aF6zGDbjex_17compiler_builtins3int19specialized_div_rem12u128_div_rem
 arch_helper=_RNvNtNtCs2aF6zGDbjex_17compiler_builtins3int19specialized_div_rem19u128_by_u64_div_remB5_
 cc -c "$src/start.S"
-for item in '01 __divti3' '15 __modti3' '09 __udivti3'; do
-    cgu=${item%% *}; root=${item#* }
-    ln -sf "$root.bin" vectors.bin
+for item in $items; do
+    cgu=${item%%:*}; root=${item#*:}
+    case "$root" in
+        __umodti3) ln -sf u128-remainder.bin vectors.bin;;
+        *) ln -sf "$root.bin" vectors.bin;;
+    esac
     cc -c "$src/vdata.S"
     cc -c "-D__addtf3=$root" -O2 -ffreestanding -fno-stack-protector -fno-pie -fno-asynchronous-unwind-tables \
         -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -msoft-float "$src/driver.c"
@@ -70,6 +81,14 @@ for item in '01 __divti3' '15 __modti3' '09 __udivti3'; do
         echo "competing pinned LLVM $root refused before candidate link"
         probe "$provider" -o image > image.trace
         grep -Fx "$provider: definition of $root" image.trace
+        if [ "$root" = __umodti3 ]; then
+            # The original C entry forwards directly to its source-owned Rust
+            # remainder worker, which calls the checked division pair.
+            readelf -sW "$provider" | awk '$NF=="__umodti3" && $4=="FUNC" && $5=="GLOBAL" && $6=="HIDDEN" && $7!="UND" && $3>0 {n++} END{exit n!=1}'
+            rem=_RNvNtNtCs2aF6zGDbjex_17compiler_builtins3int4udiv9___umodti3
+            objdump -d --disassemble="$root" image | grep -qE "call.*<$rem>"
+            objdump -d --disassemble="$rem" image | grep -qE "call.*<$pair>"
+        fi
     fi
     test -z "$(nm -u image)"
     readelf -lW image > image.phdrs

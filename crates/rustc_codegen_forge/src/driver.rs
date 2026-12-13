@@ -497,7 +497,8 @@ pub(crate) fn emit_pinned_quad_probe<'tcx>(
             return Err(forge::Error("quad normalize requires ordinary Rust functions".into()));
         }
         let linkage = if index == 0 || (index == 1 && crate::pinned_quad_sub_object())
-            || (index < 3 && crate::pinned_i128_div_object()) { Linkage::Hidden } else { Linkage::Local };
+            || (index < 3 && crate::pinned_i128_div_object())
+            || (index == 3 && crate::pinned_i128_div_quartet()) { Linkage::Hidden } else { Linkage::Local };
         mcx.declare_instance_with_attrs(instance, linkage, &attrs);
     }
     for &instance in instances {

@@ -2908,6 +2908,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     let sess = tcx.sess;
     let int_div_emit = crate::pinned_i128_div_object();
     let int_div_inventory = crate::env_flag("FORGE_AUDIT_PINNED_I128_DIV_CLOSURE");
+    let int_div_quartet = crate::pinned_i128_div_quartet();
     let int_div = int_div_emit || int_div_inventory;
     let subtract = crate::pinned_quad_sub_object() || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE");
     let divide_emit = crate::pinned_quad_div_object();
@@ -2989,7 +2990,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
     {
         refuse("expected codegen without unwind, LTO, incremental state or native libraries");
     }
-    let mut chosen = [None; 3];
+    let mut chosen = [None; 4];
     for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
         for (item, _) in cgu.items_in_deterministic_order(tcx) {
             let MonoItem::Fn(instance) = item else { continue };
@@ -2998,6 +2999,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                 "__divti3" if int_div => 0,
                 "__modti3" if int_div => 1,
                 "__udivti3" if int_div => 2,
+                "__umodti3" if int_div_quartet => 3,
                 "__divtf3" if divide => 0,
                 "__addtf3" if !divide && !wide_shift && !int_div => 0,
                 "__subtf3" if subtract => 1,
@@ -3011,7 +3013,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             chosen[index] = Some(instance);
         }
     }
-    let count = if int_div { 3 } else if subtract { 2 } else { 1 };
+    let count = if int_div_quartet { 4 } else if int_div { 3 } else if subtract { 2 } else { 1 };
     let roots = chosen[..count].iter().map(|root|
         root.unwrap_or_else(|| refuse("missing a requested exact C root"))
     ).collect::<Vec<_>>();
@@ -3139,6 +3141,7 @@ fn pinned_quad_add_closure<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             include_str!("quad_add_typed_closure.txt")
         }.lines().collect();
         if subtract { expected.extend(include_str!("quad_sub_typed_delta.txt").lines()); }
+        if int_div_quartet { expected.extend(include_str!("i128_div_quartet_typed_delta.txt").lines()); }
         let current: std::collections::BTreeSet<_> = manifest.iter().map(String::as_str).collect();
         if current != expected {
             for row in current.difference(&expected) { eprintln!("QAC_NEW\t{row}"); }

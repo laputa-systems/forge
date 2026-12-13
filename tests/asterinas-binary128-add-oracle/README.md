@@ -407,3 +407,31 @@ C surface on the same 228,900 cases, excluding any LLVM link input.
 Set `KEEP_PROOF` to a new absolute directory to keep the linked images,
 maps and symbol traces. This is not a complete compiler-builtins archive
 or an OSDK boot claim.
+
+### Opt-in exact unsigned remainder alongside the original triad
+
+The first native-core/alloc Asterinas guest link required an additional
+`__umodti3` from native core's LowerHex and UpperHex code. Keep the existing
+three-root scratch mode unchanged; select the **single replacement object**
+with `emit-quad-add.sh CAPTURE NEW_OUT FORGE i128-div-quartet`. The original
+pinned C entry returns unsigned remainder via its original local Rust worker
+and the same `u128_div_rem` pair (no synthesized or aliased definition).
+The exact typed admission delta is one local C node and one direct edge
+to an existing worker. Pinned source, data graph, in-place GNU assembly,
+and no extra imports remain the original checks.
+
+Run `I128_DIV_QUARTET=1 ./run-i128-div-reference.sh` against the pinned
+archive separately, then run it with the Forge object argument. The checker
+qualifies each of the four roots against the independent integer oracle
+(76,300 nonzero-divisor vectors each), tests omission and competing real
+LLVM providers, and proves the new hidden native C entry reaches the
+actual retained division pair via its private remainder worker. The
+Forge links contain no LLVM provider, undefined symbols, dynamic loader,
+or SIMD registers. Existing stock hidden-sret control still passes.
+
+Reviewed native object SHA-256:
+`4f33f989d9ea85cd70528d7049e586152b16a78104e4b73b27662cdd31465f9d`.
+The old triad object is unchanged at
+`a7f0f1022db13e309d8d6269bb061f2d2ff12d258fcab971bc58ea28d3974c91`.
+Pass **only one** provider to a guest link. This qualifies the explicit
+scratch quartet only, not a complete runtime archive or Asterinas guest.
