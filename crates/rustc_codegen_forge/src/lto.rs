@@ -3370,6 +3370,13 @@ fn dylib_export_filter_parses_and_filters_contract() {
     assert_eq!(key_of(&filtered), key_of(&filtered_norm));
 }
 
+/// A musl host links C statically by default, which leaves no `dylib` crate
+/// type and no dynamic libstd.
+#[cfg(test)]
+pub(crate) fn dylib_host_flags() -> &'static [&'static str] {
+    if cfg!(target_env = "musl") { &["-Ctarget-feature=-crt-static"] } else { &[] }
+}
+
 /// End-to-end test of `FORGE_DYLIB_LTO=1` + `FORGE_DYLIB_EXPORTS=...` across a
 /// Forge dependency rlib, an opaque stock-LLVM rlib (verifying `boundary_refs`
 /// remain protected), and a Rust dylib (`-C prefer-dynamic`): verifies via
@@ -3499,6 +3506,7 @@ fn main() {
                 cmd.env_remove(k);
             }
         }
+        cmd.args(dylib_host_flags());
         cmd
     };
 
@@ -4066,6 +4074,7 @@ fn main() {
                 cmd.env_remove(k);
             }
         }
+        cmd.args(dylib_host_flags());
         cmd
     };
 
@@ -4772,6 +4781,7 @@ fn main() {
                 cmd.env_remove(k);
             }
         }
+        cmd.args(dylib_host_flags());
         cmd
     };
 

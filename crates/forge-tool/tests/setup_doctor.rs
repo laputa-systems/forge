@@ -19,12 +19,16 @@ const PINNED: &str = "nightly-2026-11-13";
 
 /// The host `forge` accepts (`HOST_TARGET` in `wrapper.rs`), whatever runs
 /// the tests: the toolchains are stand-ins.
-#[cfg(not(all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "x86_64"))))]
+#[cfg(target_os = "macos")]
 const HOST: &str = "aarch64-apple-darwin";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"))]
 const HOST: &str = "aarch64-unknown-linux-gnu";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 const HOST: &str = "x86_64-unknown-linux-gnu";
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "aarch64"))]
+const HOST: &str = "aarch64-unknown-linux-musl";
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+const HOST: &str = "x86_64-unknown-linux-musl";
 
 struct Fixture(PathBuf);
 
@@ -162,10 +166,31 @@ impl Fixture {
             .env("FORGE_HOME", self.home())
             .env("RUSTUP_HOME", self.0.join("rustup"))
             .env("CARGO_HOME", self.0.join("cargo-home"))
-            .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("path").display()))
+            .env("PATH", format!("{}:{}", self.0.join("path").display(), self.system_path()))
             .env("SHELL", "/bin/zsh")
             .envs(env.iter().copied());
         cmd
+    }
+
+    /// `/usr/bin` and `/bin`, without the `ccache` this machine may have there.
+    fn system_path(&self) -> String {
+        let system = ["/usr/bin", "/bin"];
+        if !system.iter().any(|dir| Path::new(dir).join("ccache").exists()) {
+            return system.join(":");
+        }
+        let mirror = self.0.join("system");
+        if !mirror.is_dir() {
+            fs::create_dir(&mirror).unwrap();
+            for entry in system.iter().flat_map(|dir| fs::read_dir(dir).unwrap()) {
+                let entry = entry.unwrap();
+                let link = mirror.join(entry.file_name());
+                // The first of a name wins, as on a PATH.
+                if entry.file_name() != "ccache" && fs::symlink_metadata(&link).is_err() {
+                    std::os::unix::fs::symlink(entry.path(), link).unwrap();
+                }
+            }
+        }
+        mirror.into_os_string().into_string().unwrap()
     }
 
     fn output(&self, mut cmd: Command) -> Out {
@@ -650,7 +675,11 @@ fn a_launcher_outside_of_the_toolchain_is_its_rustc() {
 fn another_host_is_not_one_of_the_plugin_s() {
     let f = Fixture::new("host");
     f.setup();
-    let hosts = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
+    let hosts = [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl",
+    ];
     for host in hosts.into_iter().filter(|&h| h != HOST) {
         let name = format!("nightly-2026-11-13-{host}");
         f.toolchain_for(host, &f.0.join("rustup/toolchains").join(&name), "8eb778d04", "0011223344556677");

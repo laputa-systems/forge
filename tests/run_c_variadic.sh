@@ -18,13 +18,19 @@ case "$TARGET" in
     *) set -- ;;
 esac
 ${CC:-cc} "$@" -O1 -c "$ROOT/tests/interop/c_variadic.c" -o "$OUT/helper.o"
+# helper.o follows rustc's libc on the link line, and a static musl libc is
+# searched only for what precedes it, hence the second -lc.
+after_helper=
+case "$TARGET" in
+    *-linux-musl) after_helper=-Clink-arg=-lc ;;
+esac
 for opt in $OPTS; do
     for backend in llvm forge; do
         set --
         [ "$backend" = llvm ] || set -- "-Zcodegen-backend=$PLUGIN"
         [ -z "${LINKER:-}" ] || set -- "$@" "-Clinker=$LINKER"
         "$RUSTC_BIN" "+$TOOLCHAIN" --edition=2021 --target "$TARGET" -Copt-level="$opt" "$@" \
-            -Clink-arg="$OUT/helper.o" "$ROOT/tests/interop/c_variadic.rs" -o "$OUT/$backend-$opt"
+            -Clink-arg="$OUT/helper.o" ${after_helper:+"$after_helper"} "$ROOT/tests/interop/c_variadic.rs" -o "$OUT/$backend-$opt"
         ${RUNNER:-} "$OUT/$backend-$opt" > "$OUT/$backend-$opt.txt"
     done
     cmp "$OUT/llvm-$opt.txt" "$OUT/forge-$opt.txt"

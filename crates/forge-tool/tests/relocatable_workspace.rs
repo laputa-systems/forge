@@ -761,7 +761,9 @@ fn rust_dylib_reexporting_manifest_reader_is_tracked_and_invalidates() {
     let a = make_co("co-a", "0.1.0");
     let b = make_co("co-b", "0.2.0");
 
-    let env = [("RUSTFLAGS", "-C prefer-dynamic")];
+    // A musl host links C statically by default, which leaves no `dylib` crate type.
+    let flags = if cfg!(target_env = "musl") { "-C prefer-dynamic -C target-feature=-crt-static" } else { "-C prefer-dynamic" };
+    let env = [("RUSTFLAGS", flags)];
     let run_app = |cwd: &Path| {
         let out = sandbox.forge(cwd, &["run", "--release", "-p", "app"], &env);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

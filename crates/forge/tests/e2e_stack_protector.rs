@@ -1,7 +1,7 @@
 //! Stack protector, executed: a protected function returns normally, and a
 //! stack buffer overflow that reaches the canary ends in
-//! `__stack_chk_fail` (SIGABRT) before the function returns through its
-//! smashed frame. Runs for the test target.
+//! `__stack_chk_fail` (here the C harness's, which aborts) before the
+//! function returns through its smashed frame. Runs for the test target.
 
 mod common;
 
@@ -50,6 +50,13 @@ const C: &str = r#"
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <unistd.h>
+// Not every libc aborts in its own (musl's faults, as a smashed frame does).
+void __stack_chk_fail(void) {
+  static const char reached[] = "__stack_chk_fail reached\n";
+  if (write(2, reached, sizeof reached - 1) < 0) _exit(1);
+  abort();
+}
 int64_t copy_in(const char *src, int64_t len);
 int64_t pick(int64_t);
 int64_t nested(const char *src, int64_t len);
@@ -79,7 +86,7 @@ fn build(triple: &str, opt: forge::OptLevel) -> PathBuf {
     std::fs::write(&c, C).unwrap();
     let cc = std::env::var("FORGE_TEST_CC").unwrap_or_else(|_| "cc".into());
     let mut words = cc.split_whitespace();
-    let out = Command::new(words.next().unwrap()).args(words).args(["-O1", "-w", "-o"]).arg(&exe).arg(&c).arg(&o).output().unwrap();
+    let out = Command::new(words.next().unwrap()).args(words).args(["-O1", "-w", "-fno-stack-protector", "-o"]).arg(&exe).arg(&c).arg(&o).output().unwrap();
     assert!(out.status.success(), "link failed: {}", String::from_utf8_lossy(&out.stderr));
     let _ = std::fs::remove_file(&o);
     let _ = std::fs::remove_file(&c);
@@ -100,7 +107,8 @@ fn assert_aborted(out: &Output, what: &str) {
     assert!(!out.status.success(), "{what}: the overflow went unnoticed: {}", String::from_utf8_lossy(&out.stdout));
     assert!(out.stdout.is_empty(), "{what}: returned through a smashed frame: {}", String::from_utf8_lossy(&out.stdout));
     use std::os::unix::process::ExitStatusExt;
-    // `__stack_chk_fail` reports and calls `abort()`.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("__stack_chk_fail reached"), "{what}: __stack_chk_fail was not called, got {:?} {stderr}", out.status);
     assert_eq!(out.status.signal(), Some(6), "{what}: expected SIGABRT from __stack_chk_fail, got {:?}", out.status);
 }
 

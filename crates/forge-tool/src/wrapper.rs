@@ -11158,10 +11158,12 @@ mod tests {
         let lib = f.cmdline();
         let bin = lib.replace("--crate-type lib", "--crate-type bin");
         let test_bin = format!("{lib} --test");
-        let cross_unwind = Ctx { cross: true, unwind: true, ..f.ctx.clone() };
-        let cross_abort = Ctx { cross: true, unwind: false, ..f.ctx.clone() };
+        let hosts = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"];
+        let targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
 
-        for target in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+        for (host, target) in hosts.into_iter().flat_map(|host| targets.map(|target| (host, target))) {
+            let cross_unwind = Ctx { cross: true, unwind: true, host: host.into(), ..f.ctx.clone() };
+            let cross_abort = Ctx { cross: true, unwind: false, host: host.into(), ..f.ctx.clone() };
             assert!(supported_target(target), "{target} must be accepted");
             let t_lib = format!("{lib} --target {target}");
             let t_bin = format!("{bin} --target {target}");
@@ -11242,6 +11244,7 @@ mod tests {
         }
 
         // Non-musl Linux targets and host binaries are untouched.
+        let cross_abort = Ctx { cross: true, unwind: false, ..f.ctx.clone() };
         let pick_default = |cmdline: &str| {
             let a = args(cmdline);
             let inv = Invocation::parse(a.iter().map(String::as_str)).unwrap();

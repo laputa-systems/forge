@@ -1232,6 +1232,7 @@ fn main() {
                 "-Ccodegen-units=1",
                 "--emit=obj,link",
             ])
+            .args(crate::lto::dylib_host_flags())
             .arg(format!("-Copt-level={opt}"))
             .arg(&rs_path)
             .arg("--out-dir")
