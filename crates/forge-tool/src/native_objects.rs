@@ -26,6 +26,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime};
 
+use object::{CompressionFormat, Object as _, ObjectSection as _};
+
 use crate::hash::{self, Hasher};
 use crate::store::{self, Manifest, Output, Store};
 
@@ -560,12 +562,13 @@ fn restore(store: &Store, key: &str, output: &Path) -> Option<Vec<u8>> {
 fn save(store: &Store, key: &Key, prefixes: &[(String, &str)], output: &Path, stderr: &[u8], ms: u64) -> Option<()> {
     fs::symlink_metadata(output).ok().filter(|md| md.is_file())?;
     let object = fs::read(output).ok()?;
+    let find = |bytes: &[u8], needle: &[u8]| memchr::memmem::find(bytes, needle).is_some();
+    let inflated = inflated_sections(&object);
+    // What cannot be read may name anything.
+    let holds = |needle: &[u8]| inflated.as_ref().is_none_or(|sections| std::iter::once(&object).chain(sections).any(|bytes| find(bytes, needle)));
     // Debug information can hold a path in two parts, cut anywhere.
-    let described = key.moved.iter().any(|name| memchr::memmem::find(&object, name.as_encoded_bytes()).is_some());
-    let local = described || prefixes.iter().any(|(path, _)| {
-        let find = |bytes: &[u8]| memchr::memmem::find(bytes, path.as_bytes()).is_some();
-        find(&object) || find(stderr)
-    });
+    let described = key.moved.iter().any(|name| holds(name.as_encoded_bytes()));
+    let local = described || prefixes.iter().any(|(path, _)| holds(path.as_bytes()) || find(stderr, path.as_bytes()));
     let key = if local { &key.exact } else { &key.shared };
     let hashed = store::HashedBytes::new(object);
     // Until the manifest names it, `gc` must not take the object. While a
@@ -585,6 +588,27 @@ fn save(store: &Store, key: &Key, prefixes: &[(String, &str)], output: &Path, st
     store.write_manifest(key, &sha, &manifest).ok()?;
     store.log_stat("put", size, ms, method);
     Some(())
+}
+
+/// The contents of the object's compressed sections, where a search of its
+/// bytes finds no path: some assemblers compress debug sections by default.
+/// `None` when one cannot be read.
+fn inflated_sections(object: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut sections = Vec::new();
+    if !object.starts_with(&object::elf::ELFMAG) {
+        return Some(sections);
+    }
+    for section in object::File::parse(object).ok()?.sections() {
+        let data = section.compressed_data().ok()?;
+        let size = usize::try_from(data.uncompressed_size).ok()?;
+        sections.push(match data.format {
+            CompressionFormat::None => continue,
+            CompressionFormat::Zlib => miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data.data, size).ok()?,
+            CompressionFormat::Zstandard => zstd::bulk::decompress(data.data, size).ok()?,
+            _ => return None,
+        });
+    }
+    Some(sections)
 }
 
 fn log(kind: &str, source: &str, started: SystemTime) {
@@ -750,6 +774,28 @@ mod tests {
         for text in ["asm(\".incbin \\\"x\\\"\");", "f(__builtin_FILE());", "#pragma GCC pch_preprocess \"x\""] {
             assert!(hash("one", "-O2", text).is_none(), "{text}");
         }
+    }
+
+    #[test]
+    fn compressed_sections_are_read_in_either_format_or_reported_unreadable() {
+        let text = b"/work/one/target /work/one/target".to_vec();
+        // An `Elf64_Chdr` (type, reserved, size, alignment) and its data.
+        let object = |format: u32, data: Vec<u8>| {
+            let mut section = [format.to_le_bytes(), [0; 4]].concat();
+            section.extend([text.len() as u64, 1].iter().flat_map(|n| n.to_le_bytes()));
+            section.extend(data);
+            let mut object = object::write::Object::new(object::BinaryFormat::Elf, object::Architecture::X86_64, object::Endianness::Little);
+            let id = object.add_section(Vec::new(), b".debug_line_str".to_vec(), object::SectionKind::Debug);
+            object.section_mut(id).set_data(section, 1);
+            object.section_mut(id).flags = object::SectionFlags::Elf { sh_flags: object::elf::SHF_COMPRESSED.into() };
+            object.write().unwrap()
+        };
+        let zlib = object(object::elf::ELFCOMPRESS_ZLIB, miniz_oxide::deflate::compress_to_vec_zlib(&text, 6));
+        let zstd = object(object::elf::ELFCOMPRESS_ZSTD, zstd::bulk::compress(&text, 3).unwrap());
+        assert_eq!(inflated_sections(&zlib), Some(vec![text.clone()]));
+        assert_eq!(inflated_sections(&zstd), Some(vec![text.clone()]));
+        assert_eq!(inflated_sections(&object(object::elf::ELFCOMPRESS_ZLIB, b"damaged".to_vec())), None);
+        assert_eq!(inflated_sections(&object(99, Vec::new())), None);
     }
 
     #[test]

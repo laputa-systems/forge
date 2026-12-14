@@ -420,6 +420,7 @@ dependencies = [
  "lz4_flex",
  "memchr",
  "miniz_oxide",
+ "object",
  "object_store",
  "serde_json",
  "tokio",
