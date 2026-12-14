@@ -209,8 +209,14 @@ pub(crate) fn prepare_builtin_cgus(tcx: TyCtxt<'_>, allow_probestack: bool)
     let cmp = if crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP") {
         Some(QuadCmpStage::prepare(tcx)?)
     } else { None };
+    let div = crate::env_flag("FORGE_STAGE_PINNED_QUAD_DIV_FRONTIER")
+        .then(|| crate::base::original_div_routes(tcx, true));
     let mut lowered: Vec<_> = names.iter().map(|&name|
-        codegen_cgu_with_cmp(tcx, name, cmp.as_ref().map(|p| &p.instances), cmp.as_ref().is_some_and(|p| p.projection))).collect();
+        codegen_cgu_with_cmp(tcx, name, cmp.as_ref().map(|p| &p.instances),
+            cmp.as_ref().is_some_and(|p| p.projection), div.as_ref())).collect();
+    if let Some(div) = div {
+        verify_div_frontier_ir(tcx, div, &names, lowered.iter().map(|unit| &unit.module))?;
+    }
     if let Some(plan) = &cmp {
         plan.verify_ir(&names, lowered.iter().map(|it| &it.module))?;
     }
@@ -231,6 +237,10 @@ pub(crate) fn prepare_builtin_cgus(tcx: TyCtxt<'_>, allow_probestack: bool)
         plan.verify_ir(&names, legalized.iter())?;
         eprintln!("Forge staged comparator: 32 typed nodes, 47 calls, 16 original owners and exact routed edges verified before/after prelegalization");
     }
+    if let Some(div) = div {
+        verify_div_frontier_ir(tcx, div, &names, legalized.iter())?;
+        eprintln!("CB_DIV_FRONTIER: three original owners, two exact calls, and 13 .14 projections verified");
+    }
     for (unit, module) in lowered.iter_mut().zip(legalized) {
         unit.module = module;
     }
@@ -244,6 +254,14 @@ pub(crate) fn prepare_builtin_cgus(tcx: TyCtxt<'_>, allow_probestack: bool)
         }
         let mut blocked = 0;
         for (name, mut unit) in names.iter().zip(lowered) {
+            if div.is_some() && name.as_str() == "compiler_builtins.194c668b7234616b-cgu.12" {
+                // Do not even try native codegen for the known stock-to-staged
+                // mismatch. The standalone primitive is proven, but installing
+                // it here also requires migrating all five inbound call sites.
+                blocked += 1;
+                eprintln!("CB_FRONTIER\t{name}\tblocked\tdeferred original core Div primitive and five callers");
+                continue;
+            }
             unit.opts.inline_policy = inline_policy(&unit);
             match crate::backend::compile_module_hooked(unit.module, &unit.opts, None) {
                 Ok((bytes, _)) => eprintln!("CB_FRONTIER\t{name}\tok\t{}", bytes.len()),
@@ -258,6 +276,65 @@ pub(crate) fn prepare_builtin_cgus(tcx: TyCtxt<'_>, allow_probestack: bool)
         )));
     }
     Ok((AuditedBuiltinCgus { modules: names.iter().copied().zip(lowered).collect(), counts }, names, probe_cgu))
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn verify_div_frontier_ir<'m, 'tcx>(
+    tcx: TyCtxt<'tcx>, div: [rustc_middle::ty::Instance<'tcx>; 3], cgus: &[Symbol],
+    modules: impl Iterator<Item = &'m forge_ir::Module>,
+) -> Result<(), forge::Error> {
+    use forge_ir::{InstData, Linkage, Type};
+    let names = div.map(|i| crate::instance_symbol_name(tcx, i).to_string());
+    let error = |message: &str| forge::Error(format!("whole-archive Div frontier: {message}"));
+    let valid_wire = |decl: &forge_ir::FuncDecl| {
+        decl.nounwind && decl.sig.params.iter().map(|a| a.ty).eq([Type::I64; 4])
+            && decl.sig.returns.iter().map(|a| a.ty).eq([Type::I64; 2])
+    };
+    let mut seen = [false; 3];
+    let mut edges = [false; 2];
+    let mut deferred = false;
+    for (cgu, module) in cgus.iter().zip(modules) {
+        for (id, body) in module.defined_funcs() {
+            let source = &module.decls.func(id);
+            let route = names.iter().position(|n| n == &source.name);
+            if let Some(i) = route {
+                let group = [6, 14, 14][i];
+                if seen[i] || cgu.as_str() != format!("compiler_builtins.194c668b7234616b-cgu.{group:02}")
+                    || source.linkage != [Linkage::Weak, Linkage::Hidden, Linkage::Local][i]
+                    || !valid_wire(source)
+                {
+                    return Err(error("changed original Div definition or wire"));
+                }
+                seen[i] = true;
+            }
+            for (_, inst) in body.layout_insts() {
+                let InstData::Call { callee, .. } = *body.inst(inst) else { continue };
+                let dest = module.decls.func(callee);
+                let Some(i) = names.iter().position(|n| n == &dest.name) else { continue };
+                if i == 0 && !deferred
+                    && cgu.as_str() == "compiler_builtins.194c668b7234616b-cgu.12"
+                    && source.name == "_RNvXs3T_NtNtCs0A0OkH3uqB4_4core3ops5arithC4f128NtB6_3Div3divCs2aF6zGDbjex_17compiler_builtins"
+                    && dest.linkage == Linkage::Import && dest.nounwind
+                    && dest.sig.params.iter().map(|a| a.ty).eq([Type::V128; 2])
+                    && dest.sig.returns.iter().map(|a| a.ty).eq([Type::V128])
+                {
+                    deferred = true;
+                    continue;
+                }
+                if i == 0 || route != Some(i - 1) || edges[i - 1] || !valid_wire(dest)
+                    || dest.linkage != if i == 1 { Linkage::Import } else { Linkage::Local }
+                {
+                    return Err(error(&format!("unreviewed Div call edge or target wire: {cgu} {} ({route:?}) -> {} ({i}) {:?} {:?}; edges {edges:?}",
+                        source.name, dest.name, dest.linkage, dest.sig)));
+                }
+                edges[i - 1] = true;
+            }
+        }
+    }
+    if seen != [true; 3] || edges != [true; 2] || !deferred {
+        return Err(error("incomplete original Div owner or call set"));
+    }
+    Ok(())
 }
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
@@ -2087,12 +2164,13 @@ pub(crate) fn audit_original_pow_stage<'tcx>(
 }
 
 fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
-    codegen_cgu_with_cmp(tcx, cgu_name, None, false)
+    codegen_cgu_with_cmp(tcx, cgu_name, None, false, None)
 }
 
 fn codegen_cgu_with_cmp<'tcx>(
     tcx: TyCtxt<'tcx>, cgu_name: Symbol,
     cmp: Option<&FxHashSet<rustc_middle::ty::Instance<'tcx>>>, projection: bool,
+    div: Option<&[rustc_middle::ty::Instance<'tcx>; 3]>,
 ) -> ForgeModule {
 
     let cgu = tcx.codegen_unit(cgu_name);
@@ -2100,6 +2178,10 @@ fn codegen_cgu_with_cmp<'tcx>(
     let mut mcx = ModuleCx::new(tcx);
     if let Some(cmp) = cmp { mcx.quad_cmp_stage = cmp.iter().copied().collect(); }
     mcx.quad_cmp_projection = projection;
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if let Some(div) = div { mcx.quad_div_stage.extend(*div); }
+    #[cfg(not(all(target_os = "linux", forge_pinned_nov09, feature = "backend")))]
+    let _ = div;
     mcx.reserve_mono_items(mono_items.len());
     if let Some(dbg) = mcx.module.decls.debug.as_mut() {
         dbg.name = format!("{}.{}", dbg.name, cgu_name);
@@ -2195,6 +2277,13 @@ fn codegen_cgu_with_cmp<'tcx>(
         let expect = if cgu_name.as_str() == "compiler_builtins.194c668b7234616b-cgu.13" { 0x3f } else { 0 };
         if mcx.quad_cmp_projected_sites != expect {
             tcx.dcx().fatal("staged comparator projection did not consume exactly its six original .13 call sites");
+        }
+    }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if div.is_some() {
+        let expect = if cgu_name.as_str() == "compiler_builtins.194c668b7234616b-cgu.14" { 0x1fff } else { 0 };
+        if mcx.quad_div_projected_sites != expect {
+            tcx.dcx().fatal("staged Div projection did not consume exactly its 13 original .14 call sites");
         }
     }
     for (alias_id, aliasee_id) in fn_aliases {

@@ -95,3 +95,21 @@ verified owner/edge routes into the original lowering path first (start with
 the .14 Div worker and its original callers), then rerun this census for the
 next failures. Do not fill gaps by injecting the private test-link objects
 or relaxing the ABI and helper recursion guards.
+
+The opt-in Div frontier runs the same original CGUs with the audited `.06`
+weak `__divtf3` and the original hidden wrapper and local worker in `.14`.
+It reuses the pinned source, seven helper edges and 13 exact bit projections.
+Before and after prelegalization, the original three definitions and their
+two integer-lane calls must have the reviewed signatures and ownership.
+No privately linked witness object is substituted.
+
+The exact stock `.12` core primitive still has a vector-ABI import to the
+staged weak provider. The diagnostic records that mismatch, skips native
+codegen of that entire CGU, and stays in the no-output mode. Integrating the
+independently verified primitive requires switching its five inbound sites
+in the original caller bodies. A candidate cannot use this diagnostic to
+emit an archive with a mixed ABI.
+
+With Div routed, `.14` reaches `__rust_multc3` instead of refusing the Div
+worker. The other 14 CGU rows stay byte-for-byte unchanged; only the `.12`
+deferral and `.14` advance may differ from the unmodified diagnostic.

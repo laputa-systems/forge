@@ -663,6 +663,13 @@ impl CodegenBackend for ForgeCodegenBackend {
             tcx.dcx().fatal("staged quad bit transport requires the exact comparator scope");
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_STAGE_PINNED_QUAD_DIV_FRONTIER")
+            && (!crate::env_flag("FORGE_AUDIT_PINNED_BUILTINS_NATIVE_FRONTIER")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS"))
+        {
+            tcx.dcx().fatal("original Div integration is restricted to the no-output archive frontier");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if crate::env_flag("FORGE_AUDIT_PINNED_BUILTINS_NATIVE_FRONTIER")
             && (std::env::var_os(BUILTINS_SCRATCH).is_none()
                 || !crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP_BIT_TRANSPORT")

@@ -3975,6 +3975,16 @@ pub(crate) const DIV_BIT_SITES: [usize; 13] = [11, 12, 38, 42, 47, 49, 52, 57, 5
 
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
+    let _ = original_div_routes(tcx, false);
+    unreachable!("standalone Div audit is terminal");
+}
+
+/// Select only the three original owners, after the existing source, typed
+/// call and bit-route checks, for the no-output whole-archive diagnostic.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn original_div_routes<'tcx>(
+    tcx: TyCtxt<'tcx>, whole_frontier: bool,
+) -> [Instance<'tcx>; 3] {
     use rustc_abi::CanonAbi;
     use rustc_attr_ir::Linkage as RustLinkage;
     use rustc_middle::mono::MonoItem;
@@ -4074,7 +4084,7 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
         if calls != 1 { refuse("expected exactly one call per Div root/wrapper"); }
     }
 
-    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_SHARED") {
+    if whole_frontier || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_SHARED") {
         const NORMALIZE: u64 = 9013045866712686718;
         const WIDEN: u64 = 2957655858914811364;
         const NEXT: u64 = 15718106778624177603;
@@ -4134,7 +4144,7 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             // No owner found does not prove that any call was inlined.
             eprintln!("QDI_SHARED_OWNER_COUNT\t{id}\t{owners}");
         }
-        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_BITS") {
+        if whole_frontier || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_BITS") {
             let callee_at = |source: Instance<'tcx>, site: usize| {
                 let body = tcx.instance_mir(source.def);
                 let (_, block) = body.basic_blocks.iter_enumerated().find(|(bb, _)| bb.index() == site)
@@ -4217,7 +4227,7 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             }
             let mut seen = FxHashSet::default();
             let mut direct = FxHashSet::default();
-            let census_primitive = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS");
+            let census_primitive = whole_frontier || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS");
             let mut primitive = None;
             let mut primitive_inbound = 0;
             for cgu in codegen_units {
@@ -4281,6 +4291,19 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
             if census_primitive {
                 if primitive.is_none() { refuse("expected one original f128 primitive"); }
                 eprintln!("QDI_PRIMITIVE_CALLER_COUNT\t{primitive_inbound}");
+            }
+            if whole_frontier {
+                // The stock primitive is the sole unadapted cross-CGU route.
+                // Its actual MIR must still meet the standalone proof below.
+                let Some((leaf, 0, 0)) = primitive else { refuse("changed primitive statement identity"); };
+                if quad_instance_hash(tcx, leaf) != (487512371845802820, 13207065961367959220)
+                    || !leaf.args.is_empty() || primitive_inbound != 5
+                { refuse("unexpected original primitive instance or inbound census"); }
+                crate::driver::audit_original_div_primitive(tcx, leaf, root)
+                    .unwrap_or_else(|e| refuse(&e.to_string()));
+                crate::driver::audit_original_div_ir(tcx, [root, wrapper, worker], [normalize, widen, next, shift])
+                    .unwrap_or_else(|e| refuse(&e.to_string()));
+                return [root, wrapper, worker];
             }
             if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_IR") {
                 crate::driver::audit_original_div_ir(tcx, [root, wrapper, worker], [normalize, widen, next, shift])

@@ -8,7 +8,7 @@ cap=$(realpath "$1"); plugin=$(realpath "$2"); checker=$(realpath "$3")
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  db7377df6e921034d5883d4469a2a9edbf6e957d778b90e6ef73a237bedc6019 "$plugin" | sha256sum -c -
+  2c861358f408f155014ad4e75734736f40d34d15b5200716bb301977dd46460d "$plugin" | sha256sum -c -
 IFS= read -r cwd <"$cap/cwd"
 [[ $cwd == /work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins ]]
 mapfile -d '' original <"$cap/argv.nul"
@@ -19,11 +19,13 @@ stage=(FORGE_SCRATCH_X86_NONE_BUILTINS=1 "FORGE_BUILTINS_SCRATCH_ROOT=$root"
        "FORGE_BUILTINS_CHECKER=$root/checker" FORGE_ALLOW_PINNED_NOV09_PROBESTACK=1
        FORGE_STAGE_PINNED_QUAD_CMP=1 FORGE_STAGE_PINNED_QUAD_CMP_BIT_TRANSPORT=1)
 cd "$cwd"
-for mode in frontier repeat naked wrong-cgu; do
+for mode in frontier repeat naked wrong-cgu div div-repeat div-naked; do
     case $mode in
         frontier|repeat) args=("${stage[@]}"); extra=(); receipt='CB_FRONTIER_END: 16 original CGUs';;
         naked) args=(); extra=(); receipt='native builtins frontier requires trusted scratch';;
         wrong-cgu) args=("${stage[@]}"); extra=(-Ccodegen-units=1); receipt='wrong or duplicate original owner';;
+        div|div-repeat) args=("${stage[@]}" FORGE_STAGE_PINNED_QUAD_DIV_FRONTIER=1); extra=(); receipt='CB_FRONTIER_END: 16 original CGUs';;
+        div-naked) args=(FORGE_STAGE_PINNED_QUAD_DIV_FRONTIER=1 FORGE_AUDIT_PINNED_BUILTINS_NATIVE_FRONTIER=0); extra=(); receipt='original Div integration is restricted to the no-output archive frontier';;
     esac
     out=$root/$mode; mkdir -m 700 "$out"
     argv=("${original[@]}")
@@ -48,10 +50,26 @@ for mode in frontier repeat naked wrong-cgu; do
     grep -Fq "$receipt" "$root/$mode.stderr"
     case $mode in
         frontier|repeat) grep $'^CB_FRONTIER\t' "$root/$mode.stderr" >"$root/$mode.tsv";;
+        div|div-repeat)
+            grep -Fxq 'CB_DIV_FRONTIER: three original owners, two exact calls, and 13 .14 projections verified' "$root/$mode.stderr"
+            grep $'^CB_FRONTIER\t' "$root/$mode.stderr" >"$root/$mode.tsv";;
         *) ! grep -q '^CB_FRONTIER' "$root/$mode.stderr";;
     esac
 done
 cmp "$root/frontier.tsv" "$root/repeat.tsv"
+cmp "$root/div.tsv" "$root/div-repeat.tsv"
+diff -u "$root/frontier.tsv" "$root/div.tsv" >"$root/div.diff" || test "$?" = 1
+awk -F '\t' '
+    FNR == NR { before[FNR] = $0; next }
+    $0 != before[FNR] {
+        if ($2 == "compiler_builtins.194c668b7234616b-cgu.12" &&
+            $4 == "deferred original core Div primitive and five callers") ++changed
+        else if ($2 == "compiler_builtins.194c668b7234616b-cgu.14" &&
+            $0 !~ /float3div3divC4f128/) ++changed
+        else exit 1
+    }
+    END {if (FNR != 16 || changed != 2) exit 1}
+' "$root/frontier.tsv" "$root/div.tsv"
 awk -F '\t' '
     $2 != sprintf("compiler_builtins.194c668b7234616b-cgu.%02d", NR-1) {exit 1}
     $3 == "ok" {if ($4 !~ /^[1-9][0-9]*$/) exit 1; ++ok; next}
@@ -61,3 +79,5 @@ awk -F '\t' '
 ' "$root/frontier.tsv"
 printf '%s  %s\n' 0dad7ce04e5c393fc03b5850e8e445876d4e762a0ffdf5c63ebfa84b87e67b46 "$root/frontier.tsv" | sha256sum -c -
 cat "$root/frontier.tsv"
+printf '%s  %s\n' 46d06dd55e26ef9312c88c2f8bdd5aaf05c4614d45343c776e3996423c02205c "$root/div.tsv" | sha256sum -c -
+cat "$root/div.diff"
