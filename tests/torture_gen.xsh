@@ -791,7 +791,7 @@ let halves = cpu.count() / 2
 let parsed = options.parse(
   args,
   {
-    seeds: {form: "--seeds SEEDS", default: "0:100"},
+    seeds: {form: "--seeds SEEDS", default: "0:100", help: "first:end"},
     seed: {form: "--seed SEED", default: ""},
     show: {form: "--print", default: false},
     opts: {form: "--opts OPTS", default: "0 1 2 3"},

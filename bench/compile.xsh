@@ -16,7 +16,7 @@ use options
 
 const TARGET = "aarch64-apple-darwin"
 
-type Options = {crate: Str, profiles: Str, plugin: Str}
+type Options = {crate: Str, profiles: Str, plugin: Str, run_args: Str}
 
 type Built = {backend: Str, wall: Float, cpu: Float, run_cpu: Float?, output: Str}
 
@@ -50,6 +50,7 @@ let parsed = options.parse(
     crate: {form: "--crate CRATE", default: f"{root}/bench/compile/synbench"},
     profiles: {form: "--profiles PROFILES", default: "dev,release"},
     plugin: {form: "--plugin PLUGIN", default: f"{root}/target-plugin/release/librustc_codegen_forge.dylib"},
+    run_args: {form: "--run-args ARGS", default: "", help: "arguments for the built binary: every word up to the next option"},
   },
   "bench/compile.xsh",
 )?.require(Options)?

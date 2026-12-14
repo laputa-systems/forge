@@ -74,8 +74,8 @@ let parsed = options.parse(
     filter: {form: "--filter FILTER", default: ""},
     plugin: {form: "--plugin PLUGIN", default: f"{root}/target-plugin/release/librustc_codegen_forge.dylib"},
     json: {form: "--json JSON", default: ""},
-    dir: {form: "--dir DIR", default: f"{root}/bench/programs"},
-    sysroot: {form: "--sysroot SYSROOT", default: ""},
+    dir: {form: "--dir DIR", default: f"{root}/bench/programs", help: "directory of single-file programs"},
+    sysroot: {form: "--sysroot SYSROOT", default: "", help: "std for Forge's builds (scripts/forge-sysroot.sh)"},
   },
   "bench/run.xsh",
 )?.require(Options)?
