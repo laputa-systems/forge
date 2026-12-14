@@ -4,15 +4,18 @@
 typedef unsigned __int128 bits;
 extern bits original_abs(bits) __asm__(ORIGINAL_ABS);
 extern bits original_copysign(bits, bits) __asm__(ORIGINAL_COPYSIGN);
+#ifndef SIGN_ONLY
 extern _Bool original_finite(bits) __asm__(ORIGINAL_FINITE);
 extern int32_t original_ilogb(bits) __asm__(ORIGINAL_ILOGB);
 extern bits original_fmax(bits, bits) __asm__(ORIGINAL_FMAX);
 extern long emit_result(const void *, unsigned long);
+#endif
 
 #define SIGN ((bits)1 << 127)
 #define ONE ((bits)0x3fff << 112)
 #define INF ((bits)0x7fff << 112)
 #define FRAC (((bits)1 << 112) - 1)
+#ifndef SIGN_ONLY
 static int nan(bits x) { return (x & ~SIGN) > INF; }
 
 static int32_t exponent_oracle(bits x) {
@@ -30,6 +33,8 @@ static bits order_key(bits x) {
     return x & SIGN ? ~x : x ^ SIGN;
 }
 
+#endif
+
 static int check(bits x, bits y) {
     bits want = x & ~SIGN;
 #ifdef WRONG_SIGN
@@ -37,6 +42,7 @@ static int check(bits x, bits y) {
 #endif
     if (original_abs(x) != want) return 7;
     if (original_copysign(x, y) != ((x & ~SIGN) | (y & SIGN))) return 8;
+#ifndef SIGN_ONLY
     if (original_finite(x) != ((x & INF) != INF)) return 9;
     if (original_ilogb(x) != exponent_oracle(x)) return 10;
     bits got = original_fmax(x, y);
@@ -48,6 +54,7 @@ static int check(bits x, bits y) {
             : ((x | y) == SIGN ? x : order_key(x) < order_key(y) ? y : x);
         if (got != max) return 12;
     }
+#endif
     return 0;
 }
 

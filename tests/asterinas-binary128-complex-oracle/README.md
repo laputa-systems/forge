@@ -56,7 +56,7 @@ future full archive. Next qualify the original .09 scaling closure,
 retaining its six MulAssign and two Mul routes, then link the quotient.
 This is not the full native quotient or full archive.
 
-Current backend SHA-256: `9b132513891505a1f8ae20a73bbac0870c7f2548bbb1a14048d256a3f197e41c`.
+Current backend SHA-256: `30d44b76654195140e0dcdadd23638217b34d055736c41878339e11d2701228f`.
 
 ## Scaling oracle
 
@@ -120,3 +120,18 @@ The wrong-sign fixture exits 7, and removing the archive leaves all
 five original symbols undefined. The link has no unresolved symbols,
 interpreter, or SIMD/FP register use. This is the reference gate, not
 Forge qualification for these five functions.
+
+
+### Native sign owners
+
+Replay `complex-sign` at the same sealed capture. It emits only
+`complex-sign-00.o`: the two original hidden .00 Rust trait entries
+and their two original local core methods. The quad sign intrinsics
+preserve the integer transport selected for these scoped bodies.
+No provider, data, or assembler substitution is used.
+`sh run-sign-native.sh SIGN_OBJECT RUST_LLD NEW_OUTPUT` verifies
+the exact private native link against 197,380 independent bit-pattern
+pairs, including signed zeros, infinities and NaN payloads. Wrong sign
+and missing original owner controls fail; the native link has no
+unresolved symbols, interpreter or FP/SIMD register use. This does
+not yet qualify finite, fmax, ilogb, or the complex quotient.

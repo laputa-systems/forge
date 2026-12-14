@@ -5074,6 +5074,25 @@ fn audit_original_complex_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -
     }
     if ledger.finalize().to_hex().as_str() != "c8a02acfbc5e1d13c62861723f7d358725e66777b05a0af7aa118756181ef942"
     { refuse("changed exact complex owner ledger"); }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SIGN") {
+        let items = [
+            ((1822944698280730987, 103867632788568271), "External", "Hidden", Linkage::Hidden),
+            ((1822944698280730987, 5905455496482300099), "External", "Hidden", Linkage::Hidden),
+            ((487512371845802820, 16386832012849589947), "Internal", "Default", Linkage::Local),
+            ((487512371845802820, 7378564925246439803), "Internal", "Default", Linkage::Local),
+        ].map(|(hash, rust_linkage, visibility, linkage)| {
+            let mut matches = seen.iter().copied().filter(|&i| quad_instance_hash(tcx, i) == hash);
+            let root = matches.next().unwrap_or_else(|| refuse("missing original sign owner"));
+            let name = crate::instance_symbol_name(tcx, root);
+            let row = format!("compiler_builtins.194c668b7234616b-cgu.00\t{rust_linkage}\t{visibility}\t{name}");
+            if matches.next().is_some() || !root.args.is_empty() || !owners.get(&root).is_some_and(|rows| rows.as_slice() == [row]) {
+                refuse("changed original sign owner");
+            }
+            (root, linkage)
+        });
+        crate::driver::audit_complex_sign(tcx, items).unwrap_or_else(|e| refuse(&e.to_string()));
+        tcx.dcx().fatal("QCD_SIGN_END: private original sign witness only; no archive");
+    }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE") {
         let exact = |hash, group, args: Option<[Ty<'tcx>; 2]>| {
             let mut matches = seen.iter().copied().filter(|&i| quad_instance_hash(tcx, i) == hash

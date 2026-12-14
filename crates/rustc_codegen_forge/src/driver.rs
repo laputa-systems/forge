@@ -4339,3 +4339,48 @@ pub(crate) fn audit_complex_scale<'tcx>(
     }
     Ok(())
 }
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_complex_sign<'tcx>(
+    tcx: rustc_middle::ty::TyCtxt<'tcx>,
+    items: [(rustc_middle::ty::Instance<'tcx>, forge_ir::Linkage); 4],
+) -> Result<(), forge::Error> {
+    use forge_ir::{Linkage, Type};
+    use object::{Object, ObjectSymbol};
+    use std::collections::BTreeSet;
+    use std::io::Write;
+    let fail = |why: &str| forge::Error(format!("original complex sign: {why}"));
+    let mut cx = ModuleCx::new(tcx);
+    cx.quad_complex_stage.extend(items.map(|(item, _)| item));
+    for (i, (item, linkage)) in items.into_iter().enumerate() {
+        let decl = cx.declare_instance(item, linkage);
+        let sig = &cx.module.decls.func(decl).sig;
+        if !sig.params.iter().map(|p| p.ty).eq(std::iter::repeat_n(Type::I64, 2 + 2 * (i % 2)))
+            || !sig.returns.iter().map(|p| p.ty).eq([Type::I64; 2])
+        { return Err(fail("unexpected integer transport")); }
+    }
+    for (item, _) in items { crate::base::codegen_fn(&mut cx, item); }
+    cx.finalize_constants();
+    if cx.module.defined_funcs().count() != 4 || !cx.asm.is_empty() || !cx.asm_syms.is_empty()
+        || !cx.module.decls.datas.is_empty()
+    { return Err(fail("unexpected original sign closure")); }
+    forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+    let mut options = compile_options(tcx);
+    options.verify = true;
+    let bytes = crate::backend::compile_module(cx.module, &options).map_err(|e| fail(&e.to_string()))?;
+    let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+    let expected: BTreeSet<_> = items.into_iter().filter(|(_, link)| *link == Linkage::Hidden)
+        .map(|(i, _)| crate::instance_symbol_name(tcx, i)).collect();
+    let actual: BTreeSet<_> = obj.symbols().filter(|s| s.is_definition() && s.is_global())
+        .filter_map(|s| s.name().ok()).collect();
+    if expected != actual || obj.format() != object::BinaryFormat::Elf
+        || obj.kind() != object::ObjectKind::Relocatable || obj.architecture() != object::Architecture::X86_64
+        || obj.symbols().any(|s| s.is_undefined() && s.name().is_ok_and(|n| !n.is_empty()))
+    { return Err(fail("unexpected global ownership, imports or object type")); }
+    eprintln!("QCD_SIGN_NATIVE\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+    let out = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing private output directory"))?
+        .join("complex-sign-00.o");
+    std::fs::OpenOptions::new().write(true).create_new(true).open(out)
+        .and_then(|mut f| f.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+    Ok(())
+}
