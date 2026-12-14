@@ -1545,7 +1545,7 @@ fn finish_assembly(
     } else {
         cmd.args(["-flavor", "gnu", "-r"]);
     }
-    let out = cmd.arg("-o").arg(&joined).arg(object).arg(&asm).output()
+    let out = cmd.arg("-o").arg(&joined).arg(object).arg(asm).output()
         .map_err(|e| format!("cannot run {} to combine the objects for {name}: {e}", linker.display()))?;
     if !out.status.success() {
         return Err(format!("cannot combine the objects for {name}: {}", String::from_utf8_lossy(&out.stderr)));

@@ -56,14 +56,13 @@ fn elf64_objects() {
 
 #[test]
 fn macho_objects() {
-    for (triple, arch) in [("aarch64-apple-darwin", "arm64")] {
-        let bin = parse(&object(triple)).unwrap();
-        assert_eq!(bin.format, "Mach-O 64-bit object");
-        assert_eq!(bin.arch, arch);
-        let r = Report::of("t.o", &bin);
-        assert!(r.sections.iter().any(|s| s.name.ends_with("__text") && s.kind == "code"), "{:?}", r.sections);
-        check_functions(&r);
-    }
+    let (triple, arch) = ("aarch64-apple-darwin", "arm64");
+    let bin = parse(&object(triple)).unwrap();
+    assert_eq!(bin.format, "Mach-O 64-bit object");
+    assert_eq!(bin.arch, arch);
+    let r = Report::of("t.o", &bin);
+    assert!(r.sections.iter().any(|s| s.name.ends_with("__text") && s.kind == "code"), "{:?}", r.sections);
+    check_functions(&r);
 }
 
 /// A Mach-O executable's `__mh_execute_header` is an `N_SECT` symbol of
@@ -556,7 +555,7 @@ fn fat_of(thin: &[u8]) -> Vec<u8> {
 fn binaries_survive_adversarial_input() {
     use crate::fuzz::{adversarial, no_panic};
     let macho = object("aarch64-apple-darwin");
-    let seeds = vec![
+    let seeds = [
         object("x86_64-unknown-linux-gnu"),
         object("aarch64-unknown-linux-gnu"),
         fat_of(&macho),

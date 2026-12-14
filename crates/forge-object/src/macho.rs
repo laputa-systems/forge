@@ -1365,22 +1365,21 @@ data @u local rodata align 1 = "de"
         };
         let raw_fn_cf = CompiledFunction { code: 0xD65F_03C0u32.to_le_bytes().to_vec(), align: 4, ..Default::default() };
 
-        for triple_str in ["aarch64-apple-darwin"] {
-            let triple = Triple::parse(triple_str).unwrap();
-            let bytes = write(&triple, &m.decls, &[(caller, caller_cf.clone()), (exp_raw_fn, raw_fn_cf.clone())], &ObjectOptions::default()).unwrap();
-            let obj = object::File::parse(&*bytes).unwrap();
-            let names: Vec<String> = obj.symbols().filter_map(|s| s.name().ok().map(str::to_string)).collect();
-            assert!(names.iter().any(|n| n == "__ZN7SkPaint8setColorEj"), "{triple_str}: {names:?}");
-            assert!(names.iter().any(|n| n == "__ZN8SkString9gEmptyRecE"), "{triple_str}: {names:?}");
-            assert!(names.iter().any(|n| n == "raw_import"), "{triple_str}: {names:?}");
-            assert!(names.iter().any(|n| n == "raw_export_fn"), "{triple_str}: {names:?}");
-            assert!(names.iter().any(|n| n == "raw_export_data"), "{triple_str}: {names:?}");
-            assert!(names.iter().any(|n| n == "_plain_import"), "{triple_str}: {names:?}");
-            assert!(names.iter().any(|n| n == "_caller"), "{triple_str}: {names:?}");
-            assert!(!names.iter().any(|n| n.contains('\x01')), "{triple_str}: {names:?}");
-            assert!(!names.iter().any(|n| n == "___ZN7SkPaint8setColorEj"), "{triple_str}: {names:?}");
-            assert!(!names.iter().any(|n| n == "_raw_import" || n == "_raw_export_fn" || n == "_raw_export_data"), "{triple_str}: {names:?}");
-        }
+        let triple_str = "aarch64-apple-darwin";
+        let triple = Triple::parse(triple_str).unwrap();
+        let bytes = write(&triple, &m.decls, &[(caller, caller_cf.clone()), (exp_raw_fn, raw_fn_cf.clone())], &ObjectOptions::default()).unwrap();
+        let obj = object::File::parse(&*bytes).unwrap();
+        let names: Vec<String> = obj.symbols().filter_map(|s| s.name().ok().map(str::to_string)).collect();
+        assert!(names.iter().any(|n| n == "__ZN7SkPaint8setColorEj"), "{triple_str}: {names:?}");
+        assert!(names.iter().any(|n| n == "__ZN8SkString9gEmptyRecE"), "{triple_str}: {names:?}");
+        assert!(names.iter().any(|n| n == "raw_import"), "{triple_str}: {names:?}");
+        assert!(names.iter().any(|n| n == "raw_export_fn"), "{triple_str}: {names:?}");
+        assert!(names.iter().any(|n| n == "raw_export_data"), "{triple_str}: {names:?}");
+        assert!(names.iter().any(|n| n == "_plain_import"), "{triple_str}: {names:?}");
+        assert!(names.iter().any(|n| n == "_caller"), "{triple_str}: {names:?}");
+        assert!(!names.iter().any(|n| n.contains('\x01')), "{triple_str}: {names:?}");
+        assert!(!names.iter().any(|n| n == "___ZN7SkPaint8setColorEj"), "{triple_str}: {names:?}");
+        assert!(!names.iter().any(|n| n == "_raw_import" || n == "_raw_export_fn" || n == "_raw_export_data"), "{triple_str}: {names:?}");
     }
 
     #[test]

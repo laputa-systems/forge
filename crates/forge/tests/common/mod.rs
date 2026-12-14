@@ -234,7 +234,7 @@ fn sysroot_objdump() -> Option<PathBuf> {
     let sysroot = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
     let exe = "llvm-objdump";
     // Only the host's directory has a `bin`.
-    std::fs::read_dir(sysroot.join("lib/rustlib")).ok()?.filter_map(|e| Some(e.ok()?.path().join("bin").join(&exe))).find(|p| p.is_file())
+    std::fs::read_dir(sysroot.join("lib/rustlib")).ok()?.filter_map(|e| Some(e.ok()?.path().join("bin").join(exe))).find(|p| p.is_file())
 }
 
 fn nightly_objdump() -> Option<PathBuf> {

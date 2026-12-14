@@ -49,7 +49,7 @@ impl fmt::Display for Check {
 /// The first `name` on PATH that can be run.
 fn on_path(name: &str) -> Option<PathBuf> {
     let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH")?).collect();
-    return crate::native_cache::find(&dirs, name.as_ref());
+    crate::native_cache::find(&dirs, name.as_ref())
 }
 
 fn path_hint(dir: &Path) -> String {

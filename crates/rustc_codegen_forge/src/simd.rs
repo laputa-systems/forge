@@ -9975,10 +9975,10 @@ mod x86_cpuid_tests {
             .map(PathBuf::from)
             .or_else(|| {
                 let exe = std::env::current_exe().ok()?;
-                exe.ancestors().take(6).map(|d| d.join(&lib_name)).find(|p| p.is_file())
+                exe.ancestors().take(6).map(|d| d.join(lib_name)).find(|p| p.is_file())
             })
             .or_else(|| {
-                let p = workspace_root.join("target-plugin/release").join(&lib_name);
+                let p = workspace_root.join("target-plugin/release").join(lib_name);
                 p.is_file().then_some(p)
             });
         let Some(plugin) = plugin.filter(|p| p.is_file()) else {

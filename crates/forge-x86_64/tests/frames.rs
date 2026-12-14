@@ -462,12 +462,9 @@ fn elf_frame_record_epilogues_are_described_by_the_cfi() {
                 // A restore: `pop r` (`rex.b` for r12..r15).
                 let gone: Vec<u8> = before.2.iter().map(|s| s.0).filter(|&r| !row.2.iter().any(|s| s.0 == r)).collect();
                 assert!(row.1 == 16 && gone.len() <= 1 && row.2.len() + gone.len() == before.2.len(), "{name} at {pc:#x}: {rows:?}");
-                match gone[..] {
-                    [r] => {
-                        let popped = (code[pc - 1] & 7) | if code[pc - 2] == 0x41 { 8 } else { 0 };
-                        assert!(code[pc - 1] & 0xf8 == 0x58 && popped == r, "{name}: DWARF register {r} restored at {pc:#x} after no pop of it: {code:02x?}");
-                    }
-                    _ => {}
+                if let [r] = gone[..] {
+                    let popped = (code[pc - 1] & 7) | if code[pc - 2] == 0x41 { 8 } else { 0 };
+                    assert!(code[pc - 1] & 0xf8 == 0x58 && popped == r, "{name}: DWARF register {r} restored at {pc:#x} after no pop of it: {code:02x?}");
                 }
                 continue;
             }

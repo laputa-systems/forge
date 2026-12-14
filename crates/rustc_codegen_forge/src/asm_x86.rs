@@ -1045,8 +1045,8 @@ mod tests {
         let ops = [Op::Reg(k3), Op::Reg(k1), Op::Reg(explicit("rcx").unwrap())];
         let body = "kandq k3, k3, k1\n\tkmovq rax, k3";
         let w = wrapper(body, &ops, &[true, true, true], &[true, false, false], false, Exits::NONE);
-        assert!(w.contains(&format!("kmovq k3, qword ptr [rdi + 0]")), "{w}");
-        assert!(w.contains(&format!("kmovw k1, word ptr [rdi + 16]")), "{w}");
+        assert!(w.contains("kmovq k3, qword ptr [rdi + 0]"), "{w}");
+        assert!(w.contains("kmovw k1, word ptr [rdi + 16]"), "{w}");
         assert!(w.contains("kmovq qword ptr [rbp - "), "{w}");
         assert!(w.find("kmovw k1").unwrap() < w.find("mov rcx, qword ptr").unwrap(), "the buffer register loads last: {w}");
         // Opmasks are volatile: k3 and k1 save neither rbx nor rcx, and need no vzeroupper.

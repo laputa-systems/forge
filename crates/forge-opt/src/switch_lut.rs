@@ -160,9 +160,7 @@ fn eval_const(f: &Function, v: Value, decls: &ModuleDecls, depth: u8) -> Option<
             Some(ConstVal::Int(ty, (imm as u64) & ty.mask()))
         }
         InstData::SymbolAddr { sym: Symbol::Data(did), offset } => {
-            if decls.datas.get(did.index()).is_none() {
-                return None;
-            }
+            decls.datas.get(did.index())?;
             Some(ConstVal::Sym(Symbol::Data(did), offset))
         }
         InstData::Unary { op: UnaryOp::NonNull, arg, .. } => eval_const(f, arg, decls, depth + 1),

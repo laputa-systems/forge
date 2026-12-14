@@ -1972,7 +1972,7 @@ impl StoreConfig {
 /// (not hardlinked), is owned by `geteuid()`, and is not writable by other
 /// users either.
 pub fn read_trusted_config(path: &Path) -> Result<Option<String>, String> {
-    return read_trusted_config_for(path, crate::trust::Writers::current());
+    read_trusted_config_for(path, crate::trust::Writers::current())
 }
 
 /// [`read_trusted_config`] by the rules of `writers`.
@@ -2843,10 +2843,8 @@ impl Store {
                     Err(_) => {}
                 }
             }
-            if !cloned {
-                if let Some(method) = self.try_relink_new_output(file, &blob, &tmp, sha, expected_len, policy, expected_md) {
-                    return Ok(method);
-                }
+            if !cloned && let Some(method) = self.try_relink_new_output(file, &blob, &tmp, sha, expected_len, policy, expected_md) {
+                return Ok(method);
             }
             let (method, needs_verify) = if cloned {
                 (Method::Clone, true)

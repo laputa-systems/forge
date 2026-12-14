@@ -993,10 +993,8 @@ pub fn try_merge_modules(mods: Vec<Module>) -> Result<Module, String> {
                         ed.cold |= d.cold;
                         ed.drop_glue |= d.drop_glue;
                         ed.align = ed.align.max(d.align);
-                        if !ed.linkage.is_definition() {
-                            if ed.target_features.is_none() {
-                                ed.target_features = d.target_features;
-                            }
+                        if !ed.linkage.is_definition() && ed.target_features.is_none() {
+                            ed.target_features = d.target_features;
                         }
                         e
                     } else if d.linkage.supersedes(el) {
