@@ -77,7 +77,7 @@ Each backend plugin links against a specific `rustc` build. Plugins build for **
 8. Whatever rustup picks in the current directory
 9. Pre-installed `rustc` and `cargo` from `RUSTC` / `CARGO` / `PATH` (when `rustup` is not installed)
 
-The Forge backend loads only into a nightly `rustc`. A stable or beta toolchain builds with LLVM. If you explicitly set `RUSTC_BOOTSTRAP=-1`, `forge` disables `-Zcodegen-backend` and `-Zthreads` and falls back cleanly to LLVM.
+The Forge backend loads only into a nightly `rustc`. A stable or beta project pin, `rustup` default or `RUSTUP_TOOLCHAIN` is passed over for a plugin's nightly (see [Pinning the toolchain](#pinning-the-toolchain)); `forge +stable` and `FORGE_CARGO` / `FORGE_RUSTC` pointing at a stable toolchain build with LLVM. If you explicitly set `RUSTC_BOOTSTRAP=-1`, `forge` disables `-Zcodegen-backend` and `-Zthreads` and falls back cleanly to LLVM.
 
 Install cross-compilation targets into the toolchain you build with, e.g. `rustup target add --toolchain nightly-2026-11-13 <triple>`.
 

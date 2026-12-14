@@ -296,9 +296,9 @@ jobs:
             --backend "target-plugin/release/${{ matrix.plugin }}" \
             --backend "target-plugin-1109/release/${{ matrix.plugin }}"
           (cd "$FORGE_HOME" && PATH="$FORGE_HOME/bin:$PATH" "$FORGE_HOME/bin/forge" doctor)
-          (cd bench/realworld && "$FORGE_HOME/bin/forge" +"$FORGE_TOOLCHAIN" build --release --no-store)
+          (cd bench/realworld && "$FORGE_HOME/bin/forge" +"$FORGE_TOOLCHAIN" build --release --no-store --no-llvm-fallback)
           bench/realworld/target/release/realworld >/dev/null
-          (cd bench/realworld && "$FORGE_HOME/bin/forge" +nightly-2026-11-09 build --release --no-store)
+          (cd bench/realworld && "$FORGE_HOME/bin/forge" +nightly-2026-11-09 build --release --no-store --no-llvm-fallback)
           bench/realworld/target/release/realworld >/dev/null
 
       # Not the build `cargo test` left: for one package, cargo resolves fewer

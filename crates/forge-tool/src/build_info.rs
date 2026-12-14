@@ -5,7 +5,7 @@
 pub struct BuildInfo {
     /// `v<crate version>`.
     pub version: String,
-    /// The rustc nightly the backend is built with (`rust-toolchain.toml`).
+    /// The rustc nightly this `forge` was built with.
     pub toolchain: Option<String>,
 }
 
@@ -13,7 +13,10 @@ impl BuildInfo {
     pub fn current() -> BuildInfo {
         BuildInfo {
             version: format!("v{}", env!("CARGO_PKG_VERSION")),
-            toolchain: toolchain_channel(include_str!("../../../rust-toolchain.toml")),
+            // rustup sets `RUSTUP_TOOLCHAIN` while it builds, and a release
+            // build overrides the pin with it.
+            toolchain: dated_nightly(option_env!("RUSTUP_TOOLCHAIN"))
+                .or_else(|| toolchain_channel(include_str!("../../../rust-toolchain.toml"))),
         }
     }
 
@@ -41,6 +44,13 @@ pub fn toolchain_channel(toml: &str) -> Option<String> {
     })
 }
 
+/// `nightly-YYYY-MM-DD`, without the host triple a rustup toolchain name has.
+fn dated_nightly(toolchain: Option<&str>) -> Option<String> {
+    let name = toolchain?.get(.."nightly-YYYY-MM-DD".len())?;
+    let date = name.strip_prefix("nightly-")?;
+    date.bytes().all(|b| b.is_ascii_digit() || b == b'-').then(|| name.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,6 +60,10 @@ mod tests {
         let toml = "# channel = \"old\"\n[toolchain]\nchannel = \"nightly-2026-11-13\"\ncomponents = []\n";
         assert_eq!(toolchain_channel(toml).as_deref(), Some("nightly-2026-11-13"));
         assert_eq!(toolchain_channel("[toolchain]\n"), None);
+        let release = Some("nightly-2026-11-09-x86_64-unknown-linux-musl");
+        assert_eq!(dated_nightly(release).as_deref(), Some("nightly-2026-11-09"));
+        assert_eq!(dated_nightly(Some("nightly-x86_64-unknown-linux-gnu")), None);
+        assert_eq!(dated_nightly(Some("stable")), None);
         let info = BuildInfo::current();
         assert!(info.version.starts_with('v'));
         assert!(info.toolchain.is_some());

@@ -96,7 +96,7 @@ Per-crate notes: [`forge-opt`](crates/forge-opt/README.md) (optimizer passes) an
 
 ## Status
 
-The Forge backend builds for two nightlies: **`nightly-2026-11-13`**, which Forge is developed with, and **`nightly-2026-11-09`**, which the releases ship. Forge picks the installed plugin that matches the active toolchain, chosen by `rust-toolchain.toml`, `RUSTUP_TOOLCHAIN`, `forge +<toolchain>` or `rustup`'s default. A build with any other toolchain is LLVM's. Anything Forge cannot compile yet falls back to LLVM, one crate at a time, with one `forge: warning:` line naming the crate and the reason. That fallback covers build scripts, proc-macros by default, and a few crates such as `portable-atomic`'s 128-bit atomics. `forge build --llvm` compiles everything with LLVM.
+The Forge backend builds for two nightlies: **`nightly-2026-11-13`**, which Forge is developed with, and **`nightly-2026-11-09`**, which the releases ship. Forge picks the installed plugin that matches the active toolchain, chosen by `rust-toolchain.toml`, `RUSTUP_TOOLCHAIN`, `forge +<toolchain>` or `rustup`'s default. A project pin or `rustup` default that no plugin matches is passed over for a plugin's nightly; `forge +<toolchain>`, or a `RUSTUP_TOOLCHAIN` naming another nightly, is used as given and builds with LLVM. Anything Forge cannot compile yet falls back to LLVM, one crate at a time, with one `forge: warning:` line naming the crate and the reason. That fallback covers build scripts, proc-macros by default, and a few crates such as `portable-atomic`'s 128-bit atomics. `forge build --llvm` compiles everything with LLVM.
 
 ## License
 
