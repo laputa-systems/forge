@@ -2,25 +2,32 @@
 #include <stdint.h>
 
 typedef unsigned __int128 bits;
+#ifndef ILOGB_ONLY
 extern bits original_abs(bits) __asm__(ORIGINAL_ABS);
 extern bits original_copysign(bits, bits) __asm__(ORIGINAL_COPYSIGN);
 #ifndef SIGN_ONLY
 extern _Bool original_finite(bits) __asm__(ORIGINAL_FINITE);
-#ifndef SKIP_ILOGB
-extern int32_t original_ilogb(bits) __asm__(ORIGINAL_ILOGB);
-#endif
 extern bits original_fmax(bits, bits) __asm__(ORIGINAL_FMAX);
 extern long emit_result(const void *, unsigned long);
+#endif
+#endif
+#if !defined(SIGN_ONLY) && !defined(SKIP_ILOGB)
+extern int32_t original_ilogb(bits) __asm__(ORIGINAL_ILOGB);
 #endif
 
 #define SIGN ((bits)1 << 127)
 #define ONE ((bits)0x3fff << 112)
 #define INF ((bits)0x7fff << 112)
 #define FRAC (((bits)1 << 112) - 1)
-#ifndef SIGN_ONLY
+#if !defined(SIGN_ONLY) && !defined(ILOGB_ONLY)
 static int nan(bits x) { return (x & ~SIGN) > INF; }
 
-#ifndef SKIP_ILOGB
+static bits order_key(bits x) {
+    return x & SIGN ? ~x : x ^ SIGN;
+}
+#endif
+
+#if !defined(SIGN_ONLY) && !defined(SKIP_ILOGB)
 static int32_t exponent_oracle(bits x) {
     x &= ~SIGN;
     if (!x || x > INF) return INT32_MIN;
@@ -31,16 +38,17 @@ static int32_t exponent_oracle(bits x) {
     while (x >>= 1) ++rank;
     return (int32_t)rank - 16494;
 }
-
-#endif
-
-static bits order_key(bits x) {
-    return x & SIGN ? ~x : x ^ SIGN;
-}
-
 #endif
 
 static int check(bits x, bits y) {
+#ifdef ILOGB_ONLY
+    (void)y;
+    int32_t want = exponent_oracle(x);
+#ifdef WRONG_EXPONENT
+    want ^= 1;
+#endif
+    return original_ilogb(x) != want ? 10 : 0;
+#else
     bits want = x & ~SIGN;
 #ifdef WRONG_SIGN
     want ^= SIGN;
@@ -67,6 +75,7 @@ static int check(bits x, bits y) {
     }
 #endif
     return 0;
+#endif
 }
 
 #define CHECK(x, y) do { int r = check(x, y); if (r) return r; } while (0)

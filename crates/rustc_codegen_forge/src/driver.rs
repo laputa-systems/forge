@@ -4450,24 +4450,36 @@ pub(crate) fn audit_complex_finite<'tcx>(
 pub(crate) fn audit_complex_ilogb_stage<'tcx>(
     tcx: TyCtxt<'tcx>,
     groups: [(u8, [(rustc_middle::ty::Instance<'tcx>, forge_ir::Linkage); 3]); 2],
+    providers: Option<Vec<(u8, rustc_middle::ty::Instance<'tcx>, forge_ir::Linkage)>>,
 ) -> Result<(), forge::Error> {
     use forge_ir::{InstData, Linkage, MemFlags, Type};
     use object::{Object, ObjectSymbol};
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::io::Write;
     let fail = |why: &str| forge::Error(format!("original complex ilogb: {why}"));
     let mut options = compile_options(tcx);
     options.verify = true;
-    for (group, items) in groups {
+    let native = providers.is_some();
+    let mut ordered = groups.map(|(g, a)| (g, Vec::from(a))).to_vec();
+    let mut extra = BTreeMap::<_, Vec<_>>::new();
+    for (group, item, link) in providers.into_iter().flatten() {
+        extra.entry(group).or_default().push((item, link));
+    }
+    ordered.extend(extra);
+    let mut objects = Vec::new();
+    let mut defined = BTreeSet::new();
+    let mut unresolved = BTreeSet::new();
+    for (group, items) in ordered {
         let mut cx = ModuleCx::new(tcx);
         cx.quad_complex_stage.extend([groups[0].1[0].0, groups[1].1[0].0, groups[1].1[1].0, groups[1].1[2].0]);
-        let ids = items.map(|(i, link)| cx.declare_instance(i, link));
+        let ids: Vec<_> = items.iter().map(|&(i, link)| cx.declare_instance(i, link)).collect();
         if group == 12 {
             let sig = &cx.module.decls.func(ids[0]).sig;
             if !sig.params.iter().map(|p| p.ty).eq([Type::I64; 2])
                 || !sig.returns.iter().map(|p| p.ty).eq([Type::I32])
             { return Err(fail(&format!("changed scalar wire signature: {sig:?}"))); }
         }
-        for (i, _) in items { crate::base::codegen_fn(&mut cx, i); }
+        for &(i, _) in &items { crate::base::codegen_fn(&mut cx, i); }
         cx.finalize_constants();
         if !cx.asm.is_empty() || !cx.asm_syms.is_empty()
             || cx.module.defined_funcs().count() != items.len()
@@ -4507,8 +4519,26 @@ pub(crate) fn audit_complex_ilogb_stage<'tcx>(
         { return Err(fail("unexpected ilogb ELF ownership or target")); }
         let imports: BTreeSet<_> = obj.symbols().filter(|s| s.is_undefined())
             .filter_map(|s| s.name().ok()).filter(|s| !s.is_empty()).collect();
-        for name in imports { eprintln!("QCD_ILOGB_IMPORT\t{group:02}\t{name}"); }
+        for name in imports {
+            eprintln!("QCD_ILOGB_IMPORT\t{group:02}\t{name}");
+            unresolved.insert(name.to_owned());
+        }
+        for name in expected {
+            if !defined.insert(name) { return Err(fail("duplicate hidden ilogb provider")); }
+        }
         eprintln!("QCD_ILOGB_STAGE\t{group:02}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+        objects.push((group, bytes));
+    }
+    if native {
+        let unresolved = unresolved.iter().map(String::as_str).filter(|s| !defined.contains(s)).collect::<Vec<_>>();
+        if !unresolved.is_empty() { return Err(fail(&format!("unexpected unresolved exponent imports: {unresolved:?}"))); }
+        let out = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing private output directory"))?
+            .join("complex-ilogb-witness");
+        std::fs::create_dir(&out).map_err(|e| fail(&e.to_string()))?;
+        for (group, bytes) in objects {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(out.join(format!("ilogb-{group:02}.o")))
+                .and_then(|mut f| f.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+        }
     }
     Ok(())
 }

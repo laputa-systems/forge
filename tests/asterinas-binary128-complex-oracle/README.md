@@ -178,3 +178,23 @@ sealed by the replay receipt. Naked and mixed modes must refuse before the
 complex census. No objects or archive are emitted. The pinned scalar LLVM
 reference still passes 197,380 checks, but the Forge exponent path and the
 full quotient have not yet been run natively.
+
+### Original exponent-helper native proof
+
+The separate `complex-ilogb-objects` replay closes that frontier with 22
+additional exact Rust providers, keeping all nine original CGU groups.
+It includes the actual alignment and language-UB checks and the original
+formatting path to the non-returning trap. The private output is nine
+individual objects, sealed in `ilogb-native.sha256`; the audit refuses a
+request to emit them without the pinned exponent stage.
+
+Run `run-ilogb-native.sh PRIVATE_OBJECTS PINNED_RUST_LLD NEW_OUTPUT` on
+those objects. No LLVM object is linked. Two fresh replays give matching
+object hashes and the same executable hash. The independent integer
+exponent oracle passes 197,380 inputs (including all exponent fields,
+all subnormal leading-bit positions, signed zeros, infinities and raw
+NaNs), an intentionally wrong exponent returns 10, and removing the
+provider CGU leaves the real volatile precondition undefined. The final
+ELF is static, has no unresolved symbols, and uses no SIMD/FP registers.
+This qualifies the original exponent helper, not the integrated quotient
+or the full archive.

@@ -5094,20 +5094,29 @@ fn audit_original_complex_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -
         tcx.dcx().fatal("QCD_SIGN_END: private original sign witness only; no archive");
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB") {
-        let exact = |hash, group, rust_linkage, visibility, args: &[Ty<'tcx>]| {
+        let exact = |hash, group, rust_linkage, visibility, args: &[Ty<'tcx>], erased_lifetime: bool| {
             let mut matches = seen.iter().copied().filter(|&i| quad_instance_hash(tcx, i) == hash
-                && i.args.len() == args.len()
-                && args.iter().enumerate().all(|(j, &t)| i.args.type_at(j) == t));
+                && if erased_lifetime {
+                    i.args.len() == 1 && matches!(i.args[0].kind(), ty::GenericArgKind::Lifetime(_))
+                } else {
+                    i.args.len() == args.len()
+                        && args.iter().enumerate().all(|(j, &t)| i.args[j].as_type() == Some(t))
+                });
             let item = matches.next().unwrap_or_else(|| refuse("missing original ilogb owner"));
             let name = crate::instance_symbol_name(tcx, item);
             let row = format!("compiler_builtins.194c668b7234616b-cgu.{group}\t{rust_linkage}\t{visibility}\t{name}");
             if matches.next().is_some()
-                || !owners.get(&item).is_some_and(|rows| rows.as_slice() == std::slice::from_ref(&row))
+                || !owners.get(&item).is_some_and(|rows| {
+                    rows.as_slice() == std::slice::from_ref(&row)
+                        || (hash == (487512371845802820, 13708080974298269668)
+                            && group == "02" && rows.len() == 2 && rows.contains(&row)
+                            && rows.contains(&row.replacen("cgu.02", "cgu.01", 1)))
+                })
             { refuse(&format!("changed ilogb owner: {row}")); }
             item
         };
-        let libm = |id, group, args: &[Ty<'tcx>]| exact((1822944698280730987, id), group, "External", "Hidden", args);
-        let core_local = |id, group, args: &[Ty<'tcx>]| exact((487512371845802820, id), group, "Internal", "Default", args);
+        let libm = |id, group, args: &[Ty<'tcx>]| exact((1822944698280730987, id), group, "External", "Hidden", args, false);
+        let core_local = |id, group, args: &[Ty<'tcx>]| exact((487512371845802820, id), group, "Internal", "Default", args, false);
         let groups = [
             (12, [
                 (libm(16968266889656240268, "12", &[tcx.types.f128]), Linkage::Hidden),
@@ -5117,11 +5126,44 @@ fn audit_original_complex_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -
             (0, [
                 (libm(16999325499369699601, "00", &[]), Linkage::Hidden),
                 (libm(11046709609127494777, "00", &[tcx.types.f128]), Linkage::Hidden),
-                (exact((487512371845802820, 18445420168947002041), "00", "External", "Hidden", &[]), Linkage::Hidden),
+                (exact((487512371845802820, 18445420168947002041), "00", "External", "Hidden", &[], false), Linkage::Hidden),
             ]),
         ];
-        crate::driver::audit_complex_ilogb_stage(tcx, groups)
+        let native = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB_OBJECTS");
+        let mut providers = Vec::new();
+        let cgu = |group| match group {
+            2 => "02", 3 => "03", 5 => "05", 7 => "07", 11 => "11", 14 => "14",
+            _ => refuse("unexpected ilogb provider group"),
+        };
+        if native {
+            let hidden = |id, group, args: &[Ty<'tcx>]| exact((487512371845802820, id), group, "External", "Hidden", args, false);
+            for (group, id) in [
+                (3, 9596265461923456725), (3, 9645556352099815352), (5, 6238859211219509896),
+                (11, 8125317446659642735), (11, 11392991731217861410),
+                (14, 10806930333002791949), (14, 11889346128703183260),
+                (14, 10164697932619394696), (14, 12317277108416977915), (14, 2321795865188689419),
+            ] {
+                providers.push((group, hidden(id, cgu(group), &[]), Linkage::Hidden));
+            }
+            for (group, id) in [
+                (2, 1326075935214418745), (2, 13708080974298269668), (5, 16175098008761838691),
+                (7, 2329740823096113163), (11, 8462347632075224903), (11, 307610323364425887),
+            ] {
+                providers.push((group, core_local(id, cgu(group), &[]), Linkage::Local));
+            }
+            let unit = tcx.types.unit;
+            providers.extend([
+                (1, libm(16966195933744972982, "01", &[tcx.types.u32, tcx.types.u128]), Linkage::Hidden),
+                (1, libm(12201230169226862221, "01", &[]), Linkage::Hidden),
+                (2, hidden(5124113910302118769, "02", &[unit]), Linkage::Hidden),
+                (2, core_local(8057684522280017279, "02", &[unit]), Linkage::Local),
+                (2, core_local(11014201092291931442, "02", &[unit, unit]), Linkage::Local),
+                (7, exact((487512371845802820, 10750760488196118222), "07", "External", "Hidden", &[], true), Linkage::Hidden),
+            ]);
+        }
+        crate::driver::audit_complex_ilogb_stage(tcx, groups, native.then_some(providers))
             .unwrap_or_else(|e| refuse(&e.to_string()));
+        if native { tcx.dcx().fatal("QCD_ILOGB_OBJECTS_END: private original exponent witnesses only; no archive"); }
         tcx.dcx().fatal("QCD_ILOGB_END: original ilogb compiled in memory; no archive");
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE") {

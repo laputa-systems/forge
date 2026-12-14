@@ -6,10 +6,11 @@ plugin=${3:?EXACT_BACKEND} checker=${4:?PRIVATE_EXISTING_CHECKER}
 mode=${5:?REPLAY_MODE}
 [[ $cap == /* && $root == /* && $plugin == /* && $checker == "$root/"* && -f $plugin && -f $checker ]]
 out=$root/$mode
+readonly ilogb_hashes=$(dirname "$(realpath "$0")")/../asterinas-binary128-complex-oracle/ilogb-native.sha256
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "2a1bac58af2f9816dcc9d188d7d5239cf08b528dbd9a6f4ca34e3363bda035e4" "$plugin" | sha256sum -c -
+  "182e66e8baf3528aaf34b7df64038d62409b53826ab0dfa9dfbac8af3021162b" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -29,6 +30,8 @@ case $mode in
  complex-scale-objects) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE_OBJECTS=1 FORGE_VERIFY=1); receipt='QCD_SCALE_OBJECTS_END:';;
  complex-finite) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE=1 FORGE_VERIFY=1); receipt='QCD_FINITE_END:';;
  complex-ilogb) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB=1 FORGE_VERIFY=1); receipt='QCD_ILOGB_END:';;
+ complex-ilogb-objects) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB_OBJECTS=1 FORGE_VERIFY=1); receipt='QCD_ILOGB_OBJECTS_END:';;
+ complex-ilogb-objects-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB_OBJECTS=1); receipt='complex census requires the selected Div primitive alone';;
  complex-ilogb-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB=1); receipt='complex census requires the selected Div primitive alone';;
  complex-ilogb-mixed) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE=1 FORGE_VERIFY=1); receipt='complex census requires the selected Div primitive alone';;
  complex-finite-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE=1); receipt='complex census requires the selected Div primitive alone';;
@@ -117,7 +120,12 @@ env -i PATH=/work/tc09/bin:/usr/bin:/bin LD_LIBRARY_PATH=/work/tc09/lib \
     "${argv[@]}" "-Zcodegen-backend=$plugin" -Clto=off "${extra[@]}" >"$out/stdout" 2>"$out/stderr" || rc=$?
 test "$rc" -eq 1
 grep -F "$receipt" "$out/stderr"
-if [[ $mode == complex-finite ]]; then
+if [[ $mode == complex-ilogb-objects ]]; then
+    test -d "$out/complex-ilogb-witness"
+    test "$(find "$out/complex-ilogb-witness" -maxdepth 1 -name '*.o' | wc -l)" -eq 9
+    (cd "$out/complex-ilogb-witness"; sha256sum -c "$ilogb_hashes")
+    test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name complex-ilogb-witness -print)"
+elif [[ $mode == complex-finite ]]; then
     test -f "$out/complex-finite-00.o"
     grep -Fx $'QCD_FINITE_NATIVE\t7248\t287b7a57eece300e9741637da5dd327f00e85c715e3c1fb253a1b8265abb79d5' "$out/stderr"
     printf '%s  %s\n' 47807843220b263db7944c5bda63f9f2ebd383f8ac9599573b713cc58ff45c41 "$out/complex-finite-00.o" | sha256sum -c -
@@ -179,9 +187,9 @@ elif [[ $mode == div-objects || $mode == primitive-objects ]]; then
 else
 test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout -print)"
 fi
-if [[ $mode == complex-ilogb-naked || $mode == complex-ilogb-mixed || $mode == complex-finite-naked || $mode == complex-finite-mixed || $mode == complex-sign-naked || $mode == complex-owners-naked || $mode == complex-constructor-naked || $mode == complex-stage-naked || $mode == complex-cmp-naked || $mode == complex-scale-naked || $mode == complex-scale-objects-naked || $mode == complex-cmp-mixed ]]; then
+if [[ $mode == complex-ilogb-objects-naked || $mode == complex-ilogb-naked || $mode == complex-ilogb-mixed || $mode == complex-finite-naked || $mode == complex-finite-mixed || $mode == complex-sign-naked || $mode == complex-owners-naked || $mode == complex-constructor-naked || $mode == complex-stage-naked || $mode == complex-cmp-naked || $mode == complex-scale-naked || $mode == complex-scale-objects-naked || $mode == complex-cmp-mixed ]]; then
     ! grep -q '^QCD_' "$out/stderr"
-elif [[ $mode == complex-ilogb || $mode == complex-finite || $mode == complex-sign || $mode == complex-owners || $mode == complex-constructor || $mode == complex-stage || $mode == complex-cmp || $mode == complex-scale || $mode == complex-scale-objects ]]; then
+elif [[ $mode == complex-ilogb-objects || $mode == complex-ilogb || $mode == complex-finite || $mode == complex-sign || $mode == complex-owners || $mode == complex-constructor || $mode == complex-stage || $mode == complex-cmp || $mode == complex-scale || $mode == complex-scale-objects ]]; then
     grep -E '^QCD_(SRET|ROW)' "$out/stderr" | sha256sum | grep -Fx '8585f906fb1c2b095a4f42f03582dacf6d5139d366bef337de2d8f315487d0a9  -'
     if [[ $mode == complex-ilogb ]]; then
         grep -F $'QCD_ILOGB_VOLATILE\t2\t1\t8' "$out/stderr"
