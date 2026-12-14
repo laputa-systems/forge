@@ -147,7 +147,6 @@ pub const FORGE_TARGETS: &[&str] = &[
     "aarch64-apple-darwin", "x86_64-apple-darwin",
     "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl",
-    "aarch64-linux-android",
     "aarch64-apple-ios", "aarch64-apple-ios-sim", "aarch64-apple-ios-macabi",
     "aarch64-apple-tvos", "aarch64-apple-tvos-sim",
     "aarch64-apple-watchos", "aarch64-apple-watchos-sim",
@@ -9065,8 +9064,6 @@ mod tests {
         assert!(forge(&format!("{base} --target x86_64-unknown-linux-gnu")));
         assert!(forge(&format!("{base} --target aarch64-unknown-linux-gnu")));
         let cross = Ctx { cross: true, ..unwinding };
-        let android = format!("{base} --target aarch64-linux-android");
-        assert!(parse_invocation(&android).unwrap().uses_forge(&cross));
         assert!(!parse_invocation(&base).unwrap().uses_forge(&cross));
         assert!(forge(&format!("{base} --target wasm32-wasip1")));
         assert!(forge(&format!("{base} --target wasm32-wasip1-threads")));
@@ -12378,7 +12375,6 @@ mod tests {
         assert!(pick_default(&bin).is_empty());
         assert!(pick_default(&format!("{bin} --target x86_64-unknown-linux-gnu")).is_empty());
         assert!(pick_default(&format!("{bin} --target aarch64-unknown-linux-gnu")).is_empty());
-        assert!(pick_default(&format!("{bin} --target aarch64-linux-android")).is_empty());
     }
 
     #[test]

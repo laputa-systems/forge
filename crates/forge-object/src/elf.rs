@@ -1684,7 +1684,7 @@ block0(v0: i64):
         let empty = forge_ir::parse::parse_module("").unwrap();
         let full = build();
         let mut objects = vec![full];
-        for target in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-linux-android"] {
+        for target in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
             let triple = Triple::parse(target).unwrap();
             for decls in [&m.decls, &empty.decls] {
                 for unwind_info in [false, true] {
@@ -1754,7 +1754,7 @@ data @optional_data weak_import data align 1 = ""
 data @unused weak_import data align 1 = ""
 data @cells local data align 8 = "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00" reloc 0 @optional_fn reloc 8 @optional_data
 "#).unwrap();
-        for (target, abs) in [("aarch64-linux-android", elf::R_AARCH64_ABS64), ("x86_64-unknown-linux-gnu", elf::R_X86_64_64)] {
+        for (target, abs) in [("aarch64-unknown-linux-musl", elf::R_AARCH64_ABS64), ("x86_64-unknown-linux-gnu", elf::R_X86_64_64)] {
             let triple = Triple::parse(target).unwrap();
             let bytes = crate::write_object(&triple, &m.decls, &[], &ObjectOptions::default()).unwrap();
             let obj = ElfFile64::<object::Endianness>::parse(&*bytes).unwrap();

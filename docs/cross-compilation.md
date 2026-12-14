@@ -22,7 +22,6 @@ rustup target add --toolchain nightly-2026-11-13 <triple>
 | `wasm32-wasip1` | `wasi`, `wasip1` | `panic = "abort"` |
 | `wasm32-wasip1-threads` | — | `panic = "abort"`. Threads over a shared memory (see [WebAssembly](#webassembly)) |
 | `wasm32-wasip2` | `wasip2` | `panic = "abort"`. The output is a component (see [WASI 0.2 components](#wasi-02-components)) |
-| `aarch64-linux-android` | — | Android NDK, API level 29 or later |
 | `aarch64-apple-ios` / `aarch64-apple-ios-sim` | — | Xcode's iOS SDK |
 | `aarch64-apple-ios-macabi` | — | Xcode's macOS SDK (Mac Catalyst) |
 | `aarch64-apple-tvos` / `aarch64-apple-tvos-sim` | — | Xcode's tvOS SDK |
@@ -191,17 +190,6 @@ IPHONEOS_DEPLOYMENT_TARGET=17.2 forge build --release --target aarch64-apple-ios
 | `aarch64-apple-watchos` | `aarch64-apple-watchos-sim` | `WATCHOS_DEPLOYMENT_TARGET` |
 
 For Mac Catalyst, use `--target aarch64-apple-ios-macabi`. `IPHONEOS_DEPLOYMENT_TARGET` sets the minimum version (default 14.0). The `arm64_32` and `arm64e` ABIs are not supported. `tests/apple-arm64/check.sh` checks object headers, atomics and C linkage against each SDK.
-
-## Android
-
-```sh
-rustup target add --toolchain nightly-2026-11-13 aarch64-linux-android
-export ANDROID_NDK_BIN=<ndk>/toolchains/llvm/prebuilt/<host-tag>/bin
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_BIN/aarch64-linux-android29-clang"
-forge build --release --target aarch64-linux-android
-```
-
-Use API level 29 or later, both for the linker and for the app's `minSdkVersion`, because Forge emits native ELF thread-local storage. Package a `cdylib` as an `arm64-v8a` library. `tests/android-arm64/check.sh` verifies the output against the NDK.
 
 ## `forge cross`
 

@@ -170,28 +170,6 @@ The same runner takes the tvOS, visionOS and watchOS simulator triples and
 a matching booted simulator UDID. It reads the plugin from `FORGE_BIN_DIR`
 (default `target-plugin/release`).
 
-### Cross-compile for Android Arm64
-
-Install the Android NDK on the build host and set `ANDROID_NDK_BIN` to the
-NDK's `toolchains/llvm/prebuilt/<host-tag>/bin` directory.
-
-```sh
-rustup target add --toolchain nightly-2026-11-13 aarch64-linux-android
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_BIN/aarch64-linux-android29-clang"
-forge build --release --target aarch64-linux-android
-```
-
-Use API level 29 or later for the linker and the app's `minSdkVersion`.
-Forge emits native [ELF thread-local storage](https://android.googlesource.com/platform/bionic/+/HEAD/android-changes-for-ndk-developers.md#elf-tls-available-for-api-level-29).
-Cargo writes a `cdylib` crate's `.so` to
-`target/aarch64-linux-android/release/`. Package it as an `arm64-v8a`
-library in the Android app. To verify the backend and native TLS relocations
-against the NDK, run `tests/android-arm64/check.sh`. With a connected
-ARM64 device or emulator running API 29 or later, run
-`tests/android-arm64/run.sh <adb-serial>` to execute the ABI and generated
-program suites and compare the individual `forge-opt` test outcomes
-with LLVM. It uses the already-connected device you select.
-
 ## `forge`: cargo, faster, with a shared build store
 
 `forge` takes cargo's command line and runs the real cargo, so workspaces,
@@ -557,7 +535,7 @@ ones of its slots: a build that crashes or is killed releases them when its
 last compiler ends, and its directory is removed by the next build after
 that. (On Windows, a compiler ends with its wrapper.) A build stopped with `^Z` is not waited for. Only compilers are
 scheduled: build scripts, the C code they compile, rustdoc and tests are
-bounded by cargo alone. Extra threads need macOS, Linux or Android; elsewhere
+bounded by cargo alone. Extra threads need macOS or Linux; elsewhere
 only the number of rustc processes is shared. Under an inherited jobserver
 (`make -j`) that is the case too: rustc's threads are the ones make has tokens
 for. `FORGE_SCHEDULER=0` turns all of it off.

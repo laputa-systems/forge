@@ -77,14 +77,14 @@ fn configure(var: impl Fn(&str) -> Option<String>, cores: usize) -> Config {
 
 /// The open file description is this process's own, unlike that of an
 /// inherited pipe: not blocking here does not change it for the others.
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn open_fifo(path: &std::path::Path) -> Option<File> {
     use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     let file = File::options().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
     file.metadata().is_ok_and(|m| m.file_type().is_fifo()).then_some(file)
 }
 
-#[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
 fn open_fifo(_: &std::path::Path) -> Option<File> {
     None
 }
@@ -111,12 +111,12 @@ fn open_fifo(_: &std::path::Path) -> Option<File> {
 /// Between pools no read is pending and every token is back, so a process
 /// that ends once its pools are done keeps none. The calling thread of a pool
 /// has the token of the process and never waits for one.
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 struct Pipe {
     shared: std::sync::Arc<PipeShared>,
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 struct PipeShared {
     /// This process's own duplicates of the inherited descriptors.
     read: std::os::fd::OwnedFd,
@@ -127,7 +127,7 @@ struct PipeShared {
     changed: Condvar,
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 #[derive(Default)]
 struct PipeState {
     /// The pools that want more threads.
@@ -147,10 +147,10 @@ struct PipeState {
 
 /// How often a pool that ends interrupts the helper's read again, in case
 /// the signal came just before the read.
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 const INTERRUPT_EVERY: Duration = Duration::from_millis(1);
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 enum Got {
     Token(u8),
     Interrupted,
@@ -166,7 +166,7 @@ enum Got {
 /// macOS does not report `SA_RESETHAND` (`sigaction` leaves it out of
 /// `sa_flags`), so there a handler that passes may still reset itself: see
 /// [`interrupts`] for how that is never relied on.
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn handler() -> Option<(libc::sighandler_t, bool)> {
     // SAFETY: `sigaction` only reports into a live structure.
     unsafe {
@@ -186,18 +186,18 @@ fn handler() -> Option<(libc::sighandler_t, bool)> {
 /// found and trusted); `SIG_DFL` until then. A signal is only ever sent to
 /// it: one installed since may reset itself even where `sigaction` does not
 /// tell (macOS).
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 static ACCEPTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(libc::SIG_DFL);
 
 /// Whether a `SIGUSR1` now goes to the handler [`interrupts`] accepted, and
 /// that handler still interrupts a read and stays.
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn accepted() -> bool {
     matches!(handler(), Some((action, true)) if action != libc::SIG_DFL && action == ACCEPTED.load(Ordering::SeqCst))
 }
 
 /// Set by [`trust_existing_sigusr1`].
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 static TRUSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Tells this crate that a `SIGUSR1` handler already installed in this
@@ -211,7 +211,7 @@ static TRUSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// a handler that reset itself, which would end the process. Elsewhere the
 /// flags are checked and this does nothing.
 pub fn trust_existing_sigusr1() {
-    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     TRUSTED.store(true, Ordering::SeqCst);
 }
 
@@ -222,7 +222,7 @@ pub fn trust_existing_sigusr1() {
 /// where a handler that resets itself cannot be told apart, one this did not
 /// install is used only after [`trust_existing_sigusr1`]: otherwise no
 /// `SIGUSR1` is ever sent.
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn interrupts() -> bool {
     extern "C" fn nothing(_: libc::c_int) {}
     static INTERRUPTS: OnceLock<bool> = OnceLock::new();
@@ -271,7 +271,7 @@ fn pipe_ends(fd: &std::os::fd::OwnedFd) -> Option<(u64, u64)> {
     }
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 impl PipeShared {
     fn lock(&self) -> std::sync::MutexGuard<'_, PipeState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -407,7 +407,7 @@ impl PipeShared {
     }
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 impl Pipe {
     /// Only the two ends of one pipe this process has, which it duplicates:
     /// what they are cannot change under it. `room` is the most tokens it
@@ -482,7 +482,7 @@ impl Pipe {
     }
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 impl Drop for Pipe {
     /// Ends the helper; the descriptors are closed with the last reference.
     fn drop(&mut self) {
@@ -507,10 +507,10 @@ impl Drop for Pipe {
 }
 
 /// A pool that wants more threads.
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 struct Want<'a>(&'a Pipe);
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 impl Drop for Want<'_> {
     fn drop(&mut self) {
         let shared = &self.0.shared;
@@ -533,10 +533,10 @@ impl Drop for Want<'_> {
     }
 }
 
-#[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
 enum Pipe {}
 
-#[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
 impl Pipe {
     fn open(_: (i32, i32), _: usize) -> Option<Pipe> {
         None
@@ -969,7 +969,7 @@ impl Budget {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(&worker))
             })
         } else {
-            #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
             drop(want);
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(&worker))
         };

@@ -51,8 +51,7 @@ pub struct Aarch64Isa {
     dotprod: bool,
     fp16: bool,
     fp16_override: Option<bool>,
-    /// x18 is free for the program: Linux, but not Android (shadow call
-    /// stack); Darwin and Windows reserve it.
+    /// x18 is free for the program on Linux; Darwin and Windows reserve it.
     x18: bool,
 }
 
@@ -81,7 +80,7 @@ impl Aarch64Isa {
             Ok(v) => v != "0",
             Err(_) => apple_silicon,
         };
-        let x18 = triple.os == forge_codegen::OperatingSystem::Linux && !triple.text.contains("android");
+        let x18 = triple.os == forge_codegen::OperatingSystem::Linux;
         let fp16_override = std::env::var("FORGE_AARCH64_FP16").ok().map(|v| v != "0");
         Aarch64Isa { triple, env: regs::reg_env(x18), platform, apple_silicon, lse, crc: apple_silicon, dotprod, fp16: fp16_override.unwrap_or(apple_silicon), fp16_override, x18 }
     }

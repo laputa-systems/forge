@@ -235,7 +235,7 @@ through the descriptor for thread-locals.
 
 |                          | Darwin                     | Linux (ELF)                          | Windows (COFF, experimental)        |
 |--------------------------|----------------------------|--------------------------------------|-------------------------------------|
-| x18                      | reserved                   | allocatable (not on Android)         | reserved (TEB)                      |
+| x18                      | reserved                   | allocatable                          | reserved (TEB)                      |
 | variadic arguments       | all on the stack           | like named ones (AAPCS64)            | floats in x registers, whole call   |
 | stack arguments          | natural size and alignment | 8-byte slots                         | 8-byte slots                        |
 | i128 in registers        | any two                    | even-numbered first                  | even-numbered first                 |

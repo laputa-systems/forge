@@ -38,7 +38,7 @@
 //! Anything that fails here costs the scheduling, not the build.
 
 // What only the brokers use.
-#![cfg_attr(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")), allow(dead_code))]
+#![cfg_attr(not(any(target_vendor = "apple", target_os = "linux")), allow(dead_code))]
 
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Seek, Write};
@@ -480,7 +480,7 @@ impl JobProfile {
 /// The slot, memory reservation, and extra threads of one rustc. Dropped once it ended.
 #[derive(Debug, Default)]
 pub struct Lease {
-    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     broker: Option<Broker>,
     permit: Option<Permit>,
     mem: Option<MemoryReservation>,
@@ -541,12 +541,12 @@ impl Lease {
         }
         // Targets where rustc's FIFO is known to behave; elsewhere, rustc
         // keeps the jobserver of cargo.
-        #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         let broker = if jobserver { None } else { Broker::start(scheduler) };
-        #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
         let _ = jobserver;
         Lease {
-            #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
             broker,
             permit: Some(permit),
             mem,
@@ -570,7 +570,7 @@ impl Lease {
         if let Some(mem) = &self.mem {
             mem.share_with_children();
         }
-        #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         if let Some(broker) = &self.broker {
             broker.scheduler.share_with_children();
             cmd.env("CARGO_MAKEFLAGS", format!("-j --jobserver-auth=fifo:{}", broker.fifo.display()));
@@ -1188,7 +1188,7 @@ mod mem {
     }
 
     /// Converts a platform `rusage.ru_maxrss` value to bytes.
-    /// Apple platforms report bytes; Linux/Android/BSD report KiB.
+    /// Apple platforms report bytes; Linux reports KiB.
     pub(super) fn ru_maxrss_to_bytes_for(raw: i64, is_bytes: bool) -> Option<u64> {
         let val = u64::try_from(raw).ok().filter(|&v| v > 0)?;
         Some(if is_bytes { val } else { val.saturating_mul(1024) })
@@ -1941,10 +1941,10 @@ pub struct Cargo {
     _job: Option<job::Job>,
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 use broker::Broker;
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 mod broker {
     use super::*;
     use std::io::Read;
@@ -2363,7 +2363,7 @@ mod tests {
     fn helper_compiles_until_told() {
         let Some(dir) = std::env::var_os(ORPHAN) else { return };
         // It has a second thread, where it can be given a token for one.
-        #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         {
             use std::io::Read;
             let flags = std::env::var("CARGO_MAKEFLAGS").unwrap();
@@ -2385,7 +2385,7 @@ mod tests {
         let build = Build::start(dir, 2, 2).unwrap();
         let mut lease = Lease::of(&build.scheduler(), keep(&build.dir), false);
         let mut compiler = lease.spawn(this_test_binary("helper_compiles_until_told").env(ORPHAN, dir)).unwrap();
-        while cfg!(any(target_vendor = "apple", target_os = "linux", target_os = "android")) && !dir.join("token").exists() {
+        while cfg!(any(target_vendor = "apple", target_os = "linux")) && !dir.join("token").exists() {
             std::thread::sleep(Duration::from_millis(5));
         }
         fs::write(dir.join("held.tmp"), compiler.id().to_string()).unwrap();
@@ -2404,7 +2404,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         // (Elsewhere, the compiler has one slot and the other is free.)
-        let extra = cfg!(any(target_vendor = "apple", target_os = "linux", target_os = "android"));
+        let extra = cfg!(any(target_vendor = "apple", target_os = "linux"));
         let scheduler = Scheduler::new(&dir, 2, None);
         let _other = if extra { None } else { scheduler.try_acquire().unwrap() };
         assert!(scheduler.try_acquire().unwrap().is_none());
