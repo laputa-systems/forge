@@ -319,8 +319,7 @@ scripts/xsh/run bench/run.xsh --opt 3                       # run time + compile
 scripts/xsh/run bench/compile.xsh                           # syn, dev + release, both backends
 scripts/xsh/run bench/compile.xsh --crate bench/realworld --run-args
 scripts/xsh/run bench/forge_cargo.xsh --forge target/release/forge --plugin target/release/librustc_codegen_forge.dylib
-bench/cargo_vs_forge.py --runs 3           # release build, install, size, run time
-bench/worktree_cache.py --help             # second-checkout builds with a shared store
+scripts/xsh/run bench/worktree_cache.xsh --help   # second-checkout builds with a shared store
 scripts/xsh/run tests/corpus/run.xsh                        # 185 registry crates + 13 programs, LLVM vs Forge
 ```
 
