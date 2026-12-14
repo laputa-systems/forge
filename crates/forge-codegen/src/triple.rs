@@ -13,6 +13,8 @@ pub enum OperatingSystem {
     /// macOS.
     Darwin,
     Linux,
+    /// The freestanding Rust x86-64 ELF kernel target.
+    BareMetal,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -71,12 +73,15 @@ impl Triple {
                 os_version = Some((v.next().unwrap_or(0) as u16, v.next().unwrap_or(0) as u8, v.next().unwrap_or(0) as u8));
             }
         }
+        if matches!(s, "x86_64-unknown-none" | "x86_64-unknown-none-elf") {
+            os = Some(OperatingSystem::BareMetal);
+        }
         let Some(os) = os else {
             return Err(format!("unsupported operating system in triple `{s}`"));
         };
         let format = match os {
             OperatingSystem::Darwin => BinaryFormat::MachO,
-            OperatingSystem::Linux => BinaryFormat::Elf,
+            OperatingSystem::Linux | OperatingSystem::BareMetal => BinaryFormat::Elf,
         };
         Ok(Triple { arch, os, format, os_version, text: s.to_string() })
     }

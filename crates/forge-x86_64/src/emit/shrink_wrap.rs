@@ -1080,6 +1080,8 @@ mod tests {
             locals: 0,
             realign: 0,
             spill_off: Vec::new(),
+            bare_metal: false,
+            scalar_move_save: None,
         }
     }
 

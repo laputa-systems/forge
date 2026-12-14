@@ -277,6 +277,7 @@ fn compile_options(tcx: TyCtxt<'_>) -> crate::backend::CompileOptions {
         no_unique_section_names: tcx.sess.opts.unstable_opts.no_unique_section_names,
         fold_identical: merge_functions_enabled(tcx),
         pgo: crate::pgo_mode().unwrap_or_default(),
+        compiler_builtins: tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE),
     }
 }
 
@@ -918,7 +919,33 @@ pub(crate) fn assembler_command(triple: &str, cc: Option<OsString>) -> Command {
 /// the assembler for `triple`.
 pub(crate) fn run_assembler(triple: &str, source: &Path, object: &Path) -> std::io::Result<std::process::Output> {
     let cc = target_cc(triple, |v| std::env::var_os(v));
+    if cc.is_none() && matches!(triple, "x86_64-unknown-none" | "x86_64-unknown-none-elf") {
+        // Rust global assembly on the kernel target can use LLVM MC syntax
+        // (including // comments in mixed-mode boot assembly). Use the
+        // matching rustc as an assembler only: this stub contains no Rust
+        // functions, and must not select the Forge codegen backend again.
+        let rustc = std::env::current_exe()?;
+        let mut cmd = rustc_global_assembler("x86_64-unknown-none", &rustc, source)?;
+        let out = cmd.arg("-o").arg(object).output();
+        let _ = std::fs::remove_file(source.with_extension("rs"));
+        return out;
+    }
     assembler_command(triple, cc).arg("-c").arg("-o").arg(object).arg(source).output()
+}
+
+fn rustc_global_assembler(triple: &str, rustc: &Path, source: &Path) -> std::io::Result<Command> {
+    let stub = source.with_extension("rs");
+    std::fs::write(&stub, rustc_assembly_stub(source))?;
+    let mut cmd = Command::new(rustc);
+    cmd.args(["--crate-type=lib", "--emit=obj", "--crate-name=forge_asm", "-Cpanic=abort", "--cap-lints=allow"]);
+    cmd.arg("--target").arg(triple).arg(&stub);
+    Ok(cmd)
+}
+
+fn rustc_assembly_stub(source: &Path) -> String {
+    // The stub sits next to `source`, and include_str! resolves from the stub's directory.
+    let name = source.file_name().map_or_else(|| source.to_string_lossy(), |n| n.to_string_lossy());
+    format!("#![no_std]\ncore::arch::global_asm!(include_str!({:?}), options(att_syntax, raw));\n", name)
 }
 
 /// Whether `triple` names another architecture or OS than the host's, so the

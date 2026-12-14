@@ -188,7 +188,10 @@ impl VecRegs {
 
 impl X64Isa {
     pub fn new(triple: Triple) -> Self {
-        let env = regs::reg_env();
+        let mut env = regs::reg_env();
+        if triple.os == forge_codegen::OperatingSystem::BareMetal {
+            env.allocatable[1].clear();
+        }
         let avx_env = regs::avx_reg_env();
         let avx512_env = regs::avx512_reg_env();
         let upper_envs = [&env, &avx_env, &avx512_env].map(regs::with_upper);
@@ -242,7 +245,21 @@ impl TargetIsa for X64Isa {
         func: &Function,
         ctx: &mut CodegenContext,
     ) -> Result<CompiledFunction, CodegenError> {
-        let features = X86Features::of(decls, func);
+        let bare_metal = self.triple.os == forge_codegen::OperatingSystem::BareMetal;
+        if bare_metal {
+            let unsupported_sig = |sig: &forge_ir::Signature| sig.variadic_from.is_some()
+                || sig.params.iter().chain(&sig.returns).any(|a| a.ty.is_float() || a.ty.is_vector());
+            if std::iter::once(&func.sig).chain(&func.sigs).any(unsupported_sig)
+                || func.values.iter().any(|v| v.ty.is_float() || v.ty.is_vector())
+                || func.stack_protector != forge_ir::StackProtector::None
+            {
+                return Err(CodegenError::Unsupported(format!(
+                    "{}: freestanding x86-64 supports integer ABI and values only (no variadics or hosted stack protector)",
+                    func.name
+                )));
+            }
+        }
+        let features = if bare_metal { X86Features::default() } else { X86Features::of(decls, func) };
         let vregs = VecRegs::of(func, features)?;
         // Unwind edges in the form the lowering expects (already the case
         // for modules compiled through `forge::compile_module`).
@@ -263,6 +280,7 @@ impl TargetIsa for X64Isa {
         let func = rebased.as_ref().unwrap_or(func);
         let mut s = ctx.take_isa_scratch::<Scratch>();
         let r = (|| {
+            s.lower.bare_metal = bare_metal;
             s.lower.set_features(features, vregs.ymm, vregs.zmm);
             s.lower.canary_slot = canary_slot;
             s.lower.tls = if self.elf() { Some(self.tls) } else { None };

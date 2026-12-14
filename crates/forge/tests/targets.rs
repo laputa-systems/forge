@@ -233,3 +233,135 @@ fn whole_program_body_cache_rebuild_matches_cold_build() {
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn freestanding_x86_is_explicit_and_rejects_hosted_abi_inputs() {
+    let compile = |triple: &str, ir: &str, static_reloc: bool| {
+        let opts = forge::CompileOptions {
+            triple: triple.into(),
+            static_reloc,
+            opt_level: forge::OptLevel::O2,
+            verify: true,
+            ..Default::default()
+        };
+        forge::compile_module(forge::ir::parse::parse_module(ir).unwrap(), &opts)
+    };
+    let scalar = r#"
+func @keep(i64) -> i64 export {
+block0(v0: i64):
+  return v0
+}
+"#;
+    for t in ["x86_64-unknown-none", "x86_64-unknown-none-elf"] {
+        if std::env::var("FORGE_EXPERIMENTAL_X86_NONE").as_deref() != Ok("1") {
+            assert!(compile(t, scalar, true).unwrap_err().to_string().contains("experimental"));
+            continue;
+        }
+        let object = compile(t, scalar, true).unwrap();
+        assert_eq!(&object[..4], b"\x7fELF");
+        assert_eq!((object[16], object[18]), (1, 62));
+        // The hosted selector fuses these adjacent integer loads/stores
+        // into a vector register. Freestanding code must keep them scalar.
+        let pair = r#"
+func @copy(i64, i64) export {
+block0(d: i64, s: i64):
+  a = load.i64 s
+  b = load.i64 s+8
+  store a, d
+  store b, d+8
+  return
+}
+"#;
+        assert!(compile(t, pair, true).is_ok());
+        assert!(compile(t, scalar, false).unwrap_err().to_string().contains("static relocation"));
+        assert!(compile(t, IR, true).unwrap_err().to_string().contains("no TLS"));
+        for ty in ["f32", "f64"] {
+            let sign_ops = format!("func @absolute({ty}) -> {ty} export {{\nblock0(a: {ty}):\n  r = fabs.{ty} a\n  return r\n}}\n");
+            let abs_object = compile(t, &sign_ops, true).unwrap();
+            assert_eq!(&abs_object[..4], b"\x7fELF");
+        }
+        let saturation = r#"
+func @unsupported(f32) -> i128 export {
+block0(v0: f32):
+  r = ftos_sat.i128 v0
+  return r
+}
+"#;
+        assert!(compile(t, saturation, true).unwrap_err().to_string().contains("unsupported freestanding saturating soft-float cast"));
+    }
+    assert!(compile("x86_64-unknown-none-abi", scalar, true).is_err());
+}
+
+#[test]
+fn freestanding_x86_soft_float_arithmetic_imports_only_expected_builtins() {
+    use object::{Object, ObjectSymbol};
+    if std::env::var("FORGE_EXPERIMENTAL_X86_NONE").as_deref() != Ok("1") {
+        return;
+    }
+    for t in ["x86_64-unknown-none", "x86_64-unknown-none-elf"] {
+        let mut opts = forge::CompileOptions {
+            triple: t.into(), static_reloc: true, verify: true, ..Default::default()
+        };
+        let compile = |src: &str, opts: &forge::CompileOptions| {
+            forge::compile_module(forge::ir::parse::parse_module(src).unwrap(), opts)
+        };
+        for (ty, suffix) in [("f32", "sf3"), ("f64", "df3")] {
+            for (op, prefix) in [("fadd", "add"), ("fsub", "sub"), ("fmul", "mul"), ("fdiv", "div")] {
+                let helper = format!("__{prefix}{suffix}");
+                let source = format!("func @operation({ty}, {ty}) -> {ty} export {{\nblock0(a: {ty}, b: {ty}):\n  r = {op} a, b\n  return r\n}}\n");
+                let bytes = compile(&source, &opts).unwrap();
+                let elf = object::File::parse(bytes.as_slice()).unwrap();
+                let unresolved: Vec<_> = elf.symbols().filter(|s| s.is_undefined())
+                    .filter_map(|s| s.name().ok()).filter(|s| !s.is_empty()).collect();
+                assert_eq!(unresolved, [helper.as_str()], "{t} {op} {ty}");
+                opts.compiler_builtins = true;
+                let err = compile(&source, &opts).unwrap_err().to_string();
+                assert!(err.contains("recursive") && err.contains(&helper), "{err}");
+                opts.compiler_builtins = false;
+                let collision = source.replace("@operation", &format!("@{helper}"));
+                assert!(compile(&collision, &opts).unwrap_err().to_string().contains("recursive"));
+            }
+        }
+        let bad_decl = "decl @__addsf3(i64, i64) -> i64 import\nfunc @operation(f32, f32) -> f32 export {\nblock0(a: f32, b: f32):\n  r = fadd a, b\n  return r\n}\n";
+        assert!(compile(bad_decl, &opts).unwrap_err().to_string().contains("incompatible declaration"));
+    }
+}
+
+#[test]
+fn freestanding_x86_soft_float_cast_imports_and_recursive_refusal() {
+    use object::{Object, ObjectSymbol};
+    if std::env::var("FORGE_EXPERIMENTAL_X86_NONE").as_deref() != Ok("1") {
+        return;
+    }
+    for t in ["x86_64-unknown-none", "x86_64-unknown-none-elf"] {
+        let opts = forge::CompileOptions {
+            triple: t.into(), static_reloc: true, verify: true, ..Default::default()
+        };
+        let compile = |src: &str, opts: &forge::CompileOptions| {
+            forge::compile_module(forge::ir::parse::parse_module(src).unwrap(), opts)
+        };
+        let guard = forge::CompileOptions { compiler_builtins: true, ..opts.clone() };
+        let mut casts = Vec::new();
+        for (int, width) in [("i8", "si"), ("i16", "si"), ("i32", "si"), ("i64", "di")] {
+            for (float, precision) in [("f32", "sf"), ("f64", "df")] {
+                for (op, sign) in [("stof", ""), ("utof", "un")] {
+                    casts.push((int, float, op, format!("__float{sign}{width}{precision}")));
+                }
+            }
+        }
+        casts.push(("f32", "f64", "fpromote", "__extendsfdf2".into()));
+        casts.push(("f64", "f32", "fdemote", "__truncdfsf2".into()));
+        for (src, dst, op, helper) in casts {
+            let text = format!("func @cast({src}) -> {dst} export {{\nblock0(a: {src}):\n  r = {op}.{dst} a\n  return r\n}}\n");
+            let bytes = compile(&text, &opts).unwrap();
+            let elf = object::File::parse(bytes.as_slice()).unwrap();
+            let unresolved: Vec<_> = elf.symbols().filter(|s| s.is_undefined())
+                .filter_map(|s| s.name().ok()).filter(|s| !s.is_empty()).collect();
+            assert_eq!(unresolved, [helper.as_str()], "{t} {op} {src} to {dst}");
+            let err = compile(&text, &guard).unwrap_err().to_string();
+            assert!(err.contains("recursive") && err.contains(&helper), "{err}");
+        }
+        let valid_i128_call = "decl @__floatuntidf(i128) -> f64 import\nfunc @cast(i128) -> f64 export {\nblock0(a: i128):\n  r = call @__floatuntidf(a)\n  return r\n}\n";
+        assert!(compile(valid_i128_call, &opts).is_ok());
+    }
+}

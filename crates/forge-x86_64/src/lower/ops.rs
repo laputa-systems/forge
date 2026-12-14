@@ -387,6 +387,9 @@ impl<'a> Lower<'a> {
     /// * A copy that alternates (load, store, load, store) where the first
     ///   store cannot overlap the second load.
     fn pair_copy(&mut self, last: Inst) -> bool {
+        if self.c.bare_metal {
+            return false;
+        }
         let f = self.f;
         let k = self.cur_pos;
         let insts = f.block_insts(Block(self.cur_block));
@@ -3341,7 +3344,7 @@ impl<'a> Lower<'a> {
         // allows itself: 128 bytes in `xmm`, 256 in `ymm`, 512 in `zmm`).
         let chunk = u64::from(crate::emit::copy_chunk(self.c.ymm, self.c.zmm));
         let inline = match (kind, self.iconst(len)) {
-            (MemOpKind::Move, Some(n)) => n <= 16 && n != 3,
+            (MemOpKind::Move, Some(n)) => !self.c.bare_metal && n <= 16 && n != 3,
             (MemOpKind::Copy, Some(n)) => n <= 8 * chunk,
             (_, Some(n)) => n <= 128,
             _ => false,

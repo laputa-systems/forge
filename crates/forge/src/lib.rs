@@ -7,6 +7,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod soft_float;
+
 pub use forge_codegen as codegen;
 pub use forge_codegen::{CodegenError, CompiledFunction, TargetIsa, TlsModel, TlsOptions, Triple};
 pub use forge_ir as ir;
@@ -68,6 +70,9 @@ pub struct CompileOptions {
     pub fold_identical: bool,
     /// Native Forge PGO mode (`FORGE_PGO_GEN` / `FORGE_PGO_USE`).
     pub pgo: PgoMode,
+    /// The object is a compiler-builtins crate unit. Freestanding FP instructions
+    /// may not generate calls back into this crate's own arithmetic helpers.
+    pub compiler_builtins: bool,
 }
 
 /// Allocator entry points that end in the C allocator the way Rust's
@@ -101,6 +106,7 @@ impl Default for CompileOptions {
             no_unique_section_names: false,
             fold_identical: true,
             pgo: PgoMode::Off,
+            compiler_builtins: false,
         }
     }
 }
@@ -136,6 +142,12 @@ pub fn lookup_isa_with_tls(triple: &str, tls: TlsOptions) -> Result<Box<dyn Targ
     match (t.arch, t.os) {
         (Arch::Aarch64, Os::Darwin | Os::Linux) => Ok(forge_aarch64::isa(t)),
         (Arch::X86_64, Os::Linux) => Ok(forge_x86_64::isa_with_tls(t, tls)),
+        (Arch::X86_64, Os::BareMetal) => {
+            if std::env::var("FORGE_EXPERIMENTAL_X86_NONE").as_deref() != Ok("1") {
+                return Err(Error(format!("target `{triple}` is experimental in Forge: set FORGE_EXPERIMENTAL_X86_NONE=1 to use it")));
+            }
+            Ok(forge_x86_64::isa(t))
+        }
         _ => Err(Error(format!(
             "target `{triple}` is not supported by Forge yet (supported: aarch64-apple-darwin, aarch64-unknown-linux-gnu, aarch64-unknown-linux-musl, x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl)"
         ))),
@@ -202,6 +214,15 @@ pub fn compile_module_hooked(
     after_inline: Option<&mut dyn FnMut(&ir::Module)>,
 ) -> Result<(Vec<u8>, CompileStats), Error> {
     let isa = lookup_isa_with_tls(&opts.triple, opts.tls)?;
+    let bare_metal = isa.triple().os == codegen::OperatingSystem::BareMetal;
+    if bare_metal && (!opts.static_reloc || !matches!(opts.pgo, PgoMode::Off)
+        || opts.system_alloc.is_some() || module.decls.datas.iter().any(|d| d.kind == ir::DataKind::ThreadLocal))
+    {
+        return Err(Error("freestanding x86-64 requires static relocation, no hosted allocator, no TLS, and no PGO".into()));
+    }
+    // The general optimizer can introduce SIMD in integer code; the experimental
+    // scalar lane does not use that pipeline until it can encode this constraint.
+    let opt_level = if bare_metal { OptLevel::O0 } else { opts.opt_level };
     // `FORGE_TIME=1`: the wall time of each phase, to stderr.
     let time = std::env::var_os("FORGE_TIME").is_some_and(|v| !v.is_empty() && v != "0");
     let mut clock = std::time::Instant::now();
@@ -215,6 +236,9 @@ pub fn compile_module_hooked(
     };
     if opts.verify {
         ir::verify::verify_module(&module).map_err(|e| Error(e.to_string()))?;
+    }
+    if bare_metal {
+        soft_float::legalize(&mut module, opts.compiler_builtins)?;
     }
     let pgo_target = match isa.triple().format {
         codegen::BinaryFormat::MachO => forge_opt::pgo::PgoTarget::MachO,
@@ -254,7 +278,7 @@ pub fn compile_module_hooked(
         }
     }
     let started = phase_start();
-    forge_opt::optimize_module_hooked_for_target(&mut module, opts.opt_level, after_inline, &opts.triple, opts.inline_policy);
+    forge_opt::optimize_module_hooked_for_target(&mut module, opt_level, after_inline, &opts.triple, opts.inline_policy);
     add_phase_time(&OPT_NANOS, started);
     lap("optimize");
     if opts.verify {
@@ -377,6 +401,9 @@ pub fn compile_module_deferred_with_marker(
     after_inline: &mut dyn FnMut(&ir::Module) -> Result<String, String>,
 ) -> Result<Vec<u8>, Error> {
     let isa = lookup_isa(&opts.triple)?;
+    if isa.triple().os == codegen::OperatingSystem::BareMetal {
+        return Err(Error("freestanding x86-64 does not yet support deferred codegen".into()));
+    }
     if opts.verify {
         ir::verify::verify_module(&module).map_err(|e| Error(e.to_string()))?;
     }
@@ -697,6 +724,7 @@ block7:
                     no_unique_section_names: false,
                     fold_identical: true,
                     pgo: PgoMode::Off,
+                    compiler_builtins: false,
                 };
                 let object = compile_module(module, &opts).unwrap_or_else(|e| panic!("{triple} {opt_level:?}: {e}"));
                 assert!(!object.is_empty());

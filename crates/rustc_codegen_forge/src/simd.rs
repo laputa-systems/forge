@@ -5535,7 +5535,11 @@ const fn x86_cpuid_keep_mask_for(leaf: u32, subleaf: u32, reg: CpuidReg, expose:
 /// `std_detect` does for AVX, AVX2, FMA and AVX-VNNI).
 ///
 /// Returns false, having written nothing, for another operand shape.
-pub(crate) fn codegen_cpuid<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, operands: &[mir::InlineAsmOperand<'tcx>]) -> bool {
+pub(crate) fn codegen_cpuid<'tcx>(
+    fx: &mut FunctionCx<'_, '_, 'tcx>,
+    operands: &[mir::InlineAsmOperand<'tcx>],
+    raw: bool,
+) -> bool {
     use mir::InlineAsmOperand as Op;
     use rustc_target::asm::{InlineAsmReg, InlineAsmRegOrRegClass, X86InlineAsmReg};
     // Index of eax, ebx (the scratch register class operand), ecx, edx.
@@ -5572,11 +5576,15 @@ pub(crate) fn codegen_cpuid<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, operands: &
     }
     let leaf = codegen_operand(fx, leaf).load_scalar(fx);
     let sub = codegen_operand(fx, sub).load_scalar(fx);
-    let expose = x86_expose();
     let cpuid = fx.mcx.lib_func("__forge_x86_cpuid", &[Type::I32, Type::I32], &[Type::I64, Type::I64]);
-    // `xgetbv` only matters (and is only declared) for the AVX-512 gate.
-    let xgetbv = expose.avx512.then(|| fx.mcx.lib_func("__forge_x86_xgetbv", &[Type::I32], &[Type::I64]));
-    let [eax, ebx, ecx, edx] = build_masked_cpuid(&mut fx.bcx, cpuid, xgetbv, leaf, sub, expose);
+    let [eax, ebx, ecx, edx] = if raw {
+        build_raw_cpuid(&mut fx.bcx, cpuid, leaf, sub)
+    } else {
+        let expose = x86_expose();
+        // `xgetbv` only matters (and is only declared) for the AVX-512 gate.
+        let xgetbv = expose.avx512.then(|| fx.mcx.lib_func("__forge_x86_xgetbv", &[Type::I32], &[Type::I64]));
+        build_masked_cpuid(&mut fx.bcx, cpuid, xgetbv, leaf, sub, expose)
+    };
     for (v, place) in [eax, ebx, ecx, edx].into_iter().zip(outs) {
         if let Some(place) = place {
             let p = crate::base::codegen_place(fx, place);
@@ -5590,6 +5598,20 @@ pub(crate) fn codegen_cpuid<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, operands: &
 /// registers, the upper halves of `zmm0..15` and `zmm16..31` (bits 1, 2, 5,
 /// 6 and 7).
 const XCR0_AVX512: i64 = 0xE6;
+
+/// Native CPUID returns two packed words, each with two architectural registers.
+fn build_raw_cpuid(
+    b: &mut forge_ir::builder::FunctionBuilder<'_>,
+    cpuid: forge_ir::FuncId,
+    leaf: Value,
+    sub: Value,
+) -> [Value; 4] {
+    let call = b.call(cpuid, &[leaf, sub], &[Type::I64, Type::I64]);
+    let r: Vec<Value> = b.func.inst_results(call).collect();
+    let k32 = b.iconst(Type::I64, 32);
+    let (hi0, hi1) = (b.ushr(r[0], k32), b.ushr(r[1], k32));
+    [r[0], hi0, r[1], hi1].map(|v| b.int_cast(v, Type::I32, false))
+}
 
 /// `cpuid(leaf, sub)` (`cpuid` the `__forge_x86_cpuid` pseudo-op) with the
 /// feature bits of [`X86_KEPT`] that `expose` hides cleared: `[eax, ebx,
@@ -5612,11 +5634,7 @@ fn build_masked_cpuid(
     expose: X86Expose,
 ) -> [Value; 4] {
     const REGS: [CpuidReg; 4] = [CpuidReg::Eax, CpuidReg::Ebx, CpuidReg::Ecx, CpuidReg::Edx];
-    let call = b.call(cpuid, &[leaf, sub], &[Type::I64, Type::I64]);
-    let r: Vec<Value> = b.func.inst_results(call).collect();
-    let k32 = b.iconst(Type::I64, 32);
-    let (hi0, hi1) = (b.ushr(r[0], k32), b.ushr(r[1], k32));
-    let [eax, ebx, ecx, edx] = [r[0], hi0, r[1], hi1].map(|v| b.int_cast(v, Type::I32, false));
+    let [eax, ebx, ecx, edx] = build_raw_cpuid(b, cpuid, leaf, sub);
     let is1 = b.icmp_imm(IntCC::Eq, leaf, 1);
     let is7 = b.icmp_imm(IntCC::Eq, leaf, 7);
     let isx = b.icmp_imm(IntCC::Eq, leaf, 0x8000_0001);
@@ -10210,7 +10228,8 @@ mod x86_cpuid_gate_tests {
     use forge_ir::{Function, Linkage, Module, Signature, Type};
 
     use super::{
-        CpuidReg, X86_KEPT, X86Expose, X86ExposeGroup, build_masked_cpuid, x86_cpuid_keep_mask_for, x86_cpuid_kept_feature_with,
+        CpuidReg, X86_KEPT, X86Expose, X86ExposeGroup, build_masked_cpuid, build_raw_cpuid,
+        x86_cpuid_keep_mask_for, x86_cpuid_kept_feature_with,
     };
 
     const CPUID: &str = "__forge_x86_cpuid";
@@ -10219,6 +10238,10 @@ mod x86_cpuid_gate_tests {
     /// `masked(leaf, sub) -> (eax, ebx, ecx, edx)`, the body `codegen_cpuid`
     /// builds for `expose`.
     fn masked_cpuid_module(expose: X86Expose) -> Module {
+        cpuid_module(expose, false)
+    }
+
+    fn cpuid_module(expose: X86Expose, raw: bool) -> Module {
         let mut m = Module::new();
         let cpuid = m.declare_func(CPUID, Signature::new(&[Type::I32, Type::I32], &[Type::I64, Type::I64]), Linkage::Import);
         let xgetbv = m.declare_func(XGETBV, Signature::new(&[Type::I32], &[Type::I64]), Linkage::Import);
@@ -10232,7 +10255,11 @@ mod x86_cpuid_gate_tests {
         let sub = b.append_block_param(entry, Type::I32);
         b.switch_to_block(entry);
         b.seal_block(entry);
-        let regs = build_masked_cpuid(&mut b, cpuid, expose.avx512.then_some(xgetbv), leaf, sub, expose);
+        let regs = if raw {
+            build_raw_cpuid(&mut b, cpuid, leaf, sub)
+        } else {
+            build_masked_cpuid(&mut b, cpuid, expose.avx512.then_some(xgetbv), leaf, sub, expose)
+        };
         b.ret(&regs);
         b.seal_all_blocks();
         b.finalize();
@@ -10265,6 +10292,36 @@ mod x86_cpuid_gate_tests {
         let regs = [0, 1, 2, 3].map(|i| out[i].as_u64() as u32);
         drop(interp);
         (regs, xgetbvs.get())
+    }
+
+    #[test]
+    fn bare_metal_cpuid_preserves_hardware_registers_without_hosted_os_gates() {
+        let raw = cpuid_module(X86Expose::DEFAULT, true);
+        let hosted = masked_cpuid_module(X86Expose::DEFAULT);
+        for (leaf, subleaf) in [(0u32, 0u32), (1, 0), (7, 0), (7, 1), (7, 2), (0xd, 0), (0x8000_0001, 0)] {
+            for ebx in [0x8100_0010, 0x8100_0011] {
+                let hw = [0x1234_5678u32, ebx, 0x8000_0020, 0xfedc_ba98];
+                let probe = |module| {
+                    let mut interp = Interpreter::new(module);
+                    interp.register_host(CPUID, |_, args| {
+                        let got = (args[0].as_u64(), args[1].as_u64());
+                        assert!(got == (u64::from(leaf), u64::from(subleaf))
+                            || (std::ptr::eq(module, &hosted) && got == (1, 0)));
+                        let packed = |lo: u32, hi: u32| Val::i64((u64::from(lo) | (u64::from(hi) << 32)) as i64);
+                        Ok(vec![packed(hw[0], hw[1]), packed(hw[2], hw[3])])
+                    });
+                    interp.register_host(XGETBV, |_, _| panic!("OSXSAVE is clear"));
+                    let out = interp.call("masked", &[Val::i32(leaf as i32), Val::i32(subleaf as i32)]).unwrap();
+                    [0, 1, 2, 3].map(|i| out[i].as_u64() as u32)
+                };
+                assert_eq!(probe(&raw), hw);
+                if (leaf, subleaf) == (7, 0) {
+                    // Test the production hosted policy against the same input,
+                    // including FSGSBASE present and absent and masked HLE bit 4.
+                    assert_eq!(probe(&hosted)[1] & 0x11, 0);
+                }
+            }
+        }
     }
 
     /// The registers a CPU with every feature bit set reports through the
