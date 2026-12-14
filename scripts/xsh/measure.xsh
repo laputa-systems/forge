@@ -28,10 +28,13 @@ export proc measured(
     let err = fp"{scratch}/stderr"
     let plan = process.command_argv(program, words, cwd: cwd, stdout: out, stderr: err, timeout: timeout)
     let timing = time.measure(plan)?
-    let code = if timing.status.signaled() {
-      -timing.status.signal_number()?
+    var code = 0
+    if timing.status.signaled() {
+      code = -timing.status.signal_number()?
+    } else if timing.status.exited() {
+      code = timing.status.exit_code()?
     } else {
-      timing.status.exit_code()?
+      fail f"could not run {program}"
     }
     Measured(
       code: code,
