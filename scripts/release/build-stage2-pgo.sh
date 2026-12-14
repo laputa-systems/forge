@@ -21,7 +21,7 @@
 #   FORGE_BUILD_TAG / FORGE_BUILD_CHANNEL / FORGE_BUILD_SHA
 #   WORK_DIR         scratch directory (auto-created and removed unless KEEP_WORK=1)
 #   KEEP_WORK        1 to preserve WORK_DIR after completion (default 0)
-#   CARGO / RUSTC / PYTHON
+#   CARGO / RUSTC
 set -eu
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
@@ -35,7 +35,6 @@ BUILD_FORGE_BIN=${BUILD_FORGE_BIN:-0}
 KEEP_WORK=${KEEP_WORK:-0}
 CARGO=${CARGO:-cargo}
 RUSTC=${RUSTC:-rustc}
-PYTHON=${PYTHON:-python3}
 EXPORTS=${FORGE_DYLIB_EXPORTS:-__rustc_codegen_backend,rust_metadata_*}
 
 case "$TARGET" in
@@ -225,7 +224,7 @@ env \
 rm -rf "$WORK_DIR/train-target" "$WORK_DIR/stage2-gen-bin"
 
 say "Training: merging and verifying .fprof profiles"
-"$PYTHON" "$SCRIPT_DIR/merge-fprof.py" "$PROF_RAW_DIR" "$PROF_MERGED"
+"$SCRIPT_DIR/../xsh/run" "$SCRIPT_DIR/merge-fprof.xsh" "$PROF_RAW_DIR" "$PROF_MERGED"
 rm -rf "$PROF_RAW_DIR"
 [ -s "$PROF_MERGED" ] || die "merged profile $PROF_MERGED is missing or empty"
 
