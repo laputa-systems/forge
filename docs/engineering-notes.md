@@ -2172,9 +2172,9 @@ linux/arm64 on Apple silicon, so timings are native):
 ```sh
 rustup target add aarch64-unknown-linux-gnu --toolchain nightly-2026-11-13
 scripts/linux/test-e2e.sh                       # IR end-to-end tests, linked and run in the container
-scripts/linux/compare.py --dir tests/rust       # same output as LLVM
-scripts/linux/compare.py                        # the 10 benchmarks: output, runtime, compile time
-scripts/linux/compare.py --crate bench/compile/synbench --run-args big.rs
+scripts/xsh/run scripts/linux/compare.xsh --dir tests/rust       # same output as LLVM
+scripts/xsh/run scripts/linux/compare.xsh                        # the 10 benchmarks: output, runtime, compile time
+scripts/xsh/run scripts/linux/compare.xsh --crate bench/compile/synbench --run-args big.rs
 TARGET=aarch64-unknown-linux-gnu tests/run_unwind.sh   # panic=unwind programs + libtest, same output as LLVM
 . scripts/linux/env.sh                          # then: cargo build/run --target aarch64-unknown-linux-gnu
 scripts/linux/test-lto.sh                       # `forge build --release --target ...`: whole program, panics across crates
@@ -2231,9 +2231,9 @@ silicon, so timings are indicative only):
 rustup target add x86_64-unknown-linux-gnu --toolchain nightly-2026-11-13
 export FORGE_LINUX_ARCH=amd64
 scripts/linux/test-e2e.sh                       # IR end-to-end tests
-scripts/linux/compare.py --dir tests/rust       # same output as LLVM (-Copt-level 0, 1, 3)
-scripts/linux/compare.py                        # the 10 benchmarks
-scripts/linux/compare.py --crate bench/compile/synbench --run-args big.rs
+scripts/xsh/run scripts/linux/compare.xsh --dir tests/rust       # same output as LLVM (-Copt-level 0, 1, 3)
+scripts/xsh/run scripts/linux/compare.xsh                        # the 10 benchmarks
+scripts/xsh/run scripts/linux/compare.xsh --crate bench/compile/synbench --run-args big.rs
 ```
 
 Checked this way: the IR end-to-end tests, `tests/rust` (13 programs; the
@@ -2595,7 +2595,7 @@ How it is built:
   against 10.05G cycles). For x86_64-unknown-linux-gnu (emulated
   container, so indicative only): `tests/run_unwind.sh` and
   `regex-syntax`'s 147 tests (dev and release) match LLVM, and syn with
-  `panic=unwind` (`CARGO_PROFILE_RELEASE_PANIC=unwind scripts/linux/compare.py
+  `panic=unwind` (`CARGO_PROFILE_RELEASE_PANIC=unwind scripts/xsh/run scripts/linux/compare.xsh
   --crate bench/compile/synbench`) gives the same output, compiled with
   3.7x less CPU (4.1 s against 15.3 s; 3.1 s against 4.7 s wall) and
   running 1.23x faster (1.19 s against 1.46 s of CPU, minimum of 3).
