@@ -1793,7 +1793,11 @@ fn codegen_call<'tcx>(
             && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 11182447896290296811)
             && crate::base::quad_instance_hash(fx.tcx, callee) == (487512371845802820, 13207065961367959220)
             && _site.is_some_and(|site| site.index() == 16);
-        if !fx.mcx.quad_div_stage.contains(&fx.instance) && !pow_div && !rounding_div && !fmod_div {
+        let complex_div = fx.mcx.quad_complex_stage.contains(&fx.instance)
+            && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 11378569037821927640)
+            && crate::base::quad_instance_hash(fx.tcx, callee) == (487512371845802820, 13207065961367959220)
+            && _site.is_some_and(|site| matches!(site.index(), 19 | 25));
+        if !fx.mcx.quad_div_stage.contains(&fx.instance) && !pow_div && !rounding_div && !fmod_div && !complex_div {
             fx.tcx.dcx().fatal(format!("selected Div has unreviewed caller {:?}", callee));
         }
         pinned_div_wire_abi(fx.tcx, fn_abi)
@@ -1824,7 +1828,13 @@ fn codegen_call<'tcx>(
                 && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 11182447896290296811)
                 && target == (487512371845802820, 3764428897626141790)
                 && matches!(site, Some(14 | 15));
-            if !fmod_mul && (!fx.mcx.quad_rint_stage.contains(&fx.instance)
+            let complex_arith = fx.mcx.quad_complex_stage.contains(&fx.instance)
+                && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 11378569037821927640)
+                && matches!((target, site),
+                    ((487512371845802820, 13232184085885024236), Some(15 | 18 | 57 | 74))
+                    | ((487512371845802820, 1277883460860769509), Some(24 | 61 | 78))
+                    | ((487512371845802820, 3764428897626141790), Some(13 | 14 | 16 | 17 | 22 | 23 | 41 | 43 | 55 | 56 | 58 | 59 | 60 | 62 | 72 | 73 | 75 | 76 | 77 | 79)));
+            if !fmod_mul && !complex_arith && (!fx.mcx.quad_rint_stage.contains(&fx.instance)
                 || crate::base::quad_instance_hash(fx.tcx, fx.instance) != (1822944698280730987, 15494859977412619701)
                 || !matches!((target, site),
                     ((487512371845802820, 13232184085885024236), Some(8 | 14))
@@ -1836,9 +1846,11 @@ fn codegen_call<'tcx>(
                 fx.tcx.dcx().fatal("unreviewed caller into original rounding stage");
             }
             Some(pinned_rint_stage_abi(fx.tcx, fn_abi))
-        } else if fx.mcx.quad_fmod_stage.contains(&callee) && has_direct_fmod_quad(fx.tcx, fn_abi) {
-            if !fx.mcx.quad_fmod_stage.contains(&fx.instance) {
-                fx.tcx.dcx().fatal("unreviewed caller into original fmod stage");
+        } else if (fx.mcx.quad_fmod_stage.contains(&callee) || fx.mcx.quad_complex_stage.contains(&callee))
+            && has_direct_fmod_quad(fx.tcx, fn_abi)
+        {
+            if !fx.mcx.quad_fmod_stage.contains(&fx.instance) && !fx.mcx.quad_complex_stage.contains(&fx.instance) {
+                fx.tcx.dcx().fatal("unreviewed caller into original remainder/complex stage");
             }
             Some(pinned_rint_stage_abi(fx.tcx, fn_abi))
         } else { None }

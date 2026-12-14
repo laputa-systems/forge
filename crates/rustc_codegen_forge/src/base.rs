@@ -82,6 +82,10 @@ pub(crate) struct ModuleCx<'tcx> {
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_div_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_complex_stage: FxHashSet<Instance<'tcx>>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_complex_constructor: Option<Instance<'tcx>>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_fmod_stage: FxHashSet<Instance<'tcx>>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_rint_stage: FxHashSet<Instance<'tcx>>,
@@ -232,6 +236,10 @@ impl<'tcx> ModuleCx<'tcx> {
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_div_primitive: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_complex_stage: FxHashSet::default(),
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_complex_constructor: None,
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_fmod_stage: FxHashSet::default(),
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_rint_stage: FxHashSet::default(),
@@ -297,7 +305,8 @@ impl<'tcx> ModuleCx<'tcx> {
             wire = self.tcx.arena.alloc(crate::abi::pinned_rint_arithmetic_abi(self.tcx, abi));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-        if self.quad_rint_stage.contains(&instance) || (self.quad_fmod_stage.contains(&instance)
+        if self.quad_complex_constructor == Some(instance)
+            || self.quad_rint_stage.contains(&instance) || ((self.quad_fmod_stage.contains(&instance) || self.quad_complex_stage.contains(&instance))
             && crate::abi::has_direct_fmod_quad(self.tcx, abi)) {
             wire = self.tcx.arena.alloc(crate::abi::pinned_rint_stage_abi(self.tcx, abi));
         }
@@ -396,7 +405,8 @@ impl<'tcx> ModuleCx<'tcx> {
                 || (linkage.is_definition()
                     && (self.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)
                         || self.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance)
-                        || self.quad_rint_eq.is_some_and(|(caller, _)| caller == instance))))
+                        || self.quad_rint_eq.is_some_and(|(caller, _)| caller == instance)
+                        || self.quad_complex_constructor == Some(instance))))
                 && tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
                 && tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
                 && std::env::var_os(crate::BUILTINS_SCRATCH).is_some()
@@ -1113,6 +1123,8 @@ pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx
             fn drop(&mut self) { QUAD_WIRE_BODY.set(self.0); }
         }
         Scope(QUAD_WIRE_BODY.replace(mcx.quad_cmp_stage.contains(&instance) || mcx.quad_div_stage.contains(&instance)
+            || mcx.quad_complex_stage.contains(&instance)
+            || mcx.quad_complex_constructor == Some(instance)
             || mcx.quad_fmod_stage.contains(&instance)
             || mcx.quad_rint_stage.contains(&instance)
             || mcx.quad_pow_stage.contains(&instance)
@@ -4286,6 +4298,9 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                         if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS") {
                             audit_original_fmod_owners(tcx, primitive);
                         }
+                        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS") {
+                            audit_original_complex_owners(tcx, primitive);
+                        }
                         if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS") {
                             audit_original_rint_owners(tcx, primitive);
                         }
@@ -4924,4 +4939,175 @@ fn audit_original_fmod_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> !
             "QFM_MUL_NATIVE", Some("fmod-mul-witness")).unwrap_or_else(|e| refuse(&e.to_string()));
     }
     tcx.dcx().fatal("QFM_END: original fmod census and selected witness only; no fmod object or archive");
+}
+
+// Read-only census for the original complex division aggregate boundary.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn audit_original_complex_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> ! {
+    use rustc_middle::mono::MonoItem;
+    use std::collections::{BTreeSet, BTreeMap};
+    use std::fmt::Write as _;
+
+    let refuse = |msg: &str| -> ! { tcx.dcx().fatal(format!("original complex division census: {msg}")) };
+    let env = ty::TypingEnv::fully_monomorphized();
+    let cx = FullyMonomorphizedLayoutCx(tcx);
+    let identity = |i: Instance<'tcx>| {
+        let (krate, item) = quad_instance_hash(tcx, i);
+        let args = tcx.normalize_erasing_regions(env, ty::Unnormalized::new_wip(i.args));
+        format!("{krate}:{item}:{:?}:{args:?}", std::mem::discriminant(&i.def))
+    };
+    let mut owners = FxHashMap::<_, Vec<_>>::default();
+    let mut public = None;
+    let mut generic = None;
+    for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
+        for (item, attrs) in cgu.items_in_deterministic_order(tcx) {
+            let MonoItem::Fn(i) = item else { continue };
+            let name = crate::instance_symbol_name(tcx, i);
+            if name == "__rust_divtc3" && (attrs.linkage != rustc_attr_ir::Linkage::WeakAny
+                || public.replace(i).is_some())
+            { refuse("expected one original weak __rust_divtc3 export"); }
+            if quad_instance_hash(tcx, i) == (1822944698280730987, 11378569037821927640)
+                && i.args.len() == 1 && i.args.type_at(0) == tcx.types.f128
+                && (!cgu.name().as_str().ends_with("-cgu.06") || generic.replace(i).is_some())
+            { refuse("expected one original .06 generic complex_div<f128>"); }
+            owners.entry(i).or_default().push(format!("{}\t{:?}\t{:?}\t{name}",
+                cgu.name(), attrs.linkage, attrs.visibility));
+        }
+    }
+    let Some(public) = public else { refuse("missing weak public root"); };
+    let Some(generic) = generic else { refuse("missing exact generic root"); };
+    let mut ledger = blake3::Hasher::new();
+    let constructor = owners.keys().copied().find(|&i| {
+        quad_instance_hash(tcx, i) == (487512371845802820, 11276200627553064783)
+            && i.args.len() == 1 && i.args.type_at(0) == tcx.types.f128
+    }).unwrap_or_else(|| refuse("missing exact Complex constructor"));
+    for (label, root, argc) in [("public", public, 4), ("generic", generic, 4), ("constructor", constructor, 2)] {
+        use rustc_target::callconv::PassMode;
+        let abi = cx.fn_abi_of_instance(root, ty::List::empty());
+        let layout = abi.ret.layout;
+        let ty::Adt(adt, args) = *layout.ty.kind() else { refuse("expected concrete Complex return"); };
+        if abi.conv != rustc_abi::CanonAbi::Rust || abi.c_variadic || abi.can_unwind
+            || abi.args.len() != argc || !abi.args.iter().all(|a| a.layout.ty == tcx.types.f128
+                && a.layout.size.bytes() == 16 && a.layout.align.bytes() == 16 && matches!(a.mode, PassMode::Direct(_)))
+            || !matches!(abi.ret.mode, PassMode::Indirect { .. }) || !adt.is_struct() || args.type_at(0) != tcx.types.f128
+            || tcx.item_name(adt.did()).as_str() != "Complex" || adt.non_enum_variant().fields.len() != 2
+            || !adt.non_enum_variant().fields.iter().map(|field| field.name.as_str()).eq(["re", "im"])
+            || layout.size.bytes() != 32 || layout.align.bytes() != 16
+            || !(0..2).all(|i| layout.fields.offset(i).bytes() == (16 * i) as u64 && layout.field(&cx, i).ty == tcx.types.f128)
+        { refuse("changed original Complex<f128> argument or aggregate ABI"); }
+        if label != "constructor" {
+            let record = format!("QCD_SRET\t{label}\t{}\t32\t16\tre@0/f128\tim@16/f128", identity(root));
+            ledger.update(record.as_bytes());
+            ledger.update(b"\n");
+            eprintln!("{record}");
+        }
+    }
+    let mut work = vec![public];
+    let mut seen = FxHashSet::default();
+    let mut rows = BTreeSet::new();
+    let mut identities = BTreeMap::new();
+    let mut div_sites = BTreeSet::new();
+    while let Some(i) = work.pop() {
+        if !seen.insert(i) { continue; }
+        if seen.len() > 512 { refuse("unexpected original complex division expansion"); }
+        let key = identity(i);
+        if identities.insert(key.clone(), i).is_some() { refuse("non-unique typed owner identity"); }
+        let abi = cx.fn_abi_of_instance(i, ty::List::empty());
+        let mut abi_text = format!("{:?}/{}/{}", abi.conv, abi.c_variadic, abi.can_unwind);
+        for a in std::iter::once(&abi.ret).chain(&abi.args) {
+            write!(abi_text, "\t{:?}/{:?}/{}/{}", a.layout.ty, a.mode, a.layout.size.bytes(), a.layout.align.bytes()).unwrap();
+        }
+        rows.insert(format!("N\t{key}\t{}\t{abi_text}", tcx.def_path_str(i.def_id())));
+        let Some(original) = owners.get(&i) else {
+            rows.insert(format!("O\t{key}\tNO_ORIGINAL_ITEM"));
+            continue;
+        };
+        for owner in original { rows.insert(format!("O\t{key}\t{owner}")); }
+        if i == div { continue; }
+        let body = tcx.instance_mir(i.def);
+        let norm = |t| i.instantiate_mir_and_normalize_erasing_regions(tcx, env, ty::EarlyBinder::bind(tcx, t));
+        for (bb, block) in body.basic_blocks.iter_enumerated() {
+            for (idx, stmt) in block.statements.iter().enumerate() {
+                if let StatementKind::Assign(pair) = &stmt.kind
+                    && let Rvalue::BinaryOp(op, operands) = &pair.1
+                    && norm(operands.0.ty(body, tcx)) == tcx.types.f128
+                {
+                    rows.insert(format!("F\t{key}\t{}\t{idx}\t{op:?}", bb.index()));
+                }
+            }
+            let func = match &block.terminator().kind {
+                TerminatorKind::Call { func, .. } => func,
+                TerminatorKind::TailCall { .. } | TerminatorKind::InlineAsm { .. } => refuse("unreviewed complex tail call or assembly"),
+                _ => continue,
+            };
+            let ty::FnDef(def, args) = *norm(func.ty(body, tcx)).kind() else { refuse("unresolved direct call"); };
+            let args = args.no_bound_vars().unwrap_or_else(|| refuse("bound call arguments"));
+            let target = Instance::try_resolve(tcx, env, def, args).ok().flatten()
+                .unwrap_or_else(|| refuse("missing exact callee"));
+            if target == div {
+                if i != generic || !matches!(bb.index(), 19 | 25) || !div_sites.insert(bb.index()) {
+                    refuse("changed original complex Div site");
+                }
+            }
+            rows.insert(format!("E\t{key}\t{}\t{}", bb.index(), identity(target)));
+            work.push(target);
+        }
+    }
+    if !seen.contains(&generic) || !div_sites.iter().copied().eq([19, 25]) {
+        refuse("missing exact complex division routes to Div");
+    }
+    for row in rows {
+        ledger.update(b"QCD_ROW\t"); ledger.update(row.as_bytes()); ledger.update(b"\n");
+        eprintln!("QCD_ROW\t{row}");
+    }
+    if ledger.finalize().to_hex().as_str() != "c8a02acfbc5e1d13c62861723f7d358725e66777b05a0af7aa118756181ef942"
+    { refuse("changed exact complex owner ledger"); }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE") {
+        use forge_ir::Linkage as FL;
+        use rustc_attr_ir::Linkage as RL;
+        use rustc_middle::mono::Visibility as V;
+        let tracked = [13232184085885024236, 1277883460860769509, 3764428897626141790].map(|id|
+            seen.iter().copied().find(|&i| quad_instance_hash(tcx, i) == (487512371845802820, id))
+                .unwrap_or_else(|| refuse("missing original tracked arithmetic import")));
+        let mut types = seen;
+        for i in tracked.into_iter().chain([div]) { types.remove(&i); }
+        let mut items = Vec::new();
+        for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
+            if cgu.name().as_str() != "compiler_builtins.194c668b7234616b-cgu.06" { continue; }
+            for (item, attrs) in cgu.items_in_deterministic_order(tcx) {
+                let MonoItem::Fn(i) = item else { continue; };
+                if !types.contains(&i) { continue; }
+                let linkage = match (attrs.linkage, attrs.visibility) {
+                    (RL::WeakAny, V::Default) if i == public => FL::Weak,
+                    (RL::Internal, V::Default) => FL::Local,
+                    _ => refuse("changed complex boundary linkage"),
+                };
+                items.push((i, linkage));
+            }
+        }
+        if items.len() != 4 { refuse("changed complex boundary owners"); }
+        crate::driver::audit_complex_boundary(tcx, public, generic, div, tracked, types, &items)
+            .unwrap_or_else(|e| refuse(&e.to_string()));
+        tcx.dcx().fatal("QCD_STAGE_END: original complex division boundary in memory only; no archive");
+    }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR") {
+        if !seen.contains(&constructor) || !owners.get(&constructor).is_some_and(|v| {
+            let name = crate::instance_symbol_name(tcx, constructor);
+            matches!(v.as_slice(), [s] if s == &format!("compiler_builtins.194c668b7234616b-cgu.08\tExternal\tHidden\t{name}"))
+        }) { refuse("unexpected original constructor source owner"); }
+        let body = tcx.instance_mir(constructor.def);
+        let block = &body.basic_blocks[START_BLOCK];
+        let local = |p: &Place<'tcx>, id| p.projection.is_empty() && p.local.index() == id;
+        let operand = |o: &Operand<'tcx>, n| matches!(o, Operand::Copy(p) | Operand::Move(p) if local(p, n));
+        if body.arg_count != 2 || body.basic_blocks.len() != 1
+            || !matches!(block.terminator().kind, TerminatorKind::Return)
+            || !matches!(block.statements.as_slice(), [stmt] if matches!(&stmt.kind,
+                StatementKind::Assign(pair) if local(&pair.0, 0)
+                    && matches!(&pair.1, Rvalue::Aggregate(kind, fields)
+                        if matches!(&**kind, rustc_middle::mir::AggregateKind::Adt(_, variant, _, _, None) if variant.index() == 0)
+                        && fields.len() == 2 && fields.iter().zip([1, 2]).all(|(f,n)| operand(f,n)))))
+        { refuse(&format!("changed Complex constructor MIR: {:?}", block.statements)); }
+        crate::driver::audit_complex_constructor(tcx, constructor).unwrap_or_else(|e| refuse(&e.to_string()));
+    }
+    tcx.dcx().fatal("QCD_END: original complex division owners and aggregate ABI; no complex object or archive");
 }

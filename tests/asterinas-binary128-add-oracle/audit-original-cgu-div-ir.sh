@@ -9,7 +9,7 @@ out=$root/$mode
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "8ec5e0fe696125cf853b6e689d1afafc51450923cb4b6ab63c70ce56d47c3a0f" "$plugin" | sha256sum -c -
+  "49bf1b0019550c223cf2754431df64ebbc4bc166cf5302e32652877075e20255" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -22,6 +22,12 @@ bits=("${stage[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS=1 FORGE_AUDIT_PINNED_QUAD
 case $mode in
  rint-owners) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS=1 FORGE_VERIFY=1); receipt='QRI_END:';;
  fmod-owners) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS=1 FORGE_VERIFY=1); receipt='QFM_END:';;
+ complex-owners) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_VERIFY=1); receipt='QCD_END:';;
+ complex-stage) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE=1 FORGE_VERIFY=1); receipt='QCD_STAGE_END:';;
+ complex-stage-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE=1); receipt='complex census requires the selected Div primitive alone';;
+ complex-constructor) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR=1 FORGE_VERIFY=1); receipt='QCD_END:';;
+ complex-constructor-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR=1); receipt='complex census requires the selected Div primitive alone';;
+ complex-owners-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1); receipt='complex census requires the selected Div primitive alone';;
  fmod-stage|fmod-objects|fmod-link-objects) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE=1 FORGE_VERIFY=1); receipt='QFM_STAGE_END:'
    if [[ $mode == fmod-objects || $mode == fmod-link-objects ]]; then args+=(FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE_OBJECTS=1); fi
    if [[ $mode == fmod-link-objects ]]; then args+=(FORGE_AUDIT_PINNED_QUAD_FMOD_REUSE_DIV=1); fi;;
@@ -96,7 +102,10 @@ env -i PATH=/work/tc09/bin:/usr/bin:/bin LD_LIBRARY_PATH=/work/tc09/lib \
     "${argv[@]}" "-Zcodegen-backend=$plugin" -Clto=off "${extra[@]}" >"$out/stdout" 2>"$out/stderr" || rc=$?
 test "$rc" -eq 1
 grep -F "$receipt" "$out/stderr"
-if [[ $mode == fmod-int-objects ]]; then
+if [[ $mode == complex-constructor ]]; then
+    test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name complex-new-08.o -print)"
+    test -f "$out/complex-new-08.o"
+elif [[ $mode == fmod-int-objects ]]; then
     test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name fmod-int-witness -print)"
     test "$(find "$out/fmod-int-witness" -maxdepth 1 -type f -name 'int-??.o' | wc -l)" -eq 8
 elif [[ $mode == fmod-objects || $mode == fmod-link-objects ]]; then
@@ -135,7 +144,23 @@ elif [[ $mode == div-objects || $mode == primitive-objects ]]; then
 else
 test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout -print)"
 fi
-if [[ $mode == fmod-owners-naked || $mode == fmod-mul-naked || $mode == fmod-stage-naked || $mode == fmod-int-objects-naked ]]; then
+if [[ $mode == complex-owners-naked || $mode == complex-constructor-naked || $mode == complex-stage-naked ]]; then
+    ! grep -q '^QCD_' "$out/stderr"
+elif [[ $mode == complex-owners || $mode == complex-constructor || $mode == complex-stage ]]; then
+    grep -E '^QCD_(SRET|ROW)' "$out/stderr" | sha256sum | grep -Fx '8585f906fb1c2b095a4f42f03582dacf6d5139d366bef337de2d8f315487d0a9  -'
+    if [[ $mode == complex-stage ]]; then
+        grep -Fx $'QCD_STAGE_ARITH\t2\t4\t3\t20' "$out/stderr"
+        grep -Fx $'QCD_STAGE_NATIVE\t19856\tae6f8e4844e77741c863465c827fdedb3550aa88cba9a9250d0c1e16c7a47f94' "$out/stderr"
+        grep $'^QCD_STAGE_IMPORT\t' "$out/stderr" | sha256sum | grep -Fx '7987ab19687c16328fd990d5ccfa822745480213f2fe43b5e3061868746324bb  -'
+    fi
+    if [[ $mode == complex-constructor ]]; then
+        grep -Fx $'QCD_CONSTRUCTOR_NATIVE\t2136\t3b0bf56f6d27df695bf244099cbd748c2a9a5d70d227f1ab981c68729b39a8cc' "$out/stderr"
+        printf '%s  %s\n' ec6691c678ee6816d1c5ab9b00c7dbd107f1d5a2edee4761bc4e499488ace72e "$out/complex-new-08.o" | sha256sum -c -
+    fi
+    grep -F $'QCD_SRET\tpublic\t' "$out/stderr"
+    grep -F $'QCD_SRET\tgeneric\t' "$out/stderr"
+    test "$(grep $'^QCD_ROW\tE\t1822944698280730987:11378569037821927640:Discriminant(0):\[f128\]\t\(19\|25\)\t487512371845802820:13207065961367959220:' "$out/stderr" | wc -l)" -eq 2
+elif [[ $mode == fmod-owners-naked || $mode == fmod-mul-naked || $mode == fmod-stage-naked || $mode == fmod-int-objects-naked ]]; then
     ! grep -q '^QFM_' "$out/stderr"
 elif [[ $mode == fmod-int || $mode == fmod-int-objects ]]; then
     grep -Fx $'QFM_INT_LEDGER\t9087f419e1f2e8ac7e015dabfe3fa48b6c492881db87c5fbef6540bbc81af746' "$out/stderr"

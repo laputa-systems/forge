@@ -4050,3 +4050,103 @@ pub(crate) fn audit_original_fmod_stage<'tcx>(
     }
     Ok(())
 }
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_complex_constructor<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    constructor: rustc_middle::ty::Instance<'tcx>,
+) -> Result<(), forge::Error> {
+    use forge_ir::{Linkage, Type};
+    use object::{Object, ObjectSymbol};
+    use std::io::Write;
+    let fail = |s: &str| forge::Error(format!("Complex constructor: {s}"));
+    let before = ModuleCx::new(tcx);
+    let old = crate::abi::sig_from_fn_abi(tcx, before.fn_abi(constructor));
+    let mut cx = ModuleCx::new(tcx);
+    cx.quad_complex_constructor = Some(constructor);
+    let root = cx.declare_instance(constructor, Linkage::Hidden);
+    crate::base::codegen_fn(&mut cx, constructor);
+    cx.finalize_constants();
+    forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+    let decl = cx.module.decls.func(root);
+    if cx.module.defined_funcs().count() != 1 || !decl.nounwind || !decl.sig.returns.is_empty()
+        || !old.returns.is_empty() || old.params.len() != 3 || decl.sig.params.len() != 5
+        || old.params[0] != decl.sig.params[0]
+        || !decl.sig.params[1..].iter().map(|x| x.ty).eq([Type::I64; 4])
+        || !cx.module.decls.datas.is_empty() || !cx.asm.is_empty()
+    { return Err(fail(&format!("expected one original sret pointer and four native scalar limbs: {:?} -> {:?}, nounwind={}", old, decl.sig, decl.nounwind))); }
+    let mut options = compile_options(tcx);
+    options.verify = true;
+    let bytes = crate::backend::compile_module(cx.module, &options).map_err(|e| fail(&e.to_string()))?;
+    let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+    if obj.architecture() != object::Architecture::X86_64 || obj.format() != object::BinaryFormat::Elf
+        || obj.kind() != object::ObjectKind::Relocatable || obj.symbols().any(|s| s.is_undefined() && s.name().is_ok_and(|n| !n.is_empty()))
+        || !obj.symbols().filter(|s| s.is_definition() && s.is_global()).filter_map(|s| s.name().ok())
+            .eq([crate::instance_symbol_name(tcx, constructor)])
+    { return Err(fail("unexpected object owner or import")); }
+    eprintln!("QCD_CONSTRUCTOR_NATIVE	{}	{}", bytes.len(), blake3::hash(&bytes).to_hex());
+    let dir = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing private output directory"))?;
+    std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join("complex-new-08.o"))
+        .and_then(|mut file| file.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_complex_boundary<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    public: rustc_middle::ty::Instance<'tcx>,
+    generic: rustc_middle::ty::Instance<'tcx>,
+    div: rustc_middle::ty::Instance<'tcx>,
+    tracked: [rustc_middle::ty::Instance<'tcx>; 3],
+    types: rustc_data_structures::fx::FxHashSet<rustc_middle::ty::Instance<'tcx>>,
+    items: &[(rustc_middle::ty::Instance<'tcx>, forge_ir::Linkage)],
+) -> Result<(), forge::Error> {
+    use forge_ir::{InstData, Type};
+    use object::{Object, ObjectSymbol};
+    let fail = |s: &str| forge::Error(format!("Complex boundary: {s}"));
+    let mut cx = ModuleCx::new(tcx);
+    cx.quad_complex_stage = types;
+    cx.quad_div_stage.insert(div);
+    cx.quad_rint_tracked.extend(tracked);
+    for &(i, linkage) in items { cx.declare_instance(i, linkage); }
+    for &(i, _) in items { crate::base::codegen_fn(&mut cx, i); }
+    cx.finalize_constants();
+    forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+    let public_id = cx.instances[&public];
+    let generic_id = cx.instances[&generic];
+    let original = ModuleCx::new(tcx);
+    for (root, id) in [(public, public_id), (generic, generic_id)] {
+        let old = crate::abi::sig_from_fn_abi(tcx, original.fn_abi(root));
+        let decl = cx.module.decls.func(id);
+        if decl.sig.params.len() != 9 || !decl.sig.returns.is_empty()
+            || old.params.len() != 5 || old.params[0] != decl.sig.params[0]
+            || !decl.sig.params[1..].iter().map(|slot| slot.ty).eq([Type::I64; 8])
+        { return Err(fail("complex call must carry one unchanged sret pointer and eight integer limbs")); }
+    }
+    let div_id = cx.instances[&div];
+    let leaves = tracked.map(|i| cx.instances[&i]);
+    let mut edges = [0u8; 4];
+    for (id, body) in cx.module.defined_funcs() {
+        for (_, inst) in body.layout_insts() {
+            let InstData::Call { callee, .. } = *body.inst(inst) else { continue; };
+            if let Some(k) = [div_id, leaves[0], leaves[1], leaves[2]].iter().position(|&x| x == callee) {
+                if id != generic_id { return Err(fail("unreviewed arithmetic owner")); }
+                edges[k] += 1;
+            }
+        }
+    }
+    if edges != [2, 4, 3, 20] { return Err(fail(&format!("changed exact arithmetic edges {edges:?}"))); }
+    eprintln!("QCD_STAGE_ARITH	2	4	3	20");
+    let mut options = compile_options(tcx);
+    options.verify = true;
+    let bytes = crate::backend::compile_module(cx.module, &options).map_err(|e| fail(&e.to_string()))?;
+    let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+    if obj.architecture() != object::Architecture::X86_64 || obj.format() != object::BinaryFormat::Elf
+        || obj.kind() != object::ObjectKind::Relocatable
+    { return Err(fail("unexpected object format")); }
+    for s in obj.symbols().filter(|s| s.is_undefined()) {
+        if let Ok(n) = s.name() && !n.is_empty() { eprintln!("QCD_STAGE_IMPORT	{n}"); }
+    }
+    eprintln!("QCD_STAGE_NATIVE	{}	{}", bytes.len(), blake3::hash(&bytes).to_hex());
+    Ok(())
+}
