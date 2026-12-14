@@ -707,7 +707,13 @@ pub(crate) fn native_fn_abi<'tcx>(
     tcx.arena.alloc(abi)
 }
 
-// Only used inside the original rint diagnostic's selected instance set.
+// Only checked input/output slots, not references, scalar pairs or sret.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn has_direct_fmod_quad<'tcx>(tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>) -> bool {
+    std::iter::once(&abi.ret).chain(&abi.args).any(|a| a.layout.ty == tcx.types.f128)
+}
+
+// Only used inside the selected original rint/fmod diagnostic instance sets.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn pinned_rint_stage_abi<'tcx>(
     tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,
@@ -1783,7 +1789,11 @@ fn codegen_call<'tcx>(
             && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 15494859977412619701)
             && crate::base::quad_instance_hash(fx.tcx, callee) == (487512371845802820, 13207065961367959220)
             && _site.is_some_and(|site| site.index() == 0);
-        if !fx.mcx.quad_div_stage.contains(&fx.instance) && !pow_div && !rounding_div {
+        let fmod_div = fx.mcx.quad_fmod_stage.contains(&fx.instance)
+            && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 11182447896290296811)
+            && crate::base::quad_instance_hash(fx.tcx, callee) == (487512371845802820, 13207065961367959220)
+            && _site.is_some_and(|site| site.index() == 16);
+        if !fx.mcx.quad_div_stage.contains(&fx.instance) && !pow_div && !rounding_div && !fmod_div {
             fx.tcx.dcx().fatal(format!("selected Div has unreviewed caller {:?}", callee));
         }
         pinned_div_wire_abi(fx.tcx, fn_abi)
@@ -1810,16 +1820,25 @@ fn codegen_call<'tcx>(
         if fx.mcx.quad_rint_tracked.contains(&callee) {
             let site = _site.map(|bb| bb.index());
             let target = crate::base::quad_instance_hash(fx.tcx, callee);
-            if !fx.mcx.quad_rint_stage.contains(&fx.instance)
+            let fmod_mul = fx.mcx.quad_fmod_stage.contains(&fx.instance)
+                && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 11182447896290296811)
+                && target == (487512371845802820, 3764428897626141790)
+                && matches!(site, Some(14 | 15));
+            if !fmod_mul && (!fx.mcx.quad_rint_stage.contains(&fx.instance)
                 || crate::base::quad_instance_hash(fx.tcx, fx.instance) != (1822944698280730987, 15494859977412619701)
                 || !matches!((target, site),
                     ((487512371845802820, 13232184085885024236), Some(8 | 14))
-                    | ((487512371845802820, 1277883460860769509), Some(10 | 12)))
-            { fx.tcx.dcx().fatal("unreviewed rounding Add/Sub call"); }
+                    | ((487512371845802820, 1277883460860769509), Some(10 | 12))))
+            { fx.tcx.dcx().fatal("unreviewed tracked quad call"); }
             Some(pinned_rint_arithmetic_abi(fx.tcx, fn_abi))
         } else if fx.mcx.quad_rint_stage.contains(&callee) {
             if !fx.mcx.quad_rint_stage.contains(&fx.instance) {
                 fx.tcx.dcx().fatal("unreviewed caller into original rounding stage");
+            }
+            Some(pinned_rint_stage_abi(fx.tcx, fn_abi))
+        } else if fx.mcx.quad_fmod_stage.contains(&callee) && has_direct_fmod_quad(fx.tcx, fn_abi) {
+            if !fx.mcx.quad_fmod_stage.contains(&fx.instance) {
+                fx.tcx.dcx().fatal("unreviewed caller into original fmod stage");
             }
             Some(pinned_rint_stage_abi(fx.tcx, fn_abi))
         } else { None }

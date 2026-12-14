@@ -518,6 +518,17 @@ impl CodegenBackend for ForgeCodegenBackend {
                 || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL")))
             || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_MUL")
                 && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_MUL")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_INT")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_INT")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_MUL")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE_OBJECTS")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_REUSE_DIV")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE_OBJECTS"))
         {
             tcx.dcx().fatal("fmod census requires the selected Div primitive without another slice or object export");
         }

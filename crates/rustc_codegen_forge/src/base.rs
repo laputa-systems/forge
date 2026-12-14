@@ -82,6 +82,8 @@ pub(crate) struct ModuleCx<'tcx> {
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_div_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_fmod_stage: FxHashSet<Instance<'tcx>>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_rint_stage: FxHashSet<Instance<'tcx>>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_rint_tracked: FxHashSet<Instance<'tcx>>,
@@ -230,6 +232,8 @@ impl<'tcx> ModuleCx<'tcx> {
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_div_primitive: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_fmod_stage: FxHashSet::default(),
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_rint_stage: FxHashSet::default(),
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_rint_tracked: FxHashSet::default(),
@@ -293,7 +297,8 @@ impl<'tcx> ModuleCx<'tcx> {
             wire = self.tcx.arena.alloc(crate::abi::pinned_rint_arithmetic_abi(self.tcx, abi));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-        if self.quad_rint_stage.contains(&instance) {
+        if self.quad_rint_stage.contains(&instance) || (self.quad_fmod_stage.contains(&instance)
+            && crate::abi::has_direct_fmod_quad(self.tcx, abi)) {
             wire = self.tcx.arena.alloc(crate::abi::pinned_rint_stage_abi(self.tcx, abi));
         }
         let abi = wire;
@@ -1108,6 +1113,7 @@ pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx
             fn drop(&mut self) { QUAD_WIRE_BODY.set(self.0); }
         }
         Scope(QUAD_WIRE_BODY.replace(mcx.quad_cmp_stage.contains(&instance) || mcx.quad_div_stage.contains(&instance)
+            || mcx.quad_fmod_stage.contains(&instance)
             || mcx.quad_rint_stage.contains(&instance)
             || mcx.quad_pow_stage.contains(&instance)
             || mcx.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)
@@ -4738,10 +4744,16 @@ fn audit_original_fmod_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> !
     let mut owners = FxHashMap::<_, Vec<_>>::default();
     let mut public = None;
     let mut generic = None;
+    let mut int_roots = BTreeMap::new();
     for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
         for (item, attrs) in cgu.items_in_deterministic_order(tcx) {
             let MonoItem::Fn(i) = item else { continue };
             let name = crate::instance_symbol_name(tcx, i);
+            if matches!(name, "__udivti3" | "__umodti3")
+                && (attrs.linkage != rustc_attr_ir::Linkage::WeakAny
+                    || attrs.visibility != rustc_middle::mono::Visibility::Default
+                    || int_roots.insert(name, i).is_some())
+            { refuse("ambiguous original integer provider"); }
             if name == "fmodf128" && (attrs.linkage != rustc_attr_ir::Linkage::WeakAny
                 || public.replace(i).is_some())
             { refuse("expected one original weak fmodf128 export"); }
@@ -4755,7 +4767,9 @@ fn audit_original_fmod_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> !
     }
     let Some(public) = public else { refuse("missing weak public root"); };
     let Some(generic) = generic else { refuse("missing exact generic root"); };
-    let mut work = vec![public];
+    let int_only = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_INT");
+    if int_roots.len() != 2 { refuse("missing original u128 division or remainder provider"); }
+    let mut work: Vec<_> = if int_only { int_roots.into_values().collect() } else { vec![public] };
     let mut seen = FxHashSet::default();
     let mut rows = BTreeSet::new();
     let mut identities = BTreeMap::new();
@@ -4790,6 +4804,10 @@ fn audit_original_fmod_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> !
             }
             let func = match &block.terminator().kind {
                 TerminatorKind::Call { func, .. } => func,
+                TerminatorKind::InlineAsm { template, operands, options, targets, unwind, .. } if int_only => {
+                    rows.insert(format!("A\t{key}\t{}\t{template:?}\t{operands:?}\t{options:?}\t{targets:?}\t{unwind:?}", bb.index()));
+                    continue;
+                }
                 TerminatorKind::TailCall { .. } | TerminatorKind::InlineAsm { .. } => refuse("unreviewed fmod tail call or assembly"),
                 _ => continue,
             };
@@ -4805,7 +4823,8 @@ fn audit_original_fmod_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> !
             work.push(target);
         }
     }
-    if !seen.contains(&generic) || div_edges != 1 { refuse("missing exact fmod route to Div"); }
+    if !int_only && (!seen.contains(&generic) || div_edges != 1) { refuse("missing exact fmod route to Div"); }
+    if int_only && (seen.contains(&generic) || div_edges != 0) { refuse("unexpected quad dependency in integer closure"); }
     let mut ledger = blake3::Hasher::new();
     for row in rows {
         ledger.update(b"QFM_ROW\t");
@@ -4813,7 +4832,59 @@ fn audit_original_fmod_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> !
         ledger.update(b"\n");
         eprintln!("QFM_ROW\t{row}");
     }
-    if ledger.finalize().to_hex().as_str() != "9e0607fff6b7ef6d542850a9ec78eac3caea654ce0a171e96231ca61a1f8e6da" { refuse("changed original fmod graph"); }
+    let digest = ledger.finalize().to_hex();
+    if !int_only && digest.as_str() != "9e0607fff6b7ef6d542850a9ec78eac3caea654ce0a171e96231ca61a1f8e6da" { refuse("changed original fmod graph"); }
+    if int_only {
+        eprintln!("QFM_INT_LEDGER\t{digest}");
+        tcx.dcx().fatal("QFM_INT_END: original integer provider census, including inline assembly; no lowering");
+    }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE") {
+        use forge_ir::Linkage as FL;
+        use rustc_attr_ir::Linkage as RL;
+        use rustc_middle::mono::Visibility as V;
+        let mul = seen.iter().copied().find(|&i| quad_instance_hash(tcx, i) == (487512371845802820, 3764428897626141790));
+        if !int_only && mul.is_none() { refuse("missing tracked f128 Mul"); }
+        let mut stage = seen;
+        if let Some(mul) = mul { stage.remove(&mul); }
+        stage.remove(&div);
+        stage.retain(|i| owners.contains_key(i));
+        let mut groups = BTreeMap::<u8, Vec<(Instance<'tcx>, FL)>>::new();
+        let reuse_div = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_REUSE_DIV");
+        let shared: BTreeSet<_> = include_str!("quad_fmod_shared_div.txt").lines().collect();
+        let mut reused = BTreeSet::new();
+        for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
+            for (item, attrs) in cgu.items_in_deterministic_order(tcx) {
+                let MonoItem::Fn(i) = item else { continue };
+                if !stage.contains(&i) { continue; }
+                let group = cgu.name().as_str().strip_prefix("compiler_builtins.194c668b7234616b-cgu.")
+                    .and_then(|n| n.parse::<u8>().ok()).unwrap_or_else(|| refuse("changed fmod CGU owner"));
+                let linkage = match (attrs.linkage, attrs.visibility) {
+                    (RL::WeakAny, V::Default) => FL::Weak,
+                    (RL::Internal, _) => FL::Local,
+                    (RL::External, V::Hidden | V::Default) => FL::Hidden,
+                    _ => refuse("unexpected fmod linkage"),
+                };
+                if reuse_div {
+                    let name = crate::instance_symbol_name(tcx, i);
+                    let row = format!("{group:02}\t{name}");
+                    if shared.contains(row.as_str()) {
+                        if linkage != FL::Hidden || crate::abi::has_direct_fmod_quad(tcx, cx.fn_abi_of_instance(i, ty::List::empty()))
+                            || !reused.insert(row)
+                        { refuse("unexpected shared Div provider or ABI"); }
+                        continue;
+                    }
+                }
+                groups.entry(group).or_default().push((i, linkage));
+            }
+        }
+        if reuse_div {
+            if reused.len() != 26 || reused.iter().map(String::as_str).ne(shared) { refuse("changed shared Div owners"); }
+            for row in reused { eprintln!("QFM_SHARED_DIV\t{row}"); }
+        }
+        crate::driver::audit_original_fmod_stage(tcx, stage, div, mul, groups)
+            .unwrap_or_else(|e| refuse(&e.to_string()));
+        tcx.dcx().fatal("QFM_STAGE_END: original fmod subsets compiled in memory; no archive");
+    }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_MUL") {
         use rustc_attr_ir::Linkage as RL;
         use rustc_middle::mono::Visibility as V;

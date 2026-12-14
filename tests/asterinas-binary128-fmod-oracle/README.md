@@ -41,3 +41,34 @@ The Forge link rejects omission of either native object and rejects
 an explicit second provider before linking. No LLVM input is present
 in the Forge executable. Backend SHA-256:
 `1de0da85190d2a98ee20e5111ff577f99365b85980126d877356af27b0f35503`.
+
+## Native remainder link checkpoint
+
+`fmod-stage` compiles the 152 selected original definitions (including
+CGU-local copies) across 15 units. The exact source routes reach tracked Mul
+at blocks 14/15 and Div at block 16, with the original caller-location
+argument. `fmod-objects` saves the private object witnesses. In
+`fmod-link-objects`, the 26 non-quad definitions shared with the previously
+verified Div closure keep their original Div providers. The original fmod
+and Div objects contain byte-identical code and identical relocation
+records for each shared symbol.
+
+Put the exact `primitive-objects` and `fmod-mul` replays under one provider
+root; regenerate the isolated Forge Mul provider there with directory
+`mul/`. Run `audit-native-stage.sh` with the full and deduplicated
+`fmod-witness/` directories, the provider root, pinned `rust-lld`, and a
+fresh output directory. Duplicates fail without the shared-owner selection.
+With the selection, the real probe's only unresolved imports are
+`__udivti3` and `__umodti3`; the candidate does not exist. No LLVM object
+was supplied, and no end-to-end native pass is claimed.
+
+The read-only `fmod-int` census finds 15 typed instances, 18 direct edges
+and one inline assembly site: the original x86-64 `div` at block 1 of
+`u128_by_u64_div_rem` (typed ID `9910058389224409623`), with the exact
+RAX/RDX in/out and constrained divisor register. Qualify the original two
+unsigned-wide roots and this exact assembly route independently before
+re-running the fmod candidate. No generic assembly allowance, replacement
+arithmetic routine, or weakened recursion guard is part of this step.
+
+Pinned backend SHA-256:
+`209a9a6c27f30725e708595e8c802a2c13a1f33ddac85e333bb1a9e77a858441`.
