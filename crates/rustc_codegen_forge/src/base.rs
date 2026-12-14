@@ -82,6 +82,10 @@ pub(crate) struct ModuleCx<'tcx> {
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_div_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_rint_stage: FxHashSet<Instance<'tcx>>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_rint_tracked: FxHashSet<Instance<'tcx>>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_rint_eq: Option<(Instance<'tcx>, Instance<'tcx>)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_rint_arithmetic: Option<(Instance<'tcx>, Instance<'tcx>, BinOp)>,
@@ -226,6 +230,10 @@ impl<'tcx> ModuleCx<'tcx> {
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_div_primitive: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_rint_stage: FxHashSet::default(),
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_rint_tracked: FxHashSet::default(),
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_rint_eq: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_rint_arithmetic: None,
@@ -281,8 +289,12 @@ impl<'tcx> ModuleCx<'tcx> {
             wire = self.tcx.arena.alloc(crate::abi::pinned_pow_wire_abi(self.tcx, abi));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-        if self.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance) {
+        if self.quad_rint_tracked.contains(&instance) || self.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance) {
             wire = self.tcx.arena.alloc(crate::abi::pinned_rint_arithmetic_abi(self.tcx, abi));
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if self.quad_rint_stage.contains(&instance) {
+            wire = self.tcx.arena.alloc(crate::abi::pinned_rint_stage_abi(self.tcx, abi));
         }
         let abi = wire;
         self.fn_abis.borrow_mut().insert(instance, abi);
@@ -1096,6 +1108,7 @@ pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx
             fn drop(&mut self) { QUAD_WIRE_BODY.set(self.0); }
         }
         Scope(QUAD_WIRE_BODY.replace(mcx.quad_cmp_stage.contains(&instance) || mcx.quad_div_stage.contains(&instance)
+            || mcx.quad_rint_stage.contains(&instance)
             || mcx.quad_pow_stage.contains(&instance)
             || mcx.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)
             || mcx.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance)
@@ -4409,8 +4422,56 @@ fn audit_original_rint_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> !
         }
     }
     if !seen.contains(&status) || div_sites != 1 { refuse("weak roots did not reach exact status and Div"); }
-    eprintln!("QRI_LAYOUT\t{}\t32\t16\tval@0/f128\tstatus@16/1", id(status));
-    for row in rows { eprintln!("QRI_ROW\t{row}"); }
+    let layout_row = format!("QRI_LAYOUT\t{}\t32\t16\tval@0/f128\tstatus@16/1", id(status));
+    eprintln!("{layout_row}");
+    for row in &rows { eprintln!("QRI_ROW\t{row}"); }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_STAGE") {
+        // The receipt fixes the original owner, monomorph, ABI and direct
+        // MIR edges before any of them may use the diagnostic carrier.
+        let mut ledger = blake3::Hasher::new();
+        ledger.update(layout_row.as_bytes());
+        ledger.update(b"\n");
+        for row in &rows {
+            ledger.update(b"QRI_ROW\t");
+            ledger.update(row.as_bytes());
+            ledger.update(b"\n");
+        }
+        if ledger.finalize().to_hex().as_str() != "26f07bc6dab3a5f341ac08c1b5e02a7bf8146ef04abed98794f2b3cb3fc8b664" {
+            refuse("changed pinned rounding graph");
+        }
+        use forge_ir::Linkage as FL;
+        let select = |item| seen.iter().copied().find(|&i| quad_instance_hash(tcx, i) == (487512371845802820, item))
+            .unwrap_or_else(|| refuse("missing original rounding arithmetic leaf"));
+        let tracked = [select(13232184085885024236), select(1277883460860769509)];
+        let eq = select(12164383975485113450);
+        let mut stage = seen.clone();
+        for leaf in [div, eq, tracked[0], tracked[1]] { stage.remove(&leaf); }
+        if stage.len() != 18 || rows.len() != 75 { refuse("changed rounding cohort"); }
+        let mut groups = BTreeMap::<u8, Vec<(Instance<'tcx>, FL)>>::new();
+        for unit in tcx.collect_and_partition_mono_items(()).codegen_units {
+            for (mono, attrs) in unit.items_in_deterministic_order(tcx) {
+                let MonoItem::Fn(i) = mono else { continue };
+                if !stage.contains(&i) { continue; }
+                let group = unit.name().as_str().strip_prefix("compiler_builtins.194c668b7234616b-cgu.")
+                    .and_then(|n| n.parse::<u8>().ok()).unwrap_or_else(|| refuse("changed rounding CGU"));
+                use rustc_attr_ir::Linkage as RL;
+                use rustc_middle::mono::Visibility as V;
+                let link = match (attrs.linkage, attrs.visibility) {
+                    (RL::WeakAny, V::Default) => FL::Weak,
+                    (RL::Internal, _) => FL::Local,
+                    (RL::External, V::Hidden | V::Default) => FL::Hidden,
+                    _ => refuse("unexpected rounding ownership"),
+                };
+                groups.entry(group).or_default().push((i, link));
+            }
+        }
+        if groups.iter().map(|(g, members)| (*g, members.len())).ne(
+            [(0, 6), (1, 2), (6, 1), (7, 2), (8, 1), (11, 1), (13, 4), (14, 1)])
+        { refuse("changed native rounding owner cohorts"); }
+        crate::driver::audit_original_rint_stage(tcx, &stage, div, tracked, groups)
+            .unwrap_or_else(|e| refuse(&e.to_string()));
+        tcx.dcx().fatal("QRI_STAGE_END: selected original rounding compiled; no archive");
+    }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_EQ") {
         use rustc_attr_ir::Linkage;
         use rustc_middle::mono::Visibility;

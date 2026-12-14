@@ -3927,3 +3927,56 @@ impl WriteBackendMethods for ForgeDriver {
         ForgeBuffer(std::sync::Mutex::new(Some(module)))
     }
 }
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_original_rint_stage<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    stage: &rustc_data_structures::fx::FxHashSet<rustc_middle::ty::Instance<'tcx>>,
+    div: rustc_middle::ty::Instance<'tcx>,
+    tracked: [rustc_middle::ty::Instance<'tcx>; 2],
+    groups: std::collections::BTreeMap<u8, Vec<(rustc_middle::ty::Instance<'tcx>, forge_ir::Linkage)>>,
+) -> Result<(), forge::Error> {
+    use object::{Object, ObjectSymbol};
+    let fail = |s: &str| forge::Error(format!("original rounding stage: {s}"));
+    let mut options = compile_options(tcx);
+    options.verify = true;
+    let export = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_TEST_OBJECTS");
+    let mut outputs = Vec::new();
+    for (group, items) in groups {
+        let mut cx = ModuleCx::new(tcx);
+        cx.quad_rint_stage = stage.clone();
+        cx.quad_rint_tracked.extend(tracked);
+        cx.quad_div_stage.insert(div);
+        for &(item, linkage) in &items { cx.declare_instance(item, linkage); }
+        for &(item, _) in &items {
+            eprintln!("QRI_STAGE_LOWER\t{group:02}\t{}", crate::instance_symbol_name(tcx, item));
+            crate::base::codegen_fn(&mut cx, item);
+        }
+        cx.finalize_constants();
+        forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+        let bytes = crate::backend::compile_module(cx.module, &options)
+            .map_err(|e| fail(&format!("native .{group:02}: {e}")))?;
+        let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+        if obj.format() != object::BinaryFormat::Elf || obj.kind() != object::ObjectKind::Relocatable
+            || obj.architecture() != object::Architecture::X86_64
+        { return Err(fail("unexpected native object format")); }
+        for symbol in obj.symbols().filter(|s| s.is_undefined()) {
+            if let Ok(name) = symbol.name() && !name.is_empty() {
+                eprintln!("QRI_STAGE_IMPORT\t{group:02}\t{name}");
+            }
+        }
+        eprintln!("QRI_STAGE_NATIVE\t{group:02}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+        if export { outputs.push((group, bytes)); }
+    }
+    if export {
+        use std::io::Write;
+        let dir = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing private output dir"))?
+            .join("rounding-witness");
+        std::fs::create_dir(&dir).map_err(|e| fail(&e.to_string()))?;
+        for (cgu, bytes) in outputs {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(format!("rint-{cgu:02}.o")))
+                .and_then(|mut file| file.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+        }
+    }
+    Ok(())
+}

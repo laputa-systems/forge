@@ -707,6 +707,29 @@ pub(crate) fn native_fn_abi<'tcx>(
     tcx.arena.alloc(abi)
 }
 
+// Only used inside the original rint diagnostic's selected instance set.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_rint_stage_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,
+) -> FnAbi<'tcx, Ty<'tcx>> {
+    use rustc_target::callconv::Uniform;
+    if !matches!(abi.conv, CanonAbi::C | CanonAbi::Rust) || abi.c_variadic || abi.can_unwind {
+        tcx.dcx().fatal("changed original rounding calling convention");
+    }
+    let mut wire = abi.clone();
+    for a in std::iter::once(&mut wire.ret).chain(&mut wire.args) {
+        if a.layout.ty != tcx.types.f128 { continue; }
+        if a.layout.size.bytes() != 16 || a.layout.align.bytes() != 16
+            || !matches!(a.mode, PassMode::Direct(_))
+        { tcx.dcx().fatal("changed original rounding f128 scalar slot"); }
+        a.mode = PassMode::Cast {
+            cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+            pad_i32_count: 0,
+        };
+    }
+    wire
+}
+
 // The audited Div signature must not depend on whether declaration
 // precedes the per-body f128 carrier scope. This helper is not routed into
 // regular declarations or calls outside the pinned diagnostic.
@@ -1756,7 +1779,11 @@ fn codegen_call<'tcx>(
             && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 17224833958289670274)
             && crate::base::quad_instance_hash(fx.tcx, callee) == (487512371845802820, 13207065961367959220)
             && _site.is_some_and(|site| site.index() == 8);
-        if !fx.mcx.quad_div_stage.contains(&fx.instance) && !pow_div {
+        let rounding_div = fx.mcx.quad_rint_stage.contains(&fx.instance)
+            && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 15494859977412619701)
+            && crate::base::quad_instance_hash(fx.tcx, callee) == (487512371845802820, 13207065961367959220)
+            && _site.is_some_and(|site| site.index() == 0);
+        if !fx.mcx.quad_div_stage.contains(&fx.instance) && !pow_div && !rounding_div {
             fx.tcx.dcx().fatal(format!("selected Div has unreviewed caller {:?}", callee));
         }
         pinned_div_wire_abi(fx.tcx, fn_abi)
@@ -1778,6 +1805,25 @@ fn codegen_call<'tcx>(
         }
         pinned_mul_assign_wire_abi(fx.tcx, fn_abi)
     });
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    let rounding_wire = instance.and_then(|callee| {
+        if fx.mcx.quad_rint_tracked.contains(&callee) {
+            let site = _site.map(|bb| bb.index());
+            let target = crate::base::quad_instance_hash(fx.tcx, callee);
+            if !fx.mcx.quad_rint_stage.contains(&fx.instance)
+                || crate::base::quad_instance_hash(fx.tcx, fx.instance) != (1822944698280730987, 15494859977412619701)
+                || !matches!((target, site),
+                    ((487512371845802820, 13232184085885024236), Some(8 | 14))
+                    | ((487512371845802820, 1277883460860769509), Some(10 | 12)))
+            { fx.tcx.dcx().fatal("unreviewed rounding Add/Sub call"); }
+            Some(pinned_rint_arithmetic_abi(fx.tcx, fn_abi))
+        } else if fx.mcx.quad_rint_stage.contains(&callee) {
+            if !fx.mcx.quad_rint_stage.contains(&fx.instance) {
+                fx.tcx.dcx().fatal("unreviewed caller into original rounding stage");
+            }
+            Some(pinned_rint_stage_abi(fx.tcx, fn_abi))
+        } else { None }
+    });
     let stage_cmp = instance.is_some_and(|callee| fx.mcx.quad_cmp_stage.contains(&callee));
     if stage_cmp && !fx.mcx.quad_cmp_stage.contains(&fx.instance)
         && fn_abi.args.iter().any(|a| a.layout.ty == fx.tcx.types.f128)
@@ -1792,7 +1838,7 @@ fn codegen_call<'tcx>(
     }
     let fn_abi = native_fn_abi(fx.tcx, fn_abi, stage_cmp);
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-    let fn_abi = div_wire.as_ref().or(pow_wire.as_ref()).or(mul_assign_wire.as_ref()).unwrap_or(fn_abi);
+    let fn_abi = div_wire.as_ref().or(pow_wire.as_ref()).or(mul_assign_wire.as_ref()).or(rounding_wire.as_ref()).unwrap_or(fn_abi);
     let is_cold = fn_sig.abi() == ExternAbi::RustCold
         || instance.is_some_and(|i| fx.tcx.codegen_instance_attrs(i.def).flags.contains(CodegenFnAttrFlags::COLD));
     if is_cold {

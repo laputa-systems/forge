@@ -365,3 +365,40 @@ on execution. The Forge ELF digest is
 `d6f65de446327099e2d27a790e639ca359bb5cfbc57bb85608888661ffc916a9`.
 This qualifies the last arithmetic leaf required by rounding, not the
 original `rint_status` callers, full archive, or guest.
+
+### End-to-end original nearest-even rounding
+
+`rint-stage` compiles eight original CGU subsets in memory with the exact
+22-instance, 28-edge ledger pinned before selected lowering. Only direct
+binary128 slots use two integer limbs. The status return stays indirect
+(32 bytes, 16-byte alignment, quad at byte 0 and status at byte 16).
+The local RustCall closure and hidden `FpResult::new::<f128>` are linked
+from the original .07 and .13, not replaced. Div, tracked Add/Sub, and
+pointer-input Eq resolve to the previously qualified native providers.
+The script checks the native object and import ledgers. The object flag
+without the original staged proof is refused (`rint-stage-naked`).
+
+Replay `rint-objects` for its private witness, then put the independent
+`primitive-objects`, `rint-arith-objects`, and `rint-eq-object` replays
+under one private root. In the same root, use `emit-quad-add.sh` in
+`sub` mode with output `addsub/` and the comparison oracle's
+`emit-cmp.sh` with output `cmp/`. Invoke `run-original-rint.sh` with
+the `rint-objects` directory, the provider root, the pinned reference
+archive and linker, and a fresh output directory. The pinned backend
+SHA-256 is `44cbbdec1d3234dabbd9fb08b2bcb6bc78a3ddfe8378528cbe78f602750c208b`.
+
+The native link has one provider for the shared .14 u128 shift; both
+copies of its nonrelocating machine code must match and linking both
+must fail with an explicit duplicate-symbol error. Removing the Rust
+Div leaf, the Rust Eq leaf, the C Add/Sub provider, or the C comparator
+leaves its expected unresolved symbol. The candidate includes no LLVM
+archive, bitcode or fallback; LLVM runs only in the separate reference
+link. Both ran 395,220 cases per entry through `rintf128`,
+`roundevenf128` and the hidden status root. Wrong tie, status slot,
+limb order, and missing-provider controls failed as expected. Native
+executable SHA-256:
+`ef1121428086575b1b1c242d7bc0dab274be0f9cd6865ae5e1791bef22e5e029`.
+
+This is a pinned nearest-even rounding proof, not a dynamic rounding
+mode or hardware exception test, full archive acceptance, or a guest
+boot. Production/default admission is unchanged.
