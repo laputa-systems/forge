@@ -499,8 +499,21 @@ only run the compilers that way, not your programs.
 * `FORGE_VERBOSE=1` prints what was chosen.
 
 Build scripts, and crates whose root file's directory holds less than
-150 kB of `.rs` files, get one thread whatever the mode, unless
-`FORGE_THREADS` is set. The parallel frontend costs CPU on every unit it is
+150 kB of `.rs` files (and on 1-4 core builds with at least 40 packages in
+`Cargo.lock`, non-primary transitive dependencies, proc-macros, tests, and
+standalone targets, where Cargo already saturates all cores across concurrent
+crates), get one thread whatever the mode, unless `FORGE_THREADS` is set.
+Standalone files in `examples/`, `tests/`, `benches/`, and `src/bin/` count
+only their own file, matching `<stem>/` module directory, and `common` helper
+rather than unrelated sibling targets. Optimized non-test, non-standalone
+final artifacts (such as a `--release` `src/main.rs` binary or `cdylib`, which
+compile alone at the end of a build or during an edit-rebuild loop and often
+expand proc-macros into thousands of lines), as well as non-test,
+non-standalone primary packages (counting 4 kB per `#[derive(...)]`
+attribute toward the 150 kB threshold so derive-heavy workspace crates keep
+parallel frontend threads) and final artifacts with at least 150 kB of
+source, keep the build's frontend threads. The parallel frontend
+costs CPU on every unit it is
 on (about 10% with no second thread to run, half as much again with them)
 and only pays on a crate large enough to keep its threads busy. On six
 projects (cold and incremental dev, O1 and release builds, 4 threads, Ryzen
@@ -524,7 +537,7 @@ changes; set `FORGE_THREADS` to share the store between modes.
 **Stable toolchains.** A stable rustc takes `-Zthreads` only with
 `RUSTC_BOOTSTRAP=1`. Forge sets that on the units its backend compiles, for
 `-Zcodegen-backend`, and on no other unit. So on stable, those units get the
-mode's threads, with the same 150 kB rule, and the units LLVM compiles
+mode's threads, with the same small-crate rule, and the units LLVM compiles
 (`--llvm`, fallbacks, the metadata-only units of `check`) keep one thread:
 `RUSTC_BOOTSTRAP=1` is never set for the parallel frontend alone.
 `RUSTC_BOOTSTRAP=-1` turns both options off. Before the first build with a
@@ -721,7 +734,7 @@ The target's `proc_macro`, which cargo builds with std, stays on LLVM there
 AArch64; nothing links it into the program). The sources are remapped to
 `/rustc/<commit>`, as in the prebuilt std: no home directory in panic
 locations, and the store shares the crates between users. On the Shopify
-Function benchmark (`benchmarks/shopify-function`), `Oz` with the
+Function benchmark ([upstream benchmark fixture](https://github.com/0xtlt/forge/tree/349bab09df746bb4e036789a39e9a7d60cc1ce93/benchmarks/shopify-function)), `Oz` with the
 whole-program step goes from 131.0 KB to 127.4 KB with std in the program
 (LLVM's fat LTO: 119.0 KB), 3.75M instructions on the 200-line cart (LLVM
 4.19M); at `O3` it is 4 KB larger than without (std at -O2 inlined into the

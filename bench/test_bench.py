@@ -6,7 +6,6 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import math
 import os
 import shutil
 import signal
@@ -20,6 +19,11 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
+
+if __package__:
+    from . import laravel_rust as chirper
+else:
+    import laravel_rust as chirper
 
 BENCH_PATH = Path(__file__).resolve().with_name("bench.py")
 _SPEC = importlib.util.spec_from_file_location("forge_bench", BENCH_PATH)
@@ -282,19 +286,20 @@ class MergeAndMarkdownReportTests(unittest.TestCase):
                     },
                 },
             }
-            bun_json = {
+            rust_apps_json = {
                 "schema_version": 1,
                 "generated_at": "2026-12-06T10:05:00Z",
                 "host": {"target": "x86_64-unknown-linux-gnu"},
                 "refs": self._base_refs(),
                 "config": {"max_regression_pct": 5.0},
                 "suites": {
-                    "bun": {
+                    "ripgrep": {
                         "status": "ok",
-                        "bun_toolchain": "nightly-2026-11-01",
-                        "cargo": {"status": "ok", "cold_wall_s": 420.0, "rust_rebuild_wall_s": 55.0, "relink_wall_s": 12.0, "stripped_size_bytes": 95_000_000, "rust_text_size_bytes": 14_000_000, "fallbacks": 0, "startup_median_s": 0.008, "bun_build_median_s": 0.040, "bun_build_identical": True, "archive_mode_0700": {"status": "pass"}},
-                        "baseline": {"status": "ok", "cold_wall_s": 340.0, "rust_rebuild_wall_s": 25.0, "relink_wall_s": 11.0, "stripped_size_bytes": 89_000_000, "rust_text_size_bytes": 11_000_000, "fallbacks": 1, "startup_median_s": 0.008, "bun_build_median_s": 0.041, "bun_build_identical": True, "archive_mode_0700": {"status": "fail"}},
-                        "head": {"status": "ok", "cold_wall_s": 330.0, "rust_rebuild_wall_s": 22.0, "relink_wall_s": 10.5, "stripped_size_bytes": 88_000_000, "rust_text_size_bytes": 10_500_000, "fallbacks": 0, "startup_median_s": 0.0078, "bun_build_median_s": 0.039, "bun_build_identical": True, "archive_mode_0700": {"status": "pass"}},
+                        "toolchain": "1.100.1",
+                        "identical_stdout": True,
+                        "cargo": {"status": "ok", "cold_wall_s": 18.0, "warm_wall_s": 1.2, "noop_wall_s": 0.12, "binary_size_bytes": 6_000_000, "stripped_size_bytes": 4_200_000, "runtime_median_s": 0.030, "output_matches_cargo": True, "fallbacks": 0},
+                        "baseline": {"status": "ok", "cold_wall_s": 10.0, "warm_wall_s": 0.7, "noop_wall_s": 0.05, "binary_size_bytes": 5_600_000, "stripped_size_bytes": 4_000_000, "runtime_median_s": 0.029, "output_matches_cargo": True, "fallbacks": 0},
+                        "head": {"status": "ok", "cold_wall_s": 9.5, "warm_wall_s": 0.65, "noop_wall_s": 0.04, "binary_size_bytes": 5_500_000, "stripped_size_bytes": 3_950_000, "runtime_median_s": 0.028, "output_matches_cargo": True, "fallbacks": 0},
                     }
                 },
             }
@@ -337,7 +342,7 @@ class MergeAndMarkdownReportTests(unittest.TestCase):
 
             for fname, payload in (
                 ("core.json", core_json),
-                ("bun.json", bun_json),
+                ("rust-apps.json", rust_apps_json),
                 ("shard1.json", shard1_json),
                 ("shard2.json", shard2_json),
             ):
@@ -382,7 +387,7 @@ class MergeAndMarkdownReportTests(unittest.TestCase):
             self.assertIn("forge HEAD", md)
             self.assertIn("nbody", md)
             self.assertIn(":warning:", md)
-            self.assertIn("Bun.Archive", md)
+            self.assertIn("### `ripgrep`", md)
             self.assertIn("Regressed Crates (1)", md)
             self.assertIn("`tokio`", md)
             self.assertIn("Newly fixed builds (1)", md)
@@ -481,87 +486,18 @@ class CleanupAndEnvironmentTests(unittest.TestCase):
         self.assertFalse(created_dirs[0].exists())
         self.assertIn("cleaned temp workdir", err_buf.getvalue())
 
-    def test_patch_bun_rust_scripts_real_units_ts_and_assertions(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            bun_root = Path(tmp)
-            units_ts = bun_root / "scripts" / "build" / "rust" / "units.ts"
-            units_ts.parent.mkdir(parents=True)
-            real_units_excerpt = (
-                "export function unitManifest(ctx: ManifestContext, unit: RustUnit) {\n"
-                "  const isHost = unit.platform === 'host';\n"
-                "  const args: string[] = [];\n"
-                "  if (!isHost) args.push(...plan.plannedWith.rustflags);\n"
-                "  return { args };\n"
-                "}\n"
-            )
-            units_ts.write_text(real_units_excerpt, encoding="utf-8")
-
-            first = bench.patch_bun_rust_scripts(bun_root)
-            self.assertEqual(first["patched_files"], ["scripts/build/rust/units.ts"])
-            self.assertEqual(first["substitutions"], 1)
-            patched_src = units_ts.read_text(encoding="utf-8")
-            self.assertIn("BUN_RUST_CODEGEN_BACKEND", patched_src)
-            self.assertIn("BUN_RUST_LLVM_CRATES", patched_src)
-            self.assertIn("__forgeBackendFlag(unit.crateName, unit.pkg?.name)", patched_src)
-            self.assertIn("if (__fbFlag) args.push(__fbFlag);", patched_src)
-
-            # Second call is idempotent.
-            second = bench.patch_bun_rust_scripts(bun_root)
-            self.assertEqual(second["patched_files"], [])
-            self.assertTrue(second.get("already_patched"))
-
-            # Anchor mismatch must fail loudly.
-            units_ts.write_text("export function unitManifest() { return {}; }\n", encoding="utf-8")
-            with self.assertRaises(RuntimeError):
-                bench.patch_bun_rust_scripts(bun_root)
-
-            # Missing units.ts must fail loudly.
-            units_ts.unlink()
-            with self.assertRaises(RuntimeError):
-                bench.patch_bun_rust_scripts(bun_root)
-
-    def test_verify_bun_forge_backend_injected(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            build_root = Path(tmp) / "build"
-            units_dir = build_root / "release" / "rust-target" / "units"
-            units_dir.mkdir(parents=True)
-            plugin = Path("/prebuilt/head/backend/nightly/librustc_codegen_forge.so")
-
-            # Without flag -> fails verification.
-            (units_dir / "bun_core.json").write_text(
-                json.dumps({"kind": "lib", "crateName": "bun_core", "args": ["--crate-name", "bun_core", "-Copt-level=3"]}),
-                encoding="utf-8",
-            )
-            res_missing = bench.verify_bun_forge_backend_injected(build_root, plugin)
-            self.assertFalse(res_missing["injected"])
-            self.assertEqual(res_missing["injected_units"], 0)
-            self.assertEqual(res_missing["total_rustc_units"], 1)
-
-            # With flag -> passes verification.
-            (units_dir / "bun_runtime.json").write_text(
-                json.dumps(
-                    {
-                        "kind": "lib",
-                        "crateName": "bun_runtime",
-                        "args": ["--crate-name", "bun_runtime", f"-Zcodegen-backend={plugin}"],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            res_ok = bench.verify_bun_forge_backend_injected(build_root, plugin)
-            self.assertTrue(res_ok["injected"])
-            self.assertEqual(res_ok["injected_units"], 1)
-            self.assertEqual(res_ok["total_rustc_units"], 2)
-
-    def test_validate_suite_list_and_bun_crate_detection(self) -> None:
+    def test_validate_suite_list(self) -> None:
         self.assertEqual(bench.validate_suite_list("all"), list(bench.ALL_SUITES))
         self.assertEqual(bench.validate_suite_list("core"), list(bench.FAST_SUITES))
+        self.assertIn("kernels", bench.FAST_SUITES)
         self.assertEqual(bench.validate_suite_list("external"), ["laravel", "freya"])
-        self.assertEqual(bench.validate_suite_list("programs,bun,top500"), ["programs", "bun", "top500"])
+        self.assertEqual(bench.validate_suite_list("rust-apps"), ["ripgrep", "typst"])
+        self.assertEqual(bench.validate_suite_list("programs,kernels,ripgrep,typst,top500"), ["programs", "kernels", "ripgrep", "typst", "top500"])
+        self.assertNotIn("bun", bench.ALL_SUITES)
+        with self.assertRaises(ValueError):
+            bench.validate_suite_list("bun")
         with self.assertRaises(ValueError):
             bench.validate_suite_list("programs,nonexistent")
-        self.assertEqual(bench.detect_bun_failing_crate("error: could not compile `lol_html` (lib)"), "lol_html")
-        self.assertIsNone(bench.detect_bun_failing_crate("all good"))
 
     def test_interleaved_runtime_order_and_mismatch_detection(self) -> None:
         call_order: list[str] = []
@@ -785,8 +721,6 @@ class SecurityValidationAndRobustnessTests(unittest.TestCase):
                 )
             self.assertTrue(headroom_partial["budget_exhausted"])
             self.assertEqual(headroom_partial["completed_crates"], 1)
-            # Default Bun ref must be a pinned 40-char commit SHA.
-            self.assertRegex(bench.DEFAULT_BUN_REF, r"^[0-9a-f]{40}$")
 
     def test_bundle_no_checkout_detached_restore_when_bench_head_equals_head(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -829,37 +763,6 @@ class SecurityValidationAndRobustnessTests(unittest.TestCase):
             # Also test origin/<ref> auto-fallback when local ref doesn't exist.
             subprocess.run(["git", "-C", str(dst), "branch", "-D", "bench-baseline"], check=True, capture_output=True)
             self.assertEqual(bench.resolve_git_sha(dst, "bench-baseline"), sha1)
-
-    def test_bun_archive_oracle_comparison(self) -> None:
-        base_report = {
-            "host": {"target": "x86_64-unknown-linux-gnu"},
-            "suites": {
-                "bun": {
-                    "status": "ok",
-                    "cargo": {"status": "ok", "archive_mode_0700": {"status": "fail", "dirMode": "755", "fileMode": "755", "contentOk": True}},
-                    "baseline": {"status": "ok", "archive_mode_0700": {"status": "fail", "dirMode": "755", "fileMode": "755", "contentOk": True, "matches_cargo": True}},
-                    "head": {"status": "ok", "archive_mode_0700": {"status": "fail", "dirMode": "755", "fileMode": "755", "contentOk": True, "matches_cargo": True}},
-                }
-            },
-        }
-        # Stock LLVM Bun has same quirk -> NO false Forge regression.
-        self.assertEqual(bench.analyze_regressions(base_report, 5.0), [])
-
-        # LLVM Bun passes (0700), Forge head produces 0775 -> MUST flag regression!
-        regressed_report = {
-            "host": {"target": "x86_64-unknown-linux-gnu"},
-            "suites": {
-                "bun": {
-                    "status": "ok",
-                    "cargo": {"status": "ok", "archive_mode_0700": {"status": "pass", "dirMode": "700", "fileMode": "700", "contentOk": True}},
-                    "baseline": {"status": "ok", "archive_mode_0700": {"status": "pass", "dirMode": "700", "fileMode": "700", "contentOk": True, "matches_cargo": True}},
-                    "head": {"status": "ok", "archive_mode_0700": {"status": "fail", "dirMode": "775", "fileMode": "775", "contentOk": True, "matches_cargo": False}},
-                }
-            },
-        }
-        regs = bench.analyze_regressions(regressed_report, 5.0)
-        self.assertEqual(len(regs), 1)
-        self.assertEqual(regs[0]["metric"], "Bun.Archive mode 0700")
 
     def test_prepare_synbench_input_uses_staged_input_when_crates_absent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -979,67 +882,6 @@ class SymlinkCopyAndFixturesTests(unittest.TestCase):
             os.symlink("z_real.rs", proj / "src" / "b_symlink.rs")
             self.assertEqual(bench.find_leaf_rs_file(proj), real)
 
-    def test_run_bun_suite_handles_dangling_symlinks_in_checkout(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            bun_src = root / "fake-bun"
-            units_ts = bun_src / "scripts" / "build" / "rust" / "units.ts"
-            units_ts.parent.mkdir(parents=True)
-            units_ts.write_text(
-                "function unitManifest() {\n"
-                "  if (!isHost) args.push(...plan.plannedWith.rustflags);\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (bun_src / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "nightly-2026-11-14"\n', encoding="utf-8")
-            fixture_dir = bun_src / "test" / "cli" / "install" / "registry" / "fixtures" / "old_pnpm_node_modules"
-            fixture_dir.mkdir(parents=True)
-            os.symlink("../missing-pkg", fixture_dir / "basic-1")
-
-            fake_plugin = root / bench.plugin_filename()
-            fake_plugin.write_bytes(b"so")
-            bundle = {"forge_bin": root / "forge", "plugins": {"nightly-2026-11-14": fake_plugin}}
-
-            seen_cwds: list[Path] = []
-
-            def fake_run_timed(cmd, **kwargs):
-                cwd = Path(kwargs["cwd"])
-                seen_cwds.append(cwd)
-                self.assertTrue((cwd / "test/cli/install/registry/fixtures/old_pnpm_node_modules/basic-1").is_symlink())
-                patched = (cwd / "scripts/build/rust/units.ts").read_text(encoding="utf-8")
-                self.assertIn("__forgeBackendFlag", patched)
-                return {
-                    "returncode": 1,
-                    "timed_out": False,
-                    "wall_s": 0.01,
-                    "cpu_s": 0.01,
-                    "stdout": "",
-                    "stderr": "simulated build stop",
-                }
-
-            with (
-                patch.object(bench, "check_bun_prerequisites", return_value=[]),
-                patch.object(bench, "ensure_toolchain_installed", return_value=True),
-                patch.object(bench, "run_timed", side_effect=fake_run_timed),
-            ):
-                res = bench.run_bun_suite(
-                    root,
-                    root / "work",
-                    bundle,
-                    bundle,
-                    bun_dir=str(bun_src),
-                    bun_ref=None,
-                    baseline_ref="v0.1.3",
-                    head_ref="HEAD",
-                    max_fallback_retries=1,
-                )
-
-            self.assertEqual(res["status"], "failed")
-            self.assertEqual(res["bun_toolchain"], "nightly-2026-11-14")
-            self.assertEqual(len(seen_cwds), 3)
-            for label in ("cargo", "baseline", "head"):
-                self.assertEqual(res[label]["error"], "simulated build stop")
-
     def test_cargo_suite_rebuild_failures_set_failed_status_and_flag_regressions(self) -> None:
         for mode in ("warm", "noop", "both"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
@@ -1094,100 +936,6 @@ class SymlinkCopyAndFixturesTests(unittest.TestCase):
                 self.assertTrue(
                     any(r["suite"] == "realworld" and r["severity"] == "failure" and r["metric"] == "build" for r in regs),
                     f"expected build failure regression for {mode}, got {regs}",
-                )
-
-    def test_bun_suite_rebuild_and_relink_failures_set_failed_status_and_flag_regressions(self) -> None:
-        for mode in ("rust_rebuild", "relink_rc", "relink_missing_bin", "both"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                bun_src = root / "fake-bun"
-                units_ts = bun_src / "scripts" / "build" / "rust" / "units.ts"
-                units_ts.parent.mkdir(parents=True)
-                units_ts.write_text(
-                    "function unitManifest() {\n"
-                    "  if (!isHost) args.push(...plan.plannedWith.rustflags);\n"
-                    "}\n",
-                    encoding="utf-8",
-                )
-                (bun_src / "src").mkdir(parents=True)
-                (bun_src / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
-                (bun_src / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "nightly-2026-11-14"\n', encoding="utf-8")
-
-                fake_plugin = root / bench.plugin_filename()
-                fake_plugin.write_bytes(b"so")
-                bundle = {"forge_bin": root / "forge", "plugins": {"nightly-2026-11-14": fake_plugin}}
-                build_calls: dict[str, int] = {}
-
-                def fake_run_timed(cmd, **kwargs):
-                    cwd = Path(kwargs["cwd"]) if kwargs.get("cwd") else None
-                    if cwd is not None and cmd[:3] == ["bun", "run", "build:release"]:
-                        name = cwd.name
-                        idx = build_calls.get(name, 0)
-                        build_calls[name] = idx + 1
-                        bun_bin = cwd / "build" / "release" / "bun"
-                        if name == "bun-head":
-                            if idx == 1 and mode in ("rust_rebuild", "both"):
-                                return {"returncode": 1, "timed_out": False, "wall_s": 0.1, "cpu_s": 0.1, "stdout": "", "stderr": "error: rust rebuild broke"}
-                            if idx == 2 and mode in ("relink_rc", "both"):
-                                return {"returncode": 1, "timed_out": False, "wall_s": 0.1, "cpu_s": 0.1, "stdout": "", "stderr": "error: linker broke"}
-                            if idx == 2 and mode == "relink_missing_bin":
-                                return {"returncode": 0, "timed_out": False, "wall_s": 0.1, "cpu_s": 0.1, "stdout": "", "stderr": ""}
-                        bun_bin.parent.mkdir(parents=True, exist_ok=True)
-                        bun_bin.write_bytes(b"fake-bun")
-                        return {"returncode": 0, "timed_out": False, "wall_s": 0.2, "cpu_s": 0.2, "stdout": "", "stderr": ""}
-                    if len(cmd) >= 2 and cmd[1] == "build" and "--outfile" in cmd:
-                        out_js = Path(cmd[cmd.index("--outfile") + 1])
-                        out_js.write_text("console.log(1);\n", encoding="utf-8")
-                    return {"returncode": 0, "timed_out": False, "wall_s": 0.05, "cpu_s": 0.05, "stdout": "", "stderr": ""}
-
-                with (
-                    patch.object(bench, "check_bun_prerequisites", return_value=[]),
-                    patch.object(bench, "ensure_toolchain_installed", return_value=True),
-                    patch.object(
-                        bench,
-                        "verify_bun_forge_backend_injected",
-                        return_value={"injected": True, "injected_units": 1, "total_rustc_units": 1, "manifest_files_checked": 1},
-                    ),
-                    patch.object(bench, "stripped_size_bytes", return_value=100),
-                    patch.object(bench, "measure_rust_text_size", return_value=50),
-                    patch.object(
-                        bench,
-                        "verify_bun_archive_mode_0700",
-                        return_value={"status": "pass", "dirMode": "700", "fileMode": "700", "contentOk": True},
-                    ),
-                    patch.object(bench, "interleaved_runtime", return_value={"identical_stdout": True, "runs": {}}),
-                    patch.object(bench, "run_timed", side_effect=fake_run_timed),
-                ):
-                    res = bench.run_bun_suite(
-                        root,
-                        root / "work",
-                        bundle,
-                        bundle,
-                        bun_dir=str(bun_src),
-                        bun_ref=None,
-                        baseline_ref="v0.1.3",
-                        head_ref="HEAD",
-                        runtime_runs=1,
-                        max_fallback_retries=1,
-                    )
-
-                self.assertEqual(res["status"], "failed")
-                self.assertEqual(res["baseline"]["status"], "ok")
-                self.assertEqual(res["head"]["status"], "failed")
-                if mode in ("rust_rebuild", "both"):
-                    self.assertIn("rust rebuild broke", res["head"]["error"] or "")
-                elif mode == "relink_rc":
-                    self.assertIn("linker broke", res["head"]["error"] or "")
-                else:
-                    self.assertIn("missing output binary", res["head"]["error"] or "")
-
-                regs = bench.analyze_regressions(
-                    {"host": {"target": "x86_64-unknown-linux-gnu"}, "suites": {"bun": res}},
-                    5.0,
-                )
-                self.assertTrue(
-                    any(r["suite"] == "bun" and r["severity"] == "failure" and r["metric"] == "build" for r in regs),
-                    f"expected bun failure regression for {mode}, got {regs}",
                 )
 
     def test_all_copytree_calls_in_bench_py_use_symlinks_true(self) -> None:
@@ -1261,12 +1009,12 @@ class FailedBuildRegressionBunGitAndFreyaSubmoduleTests(unittest.TestCase):
                         "error": "panicked at crates/freya-icons/build.rs:17:9",
                     },
                 },
-                "bun": {
+                "ripgrep": {
                     "status": "failed",
-                    "bun_toolchain": "nightly-2026-11-14",
-                    "cargo": {"status": "failed", "cold_wall_s": 54.6, "error": "fatal: not a git repository"},
-                    "baseline": {"status": "failed", "cold_wall_s": 40.0, "stripped_size_bytes": 100, "fallbacks": 0, "error": "f16"},
-                    "head": {"status": "failed", "cold_wall_s": 60.0, "stripped_size_bytes": 200, "fallbacks": 1, "error": "f16"},
+                    "toolchain": "1.100.1",
+                    "cargo": {"status": "failed", "cold_wall_s": 54.6, "error": "upstream registry error"},
+                    "baseline": {"status": "failed", "cold_wall_s": 40.0, "binary_size_bytes": 100, "fallbacks": 0, "error": "upstream"},
+                    "head": {"status": "failed", "cold_wall_s": 60.0, "binary_size_bytes": 200, "fallbacks": 1, "error": "upstream"},
                 },
                 "programs": {
                     "status": "compile_failed",
@@ -1288,7 +1036,7 @@ class FailedBuildRegressionBunGitAndFreyaSubmoduleTests(unittest.TestCase):
         self.assertEqual([r for r in regs if r["severity"] in ("regression", "failure")], [])
         self.assertFalse(bench._has_blocking_regressions(regs))
         # Must distinctly flag cargo + head external failures.
-        self.assertEqual({r["suite"] for r in regs}, {"freya", "bun", "programs"})
+        self.assertEqual({r["suite"] for r in regs}, {"freya", "ripgrep", "programs"})
         self.assertTrue(all(r["severity"] == "external_failure" for r in regs))
         self.assertTrue(all(r["delta_pct"] is None for r in regs))
 
@@ -1312,11 +1060,11 @@ class FailedBuildRegressionBunGitAndFreyaSubmoduleTests(unittest.TestCase):
                     "baseline": {"status": "failed", "cold_wall_s": 50.0, "error": "pulp asm"},
                     "head": {"status": "failed", "cold_wall_s": 95.0, "error": "ice"},
                 },
-                "bun": {
+                "typst": {
                     "status": "failed",
-                    "cargo": {"status": "ok", "cold_wall_s": 400.0},
-                    "baseline": {"status": "failed", "cold_wall_s": 40.0, "error": "f16"},
-                    "head": {"status": "failed", "cold_wall_s": 80.0, "error": "f16"},
+                    "cargo": {"status": "ok", "cold_wall_s": 100.0},
+                    "baseline": {"status": "failed", "cold_wall_s": 40.0, "error": "ice"},
+                    "head": {"status": "failed", "cold_wall_s": 80.0, "error": "ice"},
                 },
             },
         }
@@ -1357,134 +1105,6 @@ class FailedBuildRegressionBunGitAndFreyaSubmoduleTests(unittest.TestCase):
             },
         }
         self.assertEqual(bench.analyze_regressions(report_fixed, 5.0), [])
-
-    def test_run_bun_suite_preserves_git_passes_git_sha_and_detects_forge_crate_fallback(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            bun_src = root / "bun-git"
-            units_ts = bun_src / "scripts" / "build" / "rust" / "units.ts"
-            units_ts.parent.mkdir(parents=True)
-            units_ts.write_text(
-                "function unitManifest() {\n"
-                "  if (!isHost) args.push(...plan.plannedWith.rustflags);\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (bun_src / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "nightly-2026-11-14"\n', encoding="utf-8")
-
-            git_env = {
-                **os.environ,
-                "GIT_AUTHOR_NAME": "Test",
-                "GIT_AUTHOR_EMAIL": "test@example.com",
-                "GIT_COMMITTER_NAME": "Test",
-                "GIT_COMMITTER_EMAIL": "test@example.com",
-            }
-            subprocess.run(["git", "init", "-q", "-b", "main", str(bun_src)], check=True, env=git_env)
-            subprocess.run(["git", "-C", str(bun_src), "add", "."], check=True, env=git_env)
-            subprocess.run(["git", "-C", str(bun_src), "commit", "-q", "-m", "init"], check=True, env=git_env)
-            expected_sha = subprocess.run(
-                ["git", "-C", str(bun_src), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
-            ).stdout.strip()
-
-            fake_plugin = root / bench.plugin_filename()
-            fake_plugin.write_bytes(b"so")
-            bundle = {"forge_bin": root / "forge", "plugins": {"nightly-2026-11-14": fake_plugin}}
-
-            seen_attempts: list[tuple[str, str | None, str | None]] = []
-
-            def fake_run_timed(cmd, **kwargs):
-                cwd = Path(kwargs["cwd"])
-                env = kwargs["env"]
-                # `.git` must be preserved so `git rev-parse HEAD` succeeds inside copy_dir.
-                self.assertTrue((cwd / ".git").is_dir())
-                copied_sha = subprocess.run(
-                    ["git", "-C", str(cwd), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
-                ).stdout.strip()
-                self.assertEqual(copied_sha, expected_sha)
-                # `GIT_SHA` must equal Bun's commit SHA, and outer CI SHAs must be stripped.
-                self.assertEqual(env.get("GIT_SHA"), expected_sha)
-                self.assertNotIn("GITHUB_SHA", env)
-                self.assertNotIn("BUILDKITE_COMMIT", env)
-
-                variant = cwd.name
-                llvm_crates = env.get("BUN_RUST_LLVM_CRATES")
-                seen_attempts.append((variant, env.get("BUN_RUST_CODEGEN_BACKEND"), llvm_crates))
-
-                if variant != "bun-cargo" and not llvm_crates:
-                    return {
-                        "returncode": 1,
-                        "timed_out": False,
-                        "wall_s": 0.05,
-                        "cpu_s": 0.05,
-                        "stdout": (
-                            "[14/410] rustc compiler_builtins \n"
-                            "FAILED: exit code 1\n"
-                            "error: rustc_codegen_forge: scalar f16 is only supported on AArch64 targets, not `x86_64-unknown-linux-gnu`\n"
-                            "error: aborting due to 1 previous error\n"
-                        ),
-                        "stderr": 'error: script "build:release" exited with code 1\n',
-                    }
-                return {
-                    "returncode": 1,
-                    "timed_out": False,
-                    "wall_s": 0.05,
-                    "cpu_s": 0.05,
-                    "stdout": "",
-                    "stderr": "stopped after fallback verification",
-                }
-
-            with (
-                patch.dict(os.environ, {"GITHUB_SHA": "deadbeef" * 5, "BUILDKITE_COMMIT": "cafebabe" * 5}, clear=False),
-                patch.object(bench, "check_bun_prerequisites", return_value=[]),
-                patch.object(bench, "ensure_toolchain_installed", return_value=True),
-                patch.object(bench, "run_timed", side_effect=fake_run_timed),
-            ):
-                res = bench.run_bun_suite(
-                    root,
-                    root / "work",
-                    bundle,
-                    bundle,
-                    bun_dir=str(bun_src),
-                    bun_ref=None,
-                    baseline_ref="v0.1.3",
-                    head_ref="HEAD",
-                    max_fallback_retries=2,
-                )
-
-            # cargo ran once; baseline & head each failed on compiler_builtins then retried with BUN_RUST_LLVM_CRATES.
-            self.assertEqual(len(seen_attempts), 5)
-            self.assertEqual(seen_attempts[0][0], "bun-cargo")
-            self.assertEqual(seen_attempts[1], ("bun-baseline", str(fake_plugin), None))
-            self.assertEqual(seen_attempts[2], ("bun-baseline", str(fake_plugin), "compiler_builtins"))
-            self.assertEqual(seen_attempts[3], ("bun-head", str(fake_plugin), None))
-            self.assertEqual(seen_attempts[4], ("bun-head", str(fake_plugin), "compiler_builtins"))
-            self.assertEqual(res["baseline"]["fallbacks"], 1)
-            self.assertEqual(res["baseline"]["fallback_crates"][0]["crate"], "compiler_builtins")
-            self.assertIn("scalar f16", res["baseline"]["fallback_crates"][0]["error"])
-            self.assertEqual(res["head"]["fallbacks"], 1)
-
-    def test_detect_bun_failing_crates_matches_progress_and_unit_manifest_formats(self) -> None:
-        progress_out = (
-            "[42/410] rustc compiler_builtins \n"
-            "\x1b[31mFAILED:\x1b[0m exit code 1\n"
-            "error: rustc_codegen_forge: scalar f16 is only supported on AArch64 targets\n"
-        )
-        self.assertEqual(bench.detect_bun_failing_crate(progress_out), "compiler_builtins")
-
-        cmd_after_failed = (
-            "FAILED: exit code 1\n"
-            "/usr/local/bin/bun scripts/build/rust/run.ts rustc build/release/rust-target/units/bun_core-0123456789abcdef.json\n"
-        )
-        self.assertEqual(bench.detect_bun_failing_crate(cmd_after_failed), "bun_core")
-
-        verbose_before_failed = (
-            "[9/410] /usr/local/bin/bun scripts/build/rust/run.ts rustc build/release/rust-target/units/bun_shim-abcdef0123456789.json\n"
-            "FAILED: exit code 1\n"
-        )
-        self.assertEqual(bench.detect_bun_failing_crate(verbose_before_failed), "bun_shim")
-
-        ninja_out = "FAILED: rust-target/x86_64-unknown-linux-gnu/deps/liblol_html-0123456789abcdef.rlib\n"
-        self.assertEqual(bench.detect_bun_failing_crate(ninja_out), "lol_html")
 
     def test_freya_clone_recurses_submodules_and_preserves_icons_on_copy(self) -> None:
         seen_cmds: list[list[str]] = []
@@ -1602,602 +1222,6 @@ class FailedBuildRegressionBunGitAndFreyaSubmoduleTests(unittest.TestCase):
             self.assertEqual(clone_kwargs[0].get("ref"), bench.DEFAULT_FREYA_REF)
             self.assertTrue(clone_kwargs[0].get("recurse_submodules"))
 
-
-class ShopifySuiteTests(unittest.TestCase):
-    def _base_refs(self) -> dict:
-        return {
-            "baseline": {"label": "v0.1.4", "ref": "v0.1.4", "sha": "03e8413aaa111111", "tag": "v0.1.4"},
-            "head": {"label": "HEAD", "ref": "HEAD", "sha": "52a628dbbb222222", "tag": None},
-        }
-
-    def test_shopify_cart_matches_standalone_runner_and_profile_validation(self) -> None:
-        run_py = BENCH_PATH.parent.parent / "benchmarks" / "shopify-function" / "run.py"
-        spec = importlib.util.spec_from_file_location("shopify_standalone_run", run_py)
-        assert spec and spec.loader
-        smod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(smod)
-
-        for n in (3, 50, 200):
-            self.assertEqual(bench.make_shopify_cart(n), smod.make_cart(n))
-
-        self.assertIn("shopify", bench.ALL_SUITES)
-        self.assertEqual(bench.validate_suite_list("shopify"), ["shopify"])
-        self.assertEqual(bench.validate_shopify_profiles(""), list(bench.DEFAULT_SHOPIFY_PROFILES))
-        self.assertEqual(bench.validate_shopify_profiles("O3,Oz+LTO,Oz+LTO+std,O3"), ["O3", "Oz+LTO", "Oz+LTO+std"])
-        with self.assertRaises(ValueError):
-            bench.validate_shopify_profiles("Oz+LTO,bogus")
-
-    def test_measure_wasm_code_stats_parses_wasm_tools_output(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            wasm = Path(tmp) / "fn.wasm"
-            wasm.write_bytes(b"\x00asm\x01\x00\x00\x00")
-
-            with patch.object(bench.shutil, "which", return_value=None):
-                self.assertIsNone(bench.measure_wasm_code_stats(wasm))
-
-            objdump_out = "code     | 0x0000100 - 0x0001100 | 4096 bytes | 20 count\n"
-            print_out = "\n".join(
-                [
-                    "(module",
-                    "  (func (;0;) (type 0)",
-                    "    (local i32 i64 f32 v128)",
-                    "    local.get 0",
-                    "    i32.const 1",
-                    "    i32.add",
-                    "  )",
-                    "  (data (;0;) \"hello\")",
-                    ")",
-                ]
-            )
-
-            def fake_subproc(cmd, **_kwargs):
-                sub = cmd[1]
-                return subprocess.CompletedProcess(cmd, 0, stdout=objdump_out if sub == "objdump" else print_out, stderr="")
-
-            with (
-                patch.object(bench.shutil, "which", return_value="/usr/local/bin/wasm-tools"),
-                patch.object(bench.subprocess, "run", side_effect=fake_subproc),
-            ):
-                stats = bench.measure_wasm_code_stats(wasm)
-            self.assertEqual(stats, {"code_bytes": 4096, "static_instrs": 3, "locals": 4})
-
-    def test_shopify_wasm_runner_modes_and_parsing(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            wasm = Path(tmp) / "fn.wasm"
-            wasm.write_bytes(b"\x00asm")
-
-            # 1. function-runner preferred when on PATH
-            def which_fr(name, path=None):
-                return "/usr/bin/function-runner" if name == "function-runner" else None
-
-            fr_stdout = json.dumps({"output": {"discounts": [], "discountApplicationStrategy": "ALL"}, "instructions": 123456})
-            with (
-                patch.object(bench.shutil, "which", side_effect=which_fr),
-                patch.object(
-                    bench.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess(["function-runner"], 0, stdout=fr_stdout, stderr=""),
-                ),
-            ):
-                runner = bench.ShopifyWasmRunner()
-                self.assertTrue(runner.available)
-                self.assertEqual(runner.name, "function-runner")
-                out_bytes, instrs = runner.run(wasm, "{}")
-                self.assertEqual(out_bytes, b'{"discountApplicationStrategy":"ALL","discounts":[]}')
-                self.assertEqual(instrs, 123456)
-
-            # 2. wasmtime CLI output-only fallback when function-runner and python wasmtime are absent
-            def which_wt(name, path=None):
-                return "/usr/bin/wasmtime" if name == "wasmtime" else None
-
-            orig_import = __import__
-
-            def fake_import(name, *args, **kwargs):
-                if name == "wasmtime":
-                    raise ImportError("no python wasmtime")
-                return orig_import(name, *args, **kwargs)
-
-            with (
-                patch.object(bench.shutil, "which", side_effect=which_wt),
-                patch("builtins.__import__", side_effect=fake_import),
-                patch.object(
-                    bench.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess(["wasmtime"], 0, stdout=b'{"discounts":[]}', stderr=b""),
-                ),
-            ):
-                runner_cli = bench.ShopifyWasmRunner()
-                self.assertTrue(runner_cli.available)
-                self.assertEqual(runner_cli.name, "wasmtime (no fuel)")
-                out_b, instr_cli = runner_cli.run(wasm, "{}")
-                self.assertEqual(out_b, b'{"discounts":[]}')
-                self.assertIsNone(instr_cli)
-
-            # 3. No runner available
-            with (
-                patch.object(bench.shutil, "which", return_value=None),
-                patch("builtins.__import__", side_effect=fake_import),
-            ):
-                runner_none = bench.ShopifyWasmRunner()
-                self.assertFalse(runner_none.available)
-
-    def test_ensure_rust_target_installed_present_readonly_and_add(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            sysroot = Path(tmp) / "sysroot"
-            rustlib = sysroot / "lib" / "rustlib"
-            (rustlib / "wasm32-wasip1").mkdir(parents=True)
-
-            # Case 1: already installed -> succeeds without invoking rustup
-            with patch.object(
-                bench.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess(["rustc"], 0, stdout=str(sysroot) + "\n", stderr=""),
-            ) as mock_run:
-                ok, err = bench.ensure_rust_target_installed("nightly-2026-11-13", "wasm32-wasip1", {"PATH": "/usr/bin"})
-            self.assertTrue(ok)
-            self.assertIsNone(err)
-            self.assertEqual(mock_run.call_count, 1)
-
-            # Case 2: missing target + writable -> calls rustup target add
-            (rustlib / "wasm32-wasip1").rmdir()
-            calls: list[list[str]] = []
-
-            def fake_subproc(cmd, **_kwargs):
-                calls.append(list(cmd))
-                if "--print" in cmd:
-                    return subprocess.CompletedProcess(cmd, 0, stdout=str(sysroot) + "\n", stderr="")
-                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-            with patch.object(bench.subprocess, "run", side_effect=fake_subproc):
-                ok2, err2 = bench.ensure_rust_target_installed("nightly-2026-11-13", "wasm32-wasip1", {"PATH": "/usr/bin"})
-            self.assertTrue(ok2)
-            self.assertIsNone(err2)
-            self.assertEqual(len(calls), 2)
-            self.assertIn("target", calls[1])
-            self.assertIn("wasm32-wasip1", calls[1])
-
-            # Case 3: missing target + read-only rustlib -> clear error without rustup call
-            with (
-                patch.object(
-                    bench.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess(["rustc"], 0, stdout=str(sysroot) + "\n", stderr=""),
-                ),
-                patch.object(bench.os, "access", return_value=False),
-            ):
-                ok3, err3 = bench.ensure_rust_target_installed("nightly-2026-11-13", "wasm32-wasip1", {"PATH": "/usr/bin"})
-            self.assertFalse(ok3)
-            self.assertIn("read-only", err3 or "")
-
-    def test_run_shopify_suite_success_mismatch_and_whole_build_fallback(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            repo = root / "repo"
-            proj = repo / "benchmarks" / "shopify-function"
-            (proj / "src").mkdir(parents=True)
-            (proj / "Cargo.toml").write_text('[package]\nname = "shopify-function-bench"\nversion = "0.1.0"\n', encoding="utf-8")
-            orig_main_src = "fn main() {}\n"
-            (proj / "src" / "main.rs").write_text(orig_main_src, encoding="utf-8")
-
-            p_base = root / "base.so"
-            p_head = root / "head.so"
-            p_base.write_bytes(b"base")
-            p_head.write_bytes(b"head")
-            base_bundle = {"forge_bin": root / "forge-base", "plugins": {"nightly-2026-11-13": p_base}}
-            head_bundle = {"forge_bin": root / "forge-head", "plugins": {"nightly-2026-11-13": p_head}}
-
-            seen_envs: list[tuple[str, str | None, str | None, str | None]] = []
-
-            def make_fake_run_timed(*, head_whole_fb: bool = False):
-                def _fake(cmd, cwd=None, env=None, **_kwargs):
-                    exe = Path(cmd[0]).name
-                    tdir = Path(env["CARGO_TARGET_DIR"])
-                    wasm_out = tdir / bench.SHOPIFY_TARGET / "release" / "shopify-function-bench.wasm"
-                    wasm_out.parent.mkdir(parents=True, exist_ok=True)
-                    is_incr = "// forge-bench incr touch" in (Path(cwd) / "src" / "main.rs").read_text(encoding="utf-8")
-                    if not is_incr:
-                        seen_envs.append(
-                            (
-                                exe,
-                                env.get("CARGO_PROFILE_RELEASE_OPT_LEVEL"),
-                                env.get("CARGO_PROFILE_RELEASE_LTO"),
-                                env.get("FORGE_BUILD_STD"),
-                            )
-                        )
-                    payload = b"\x00asm" + (b"A" * (10000 if exe == "cargo" else 10500 if exe == "forge-base" else 10200))
-                    wasm_out.write_bytes(payload)
-                    stderr = ""
-                    if head_whole_fb and exe == "forge-head" and not is_incr:
-                        stderr = "forge: warning: plugin mismatch: compiling everything with LLVM\n"
-                    return {
-                        "returncode": 0,
-                        "timed_out": False,
-                        "wall_s": 0.4 if is_incr else 2.0,
-                        "cpu_s": 0.3 if is_incr else 1.8,
-                        "stdout": "",
-                        "stderr": stderr,
-                    }
-
-                return _fake
-
-            class FakeRunner:
-                def __init__(self, mismatch_head_50: bool = False):
-                    self.available = True
-                    self.name = "python-wasmtime"
-                    self.mismatch_head_50 = mismatch_head_50
-
-                def run(self, wasm_path: Path, payload: str, **_kwargs):
-                    n_lines = len(json.loads(payload)["cart"]["lines"])
-                    is_head = "head" in str(wasm_path)
-                    if self.mismatch_head_50 and is_head and n_lines == 50:
-                        return b'{"discounts":[{"message":"WRONG"}]}', 500_000
-                    return f'{{"discounts":[],"n":{n_lines}}}'.encode("utf-8"), n_lines * 1000
-
-            # 1. Clean 3-way run across Oz+LTO and Oz+LTO+std
-            with (
-                patch.object(bench, "ensure_toolchain_installed", return_value=True),
-                patch.object(bench, "ensure_rust_target_installed", return_value=(True, None)),
-                patch.object(bench, "ShopifyWasmRunner", return_value=FakeRunner()),
-                patch.object(
-                    bench,
-                    "measure_wasm_code_stats",
-                    return_value={"code_bytes": 8192, "static_instrs": 1200, "locals": 90},
-                ),
-                patch.object(
-                    bench.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess(["cargo"], 0, stdout="", stderr=""),
-                ),
-                patch.object(bench, "run_timed", side_effect=make_fake_run_timed()),
-            ):
-                res = bench.run_shopify_suite(
-                    repo,
-                    root / "work-ok",
-                    "nightly-2026-11-13",
-                    base_bundle,
-                    head_bundle,
-                    profiles=["Oz+LTO", "Oz+LTO+std"],
-                )
-
-            # Repo src/main.rs must NEVER be modified!
-            self.assertEqual((proj / "src" / "main.rs").read_text(encoding="utf-8"), orig_main_src)
-            self.assertEqual(res["status"], "ok")
-            self.assertEqual(res["runner"], "python-wasmtime")
-            self.assertEqual(len(res["profiles"]), 2)
-            p0 = res["profiles"][0]
-            self.assertEqual(p0["profile"], "Oz+LTO")
-            self.assertTrue(p0["identical_json"])
-            self.assertEqual(p0["head"]["wasm_size_bytes"], 10204)
-            self.assertGreater(p0["head"]["gzip_size_bytes"], 0)
-            self.assertEqual(p0["head"]["code_bytes"], 8192)
-            self.assertEqual(p0["head"]["exec_3"], 3000)
-            self.assertEqual(p0["head"]["exec_50"], 50000)
-            self.assertEqual(p0["head"]["exec_200"], 200000)
-            self.assertEqual(p0["head"]["clean_wall_s"], 2.0)
-            self.assertEqual(p0["head"]["incr_wall_s"], 0.4)
-            self.assertTrue(p0["head"]["output_matches_cargo"])
-            # FORGE_BUILD_STD=1 only on Forge variants for Oz+LTO+std, never on cargo
-            self.assertIn(("cargo", "z", "fat", None), seen_envs)
-            self.assertIn(("forge-head", "z", "fat", "1"), seen_envs)
-
-            # 2. JSON stdout mismatch fails the profile
-            with (
-                patch.object(bench, "ensure_toolchain_installed", return_value=True),
-                patch.object(bench, "ensure_rust_target_installed", return_value=(True, None)),
-                patch.object(bench, "ShopifyWasmRunner", return_value=FakeRunner(mismatch_head_50=True)),
-                patch.object(bench, "measure_wasm_code_stats", return_value=None),
-                patch.object(
-                    bench.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess(["cargo"], 0, stdout="", stderr=""),
-                ),
-                patch.object(bench, "run_timed", side_effect=make_fake_run_timed()),
-            ):
-                res_mm = bench.run_shopify_suite(
-                    repo,
-                    root / "work-mm",
-                    "nightly-2026-11-13",
-                    base_bundle,
-                    head_bundle,
-                    profiles=["O3"],
-                )
-            self.assertEqual(res_mm["status"], "output_mismatch")
-            self.assertEqual(res_mm["profiles"][0]["status"], "output_mismatch")
-            self.assertFalse(res_mm["profiles"][0]["identical_json"])
-            self.assertFalse(res_mm["profiles"][0]["head"]["output_matches_cargo"])
-            self.assertEqual(res_mm["profiles"][0]["json_mismatches"][0]["cart_lines"], 50)
-
-            # 3. Whole-build LLVM fallback treated as failure
-            with (
-                patch.object(bench, "ensure_toolchain_installed", return_value=True),
-                patch.object(bench, "ensure_rust_target_installed", return_value=(True, None)),
-                patch.object(bench, "ShopifyWasmRunner", return_value=FakeRunner()),
-                patch.object(bench, "measure_wasm_code_stats", return_value=None),
-                patch.object(
-                    bench.subprocess,
-                    "run",
-                    return_value=subprocess.CompletedProcess(["cargo"], 0, stdout="", stderr=""),
-                ),
-                patch.object(bench, "run_timed", side_effect=make_fake_run_timed(head_whole_fb=True)),
-            ):
-                res_fb = bench.run_shopify_suite(
-                    repo,
-                    root / "work-fb",
-                    "nightly-2026-11-13",
-                    base_bundle,
-                    head_bundle,
-                    profiles=["O3"],
-                )
-            self.assertEqual(res_fb["status"], "failed")
-            self.assertEqual(res_fb["profiles"][0]["head"]["status"], "failed")
-            self.assertTrue(res_fb["profiles"][0]["head"]["whole_build_fallback"])
-
-    def test_analyze_regressions_shopify_metrics_and_failed_build_gating(self) -> None:
-        # 1. Size, exec_200, clean_wall_s, incr_wall_s, fallbacks, and JSON mismatch regressions
-        report_reg = {
-            "host": {"target": "x86_64-unknown-linux-gnu"},
-            "suites": {
-                "shopify": {
-                    "status": "output_mismatch",
-                    "profiles": [
-                        {
-                            "profile": "Oz+LTO",
-                            "status": "output_mismatch",
-                            "identical_json": False,
-                            "json_mismatches": [{"cart_lines": 200, "variant": "head", "detail": "diff on 200L"}],
-                            "cargo": {
-                                "status": "ok",
-                                "wasm_size_bytes": 100_000,
-                                "exec_200": 1_000_000,
-                                "clean_wall_s": 5.0,
-                                "incr_wall_s": 0.8,
-                                "output_matches_cargo": True,
-                                "fallbacks": 0,
-                            },
-                            "baseline": {
-                                "status": "ok",
-                                "wasm_size_bytes": 100_000,
-                                "exec_200": 1_000_000,
-                                "clean_wall_s": 2.0,
-                                "incr_wall_s": 0.5,
-                                "output_matches_cargo": True,
-                                "fallbacks": 0,
-                            },
-                            "head": {
-                                "status": "ok",
-                                "wasm_size_bytes": 112_000,  # +12%
-                                "exec_200": 1_100_000,  # +10%
-                                "clean_wall_s": 2.4,  # +20%
-                                "incr_wall_s": 0.6,  # +20%
-                                "output_matches_cargo": False,
-                                "fallbacks": 1,
-                            },
-                        }
-                    ],
-                }
-            },
-        }
-        regs = bench.analyze_regressions(report_reg, 5.0)
-        metrics = {r["metric"] for r in regs}
-        self.assertEqual(
-            metrics,
-            {
-                "Oz+LTO JSON stdout",
-                "Oz+LTO LLVM fallbacks",
-                "Oz+LTO wasm size",
-                "Oz+LTO exec 200L",
-                "Oz+LTO clean build",
-                "Oz+LTO incr build",
-            },
-        )
-        self.assertTrue(bench._has_blocking_regressions(regs))
-
-        # 2. Failed-build gating (PR #285 rule): NEVER compare timing/size/exec/fallbacks unless BOTH baseline & head ok
-        report_failed = {
-            "host": {"target": "x86_64-unknown-linux-gnu"},
-            "suites": {
-                "shopify": {
-                    "status": "failed",
-                    "profiles": [
-                        {
-                            "profile": "O3",
-                            "status": "failed",
-                            "cargo": {"status": "failed", "clean_wall_s": 4.0, "error": "upstream err"},
-                            "baseline": {
-                                "status": "failed",
-                                "clean_wall_s": 1.0,
-                                "wasm_size_bytes": 100_000,
-                                "exec_200": 500_000,
-                                "fallbacks": 0,
-                            },
-                            "head": {
-                                "status": "failed",
-                                "clean_wall_s": 3.0,
-                                "wasm_size_bytes": 200_000,
-                                "exec_200": 900_000,
-                                "fallbacks": 2,
-                                "error": "upstream err",
-                            },
-                        },
-                        {
-                            "profile": "Oz",
-                            "status": "failed",
-                            "cargo": {"status": "ok", "clean_wall_s": 4.0},
-                            "baseline": {"status": "ok", "clean_wall_s": 2.0, "wasm_size_bytes": 100_000, "exec_200": 500_000},
-                            "head": {
-                                "status": "failed",
-                                "clean_wall_s": 5.0,
-                                "wasm_size_bytes": 250_000,
-                                "exec_200": 999_000,
-                                "error": "wasm trap",
-                            },
-                        },
-                        {
-                            "profile": "Os+LTO",
-                            "status": "failed",
-                            "cargo": {"status": "ok", "clean_wall_s": 4.0},
-                            "baseline": {"status": "failed", "clean_wall_s": 1.0, "wasm_size_bytes": 100_000},
-                            "head": {
-                                "status": "ok",
-                                "clean_wall_s": 2.5,
-                                "wasm_size_bytes": 150_000,
-                                "output_matches_cargo": True,
-                                "fallbacks": 0,
-                            },
-                        },
-                    ],
-                }
-            },
-        }
-        regs_f = bench.analyze_regressions(report_failed, 5.0)
-        # O3 -> external_failure only; Oz -> single build failure (NO size/exec/time deltas); Os+LTO -> fixed (0 regs)
-        self.assertEqual(len(regs_f), 2)
-        by_metric = {r["metric"]: r for r in regs_f}
-        self.assertEqual(by_metric["O3 build (cargo + head failed)"]["severity"], "external_failure")
-        self.assertEqual(by_metric["Oz build"]["severity"], "failure")
-        self.assertNotIn("Oz wasm size", by_metric)
-        self.assertNotIn("Oz exec 200L", by_metric)
-        self.assertNotIn("Oz clean build", by_metric)
-
-    def test_merge_reports_and_render_markdown_for_shopify(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            part1 = {
-                "schema_version": 1,
-                "generated_at": "2026-12-06T12:00:00Z",
-                "host": {"target": "x86_64-unknown-linux-gnu"},
-                "refs": self._base_refs(),
-                "config": {"max_regression_pct": 5.0},
-                "suites": {
-                    "shopify": {
-                        "status": "ok",
-                        "toolchain": "nightly-2026-11-13",
-                        "target": "wasm32-wasip1",
-                        "runner": "python-wasmtime",
-                        "size_limit_bytes": 262144,
-                        "instr_limit": 11_000_000,
-                        "profiles": [
-                            {
-                                "profile": "O3",
-                                "status": "ok",
-                                "identical_json": True,
-                                "json_mismatches": [],
-                                "cargo": {
-                                    "status": "ok",
-                                    "wasm_size_bytes": 131072,
-                                    "gzip_size_bytes": 51200,
-                                    "code_bytes": 102400,
-                                    "static_instrs": 14000,
-                                    "locals": 500,
-                                    "exec_3": 45000,
-                                    "exec_50": 600000,
-                                    "exec_200": 2400000,
-                                    "clean_wall_s": 3.5,
-                                    "incr_wall_s": 0.6,
-                                    "output_matches_cargo": True,
-                                    "fallbacks": 0,
-                                },
-                                "baseline": {
-                                    "status": "ok",
-                                    "wasm_size_bytes": 143360,
-                                    "gzip_size_bytes": 55296,
-                                    "code_bytes": 112640,
-                                    "static_instrs": 15000,
-                                    "locals": 520,
-                                    "exec_3": 46000,
-                                    "exec_50": 610000,
-                                    "exec_200": 2500000,
-                                    "clean_wall_s": 1.8,
-                                    "incr_wall_s": 0.3,
-                                    "output_matches_cargo": True,
-                                    "fallbacks": 0,
-                                },
-                                "head": {
-                                    "status": "ok",
-                                    "wasm_size_bytes": 139264,
-                                    "gzip_size_bytes": 53248,
-                                    "code_bytes": 108544,
-                                    "static_instrs": 14500,
-                                    "locals": 510,
-                                    "exec_3": 45500,
-                                    "exec_50": 605000,
-                                    "exec_200": 2450000,
-                                    "clean_wall_s": 1.7,
-                                    "incr_wall_s": 0.28,
-                                    "output_matches_cargo": True,
-                                    "fallbacks": 0,
-                                },
-                            }
-                        ],
-                    }
-                },
-            }
-            part2 = {
-                "schema_version": 1,
-                "generated_at": "2026-12-06T12:01:00Z",
-                "host": {"target": "x86_64-unknown-linux-gnu"},
-                "refs": self._base_refs(),
-                "config": {"max_regression_pct": 5.0},
-                "suites": {
-                    "shopify": {
-                        "status": "failed",
-                        "toolchain": "nightly-2026-11-13",
-                        "target": "wasm32-wasip1",
-                        "runner": "python-wasmtime",
-                        "size_limit_bytes": 262144,
-                        "instr_limit": 11_000_000,
-                        "profiles": [
-                            {
-                                "profile": "Oz+LTO",
-                                "status": "failed",
-                                "identical_json": False,
-                                "json_mismatches": [],
-                                "cargo": {
-                                    "status": "ok",
-                                    "wasm_size_bytes": 270000,  # > 256 KB -> (!)
-                                    "gzip_size_bytes": 90000,
-                                    "exec_3": 50000,
-                                    "exec_50": 700000,
-                                    "exec_200": 12_000_000,  # > 11M -> (!)
-                                    "clean_wall_s": 4.0,
-                                    "incr_wall_s": 0.7,
-                                    "output_matches_cargo": True,
-                                    "fallbacks": 0,
-                                },
-                                "baseline": {
-                                    "status": "failed",
-                                    "clean_wall_s": 1.0,
-                                    "error": "old wasm bug",
-                                },
-                                "head": {
-                                    "status": "failed",
-                                    "clean_wall_s": 2.0,
-                                    "error": "wasm trap",
-                                },
-                            }
-                        ],
-                    }
-                },
-            }
-            (root / "p1.json").write_text(json.dumps(part1), encoding="utf-8")
-            (root / "p2.json").write_text(json.dumps(part2), encoding="utf-8")
-
-            combined = bench.merge_reports([root / "p1.json", root / "p2.json"], max_regression_pct=5.0)
-            shopify = combined["suites"]["shopify"]
-            self.assertEqual(shopify["status"], "failed")
-            self.assertEqual([p["profile"] for p in shopify["profiles"]], ["O3", "Oz+LTO"])
-
-            md = bench.render_markdown(combined)
-            self.assertIn("### Shopify Function (wasm32-wasip1)", md)
-            self.assertIn("`O3`", md)
-            self.assertIn("`Oz+LTO`", md)
-            self.assertIn("128.0 KB (50%)", md)
-            self.assertIn("12,000,000 (!)", md)
-            self.assertIn("-2.9% / -2.0% / -5.6% / -6.7%", md)
-            self.assertIn("old wasm bug", md)
-            self.assertIn("wasm trap", md)
-            # Failed Oz+LTO must NOT show bogus +100.0% clean build delta!
-            self.assertNotIn("+100.0%", md)
 
 
 class CraneliftAndBlazeComparisonTests(unittest.TestCase):
@@ -2938,100 +1962,6 @@ class LowNoisePrecisionMetricsTests(unittest.TestCase):
         self.assertAlmostEqual(res["runs"]["baseline"]["median_s"], 0.25, places=6)
         self.assertAlmostEqual(res["runs"]["baseline"]["cpu_median_s"], 0.22, places=6)
 
-    def test_run_bun_suite_interleaves_bun_build_and_records_distributions(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            bun_src = root / "fake-bun"
-            units_ts = bun_src / "scripts" / "build" / "rust" / "units.ts"
-            units_ts.parent.mkdir(parents=True)
-            units_ts.write_text(
-                "function unitManifest() {\n"
-                "  if (!isHost) args.push(...plan.plannedWith.rustflags);\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (bun_src / "src").mkdir(parents=True)
-            (bun_src / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
-            (bun_src / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "nightly-2026-11-14"\n', encoding="utf-8")
-
-            fake_plugin = root / bench.plugin_filename()
-            fake_plugin.write_bytes(b"so")
-            bundle = {"forge_bin": root / "forge", "plugins": {"nightly-2026-11-14": fake_plugin}}
-
-            bun_build_order: list[str] = []
-            startup_order: list[str] = []
-
-            def fake_run_timed(cmd, **kwargs):
-                cwd = Path(kwargs["cwd"]) if kwargs.get("cwd") else None
-                if cwd is not None and cmd[:3] == ["bun", "run", "build:release"]:
-                    bun_bin = cwd / "build" / "release" / "bun"
-                    bun_bin.parent.mkdir(parents=True, exist_ok=True)
-                    bun_bin.write_bytes(b"fake-bun")
-                    return {"returncode": 0, "timed_out": False, "wall_s": 1.0, "cpu_s": 3.2, "stdout": "", "stderr": ""}
-                if len(cmd) >= 2 and cmd[1] == "-e":
-                    variant = Path(cmd[0]).parent.parent.parent.name
-                    startup_order.append(variant)
-                    return {"returncode": 0, "timed_out": False, "wall_s": 0.006, "cpu_s": 0.005, "stdout": "", "stderr": ""}
-                if len(cmd) >= 2 and cmd[1] == "build" and "--outfile" in cmd:
-                    variant = Path(cmd[0]).parent.parent.parent.name
-                    bun_build_order.append(variant)
-                    out_js = Path(cmd[cmd.index("--outfile") + 1])
-                    out_js.write_text("console.log(42);\n", encoding="utf-8")
-                    return {"returncode": 0, "timed_out": False, "wall_s": 0.04, "cpu_s": 0.05, "stdout": "", "stderr": ""}
-                return {"returncode": 0, "timed_out": False, "wall_s": 0.01, "cpu_s": 0.01, "stdout": "", "stderr": ""}
-
-            with (
-                patch.object(bench, "check_bun_prerequisites", return_value=[]),
-                patch.object(bench, "ensure_toolchain_installed", return_value=True),
-                patch.object(
-                    bench,
-                    "verify_bun_forge_backend_injected",
-                    return_value={"injected": True, "injected_units": 1, "total_rustc_units": 1, "manifest_files_checked": 1},
-                ),
-                patch.object(bench, "stripped_size_bytes", return_value=100),
-                patch.object(bench, "measure_rust_text_size", return_value=50),
-                patch.object(
-                    bench,
-                    "verify_bun_archive_mode_0700",
-                    return_value={"status": "pass", "dirMode": "700", "fileMode": "700", "contentOk": True},
-                ),
-                patch.object(bench, "run_timed", side_effect=fake_run_timed),
-            ):
-                res = bench.run_bun_suite(
-                    root,
-                    root / "work",
-                    bundle,
-                    bundle,
-                    bun_dir=str(bun_src),
-                    bun_ref=None,
-                    baseline_ref="v0.1.5",
-                    head_ref="HEAD",
-                    runtime_runs=3,
-                    max_fallback_retries=1,
-                )
-
-            self.assertEqual(res["status"], "ok")
-            # Warmup (1 round) + 3 timed rounds = 12 invocations, interleaved rotating order!
-            expected_order = [
-                "bun-cargo", "bun-baseline", "bun-head",
-                "bun-cargo", "bun-baseline", "bun-head",
-                "bun-baseline", "bun-head", "bun-cargo",
-                "bun-head", "bun-cargo", "bun-baseline",
-            ]
-            self.assertEqual(startup_order, expected_order)
-            self.assertEqual(bun_build_order, expected_order)
-            for label in ("cargo", "baseline", "head"):
-                self.assertEqual(res[label]["cold_cpu_s"], 3.2)
-                self.assertEqual(res[label]["rust_rebuild_cpu_s"], 3.2)
-                self.assertEqual(res[label]["relink_cpu_s"], 3.2)
-                self.assertEqual(len(res[label]["startup_samples_s"]), 3)
-                self.assertEqual(len(res[label]["startup_cpu_samples_s"]), 3)
-                self.assertEqual(len(res[label]["bun_build_samples_s"]), 3)
-                self.assertEqual(len(res[label]["bun_build_cpu_samples_s"]), 3)
-                self.assertTrue(res[label]["bun_build_identical"])
-            self.assertIn("startup_stats", res)
-            self.assertIn("bun_build_stats", res)
-
     def test_statistics_mwu_wilcoxon_and_regression_significance_gating(self) -> None:
         # Exact Mann-Whitney U two-sided p-value for completely separated groups:
         # n1=n2=7 -> 2 / C(14, 7) = 2 / 3432
@@ -3401,28 +2331,23 @@ class LowNoisePrecisionMetricsTests(unittest.TestCase):
                     "baseline": {"status": "ok", "cold_wall_s": 5.0, "warm_wall_s": 0.5, "noop_wall_s": 0.004, "binary_size_bytes": 1_000_000, "runtime_median_s": 0.50, "runtime_cpu_median_s": 0.49, "runtime_cpu_samples_s": [0.49] * 7, "cachegrind_ir": 1_250_000_000, "fallbacks": 0},
                     "head": {"status": "ok", "cold_wall_s": 4.9, "warm_wall_s": 0.49, "noop_wall_s": 0.0048, "binary_size_bytes": 1_000_000, "runtime_median_s": 0.50, "runtime_cpu_median_s": 0.49, "runtime_cpu_samples_s": [0.49] * 7, "cachegrind_ir": 1_250_000_000, "fallbacks": 0},
                 },
-                "bun": {
+                "ripgrep": {
                     "status": "ok",
-                    "bun_toolchain": "nightly-2026-11-14",
-                    "cargo": {"status": "ok", "cold_wall_s": 300.0, "rust_rebuild_wall_s": 40.0, "relink_wall_s": 10.0, "stripped_size_bytes": 90_000_000, "rust_text_size_bytes": 10_000_000, "fallbacks": 0, "startup_median_s": 0.0050, "startup_cpu_median_s": 0.0045, "bun_build_median_s": 0.040, "bun_build_cpu_median_s": 0.050, "bun_build_identical": True, "archive_mode_0700": {"status": "pass"}},
+                    "toolchain": "1.100.1",
+                    "identical_stdout": True,
+                    "cargo": {"status": "ok", "cold_wall_s": 20.0, "warm_wall_s": 1.0, "noop_wall_s": 0.1, "binary_size_bytes": 5_000_000, "stripped_size_bytes": 3_800_000, "fallbacks": 0, "runtime_median_s": 0.0050, "output_matches_cargo": True},
                     "baseline": {
-                        "status": "ok", "cold_wall_s": 250.0, "rust_rebuild_wall_s": 20.0, "relink_wall_s": 9.0,
-                        "stripped_size_bytes": 85_000_000, "rust_text_size_bytes": 9_000_000, "fallbacks": 0,
-                        "startup_median_s": 0.00384, "startup_samples_s": [0.0034, 0.00384, 0.0048, 0.0036, 0.0049, 0.0038, 0.0047],
-                        "startup_cpu_median_s": 0.0045, "startup_cpu_samples_s": [0.0045] * 7,
-                        "bun_build_median_s": 0.040, "bun_build_samples_s": [0.040] * 7,
-                        "bun_build_cpu_median_s": 0.050, "bun_build_cpu_samples_s": [0.050] * 7,
-                        "bun_build_identical": True, "archive_mode_0700": {"status": "pass"},
+                        "status": "ok", "cold_wall_s": 12.0, "warm_wall_s": 0.6, "noop_wall_s": 0.05,
+                        "binary_size_bytes": 4_800_000, "stripped_size_bytes": 3_600_000, "fallbacks": 0,
+                        "runtime_median_s": 0.00384, "runtime_samples_s": [0.0034, 0.00384, 0.0048, 0.0036, 0.0049, 0.0038, 0.0047],
+                        "output_matches_cargo": True,
                     },
                     "head": {
-                        "status": "ok", "cold_wall_s": 248.0, "rust_rebuild_wall_s": 19.5, "relink_wall_s": 8.9,
-                        "stripped_size_bytes": 85_000_000, "rust_text_size_bytes": 9_000_000, "fallbacks": 0,
-                        # Overlapping noisy startup jitter (3.84 ms -> 4.64 ms, p > 0.05) -> MUST be filtered as noise!
-                        "startup_median_s": 0.00464, "startup_samples_s": [0.00464, 0.0037, 0.0051, 0.0047, 0.0039, 0.00464, 0.0035],
-                        "startup_cpu_median_s": 0.0045, "startup_cpu_samples_s": [0.0045] * 7,
-                        "bun_build_median_s": 0.040, "bun_build_samples_s": [0.040] * 7,
-                        "bun_build_cpu_median_s": 0.050, "bun_build_cpu_samples_s": [0.050] * 7,
-                        "bun_build_identical": True, "archive_mode_0700": {"status": "pass"},
+                        "status": "ok", "cold_wall_s": 11.8, "warm_wall_s": 0.59, "noop_wall_s": 0.05,
+                        "binary_size_bytes": 4_800_000, "stripped_size_bytes": 3_600_000, "fallbacks": 0,
+                        # Overlapping noisy runtime jitter (3.84 ms -> 4.64 ms, p > 0.05) -> MUST be filtered as noise!
+                        "runtime_median_s": 0.00464, "runtime_samples_s": [0.00464, 0.0037, 0.0051, 0.0047, 0.0039, 0.00464, 0.0035],
+                        "output_matches_cargo": True,
                     },
                 },
             },
@@ -3434,11 +2359,11 @@ class LowNoisePrecisionMetricsTests(unittest.TestCase):
         self.assertEqual(regs[0]["metric"], "sieve instructions (Ir)")
         self.assertEqual(regs[0]["delta_pct"], 3.0)
 
-        # nbody wall steal, matmul noisy CPU jitter, and bun startup +0.8ms jitter should all be in noisy_deltas!
+        # nbody wall steal, matmul noisy CPU jitter, and ripgrep +0.8ms jitter should all be in noisy_deltas!
         noisy_metrics = {n["metric"] for n in noisy}
         self.assertIn("nbody runtime (wall)", noisy_metrics)
         self.assertIn("matmul runtime (CPU)", noisy_metrics)
-        self.assertIn("startup (bun -e 0)", noisy_metrics)
+        self.assertIn("runtime", noisy_metrics)
 
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "core.json"
@@ -3454,149 +2379,12 @@ class LowNoisePrecisionMetricsTests(unittest.TestCase):
         self.assertIn("sieve instructions (Ir)", md)
         self.assertIn("| Runtime CPU (median) |", md)
         self.assertIn("| Instructions (`Ir`) | 1,200,000,000 | 1,250,000,000 | 1,250,000,000 |", md)
-        self.assertIn("| Startup CPU (`bun -e 0`) |", md)
-        self.assertIn("| `bun build` CPU |", md)
-        # Sub-2ms single-sample no-op rebuild (+20%, +0.8 ms) and noisy bun startup (+20.8%) use (~) instead of :warning:,
+        # Sub-2ms single-sample no-op rebuild (+20%, +0.8 ms) and noisy ripgrep runtime (+20.8%) use (~) instead of :warning:,
         # and nbody wall +12.0% (where CPU time governs and is flat) MUST show (~) instead of :warning:!
         self.assertIn("+20.0% (~)", md)
         self.assertIn("+20.8% (~)", md)
         self.assertIn("+12.0% (~)", md)
         self.assertNotIn("+12.0% :warning:", md)
-
-    def test_bun_build_varying_stdout_keeps_all_7_samples_and_propagates_errors(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            bun_src = root / "fake-bun"
-            units_ts = bun_src / "scripts" / "build" / "rust" / "units.ts"
-            units_ts.parent.mkdir(parents=True)
-            units_ts.write_text(
-                "function unitManifest() {\n"
-                "  if (!isHost) args.push(...plan.plannedWith.rustflags);\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (bun_src / "src").mkdir(parents=True)
-            (bun_src / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
-            (bun_src / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "nightly-2026-11-14"\n', encoding="utf-8")
-
-            fake_plugin = root / bench.plugin_filename()
-            fake_plugin.write_bytes(b"so")
-            bundle = {"forge_bin": root / "forge", "plugins": {"nightly-2026-11-14": fake_plugin}}
-
-            call_n = {"n": 0}
-
-            def fake_run_timed(cmd, **kwargs):
-                cwd = Path(kwargs["cwd"]) if kwargs.get("cwd") else None
-                if cwd is not None and cmd[:3] == ["bun", "run", "build:release"]:
-                    bun_bin = cwd / "build" / "release" / "bun"
-                    bun_bin.parent.mkdir(parents=True, exist_ok=True)
-                    bun_bin.write_bytes(b"fake-bun")
-                    return {"returncode": 0, "timed_out": False, "wall_s": 1.0, "cpu_s": 3.2, "stdout": "", "stderr": ""}
-                if len(cmd) >= 2 and cmd[1] == "-e":
-                    return {"returncode": 0, "timed_out": False, "wall_s": 0.005, "cpu_s": 0.004, "stdout": "", "stderr": ""}
-                if len(cmd) >= 2 and cmd[1] == "build" and "--outfile" in cmd:
-                    call_n["n"] += 1
-                    out_js = Path(cmd[cmd.index("--outfile") + 1])
-                    out_js.write_text("console.log('identical');\n", encoding="utf-8")
-                    # Varying stdout timing line every invocation (just like real `bun build --outfile`)!
-                    return {
-                        "returncode": 0,
-                        "timed_out": False,
-                        "wall_s": 0.005 + 0.0001 * (call_n["n"] % 3),
-                        "cpu_s": 0.004 + 0.0001 * (call_n["n"] % 3),
-                        "stdout": f"Bundled 10 modules in {5 + call_n['n']}ms\n",
-                        "stderr": "",
-                    }
-                return {"returncode": 0, "timed_out": False, "wall_s": 0.01, "cpu_s": 0.01, "stdout": "", "stderr": ""}
-
-            with (
-                patch.object(bench, "check_bun_prerequisites", return_value=[]),
-                patch.object(bench, "ensure_toolchain_installed", return_value=True),
-                patch.object(
-                    bench,
-                    "verify_bun_forge_backend_injected",
-                    return_value={"injected": True, "injected_units": 1, "total_rustc_units": 1, "manifest_files_checked": 1},
-                ),
-                patch.object(bench, "stripped_size_bytes", return_value=100),
-                patch.object(bench, "measure_rust_text_size", return_value=50),
-                patch.object(
-                    bench,
-                    "verify_bun_archive_mode_0700",
-                    return_value={"status": "pass", "dirMode": "700", "fileMode": "700", "contentOk": True},
-                ),
-                patch.object(bench, "run_timed", side_effect=fake_run_timed),
-            ):
-                res = bench.run_bun_suite(
-                    root,
-                    root / "work-ok",
-                    bundle,
-                    bundle,
-                    bun_dir=str(bun_src),
-                    bun_ref=None,
-                    baseline_ref="v0.1.5",
-                    head_ref="HEAD",
-                    runtime_runs=7,
-                    max_fallback_retries=1,
-                )
-
-            self.assertEqual(res["status"], "ok")
-            for label in ("cargo", "baseline", "head"):
-                self.assertEqual(len(res[label]["bun_build_samples_s"]), 7)
-                self.assertEqual(len(res[label]["bun_build_cpu_samples_s"]), 7)
-                self.assertIsNone(res[label]["bun_build_error"])
-                self.assertTrue(res[label]["bun_build_identical"])
-            self.assertEqual(res["bun_build_stats"]["wall"]["n_base"], 7)
-            self.assertEqual(res["bun_build_stats"]["wall"]["n_head"], 7)
-
-            # Error propagation: if head `bun build` fails, `bun_build_error` MUST be recorded and flagged.
-            def fake_run_timed_head_err(cmd, **kwargs):
-                if len(cmd) >= 2 and cmd[1] == "build" and "--outfile" in cmd:
-                    if "bun-head" in str(cmd[0]):
-                        return {"returncode": 1, "timed_out": False, "wall_s": 0.01, "cpu_s": 0.01, "stdout": "", "stderr": "bundler crash"}
-                return fake_run_timed(cmd, **kwargs)
-
-            with (
-                patch.object(bench, "check_bun_prerequisites", return_value=[]),
-                patch.object(bench, "ensure_toolchain_installed", return_value=True),
-                patch.object(
-                    bench,
-                    "verify_bun_forge_backend_injected",
-                    return_value={"injected": True, "injected_units": 1, "total_rustc_units": 1, "manifest_files_checked": 1},
-                ),
-                patch.object(bench, "stripped_size_bytes", return_value=100),
-                patch.object(bench, "measure_rust_text_size", return_value=50),
-                patch.object(
-                    bench,
-                    "verify_bun_archive_mode_0700",
-                    return_value={"status": "pass", "dirMode": "700", "fileMode": "700", "contentOk": True},
-                ),
-                patch.object(bench, "run_timed", side_effect=fake_run_timed_head_err),
-            ):
-                res_err = bench.run_bun_suite(
-                    root,
-                    root / "work-err",
-                    bundle,
-                    bundle,
-                    bun_dir=str(bun_src),
-                    bun_ref=None,
-                    baseline_ref="v0.1.5",
-                    head_ref="HEAD",
-                    runtime_runs=3,
-                    max_fallback_retries=1,
-                )
-
-            self.assertIn("bundler crash", res_err["head"]["bun_build_error"] or "")
-            self.assertIsNone(res_err["baseline"]["bun_build_error"])
-            err_report = {
-                "schema_version": 1,
-                "generated_at": "2026-12-07T06:00:00Z",
-                "host": {"target": "x86_64-unknown-linux-gnu"},
-                "refs": self._base_refs(),
-                "config": {"max_regression_pct": 5.0},
-                "suites": {"bun": res_err},
-            }
-            regs, _ = bench.analyze_report_findings(err_report, 5.0)
-            self.assertTrue(any(r["metric"] == "bun build" and r["severity"] == "failure" for r in regs))
 
     def test_noise_floor_three_cases_fast_sig_fast_noisy_and_single_sample_noop(self) -> None:
         report = {
@@ -3615,34 +2403,50 @@ class LowNoisePrecisionMetricsTests(unittest.TestCase):
                     "baseline": {"status": "ok", "cold_wall_s": 5.0, "warm_wall_s": 0.0180, "noop_wall_s": 0.0180, "binary_size_bytes": 1000, "fallbacks": 0},
                     "head": {"status": "ok", "cold_wall_s": 5.0, "warm_wall_s": 0.0194, "noop_wall_s": 0.0194, "binary_size_bytes": 1000, "fallbacks": 0},
                 },
-                "bun": {
+                "kernels": {
                     "status": "ok",
-                    "bun_toolchain": "nightly-2026-11-14",
-                    "cargo": {"status": "ok", "cold_wall_s": 300.0, "rust_rebuild_wall_s": 40.0, "relink_wall_s": 10.0, "stripped_size_bytes": 90_000_000, "rust_text_size_bytes": 10_000_000, "fallbacks": 0, "startup_median_s": 0.0046, "bun_build_median_s": 0.00384, "bun_build_identical": True, "archive_mode_0700": {"status": "pass"}},
-                    "baseline": {
-                        "status": "ok", "cold_wall_s": 250.0, "rust_rebuild_wall_s": 20.0, "relink_wall_s": 9.0,
-                        "stripped_size_bytes": 85_000_000, "rust_text_size_bytes": 9_000_000, "fallbacks": 0,
-                        # Case 1: bun startup (4.6 ms -> 5.75 ms, +25%, +1.15 ms, 7 separated samples, p < 0.01) -> FLAGGED!
-                        "startup_median_s": 0.0046, "startup_samples_s": [0.0046, 0.0047, 0.0046, 0.0045, 0.0046, 0.0047, 0.0046],
-                        # Case 2: overlapping noisy samples (3.84 ms -> 4.64 ms, p > 0.05) -> FILTERED as noisy!
-                        "bun_build_median_s": 0.00384, "bun_build_samples_s": [0.0034, 0.00384, 0.0048, 0.0036, 0.0049, 0.0038, 0.0047],
-                        "bun_build_identical": True, "archive_mode_0700": {"status": "pass"},
+                    "toolchain": "nightly-2026-11-13",
+                    "runs": 7,
+                    "kernel_count": 2,
+                    "checksum_identical_count": 2,
+                    "all_checksums_identical": True,
+                    "build": {
+                        "cargo": {"status": "ok", "compile_wall_s": 5.0, "binary_size_bytes": 1_000_000, "fallbacks": 0},
+                        "baseline": {"status": "ok", "compile_wall_s": 3.0, "binary_size_bytes": 950_000, "fallbacks": 0},
+                        "head": {"status": "ok", "compile_wall_s": 3.0, "binary_size_bytes": 950_000, "fallbacks": 0},
                     },
-                    "head": {
-                        "status": "ok", "cold_wall_s": 250.0, "rust_rebuild_wall_s": 20.0, "relink_wall_s": 9.0,
-                        "stripped_size_bytes": 85_000_000, "rust_text_size_bytes": 9_000_000, "fallbacks": 0,
-                        "startup_median_s": 0.00575, "startup_samples_s": [0.00575, 0.00585, 0.00575, 0.00565, 0.00575, 0.00585, 0.00575],
-                        "bun_build_median_s": 0.00464, "bun_build_samples_s": [0.00464, 0.0037, 0.0051, 0.0047, 0.0039, 0.00464, 0.0035],
-                        "bun_build_identical": True, "archive_mode_0700": {"status": "pass"},
-                    },
+                    "kernels": [
+                        {
+                            "name": "crc32",
+                            "iters": 10000,
+                            "status": "ok",
+                            "checksum": "aaaa",
+                            "checksum_identical": True,
+                            "cargo": {"median_s": 0.0046, "checksum": "aaaa", "checksum_matches_cargo": True, "error": None},
+                            # Case 1: fast significant regression (4.6 ms -> 5.75 ms, +25%, +1.15 ms, 7 separated samples, p < 0.01) -> FLAGGED!
+                            "baseline": {"median_s": 0.0046, "samples_s": [0.0046, 0.0047, 0.0046, 0.0045, 0.0046, 0.0047, 0.0046], "checksum": "aaaa", "checksum_matches_cargo": True, "error": None},
+                            "head": {"median_s": 0.00575, "samples_s": [0.00575, 0.00585, 0.00575, 0.00565, 0.00575, 0.00585, 0.00575], "checksum": "aaaa", "checksum_matches_cargo": True, "error": None},
+                        },
+                        {
+                            "name": "memchr",
+                            "iters": 30000,
+                            "status": "ok",
+                            "checksum": "bbbb",
+                            "checksum_identical": True,
+                            "cargo": {"median_s": 0.00384, "checksum": "bbbb", "checksum_matches_cargo": True, "error": None},
+                            # Case 2: overlapping noisy samples (3.84 ms -> 4.64 ms, p > 0.05) -> FILTERED as noisy!
+                            "baseline": {"median_s": 0.00384, "samples_s": [0.0034, 0.00384, 0.0048, 0.0036, 0.0049, 0.0038, 0.0047], "checksum": "bbbb", "checksum_matches_cargo": True, "error": None},
+                            "head": {"median_s": 0.00464, "samples_s": [0.00464, 0.0037, 0.0051, 0.0047, 0.0039, 0.00464, 0.0035], "checksum": "bbbb", "checksum_matches_cargo": True, "error": None},
+                        },
+                    ],
                 },
             },
         }
         regs, noisy = bench.analyze_report_findings(report, 5.0)
-        self.assertEqual([r["metric"] for r in regs], ["startup (bun -e 0)"])
+        self.assertEqual([r["metric"] for r in regs], ["crc32 runtime"])
         noisy_by_metric = {n["metric"]: n["detail"] for n in noisy}
-        self.assertIn("bun build runtime", noisy_by_metric)
-        self.assertIn("statistically insignificant", noisy_by_metric["bun build runtime"])
+        self.assertIn("memchr runtime", noisy_by_metric)
+        self.assertIn("statistically insignificant", noisy_by_metric["memchr runtime"])
         self.assertIn("warm rebuild", noisy_by_metric)
         self.assertIn("2.0 ms noise floor", noisy_by_metric["warm rebuild"])
         md = bench.render_markdown(report)
@@ -3757,32 +2561,54 @@ class LowNoisePrecisionMetricsTests(unittest.TestCase):
             "refs": self._base_refs(),
             "config": {"max_regression_pct": 5.0, "abs_noise_floor_ms": 2.0},
             "suites": {
-                "bun": {
+                "ripgrep": {
                     "status": "ok",
-                    "bun_toolchain": "nightly-2026-11-14",
+                    "toolchain": "1.100.1",
                     "cargo": {"status": "ok", "cold_wall_s": 100.0, "fallbacks": 0},
                     "baseline": {
                         "status": "ok", "cold_wall_s": 100.0, "fallbacks": 0,
-                        "startup_median_s": 1.0, "startup_samples_s": base_e["runtime_samples_s"],
-                        "bun_build_median_s": 1.0, "bun_build_samples_s": base_e["runtime_samples_s"],
+                        "runtime_median_s": 1.0, "runtime_samples_s": base_e["runtime_samples_s"],
                     },
                     "head": {
                         "status": "ok", "cold_wall_s": 100.0, "fallbacks": 0,
-                        "startup_median_s": 1.1, "startup_samples_s": head_e["runtime_samples_s"],
-                        "bun_build_median_s": 1.1, "bun_build_samples_s": head_e["runtime_samples_s"],
+                        "runtime_median_s": 1.1, "runtime_samples_s": head_e["runtime_samples_s"],
                     },
-                    "startup_stats": stats_5,
-                    "bun_build_stats": stats_5,
-                }
+                    "runtime_stats": stats_5,
+                },
+                "kernels": {
+                    "status": "ok",
+                    "toolchain": "nightly-2026-11-13",
+                    "runs": 7,
+                    "kernel_count": 1,
+                    "checksum_identical_count": 1,
+                    "all_checksums_identical": True,
+                    "build": {
+                        "cargo": {"status": "ok", "fallbacks": 0},
+                        "baseline": {"status": "ok", "fallbacks": 0},
+                        "head": {"status": "ok", "fallbacks": 0},
+                    },
+                    "kernels": [
+                        {
+                            "name": "sha256",
+                            "status": "ok",
+                            "checksum": "aaaa",
+                            "checksum_identical": True,
+                            "cargo": {"median_s": 1.0, "checksum": "aaaa", "checksum_matches_cargo": True, "error": None},
+                            "baseline": {"median_s": 1.0, "samples_s": base_e["runtime_samples_s"], "checksum": "aaaa", "checksum_matches_cargo": True, "error": None},
+                            "head": {"median_s": 1.1, "samples_s": head_e["runtime_samples_s"], "checksum": "aaaa", "checksum_matches_cargo": True, "error": None},
+                            "runtime_stats": stats_5,
+                        }
+                    ],
+                },
             },
         }
         with tempfile.TemporaryDirectory() as td:
-            p = Path(td) / "bun.json"
+            p = Path(td) / "rust-apps.json"
             p.write_text(json.dumps(report), encoding="utf-8")
             merged = bench.merge_reports([p], max_regression_pct=15.0)
         self.assertEqual(merged["regressions"], [])
-        self.assertFalse(merged["suites"]["bun"]["startup_stats"]["wall"]["is_regression"])
-        self.assertFalse(merged["suites"]["bun"]["bun_build_stats"]["wall"]["is_regression"])
+        self.assertFalse(merged["suites"]["ripgrep"]["runtime_stats"]["wall"]["is_regression"])
+        self.assertFalse(merged["suites"]["kernels"]["kernels"][0]["runtime_stats"]["wall"]["is_regression"])
 
     def test_cli_precision_args_and_validation(self) -> None:
         ap = bench.build_arg_parser()
@@ -4380,8 +3206,9 @@ class ExternalRepoPinningAndVerificationTests(unittest.TestCase):
         for attr in (
             "DEFAULT_LARAVEL_REF",
             "DEFAULT_FREYA_REF",
+            "DEFAULT_RIPGREP_REF",
+            "DEFAULT_TYPST_REF",
             "DEFAULT_POQUELIN_REF",
-            "DEFAULT_BUN_REF",
         ):
             val = getattr(bench, attr)
             self.assertIsInstance(val, str, msg=f"{attr} must be a string")
@@ -5046,6 +3873,374 @@ class WorktreeStressAndRssSamplerTests(unittest.TestCase):
         noisy_metrics = {n["metric"] for n in noisy_info}
         self.assertIn("edit-first-after-worktree (wall)", noisy_metrics)
         self.assertIn("parallel-4wt-divergent-edits (peak RSS)", noisy_metrics)
+
+
+class KernelsSuiteTests(unittest.TestCase):
+    def _base_refs(self) -> dict:
+        return {
+            "baseline": {"label": "v0.2.0", "ref": "v0.2.0", "sha": "aaaaaaaaaa111111", "tag": "v0.2.0"},
+            "head": {"label": "HEAD", "ref": "HEAD", "sha": "bbbbbbbbbb222222", "tag": None},
+        }
+
+    def test_kernels_crate_exists_and_suite_registered_in_core(self) -> None:
+        repo_root = BENCH_PATH.parent.parent
+        kdir = repo_root / "bench" / "kernels"
+        self.assertTrue((kdir / "Cargo.toml").is_file())
+        self.assertTrue((kdir / "Cargo.lock").is_file())
+        self.assertTrue((kdir / "src" / "main.rs").is_file())
+        main_rs = (kdir / "src" / "main.rs").read_text(encoding="utf-8")
+        self.assertEqual(len(bench.KERNELS_EXPECTED_NAMES), 20)
+        for name in bench.KERNELS_EXPECTED_NAMES:
+            self.assertIn(f'"{name}"', main_rs)
+        self.assertIn("kernels", bench.ALL_SUITES)
+        self.assertIn("kernels", bench.FAST_SUITES)
+        self.assertIn("kernels", bench.validate_suite_list("core"))
+        self.assertEqual(bench.validate_suite_list("kernels"), ["kernels"])
+
+    def test_parse_kernels_output_valid_and_malformed(self) -> None:
+        ck, tm = bench.parse_kernels_output(
+            "sha256\t4348114da8c9cc10\nmemchr\te747ef93cee4b2b0\n",
+            "sha256\t1000\t110000000\t115000000\nmemchr\t30000\t17000000\t17500000\n",
+        )
+        self.assertEqual(ck, {"sha256": "4348114da8c9cc10", "memchr": "e747ef93cee4b2b0"})
+        self.assertEqual(tm["sha256"], {"iters": 1000, "min_ns": 110_000_000, "med_ns": 115_000_000})
+        self.assertEqual(tm["memchr"], {"iters": 30000, "min_ns": 17_000_000, "med_ns": 17_500_000})
+        with self.assertRaises(ValueError):
+            bench.parse_kernels_output("bad_line_without_tab\n", "")
+        with self.assertRaises(ValueError):
+            bench.parse_kernels_output("sha256\tabcd\n", "sha256\t1000\tonly_three\n")
+
+    def test_run_kernels_suite_interleaved_geomean_checksum_and_fallback_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kdir = root / "bench" / "kernels"
+            (kdir / "src").mkdir(parents=True)
+            (kdir / "Cargo.toml").write_text('[package]\nname = "kernels"\nversion = "0.0.0"\n', encoding="utf-8")
+            (kdir / "Cargo.lock").write_text("# lock\n", encoding="utf-8")
+            (kdir / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+
+            fake_plugin = root / bench.plugin_filename()
+            fake_plugin.write_bytes(b"so")
+            bundle = {"forge_bin": root / "forge", "plugins": {"nightly-2026-11-13": fake_plugin}}
+
+            run_order: list[str] = []
+
+            def _make_outputs(variant: str, *, mismatch_head: bool = False) -> tuple[str, str]:
+                out_lines: list[str] = []
+                err_lines: list[str] = []
+                for idx, kname in enumerate(bench.KERNELS_EXPECTED_NAMES):
+                    ck = f"{idx + 1:016x}"
+                    if mismatch_head and variant == "head" and kname == "sha256":
+                        ck = "deadbeefcafebabe"
+                    out_lines.append(f"{kname}\t{ck}")
+                    # Make half the kernels faster than LLVM (<1.0x) on head.
+                    base_ns = 50_000_000
+                    if variant == "cargo":
+                        med_ns = base_ns
+                    elif variant == "baseline":
+                        med_ns = int(base_ns * (0.95 if idx < 10 else 1.02))
+                    else:
+                        med_ns = int(base_ns * (0.90 if idx < 12 else 1.01))
+                    err_lines.append(f"{kname}\t1000\t{med_ns - 100000}\t{med_ns}")
+                return "\n".join(out_lines) + "\n", "\n".join(err_lines) + "\n"
+
+            def _run_case(*, mismatch_head: bool = False, head_fallback: bool = False) -> dict:
+                run_order.clear()
+
+                def fake_run_timed(cmd, **kwargs):
+                    cwd = kwargs.get("cwd")
+                    if cwd is not None and "build" in cmd:
+                        tdir = Path(kwargs["env"]["CARGO_TARGET_DIR"])
+                        exe = tdir / "release" / "kernels"
+                        exe.parent.mkdir(parents=True, exist_ok=True)
+                        exe.write_bytes(b"ELF")
+                        os.chmod(exe, 0o755)
+                        stderr = ""
+                        if head_fallback and tdir.name == "target-head":
+                            stderr = "forge: warning: the Forge backend cannot compile `sha2` yet (test): using LLVM for that crate\n"
+                        return {"returncode": 0, "timed_out": False, "wall_s": 2.0, "cpu_s": 4.0, "stdout": "", "stderr": stderr}
+                    variant = Path(cmd[0]).parent.parent.name.replace("target-", "")
+                    run_order.append(variant)
+                    so, se = _make_outputs(variant, mismatch_head=mismatch_head)
+                    return {"returncode": 0, "timed_out": False, "wall_s": 1.0, "cpu_s": 1.0, "stdout": so, "stderr": se}
+
+                with (
+                    patch.object(bench, "ensure_toolchain_installed", return_value=True),
+                    patch.object(bench.subprocess, "run"),
+                    patch.object(bench, "stripped_size_bytes", return_value=500_000),
+                    patch.object(bench, "run_timed", side_effect=fake_run_timed),
+                ):
+                    return bench.run_kernels_suite(
+                        root,
+                        root / "work",
+                        "nightly-2026-11-13",
+                        bundle,
+                        bundle,
+                        runtime_runs=3,
+                    )
+
+            # 1. Clean 20/20 run: rotating interleaved order, 0 fallbacks, identical checksums, geomean & <1.000x.
+            res_ok = _run_case()
+            self.assertEqual(res_ok["status"], "ok")
+            self.assertEqual(res_ok["kernel_count"], 20)
+            self.assertEqual(res_ok["checksum_identical_count"], 20)
+            self.assertTrue(res_ok["all_checksums_identical"])
+            self.assertEqual(res_ok["lt_1x_llvm_head"], 12)
+            self.assertEqual(res_ok["lt_1x_llvm_baseline"], 10)
+            self.assertLess(res_ok["geomean_head_over_cargo"], 1.0)
+            self.assertEqual(
+                run_order,
+                ["cargo", "baseline", "head", "baseline", "head", "cargo", "head", "cargo", "baseline"],
+            )
+            rep_ok = {
+                "schema_version": 1,
+                "generated_at": "2026-12-12T00:00:00Z",
+                "host": {"target": "x86_64-unknown-linux-gnu"},
+                "refs": self._base_refs(),
+                "config": {"max_regression_pct": 5.0},
+                "suites": {"kernels": res_ok},
+            }
+            regs_ok, _ = bench.analyze_report_findings(rep_ok, 5.0)
+            self.assertEqual(regs_ok, [])
+            md = bench.render_markdown(rep_ok)
+            self.assertIn("### Kernels (`bench/kernels`", md)
+            self.assertIn("20/20 identical", md)
+            self.assertIn("12/20", md)
+            self.assertIn("**Geomean**", md)
+
+            # 2. Checksum mismatch on head -> hard failure!
+            res_ck = _run_case(mismatch_head=True)
+            self.assertEqual(res_ck["status"], "checksum_mismatch")
+            self.assertFalse(res_ck["all_checksums_identical"])
+            self.assertEqual(res_ck["checksum_identical_count"], 19)
+            regs_ck, _ = bench.analyze_report_findings(
+                {"host": {"target": "x86_64-unknown-linux-gnu"}, "suites": {"kernels": res_ck}},
+                5.0,
+            )
+            self.assertTrue(
+                any(r["suite"] == "kernels" and r["metric"] == "sha256 checksum" and r["severity"] == "failure" for r in regs_ck),
+                f"expected hard checksum failure, got {regs_ck}",
+            )
+
+            # 3. Any LLVM fallback on head (even if baseline also had 1!) -> hard failure!
+            res_fb = _run_case(head_fallback=True)
+            self.assertEqual(res_fb["status"], "failed")
+            self.assertEqual(res_fb["build"]["head"]["fallbacks"], 1)
+            res_fb["build"]["baseline"]["fallbacks"] = 1
+            regs_fb, _ = bench.analyze_report_findings(
+                {"host": {"target": "x86_64-unknown-linux-gnu"}, "suites": {"kernels": res_fb}},
+                5.0,
+            )
+            self.assertTrue(
+                any(r["suite"] == "kernels" and r["metric"] == "LLVM fallbacks" and r["severity"] == "failure" for r in regs_fb),
+                f"expected hard LLVM fallback failure, got {regs_fb}",
+            )
+
+
+class RustAppsAndBunRemovalTests(unittest.TestCase):
+    def _base_refs(self) -> dict:
+        return {
+            "baseline": {"label": "v0.2.0", "ref": "v0.2.0", "sha": "aaaaaaaaaa111111", "tag": "v0.2.0"},
+            "head": {"label": "HEAD", "ref": "HEAD", "sha": "bbbbbbbbbb222222", "tag": None},
+        }
+
+    def test_bun_removed_from_cli_suites_and_workflow(self) -> None:
+        self.assertNotIn("bun", bench.ALL_SUITES)
+        self.assertFalse(hasattr(bench, "run_bun_suite"))
+        self.assertFalse(hasattr(bench, "DEFAULT_BUN_REF"))
+        ap = bench.build_arg_parser()
+        opt_strings = {s for a in ap._actions for s in a.option_strings}
+        self.assertNotIn("--bun-dir", opt_strings)
+        self.assertNotIn("--bun-ref", opt_strings)
+        self.assertIn("--ripgrep-dir", opt_strings)
+        self.assertIn("--ripgrep-ref", opt_strings)
+        self.assertIn("--typst-dir", opt_strings)
+        self.assertIn("--typst-ref", opt_strings)
+
+        wf_path = BENCH_PATH.parent.parent / ".github" / "workflows" / "benchmark.yml"
+        wf_text = wf_path.read_text(encoding="utf-8")
+        self.assertNotIn("bench-bun", wf_text)
+        self.assertNotIn("oven-sh/bun", wf_text)
+        self.assertIn("bench-rust-apps-linux:", wf_text)
+        self.assertIn("--only rust-apps", wf_text)
+        self.assertIn("--only programs,kernels,synbench,realworld", wf_text)
+        self.assertIn("cp -R bench/kernels harness/bench/kernels", wf_text)
+        self.assertIn("--cap-drop ALL", wf_text)
+        self.assertIn("--security-opt no-new-privileges:true", wf_text)
+
+    def test_ripgrep_and_typst_fixtures_cli_wiring_merge_and_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rg_dir = bench.prepare_ripgrep_fixture(root)
+            shards = sorted(rg_dir.glob("shard_*.txt"))
+            self.assertEqual(len(shards), 16)
+            self.assertIn("tag=forge_", shards[0].read_text(encoding="utf-8"))
+
+            tp_doc = bench.prepare_typst_fixture(root)
+            self.assertTrue(tp_doc.is_file())
+            tp_src = tp_doc.read_text(encoding="utf-8")
+            self.assertIn("#set page(height: auto", tp_src)
+
+            # Verify main() forwards pinned refs & stable toolchain 1.100.1 for rust-apps.
+            fake_bin = root / "forge"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            fake_bundle = {
+                "dir": root,
+                "manifest": {"ref": "v0.2.0", "label": "v0.2.0", "git_sha": "abc1234567", "toolchains": ["1.100.1"]},
+                "forge_bin": fake_bin,
+                "plugins": {"1.100.1": root / "plugin.so"},
+            }
+            clone_calls: list[dict] = []
+            cargo_calls: list[dict] = []
+
+            def spy_clone(repo_url, local_dir, dest_dir, **kwargs):
+                clone_calls.append({"repo_url": repo_url, "ref": kwargs.get("ref")})
+                return root, None
+
+            def spy_cargo(suite_name, src_dir, work_dir, toolchain, *args, **kwargs):
+                cargo_calls.append(
+                    {
+                        "suite_name": suite_name,
+                        "toolchain": toolchain,
+                        "binary_name": kwargs.get("binary_name"),
+                        "run_binary": kwargs.get("run_binary"),
+                        "run_args": kwargs.get("run_args"),
+                    }
+                )
+                return {
+                    "status": "ok",
+                    "toolchain": toolchain,
+                    "identical_stdout": True,
+                    "cargo": {"status": "ok", "cold_wall_s": 20.0, "warm_wall_s": 1.0, "noop_wall_s": 0.1, "binary_size_bytes": 5_000_000, "stripped_size_bytes": 4_000_000, "runtime_median_s": 0.10, "output_matches_cargo": True, "fallbacks": 0},
+                    "baseline": {"status": "ok", "cold_wall_s": 12.0, "warm_wall_s": 0.6, "noop_wall_s": 0.05, "binary_size_bytes": 4_800_000, "stripped_size_bytes": 3_800_000, "runtime_median_s": 0.09, "output_matches_cargo": True, "fallbacks": 0},
+                    "head": {"status": "ok", "cold_wall_s": 11.5, "warm_wall_s": 0.58, "noop_wall_s": 0.04, "binary_size_bytes": 4_750_000, "stripped_size_bytes": 3_750_000, "runtime_median_s": 0.088, "output_matches_cargo": True, "fallbacks": 0},
+                }
+
+            out_json = root / "rust-apps.json"
+            with (
+                patch.object(bench, "load_prebuilt_bundle", return_value=fake_bundle),
+                patch.object(bench, "clone_or_use_repo", side_effect=spy_clone),
+                patch.object(bench, "run_cargo_project_suite", side_effect=spy_cargo),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = bench.main(
+                    [
+                        "--only",
+                        "rust-apps",
+                        "--baseline-bin-dir",
+                        str(root),
+                        "--head-bin-dir",
+                        str(root),
+                        "--json",
+                        str(out_json),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                clone_calls,
+                [
+                    {"repo_url": bench.RIPGREP_REPO_URL, "ref": bench.DEFAULT_RIPGREP_REF},
+                    {"repo_url": bench.TYPST_REPO_URL, "ref": bench.DEFAULT_TYPST_REF},
+                ],
+            )
+            self.assertEqual([c["suite_name"] for c in cargo_calls], ["ripgrep", "typst"])
+            self.assertEqual([c["toolchain"] for c in cargo_calls], ["1.100.1", "1.100.1"])
+            self.assertEqual([c["binary_name"] for c in cargo_calls], ["rg", "typst"])
+            self.assertTrue(all(c["run_binary"] for c in cargo_calls))
+            self.assertIn("--format", cargo_calls[1]["run_args"])
+            self.assertIn("svg", cargo_calls[1]["run_args"])
+            self.assertIn("--creation-timestamp", cargo_calls[1]["run_args"])
+
+            merged = bench.merge_reports([out_json], max_regression_pct=5.0)
+            md = bench.render_markdown(merged)
+            self.assertIn("### `ripgrep`", md)
+            self.assertIn("### `typst`", md)
+            self.assertEqual(merged["regressions"], [])
+
+            # Output parity mismatch on head must fail!
+            bad_rep = json.loads(out_json.read_text(encoding="utf-8"))
+            bad_rep["suites"]["typst"]["identical_stdout"] = False
+            bad_rep["suites"]["typst"]["head"]["output_matches_cargo"] = False
+            regs_bad, _ = bench.analyze_report_findings(bad_rep, 5.0)
+            self.assertTrue(
+                any(r["suite"] == "typst" and r["metric"] == "stdout parity" and r["severity"] == "failure" for r in regs_bad),
+                f"expected stdout parity failure, got {regs_bad}",
+            )
+
+
+
+class LaravelRustTests(unittest.TestCase):
+    def test_pinned_chirper_is_opt_in(self) -> None:
+        for group in ("all", "core", "external", "rust-apps"):
+            self.assertNotIn("laravel-rust", bench.validate_suite_list(group))
+        self.assertEqual(bench.validate_suite_list("laravel,laravel-rust"), ["laravel", "laravel-rust"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = {"manifest": {"ref": "test", "toolchains": ["1.100.1"]}}
+            with (
+                patch.object(bench, "load_prebuilt_bundle", return_value=bundle),
+                patch.object(bench, "clone_or_use_repo", return_value=(root, None)) as clone,
+                patch.object(bench, "run_cargo_project_suite", return_value={"status": "skipped"}) as cargo,
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+            ):
+                bench.main(["--only", "laravel-rust", "--baseline-bin-dir", tmp, "--head-bin-dir", tmp])
+            self.assertEqual(clone.call_args.args[0], "https://github.com/laravel/laravel-framework-benchmarking-2026.git")
+            self.assertEqual(clone.call_args.kwargs["ref"], "820bd6cde24f4b7cd7d0956874f724309ea0cb3e")
+            self.assertEqual(cargo.call_args.args[1], root / "laravel-rust")
+            self.assertEqual(cargo.call_args.args[3], bench.DEFAULT_STABLE_TOOLCHAIN)
+            self.assertEqual(cargo.call_args.kwargs["build_extra_args"], ["--locked"])
+            self.assertEqual(cargo.call_args.kwargs["binary_name"], "chirper-laravel-rust")
+
+    def test_mysql_cleanup_on_failure(self) -> None:
+        with (
+            patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run,
+            patch.object(subprocess, "check_output", return_value="127.0.0.1:49152"),
+            self.assertRaisesRegex(RuntimeError, "migration"),
+            chirper.mysql("podman", "2,3") as url,
+        ):
+            self.assertTrue(url.endswith("@127.0.0.1:49152/chirper"))
+            raise RuntimeError("migration failed")
+        start = run.call_args_list[0].args[0]
+        self.assertIn("--rm", start)
+        self.assertIn("--tmpfs", start)
+        self.assertEqual(run.call_args.args[0], ["podman", "rm", "-fv", start[start.index("--name") + 1]])
+
+    def test_wrk_errors_invalidate_a_sample(self) -> None:
+        result = subprocess.CompletedProcess([], 0, stdout='{"requests":123,"errors":1}\n')
+        with patch.object(subprocess, "run", return_value=result), self.assertRaisesRegex(RuntimeError, "wrk"):
+            chirper.measure("http://127.0.0.1", 1, 2, 16, False)
+
+    def test_interleaved_http_and_json_parity(self) -> None:
+        from contextlib import nullcontext
+
+        bins = {key: Path(key) for key in chirper.LABELS}
+        with (
+            patch.object(chirper, "cpu_groups", return_value=[[n, n + 8] for n in range(8)]),
+            patch.object(sys, "platform", "linux"),
+            redirect_stderr(io.StringIO()),
+            patch.object(shutil, "which", side_effect=lambda exe: exe),
+            patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)),
+            patch.object(chirper, "mysql", return_value=nullcontext("test")) as db,
+            patch.object(chirper, "server", return_value=nullcontext(123)) as server,
+            patch.object(chirper, "fixture", return_value={"id": 200}) as fixture,
+            patch.object(chirper, "measure", return_value={"req_s": 100}),
+        ):
+            http = chirper.benchmark(bins, Path("."), 3)
+            db.assert_called_once_with("podman", "4,12,5,13,6,14")
+            self.assertTrue(http["identical_json"])
+            self.assertEqual([p["cpus"] for p in http["profiles"]], [[0], [0, 1, 2, 3]])
+            order = [c.args[0].name for c in server.call_args_list]
+            self.assertEqual(order, ["cargo", "baseline", "head", "baseline", "head", "cargo", "head", "cargo", "baseline"] * 2)
+            fixture.side_effect = [{"id": 200}, {"id": 199}]
+            with self.assertRaisesRegex(ValueError, "baseline JSON"):
+                chirper.benchmark(bins, Path("."), 1)
+        suite = {"status": "ok", "http": http, **{label: {"status": "ok"} for label in bins}}
+        report = {"suites": {"laravel-rust": suite}}
+        self.assertIn("4 CPU req/s", bench.render_markdown(report))
+        suite["http"] = {"status": "failed", "reason": "head JSON differs from cargo"}
+        failures, _ = bench.analyze_report_findings(report, 5.0)
+        self.assertTrue(any(f["metric"] == "HTTP benchmark" and f["severity"] == "failure" for f in failures))
 
 
 if __name__ == "__main__":

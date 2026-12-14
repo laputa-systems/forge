@@ -7467,8 +7467,9 @@ block3:
 fn loop_entered_behind_a_copy_of_its_test_rotates() {
     use forge_interp::Val;
     // if a < b { while a < b { s += a; a += 1 } }; return s, with the
-    // guard comparing what the header compares (`@f`), or not quite: `ule`
-    // (`@g`), the operands swapped (`@h`).
+    // guard comparing what the header compares (`@f`), or equivalent swapped
+    // (`@h`: `ugt v1, v0`), or not quite: `ule` (`@g`), wrong order (`@k`:
+    // `ult v1, v0`).
     let f = r#"
 func @f(i64, i64) -> i64 export {
 block0(v0: i64, v1: i64):
@@ -7489,18 +7490,25 @@ block4(v10: i64):
   return v10
 }
 "#;
-    let src = format!("{f}{}{}", f.replace("@f", "@g").replace("v3 = icmp ult", "v3 = icmp ule"), f.replace("@f", "@h").replace("v3 = icmp ult v0, v1", "v3 = icmp ugt v1, v0"));
+    let src = format!(
+        "{f}{}{}{}",
+        f.replace("@f", "@g").replace("v3 = icmp ult", "v3 = icmp ule"),
+        f.replace("@f", "@h").replace("v3 = icmp ult v0, v1", "v3 = icmp ugt v1, v0"),
+        f.replace("@f", "@k").replace("v3 = icmp ult v0, v1", "v3 = icmp ult v1, v0"),
+    );
     let m = passes(&src, &["rotate"]);
-    let t = text(&m, "f");
-    assert!(t.contains("(v4: i64, v5: i64):\n  jump block"), "{t}");
-    assert_eq!(count(&t, "icmp ult v9, v1"), 1, "{t}");
-    for g in ["g", "h"] {
+    for r in ["f", "h"] {
+        let t = text(&m, r);
+        assert!(t.contains("(v4: i64, v5: i64):\n  jump block"), "{r}:\n{t}");
+        assert_eq!(count(&t, "icmp ult v9, v1"), 1, "{r}:\n{t}");
+    }
+    for g in ["g", "k"] {
         let g = text(&m, g);
         assert!(g.contains("(v4: i64, v5: i64):\n  v6 = icmp ult v4, v1"), "{g}");
     }
     let runs: Vec<(&str, Vec<Val>)> = [(0u64, 0u64), (0, 5), (3, 10), (10, 3), (7, 7)]
         .iter()
-        .flat_map(|&(a, b)| ["f", "g", "h"].map(|n| (n, vec![Val::u64(a), Val::u64(b)])))
+        .flat_map(|&(a, b)| ["f", "g", "h", "k"].map(|n| (n, vec![Val::u64(a), Val::u64(b)])))
         .collect();
     check_runs(&src, &m, &runs);
     opt(&src, OptLevel::O3, &runs);
@@ -11981,7 +11989,7 @@ block0(v0: i64, v1: i64):
                 let s = src("ne", cc, k, swap);
                 let m = passes(&s, &["instcombine", "dce"]);
                 check_runs(&s, &m, &runs);
-                let folds = (k == 1) == matches!(cc, "eq" | "ule" | "uge" | "sle" | "sge");
+                let folds = (k == 1) == matches!(cc, "eq" | "ule" | "uge" | "sle" | "sge") || matches!((cc, k), ("eq", 0) | ("ne", 1));
                 assert_eq!(count(&text(&m, "f"), "select") == 0, folds, "{cc} {k} {swap}\n{}", text(&m, "f"));
                 for level in [OptLevel::O1, OptLevel::O2, OptLevel::O3] {
                     opt(&s, level, &runs);
@@ -13620,6 +13628,63 @@ block5:
     let aliases_fields = src.replace("v10 = iadd v5, v0", "v10 = iadd v4, v0");
     let with_guard = passes(&aliases_fields, &["append_copy"]);
     check_runs(&aliases_fields, &with_guard, &[("copy", [0, 8, 8, 8].map(Val::i64).to_vec())]);
+}
+
+#[test]
+fn append_copy_four_param_countdown_bounded_loop() {
+    let src = r#"
+func @copy4(i64, i64, i64, i64) -> i64 export {
+  ss0 = slot 24 align 8
+  ss1 = slot 24 align 8
+block0(v0: i64, v1: i64, v2: i64, v3: i64):
+  v4 = stack_addr ss0
+  v5 = stack_addr ss1
+  v6 = iconst.i64 0
+  v7 = iconst.i64 1
+  v8 = iconst.i64 -1
+  v9 = iconst.i64 578437695752307201
+  store v9, v5
+  store v9, v5+8
+  v10 = iadd v5, v0
+  store v3, v4
+  store v10, v4+8
+  store v6, v4+16
+  jump block1(v2, v6, v5, v1)
+block1(cnt: i64, len: i64, cur: i64, rem: i64):
+  brif cnt, block2, block5
+block2:
+  brif rem, block3, block5
+block3:
+  cnt1 = iadd cnt, v8
+  rem1 = iadd rem, v8
+  b = load.i8 cur
+  cur1 = iadd cur, v7
+  cap = load.i64 v4
+  full = icmp eq len, cap
+  brif full, block5, block4
+block4:
+  ptr = load.i64 v4+8
+  dst = iadd ptr, len
+  store b, dst
+  len1 = iadd len, v7
+  store len1, v4+16
+  jump block1(cnt1, len1, cur1, rem1)
+block5:
+  fin = load.i64 v4+16
+  w = load.i64 v10
+  r = bxor fin, w
+  return r
+}
+"#;
+    let m = passes(src, &["append_copy"]);
+    assert_has(&text(&m, "copy4"), "memmove");
+    let mut runs = vec![];
+    for dst in [0, 1, 8] {
+        for (rem, count, cap) in [(0, 8, 8), (8, 0, 8), (8, 8, 8), (5, 8, 8), (8, 5, 8), (8, 8, 3)] {
+            runs.push(("copy4", [dst, rem, count, cap].map(Val::i64).to_vec()));
+        }
+    }
+    check_runs(src, &m, &runs);
 }
 
 #[test]
@@ -15731,6 +15796,31 @@ fn tre_turns_the_last_call_of_a_sum_into_a_loop() {
 }
 
 #[test]
+fn tre_bypasses_only_trivial_recursive_leaves() {
+    let runs = tre_runs("fib", &[0, 1, 2, 3, 5, 11, 16]);
+    for src in [
+        TRE_FIB.to_owned(),
+        TRE_FIB.replace("icmp ult", "icmp uge").replace("block1, block2", "block2, block1"),
+    ] {
+        let m = passes_at(&src, &["tre"], OptLevel::O3);
+        check_runs(&src, &m, &runs);
+        let t = text(&m, "fib");
+        assert_eq!(count(&t, "brif"), 2, "{t}");
+        assert_eq!(count(&t, "call @fib"), 1, "{t}");
+    }
+    // A nontrivial return and a call result also needed by the tail
+    // arguments must not be bypassed.
+    for src in [
+        TRE_FIB.replace("return v0", "r = iadd v0, v1\n  return r"),
+        TRE_FIB.replace("v6 = isub v0, v1", "extra = isub v5, v5\n  t = iadd extra, v0\n  v6 = isub t, v1"),
+    ] {
+        let m = passes_at(&src, &["tre"], OptLevel::O3);
+        check_runs(&src, &m, &runs);
+        assert_eq!(count(&text(&m, "fib"), "brif"), 1);
+    }
+}
+
+#[test]
 fn tre_loops_a_plain_tail_call_and_a_product() {
     // gcd: the call's result is returned as it is.
     let gcd = r#"
@@ -16428,4 +16518,59 @@ fn fuzz_carry_store_and_range_version_kernels() {
     // The shapes qualify often enough to test something.
     assert!(carried > n / 8, "carry_store changed {carried} of {n}");
     assert!(versioned > n / 5, "range_version changed {versioned} of {n}");
+}
+
+#[test]
+fn bump_hoists_and_rebases_entry_tail_call_pointer() {
+    let src = r#"
+func @op_add(i64, i64, i64) -> i64 export {
+  sig0 = (i64, i64, i64) -> i64
+block0(pc: i64, acc: i64, k: i64):
+  imm = load.i64 notrap pc+8
+  step = iconst.i64 16
+  next_pc = iadd pc, step
+  target = load.i64 notrap next_pc
+  nacc = iadd acc, imm
+  r = call_indirect sig0, target(next_pc, nacc, k)
+  return r
+}
+"#;
+    let run_bump = |src: &str, x86_64: bool| {
+        let mut m = parse(src);
+        m.decls.x86_64 = x86_64;
+        let decls = m.decls.clone();
+        let cx = PassCtx { decls: &decls, level: OptLevel::O3, attrs: None };
+        for b in m.bodies.iter_mut().flatten() {
+            bump::run(b, &cx);
+            forge_ir::verify::verify_function(b, Some(&decls)).unwrap_or_else(|e| panic!("{e}\n{b}"));
+        }
+        text(&m, "op_add")
+    };
+    // On x86-64, hoisting `next_pc` above `pc+8` lets `add rdi, 16` update in
+    // place and rebase the load to `[rdi - 8]`.
+    let t_x86 = run_bump(src, true);
+    assert!(t_x86.contains("-8"), "x86-64: load at pc+8 should be rebased to next_pc-8:\n{t_x86}");
+    assert!(!t_x86.contains("+8"), "x86-64: old pc+8 load must be rewritten:\n{t_x86}");
+
+    // On AArch64 (`x86_64 == false`), keep `next_pc` after `pc+8` and do not
+    // rebase `pc+16` onto `next_pc`, so the backend pairs `[x0, #8]`/`[x0, #16]`
+    // into `ldp` or folds pre-indexed `ldr [x0, #16]!` without serializing the
+    // loads behind `add`.
+    let src_arm = r#"
+func @op_add(i64, i64, i64) -> i64 export {
+  sig0 = (i64, i64, i64) -> i64
+block0(pc: i64, acc: i64, k: i64):
+  imm = load.i64 notrap pc+8
+  step = iconst.i64 16
+  next_pc = iadd pc, step
+  target = load.i64 notrap pc+16
+  nacc = iadd acc, imm
+  r = call_indirect sig0, target(next_pc, nacc, k)
+  return r
+}
+"#;
+    let t_arm = run_bump(src_arm, false);
+    assert!(t_arm.contains("+8"), "aarch64: load at pc+8 should stay unrebased:\n{t_arm}");
+    assert!(t_arm.contains("+16"), "aarch64: load at pc+16 should stay unrebased for ldp pairing:\n{t_arm}");
+    assert!(!t_arm.contains("-8"), "aarch64: entry-block bump must not hoist above pc+8:\n{t_arm}");
 }

@@ -155,6 +155,80 @@ pub mod after {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Each CGU owns both its local entry point and the data that points to
+/// it, including when Forge links the Rust IR into one module (#1316).
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[test]
+fn global_asm_locals_across_cgus_and_crates() {
+    let Some(plugin) = plugin() else { return };
+    let plugin = plugin.canonicalize().unwrap();
+    let dir = scratch("global-asm-locals");
+    let p = if cfg!(target_vendor = "apple") { "_" } else { "" };
+    let (abi, jump, add) = if cfg!(target_arch = "x86_64") {
+        ("sysv64", "jmp", "lea rax, [rdi + {k}]")
+    } else {
+        ("C", "b", "add x0, x0, #{k}")
+    };
+    let local = |k| format!(r#"
+core::arch::global_asm!(
+    ".text", "{p}rep_enter:", ".cfi_startproc",
+    "{jump} 1f", "1:", "{jump} .Ladd", ".Ladd:", "{add}", "ret", ".cfi_endproc",
+    ".data", ".p2align 3", "{p}ptr:", ".quad {p}rep_enter", ".text",
+    k = const {k},
+);
+unsafe extern "{abi}" {{
+    fn rep_enter(x: u64) -> u64;
+    static ptr: unsafe extern "{abi}" fn(u64) -> u64;
+}}
+#[inline(never)]
+pub fn call(x: u64) -> u64 {{
+    unsafe {{
+        let y = rep_enter(x);
+        assert_eq!(y, ptr(x));
+        y
+    }}
+}}
+"#);
+    let lib = format!(r#"
+pub mod first {{
+    {}
+    core::arch::global_asm!(".globl {p}published", "{p}published:", "{jump} {p}rep_enter");
+}}
+pub mod second {{ {} }}
+"#, local(7), local(13));
+    let main = format!(r#"
+mod a {{
+    {}
+    // This local label must not capture main's call to the library.
+    core::arch::global_asm!("{p}published:", "{jump} {p}rep_enter");
+}}
+unsafe extern "{abi}" {{ fn published(x: u64) -> u64; }}
+fn main() {{
+    assert_eq!(aux::first::call(1), 8);
+    assert_eq!(aux::second::call(1), 14);
+    assert_eq!(unsafe {{ published(1) }}, 8);
+    assert_eq!(a::call(1), 12);
+}}
+"#, local(11));
+    std::fs::write(dir.join("aux.rs"), lib).unwrap();
+    std::fs::write(dir.join("main.rs"), main).unwrap();
+    for opt in ["0", "2"] {
+        let compile = |args: &[&str]| {
+            let out = rustc().current_dir(&dir)
+                .arg(format!("-Zcodegen-backend={}", plugin.display()))
+                .arg(format!("-Copt-level={opt}"))
+                .args(["--edition=2021", "-Ccodegen-units=16"])
+                .args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        compile(&["--crate-type=rlib", "aux.rs"]);
+        compile(&["--extern", "aux=libaux.rlib", "main.rs"]);
+        let out = Command::new(dir.join("main")).output().unwrap();
+        assert!(out.status.success(), "-Copt-level={opt}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// GNU `as` before 2.41 also wants an architecture version for some
 /// extensions (`dotprod`, `i8mm`, `sha3`, ...): `.arch_extension` is not enough.
 fn gnu_as_before_2_41() -> bool {
@@ -778,6 +852,117 @@ fn main() {
                 assert_eq!(f, l, "{target} -O{opt}");
             }
             assert_eq!(forge.lines().count(), llvm.lines().count(), "{target} -O{opt}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `core::arch::aarch64::vxarq_u64` (plus `veor3q_u64`, `vrax1q_u64`,
+/// `vbcaxq_u64`) compiles without LLVM fallback, emits native `xar`, and
+/// matches LLVM bit-for-bit across all lanes and edge immediates.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn aarch64_sha3_xar_matches_llvm() {
+    let Some(plugin) = plugin() else { return };
+    let dir = scratch("aarch64-sha3-xar");
+    let src = dir.join("main.rs");
+    std::fs::write(
+        &src,
+        r#"
+use core::arch::aarch64::{uint64x2_t, vbcaxq_u64, veor3q_u64, vld1q_u64, vrax1q_u64, vst1q_u64, vxarq_u64};
+use std::hint::black_box;
+
+#[inline(never)]
+#[target_feature(enable = "sha3")]
+unsafe fn xar_all(a: [u64; 2], b: [u64; 2], c: [u64; 2]) -> [[u64; 2]; 8] {
+    let va: uint64x2_t = unsafe { vld1q_u64(a.as_ptr()) };
+    let vb: uint64x2_t = unsafe { vld1q_u64(b.as_ptr()) };
+    let vc: uint64x2_t = unsafe { vld1q_u64(c.as_ptr()) };
+    let res = [
+        vxarq_u64::<0>(va, vb),
+        vxarq_u64::<1>(va, vb),
+        vxarq_u64::<7>(va, vb),
+        vxarq_u64::<32>(va, vb),
+        vxarq_u64::<63>(va, vb),
+        veor3q_u64(va, vb, vc),
+        vrax1q_u64(va, vb),
+        vbcaxq_u64(va, vb, vc),
+    ];
+    let mut out = [[0u64; 2]; 8];
+    for i in 0..8 {
+        unsafe { vst1q_u64(out[i].as_mut_ptr(), res[i]) };
+    }
+    out
+}
+
+fn main() {
+    let pairs = [
+        ([0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210], [0x5555_5555_5555_5555, 0xaaaa_aaaa_aaaa_aaaa], [0x0f0f_0f0f_f0f0_f0f0, 0x1357_9bdf_2468_ace0]),
+        ([0x8000_0000_0000_0001, 0x0000_0000_0000_0000], [0x0000_0000_0000_0001, 0x8000_0000_0000_0000], [0xffff_ffff_ffff_ffff, 0xdead_beef_cafe_babe]),
+        ([0xdead_beef_cafe_babe, 0x9e37_79b9_7f4a_7c15], [0xdead_beef_cafe_babe, 0x9e37_79b9_7f4a_7c15], [0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321]),
+    ];
+    for (a, b, c) in pairs {
+        let out = unsafe { xar_all(black_box(a), black_box(b), black_box(c)) };
+        for row in out {
+            println!("{:016x} {:016x}", row[0], row[1]);
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    for opt in ["0", "2"] {
+        let build = |forge: bool| {
+            let exe = dir.join(format!("{}-{opt}", if forge { "forge" } else { "llvm" }));
+            let mut cmd = rustc();
+            if forge {
+                cmd.arg(format!("-Zcodegen-backend={}", plugin.display()));
+            }
+            let out = cmd.args(["--edition=2024", &format!("-Copt-level={opt}")]).arg(&src).arg("-o").arg(&exe).output().unwrap();
+            assert!(out.status.success(), "forge={forge} -O{opt}:\n{}", String::from_utf8_lossy(&out.stderr));
+            exe
+        };
+        let llvm_exe = build(false);
+        let forge_exe = build(true);
+        // Verify Forge emitted native `xar` instructions for every immediate.
+        let obj_path = dir.join(format!("forge-{opt}.o"));
+        let obj_out = rustc()
+            .arg(format!("-Zcodegen-backend={}", plugin.display()))
+            .args(["--edition=2024", &format!("-Copt-level={opt}"), "--emit=obj"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&obj_path)
+            .output()
+            .unwrap();
+        assert!(obj_out.status.success(), "obj -O{opt}:\n{}", String::from_utf8_lossy(&obj_out.stderr));
+        let obj_bytes = std::fs::read(&obj_path).unwrap();
+        let file = object::File::parse(obj_bytes.as_slice()).unwrap();
+        let words: Vec<u32> = object::Object::sections(&file)
+            .filter(|s| object::ObjectSection::kind(s) == object::SectionKind::Text)
+            .flat_map(|s| {
+                object::ObjectSection::data(&s)
+                    .unwrap()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| u32::from_le_bytes(*c))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for imm in [0u32, 1, 7, 32, 63] {
+            let expected = 0xCE80_0000 | (imm << 10);
+            assert!(
+                words.iter().any(|&w| (w & 0xFFE0_FC00) == expected),
+                "-O{opt}: expected native xar #{imm} ({expected:#x}) in emitted code"
+            );
+        }
+        if std::arch::is_aarch64_feature_detected!("sha3") {
+            let run = |exe: &Path| {
+                let out = Command::new(exe).output().unwrap();
+                assert!(out.status.success(), "{}: {}", exe.display(), String::from_utf8_lossy(&out.stderr));
+                String::from_utf8(out.stdout).unwrap()
+            };
+            assert_eq!(run(&forge_exe), run(&llvm_exe), "-O{opt}");
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
