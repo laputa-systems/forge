@@ -1,6 +1,20 @@
 Prefix: FRG
 Next: 4
 
+### FRG-4 · P2 · aarch64 inline assembly with spaced local-label references fails under --no-llvm-fallback
+
+- **Area:** inline assembly, aarch64-unknown-linux-musl
+- **Where:** the inline-assembly path that hands `asm!` templates to the system GNU assembler
+- **Problem:** With `release-f69f189183dca49437143aad9144c8ffb0cbc62e` on native aarch64 Linux, XSH `5cfbcda1` cannot build with `forge build --no-store --no-llvm-fallback`. The `graviola` crate writes numeric local-label references with a space before the direction (`cbnz x4, 2 b`). LLVM's assembler, which rustc's `asm!` contract follows, accepts that spelling; GNU `as` rejects it. With fallback allowed, Forge compiles every other unit and sends only `graviola` to LLVM, and that XSH passes crabc's AArch64 replay rows. One-file repro, which builds with LLVM and fails under `--no-llvm-fallback`:
+  ```rust
+  pub fn count_down(mut x: u64) -> u64 { unsafe { core::arch::asm!("2:", "sub {0}, {0}, #1", "cbnz {0}, 2 b", inout(reg) x) }; x }
+  fn main() { println!("{}", count_down(std::hint::black_box(5u64))); }
+  ```
+  Found by crabc's AArch64 static replay (2026-12-14).
+- **Recommendation:** Accept the operand spellings LLVM's integrated assembler accepts for `asm!` templates, either by normalizing numeric local-label references before handing them to GNU `as` or by assembling through an assembler with LLVM's syntax. Acceptance: the repro and XSH `5cfbcda1` build on aarch64 with `--no-llvm-fallback` and run the repro to print `0`.
+- **Fix with:** root-cause
+- **Effort:** M
+
 ### FRG-3 · P2 · Releases cannot compile for x86_64-unknown-none, so the Asterinas guest kernel has no released backend
 
 - **Area:** target support, release contents
