@@ -617,20 +617,14 @@ jobs:
         run: docker run --rm -v "$PWD:/checkout:ro" alpine:3.24 sh -c 'cp -R /checkout /src && sh /src/scripts/ci/musl-host.sh'
 
   scripts:
-    name: install.sh and workflow syntax
+    name: script and workflow syntax
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: sh -n install.sh
-        run: sh -n install.sh && sh -n scripts/ci/musl-host.sh && sh -n scripts/release/package.sh && sh -n scripts/release/build-stage2-pgo.sh && sh -n scripts/ci/forge.sh && sh -n scripts/release/buildlib.sh
+      - name: sh -n
+        run: sh -n scripts/ci/musl-host.sh && sh -n scripts/release/build-stage2-pgo.sh && sh -n scripts/ci/forge.sh && sh -n scripts/release/buildlib.sh
       - name: shellcheck
-        run: shellcheck -s sh install.sh scripts/release/package.sh scripts/release/build-stage2-pgo.sh scripts/ci/forge.sh scripts/release/buildlib.sh
-      - name: install.ps1 parses
-        shell: pwsh
-        run: |
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$errors) | Out-Null
-          if ($errors) { $errors | ForEach-Object { Write-Error "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
+        run: shellcheck -s sh scripts/release/build-stage2-pgo.sh scripts/ci/forge.sh scripts/release/buildlib.sh
       - name: YAML parses
         run: python3 -c 'import sys, yaml; [yaml.safe_load(open(p)) for p in sys.argv[1:]]' .github/workflows/*.yml .github/actions/*/action.yml
       - name: bench.py unit tests

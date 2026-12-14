@@ -1,4 +1,4 @@
-//! SHA-256 for external checksums (`dist` `SHA256SUMS`, `self-update`) and
+//! SHA-256 for external checksums (`dist` `SHA256SUMS`) and
 //! deterministic SBOM UUIDs.
 //!
 //! Forge's internal build store and cache keys use BLAKE3 (see `hash.rs`).
@@ -283,13 +283,6 @@ pub fn hex_of(data: &[u8]) -> String {
     hex(&digest(data))
 }
 
-pub fn matches(data: &[u8], expected: &str) -> bool {
-    let Ok(expected) = <&[u8; 64]>::try_from(expected.as_bytes()) else { return false };
-    digest(data).iter().zip(expected.as_chunks::<2>().0).all(|(b, digits)| {
-        *digits == [HEX[(b >> 4) as usize], HEX[(b & 15) as usize]]
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,11 +323,6 @@ mod tests {
             assert_eq!(hex(&soft.finish()), whole, "len {len}");
             assert_eq!(hex(&hw.finish()), whole, "hw, len {len}");
             assert_eq!(hex(&split.finish()), whole, "split, len {len}");
-            assert!(matches(&data[..len], &whole), "matches, len {len}");
-            if len > 0 {
-                assert!(!matches(&data[..len - 1], &whole));
-            }
-            assert!(!matches(&data[..len], &whole[..63]));
         }
     }
 }

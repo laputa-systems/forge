@@ -2886,7 +2886,7 @@ mod tests {
         assert_eq!(text, format!("{}  a.zip\n{}  b.tar.gz\n", sha256::hex_of(b"first"), sha256::hex_of(b"second")));
         // Every line checks out against the file it names.
         for (hash, name) in text.lines().map(|l| parse_sum_line(l).unwrap()) {
-            assert!(sha256::matches(&fs::read(dir.join(name)).unwrap(), hash), "{name}");
+            assert_eq!(sha256::hex_of(&fs::read(dir.join(name)).unwrap()), hash, "{name}");
         }
 
         // Another run: its artifacts are added or replaced, lines of files

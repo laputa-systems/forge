@@ -18,7 +18,6 @@
 # Optional environment:
 #   BUILD_FORGE_BIN  1 to also build bin/forge (default 0)
 #   RUSTC_BOOTSTRAP  1 for stable toolchains (1.100.1, 1.99.1)
-#   FORGE_BUILD_TAG / FORGE_BUILD_CHANNEL / FORGE_BUILD_SHA
 #   WORK_DIR         scratch directory (auto-created and removed unless KEEP_WORK=1)
 #   KEEP_WORK        1 to preserve WORK_DIR after completion (default 0)
 #   CARGO / RUSTC / PYTHON

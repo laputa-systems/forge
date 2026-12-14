@@ -1605,11 +1605,11 @@ pub(super) const APPLE_TOOL_ENV: &[&str] = &[
 
 /// Settings the front-end has already acted on before cargo runs the
 /// wrapper. The plugin does not know them, and they are not in the key.
-/// The rest only configure `forge` subcommands (watch, docker, self-update,
+/// The rest only configure `forge` subcommands (watch, docker,
 /// deps, audit, install) and never reach a compilation.
 const FRONT_END_ONLY_ENV: &[&str] = &[
     "FORGE_RELOCATE_WORKSPACE", "FORGE_HOST_MACROS", "FORGE_NO_LLD", "FORGE_NO_LLVM_FALLBACK", "FORGE_EXPLAIN_MISSES", "FORGE_OFFLINE",
-    "FORGE_WATCH_POLL", "FORGE_DOCKER", "FORGE_REPO", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL",
+    "FORGE_WATCH_POLL", "FORGE_DOCKER", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL",
     "__FORGE_FRESH_PROFILE",
 ];
 
@@ -10949,9 +10949,9 @@ mod tests {
 
     #[test]
     fn subcommand_settings_are_not_in_the_key() {
-        // Read only by `forge watch`, `docker`, `self-update`, `deps`,
+        // Read only by `forge watch`, `docker`, `deps`,
         // `audit` and `install`: setting one must not rebuild anything.
-        for name in ["FORGE_WATCH_POLL", "FORGE_DOCKER", "FORGE_REPO", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL"] {
+        for name in ["FORGE_WATCH_POLL", "FORGE_DOCKER", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL"] {
             assert!(!tracks_env(name), "{name} is in the key");
         }
         assert!(tracks_env("FORGE_OPT") && tracks_env("FORGE_LTO"));

@@ -1467,7 +1467,7 @@ pub fn dockerfile(o: &InitOptions) -> Result<String, String> {
     s += "# Forge's sources: a git URL and a branch, tag or commit. A private repository\n";
     s += "# needs a token: forge docker build -- --secret id=GIT_AUTH_TOKEN,env=GITHUB_TOKEN\n";
     s += "# A local checkout instead: forge docker build --forge-src ../forge\n";
-    s += "ARG FORGE_SRC=https://github.com/0xtlt/forge.git#main\n\n";
+    s += "ARG FORGE_SRC=https://github.com/laputa-systems/forge.git#main\n\n";
 
     s += "# ---- forge-src (`--build-context forge-src=DIR` replaces it) -------------------\n";
     s += "FROM scratch AS forge-src\nARG FORGE_SRC\nADD ${FORGE_SRC} /\n\n";
@@ -2152,7 +2152,7 @@ mod tests {
                 let (cook, build) = (format!("forge docker cook --release{flag} --locked"), format!("forge build --release{flag} --locked"));
                 for needle in [
                     "FROM scratch AS forge-src",
-                    "ARG FORGE_SRC=https://github.com/0xtlt/forge.git#main",
+                    "ARG FORGE_SRC=https://github.com/laputa-systems/forge.git#main",
                     "--mount=type=bind,from=forge-src,target=/opt/forge-src",
                     "AS planner",
                     "AS builder",

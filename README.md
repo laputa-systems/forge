@@ -30,97 +30,20 @@ Forge is a code generation backend for `rustc`, written in Rust, plus a `forge` 
 
 ## Install
 
-Prebuilt for macOS on Apple Silicon and Linux (glibc) on x86-64 and arm64:
-
-```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh
-```
-
-The script downloads the release archive and `SHA256SUMS.txt`, checks the archive's SHA-256 (it stops on a mismatch), unpacks `forge` and the prebuilt backends (`1.100.1` and `1.99.1` stable, plus `nightly-2026-11-13`) into `~/.forge`, installs Rust `1.100.1` with rustup, runs `forge setup`, and prints the `PATH` line to add.
-
-```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh -s -- --version v0.1.0   # a pinned release
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh -s -- --nightly          # built from main every day
-```
-
-`FORGE_VERSION` (`v0.1.0`, `latest`, `nightly`), `FORGE_HOME` (default `~/.forge`) and `FORGE_REPO` do the same from the environment. Later:
-
-```sh
-forge self-update            # the latest stable release
-forge self-update --nightly  # or the nightly channel, or --version v0.1.1
-forge self-update --check    # what is installed and what is available
-forge --version              # Forge's version, then the version of the cargo it wraps
-```
-
-### Tool managers (mise, ubi, ...)
-
-A tool manager that installs a single binary from the GitHub release (for example `mise use ubi:0xtlt/forge`, or mise's `github:` backend) installs the `forge` CLI alone, without the codegen backend. Run `forge setup` once after installing it:
-
-```sh
-forge setup    # downloads this release's backend, checks its signature and SHA-256, installs it in ~/.forge
-forge doctor
-```
-
-`forge setup` uses a plugin it finds first (next to `forge`, in the release's `backend/` directory, or already in `~/.forge`), and downloads one only when there is none. The download is the release archive `install.sh` uses, for the exact release `forge` was built from. Before installing anything, `forge setup` checks the release's OpenSSH signature of `SHA256SUMS.txt` against [`keys/allowed_signers`](keys/allowed_signers) and the archive's SHA-256, then installs the prebuilt backends into `~/.forge/backend` and Rust `1.100.1` with rustup if it is missing. It leaves the `forge` your tool manager installed in place (`~/.forge/bin` only gets a copy, which need not be on `PATH`). After the tool manager upgrades `forge`, run `forge setup --download` to replace the installed backend with the new release's. `--no-download` (or `FORGE_OFFLINE=1`) turns downloads off, and `--backend PATH` installs a plugin you built. To install `forge` and its backend in one step, use `install.sh` above.
-
-### Windows
-
-**Recommended (WSL2):** install the prebuilt Linux binary inside WSL2 from PowerShell:
-
-```powershell
-wsl -e sh -c "curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh"
-```
-
-**Native Windows x64 MSVC (experimental, prebuilt):** with rustup's default `x86_64-pc-windows-msvc` toolchain and the Visual Studio C++ build tools. From PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1 | iex
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/0xtlt/forge/main/install.ps1))) -Version v0.1.10   # or -Nightly when a nightly release publishes a Windows asset
-$env:FORGE_EXPERIMENTAL_WINDOWS = '1'
-```
-
-`install.ps1` does what `install.sh` does, with Windows' own `curl.exe` and `tar.exe`: it checks the archive's SHA-256, unpacks `forge.exe` and the prebuilt backends into `%USERPROFILE%\.forge`, installs Rust `1.100.1` with rustup, runs `forge setup`, and prints the `PATH` command. It replaces a `forge.exe` that is running by renaming it aside first. `forge self-update` on Windows is supported starting with the next release after `v0.1.10` (re-run `install.ps1` to upgrade `v0.1.10`), and `-Nightly` works only when a `nightly` release publishes a Windows asset.
-
-**Native Windows x64 MSVC (experimental, from source):** with rustup's default `x86_64-pc-windows-msvc` toolchain and the Visual Studio C++ build tools, nothing else to install. From PowerShell:
-
-```powershell
-rustup toolchain install nightly-2026-11-13 --profile minimal --component rustc-dev,rust-src,llvm-tools
-git clone https://github.com/0xtlt/forge.git; cd forge
-cargo build --release -p rustc_codegen_forge -p forge-tool
-.\target\release\forge.exe setup
-$env:FORGE_EXPERIMENTAL_WINDOWS = '1'
-forge doctor
-```
-
-Forge unwinds on MSVC with `__CxxFrameHandler3` funclets, as rustc+LLVM do: units built with `panic = "unwind"` (Cargo's default, and every test) go through Forge too. See [Engineering notes → Windows x64 MSVC](docs/engineering-notes.md#windows-x64-msvc).
-
-**Native Windows x64 GNU (experimental, from source):** requires a MinGW-w64 GNU toolchain (`x86_64-pc-windows-gnu`). From PowerShell:
-
-```powershell
-$tc = 'nightly-2026-11-13-x86_64-pc-windows-gnu'
-rustup toolchain install $tc --profile minimal --component rustc-dev,rust-src,llvm-tools
-git clone https://github.com/0xtlt/forge.git; cd forge
-$env:RUSTUP_TOOLCHAIN = $tc
-$env:FORGE_EXPERIMENTAL_WINDOWS = '1'
-cargo build --release -p rustc_codegen_forge -p forge-tool
-.\scripts\windows\package-release.ps1 -Destination .\target\forge-dist
-.\target\forge-dist\forge.exe setup
-```
-
-Keep `$env:FORGE_EXPERIMENTAL_WINDOWS = '1'` set when invoking `forge` on a Windows host (or cross-compiling to `windows-x64`). See [Engineering notes → Windows x64 GNU](docs/engineering-notes.md#windows-x64-gnu) for details.
+The fleet installs Forge from the archives this repository publishes for [`laputa-systems/buildlib`](https://github.com/laputa-systems/buildlib): `forge` and its backend for `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin`. [`setup/`](setup/README.md) is the CI action that installs one. To build it yourself, see below.
 
 ### From source
 
-`rust-toolchain.toml` pins `nightly-2026-11-13` for developing Forge itself. Prebuilt releases also ship plugins for stable Rust `1.100.1` and `1.99.1` (build either locally with `RUSTC_BOOTSTRAP=1 cargo +<version> build --release -p rustc_codegen_forge --target-dir target-stable` and register it with `forge setup --backend target-stable/release/librustc_codegen_forge.{dylib,so}`).
+`rust-toolchain.toml` pins `nightly-2026-11-13` for developing Forge itself. The backend also builds for stable Rust `1.100.1` and `1.99.1` (build either with `RUSTC_BOOTSTRAP=1 cargo +<version> build --release -p rustc_codegen_forge --target-dir target-stable` and register it with `forge setup --backend target-stable/release/librustc_codegen_forge.{dylib,so}`).
 
 ```sh
-git clone https://github.com/0xtlt/forge.git && cd forge
+git clone https://github.com/laputa-systems/forge.git && cd forge
 cargo build --release -p rustc_codegen_forge -p forge-tool
 target/release/forge setup     # installs the plugin and forge in ~/.forge, and says if PATH needs a change
 forge doctor                   # one pass/warn/FAIL line per check, exits 1 if the install is broken
 ```
 
-**Linux musl hosts (from source, no prebuilt release):** on a musl Linux host such as Alpine, rustup's rustc is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl` and links musl dynamically, because it loads `librustc_driver` as a shared library. The plugin is loaded into that rustc, so it is a shared library too: build it with `crt-static` off. `forge` itself has no such constraint and stays a static executable, the musl default.
+**Linux musl hosts:** on a musl Linux host such as Alpine, rustup's rustc is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl` and links musl dynamically, because it loads `librustc_driver` as a shared library. The plugin is loaded into that rustc, so it is a shared library too: build it with `crt-static` off. `forge` itself has no such constraint and stays a static executable, the musl default.
 
 ```sh
 apk add curl gcc git musl-dev    # Alpine: rustup and a C toolchain

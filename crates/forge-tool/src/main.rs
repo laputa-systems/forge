@@ -13,11 +13,10 @@
 //! forge du [DIR]                     # real disk use of a target dir
 //! forge dist [--targets LIST]        # release archives + SHA256SUMS per target
 //! forge cross TARGET [build|test|..] # a cargo command for another target
-//! forge setup [--backend PATH]       # install plugin + binary in ~/.forge (downloads a release's plugin if none)
+//! forge setup [--backend PATH]       # install plugin + binary in ~/.forge
 //! forge doctor                       # check that installation
-//! forge self-update [--version V | --nightly] [--check]  # install a GitHub release
 //! forge --version | -V               # Forge's version, then the wrapped cargo's (-vV: both in full)
-//! forge --forge-version              # Forge's version, commit, channel, toolchains and host
+//! forge --forge-version              # Forge's version, toolchains and host
 //! forge audit [--licenses] [--sbom cyclonedx|spdx]   # RustSec advisories, licenses, SBOM
 //! forge unused [--workspace]         # dependencies no source file names
 //! forge outdated [--root-deps-only]  # newer releases on crates.io
@@ -41,6 +40,7 @@
 //! output is stdout.
 
 mod audit;
+mod build_info;
 mod child;
 mod deps;
 mod dist;
@@ -63,11 +63,9 @@ mod power;
 mod private_tmp;
 mod s3;
 mod scheduler;
-mod self_update;
 mod semver;
 mod sha256;
 mod size;
-mod sshsig;
 mod store;
 mod test_runner;
 mod timings;
@@ -151,15 +149,11 @@ fn usage_text() -> &'static str {
          \x20                                    windows-x64, wasi, all-desktop, a triple...) and pack the\n\
          \x20                                    release archives with SHA256SUMS (forge dist --help)\n\
          \x20 forge cross TARGET [build|check|test|...]   that cargo command for the target (linux-x64, wasm32...)\n\
-         \x20 forge setup [--backend PATH | --download | --version TAG | --no-download]\n\
-         \x20                                    install the plugin and forge under ~/.forge; with no plugin,\n\
-         \x20                                    download this release's backend and check its signature\n\
+         \x20 forge setup [--backend PATH]       install the plugin and forge under ~/.forge\n\
          \x20 forge doctor                       check the installation (exits with 1 if it is broken)\n\
-         \x20 forge self-update [--version vX.Y.Z | --nightly] [--check] [--force]\n\
-         \x20                                    install the latest (or that) release from GitHub in ~/.forge\n\
          \x20 forge --version | -V               Forge's version, then the version of the cargo it wraps\n\
          \x20                                    (-vV: both in full, Forge's with its toolchains and host)\n\
-         \x20 forge --forge-version              Forge's version, commit, release channel, toolchains and host\n\
+         \x20 forge --forge-version              Forge's version, toolchains and host\n\
          \x20 forge audit [--lockfile P] [--db DIR] [--no-fetch] [--ignore ID].. [--deny-warnings]\n\
          \x20             [--licenses] [--sbom cyclonedx|spdx] [--sbom-out P] [--json]\n\
          \x20                                  RustSec advisories, licenses and SBOMs for Cargo.lock\n\
@@ -855,7 +849,7 @@ fn prefixed_toolchain_reaches_dist_and_cross() {
 /// The commands Forge answers itself rather than passing to cargo, so that
 /// `forge help CMD` is `forge CMD --help` for them.
 const FORGE_COMMANDS: &[&str] = &[
-    "store", "worktree", "du", "dist", "cross", "setup", "doctor", "self-update", "audit", "unused", "outdated", "size",
+    "store", "worktree", "du", "dist", "cross", "setup", "doctor", "audit", "unused", "outdated", "size",
     "bloat", "timings", "watch", "docker",
 ];
 
@@ -922,7 +916,7 @@ fn version_requests_are_cargos_version_flags() {
 /// managers, scripts and bug reports read, then the version of the cargo
 /// Forge wraps, left out when that cargo does not run. Both in full with `-v`.
 fn version(argv: &[String], verbose: bool) -> ExitCode {
-    let info = self_update::BuildInfo::current();
+    let info = build_info::BuildInfo::current();
     println!("{}", if verbose { info.describe() } else { info.headline() });
     if let Some(cargo) = front::cargo_version(argv) {
         println!("{cargo}");
@@ -1007,9 +1001,8 @@ fn main() -> ExitCode {
         Some("unused") => return child_exit_code(deps::unused_cmd(&argv[1..])),
         Some("outdated") => return child_exit_code(deps::outdated_cmd(&argv[1..])),
         Some("docker") => return child_exit_code(docker::cmd(&argv[1..])),
-        Some("self-update") => return child_exit_code(self_update::cmd(&argv[1..])),
-        Some("--forge-version") => {
-            println!("{}", self_update::BuildInfo::current().describe());
+                Some("--forge-version") => {
+            println!("{}", build_info::BuildInfo::current().describe());
             return ExitCode::SUCCESS;
         }
         Some("setup") => return child_exit_code(front::setup_cmd(&argv[1..])),

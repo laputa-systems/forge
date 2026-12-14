@@ -129,7 +129,7 @@ fn toolchain(tc: &Result<Toolchain, String>, marker: Option<&Marker>) -> Check {
     const WHAT: &str = "toolchain";
     let install = format!(
         "rustup toolchain install {}, then build the plugin and run `forge setup`",
-        crate::self_update::STABLE_TOOLCHAIN
+        crate::build_info::STABLE_TOOLCHAIN
     );
     // Whatever a build gets instead: the plugin's toolchain is broken.
     if let Some(pinned) = marker.and_then(|m| m.toolchain.as_deref())
@@ -244,15 +244,6 @@ fn foreign_remove_cmd(foreign: &Path) -> String {
     }
 }
 
-/// How to get a plugin when none is installed: the `forge setup` of a
-/// release downloads its own; a build from source has none to download.
-fn missing_plugin_fix(channel: &str) -> &'static str {
-    match channel {
-        "stable" | "nightly" => "forge setup   # downloads this release's backend and checks it",
-        _ => BUILD_PLUGIN,
-    }
-}
-
 const BUILD_PLUGIN: &str = "cargo build --release -p rustc_codegen_forge -p forge-tool && target/release/forge setup   # in Forge's checkout";
 
 fn plugin(tc: &Result<Toolchain, String>, plugin: Option<&Path>, marker: Option<&Marker>, others: &[PathBuf]) -> Check {
@@ -262,7 +253,7 @@ fn plugin(tc: &Result<Toolchain, String>, plugin: Option<&Path>, marker: Option<
         return match std::env::var_os("FORGE_BACKEND") {
             Some(p) => Check::new(Level::Fail, WHAT, format!("FORGE_BACKEND: {} is not a file", Path::new(&p).display())).fix(build),
             None => Check::new(Level::Fail, WHAT, "not installed: everything is compiled with LLVM")
-                .fix(missing_plugin_fix(&crate::self_update::BuildInfo::current().channel)),
+                .fix(BUILD_PLUGIN),
         };
     };
     let path = plugin.display();
@@ -489,17 +480,6 @@ pub fn run(args: &[String]) -> i32 {
 mod tests {
     use std::fs;
     use super::*;
-
-    #[test]
-    fn a_release_is_told_that_setup_downloads_its_backend() {
-        for channel in ["stable", "nightly"] {
-            let fix = missing_plugin_fix(channel);
-            assert!(fix.starts_with("forge setup ") && fix.contains("downloads"), "{channel}: {fix}");
-        }
-        for channel in ["dev", "nix"] {
-            assert_eq!(missing_plugin_fix(channel), BUILD_PLUGIN, "{channel}");
-        }
-    }
 
     #[test]
     fn checks_print_on_one_line_and_the_fix_below() {
