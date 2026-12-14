@@ -323,7 +323,11 @@ let parsed = options.parse(
 let amd64 = env.get_or("FORGE_LINUX_ARCH", "")? == "amd64"
 let arch = if amd64 { "x86_64" } else { "aarch64" }
 let container = f"{here}/container.sh"
-let _ = run.capture --text $container up
+let started = run.capture --text $container up
+if !started.status.ok {
+  eprint f"scripts/linux/container.sh up failed:\n{started.stderr}"
+  exit 1
+}
 let out = fp"{root}/target-linux/{if amd64 { "compare-amd64" } else { "compare" }}"
 out.mkdir(parents: true)?
 let tmp = fp"{root}/target-linux/tmp"
