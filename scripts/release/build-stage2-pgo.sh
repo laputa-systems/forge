@@ -21,7 +21,7 @@
 #   FORGE_BUILD_TAG / FORGE_BUILD_CHANNEL / FORGE_BUILD_SHA
 #   WORK_DIR         scratch directory (auto-created and removed unless KEEP_WORK=1)
 #   KEEP_WORK        1 to preserve WORK_DIR after completion (default 0)
-#   CARGO / RUSTC
+#   CARGO / RUSTC / PYTHON
 set -eu
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
@@ -35,6 +35,7 @@ BUILD_FORGE_BIN=${BUILD_FORGE_BIN:-0}
 KEEP_WORK=${KEEP_WORK:-0}
 CARGO=${CARGO:-cargo}
 RUSTC=${RUSTC:-rustc}
+PYTHON=${PYTHON:-python3}
 EXPORTS=${FORGE_DYLIB_EXPORTS:-__rustc_codegen_backend,rust_metadata_*}
 
 case "$TARGET" in
