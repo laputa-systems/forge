@@ -5267,7 +5267,24 @@ fn audit_original_complex_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -
             { refuse(&format!("changed original weak comparator {provider} owner: {v:?}")); }
             (caller, root, op, edges, scalar, file)
         });
-        crate::driver::audit_complex_comparisons(tcx, routes).unwrap_or_else(|e| refuse(&e.to_string()));
+        let trait_leaf = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP_TRAIT").then(|| {
+            let candidate = |key, linkage, visibility| {
+                let mut roots = seen.iter().copied().filter(|&i| quad_instance_hash(tcx, i) == key);
+                let item = roots.next().unwrap_or_else(|| refuse("missing original infinity owner"));
+                let name = crate::instance_symbol_name(tcx, item);
+                let row = format!("compiler_builtins.194c668b7234616b-cgu.00\t{linkage}\t{visibility}\t{name}");
+                if roots.next().is_some() || !item.args.is_empty()
+                    || !owners.get(&item).is_some_and(|v| v.as_slice() == [row])
+                { refuse("changed original infinity owner"); }
+                item
+            };
+            let outer = candidate((1822944698280730987, 8600511502823749068), "External", "Hidden");
+            let inner = candidate((487512371845802820, 17561410720250438643), "Internal", "Default");
+            if inner != routes[1].0 { refuse("changed original infinity helper"); }
+            outer
+        });
+        crate::driver::audit_complex_comparisons(tcx, routes, trait_leaf)
+            .unwrap_or_else(|e| refuse(&e.to_string()));
         tcx.dcx().fatal("QCD_CMP_END: exact comparison witnesses only; no archive");
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE") {
@@ -5294,8 +5311,10 @@ fn audit_original_complex_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -
             }
         }
         if items.len() != 4 { refuse("changed complex boundary owners"); }
-        crate::driver::audit_complex_boundary(tcx, public, generic, div, tracked, types, &items)
+        let witness = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE_OBJECT");
+        crate::driver::audit_complex_boundary(tcx, public, generic, div, tracked, types, &items, witness)
             .unwrap_or_else(|e| refuse(&e.to_string()));
+        if witness { tcx.dcx().fatal("QCD_STAGE_OBJECT_END: private original complex division witness only; no archive"); }
         tcx.dcx().fatal("QCD_STAGE_END: original complex division boundary in memory only; no archive");
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR") {

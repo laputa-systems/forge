@@ -4100,6 +4100,7 @@ pub(crate) fn audit_complex_boundary<'tcx>(
     tracked: [rustc_middle::ty::Instance<'tcx>; 3],
     types: rustc_data_structures::fx::FxHashSet<rustc_middle::ty::Instance<'tcx>>,
     items: &[(rustc_middle::ty::Instance<'tcx>, forge_ir::Linkage)],
+    witness: bool,
 ) -> Result<(), forge::Error> {
     use forge_ir::{InstData, Type};
     use object::{Object, ObjectSymbol};
@@ -4148,6 +4149,17 @@ pub(crate) fn audit_complex_boundary<'tcx>(
         if let Ok(n) = s.name() && !n.is_empty() { eprintln!("QCD_STAGE_IMPORT	{n}"); }
     }
     eprintln!("QCD_STAGE_NATIVE	{}	{}", bytes.len(), blake3::hash(&bytes).to_hex());
+    if witness {
+        use std::io::Write;
+        let public: Vec<_> = obj.symbols().filter(|sym| sym.is_global() && sym.is_definition()).collect();
+        if !matches!(public.as_slice(), [sym] if sym.is_weak() && sym.name().is_ok_and(|n| n == "__rust_divtc3"))
+            || blake3::hash(&bytes).to_hex().as_str() != "ae6f8e4844e77741c863465c827fdedb3550aa88cba9a9250d0c1e16c7a47f94"
+        { return Err(fail("changed sealed boundary object or weak owner")); }
+        let out = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing private output directory"))?
+            .join("complex-div-06.o");
+        std::fs::OpenOptions::new().write(true).create_new(true).open(out)
+            .and_then(|mut file| file.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+    }
     Ok(())
 }
 
@@ -4155,6 +4167,7 @@ pub(crate) fn audit_complex_boundary<'tcx>(
 pub(crate) fn audit_complex_comparisons<'tcx>(
     tcx: TyCtxt<'tcx>,
     routes: [(rustc_middle::ty::Instance<'tcx>, rustc_middle::ty::Instance<'tcx>, rustc_middle::mir::BinOp, usize, bool, &str); 4],
+    trait_leaf: Option<rustc_middle::ty::Instance<'tcx>>,
 ) -> Result<(), forge::Error> {
     use forge_ir::{InstData, Linkage, Type};
     use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget};
@@ -4183,8 +4196,15 @@ pub(crate) fn audit_complex_comparisons<'tcx>(
         cx.quad_cmp_stage.insert(target);
         cx.quad_complex_cmp.insert(caller, (target, op));
         let callee = cx.declare_instance(target, Linkage::Import);
-        let id = cx.declare_instance(caller, Linkage::Hidden);
+        let wrapper = trait_leaf.filter(|_| file == "is-infinite.o");
+        if wrapper.is_some() { cx.quad_complex_stage.insert(caller); }
+        let id = cx.declare_instance(caller, if wrapper.is_some() { Linkage::Local } else { Linkage::Hidden });
+        let outer = wrapper.map(|outer| {
+            cx.quad_complex_stage.insert(outer);
+            cx.declare_instance(outer, Linkage::Hidden)
+        });
         crate::base::codegen_fn(&mut cx, caller);
+        if let Some(outer) = wrapper { crate::base::codegen_fn(&mut cx, outer); }
         cx.finalize_constants();
         forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
         let leaf = cx.module.decls.func(id);
@@ -4198,11 +4218,22 @@ pub(crate) fn audit_complex_comparisons<'tcx>(
             || !cx.asm.is_empty() || !cx.asm_syms.is_empty() || !cx.module.decls.datas.is_empty()
         { return Err(fail(&format!("changed call ABI in {file}: {:?} -> {:?}", leaf.sig, root.sig))); }
         let defs: Vec<_> = cx.module.defined_funcs().collect();
-        let [(defined, code)] = defs.as_slice() else { return Err(fail("expected one original leaf")); };
-        let calls: Vec<_> = code.layout_insts().filter_map(|(_, site)| match *code.inst(site) {
-            InstData::Call { callee, .. } => Some(callee), _ => None,
-        }).collect();
-        if *defined != id || calls.len() != edge_count || !calls.iter().all(|&c| c == callee) {
+        if defs.len() != 1 + usize::from(outer.is_some()) { return Err(fail("unexpected comparison definition count")); }
+        let calls_of = |needle| -> Result<Vec<_>, forge::Error> {
+            let (_, code) = defs.iter().find(|(id, _)| *id == needle).ok_or_else(|| fail("missing comparison body"))?;
+            Ok(code.layout_insts().filter_map(|(_, site)| match *code.inst(site) {
+                InstData::Call { callee, .. } => Some(callee), _ => None,
+            }).collect())
+        };
+        if let Some(outer) = outer {
+            let sig = &cx.module.decls.func(outer).sig;
+            let calls = calls_of(outer)?;
+            if sig.params != leaf.sig.params || sig.returns != leaf.sig.returns || calls != [id] {
+                return Err(fail(&format!("infinity trait wrapper: signature {sig:?} vs {:?}, calls {calls:?} expected {id:?}", leaf.sig)));
+            }
+        }
+        let calls = calls_of(id)?;
+        if calls.len() != edge_count || !calls.iter().all(|&c| c == callee) {
             return Err(fail(&format!("changed comparison calls in {file}: {}", calls.len())));
         }
         let bytes = crate::backend::compile_module(cx.module, &options).map_err(|e| fail(&e.to_string()))?;
@@ -4210,7 +4241,7 @@ pub(crate) fn audit_complex_comparisons<'tcx>(
         if obj.format() != object::BinaryFormat::Elf || obj.kind() != object::ObjectKind::Relocatable
             || obj.architecture() != object::Architecture::X86_64
         { return Err(fail("unexpected object format")); }
-        let own = crate::instance_symbol_name(tcx, caller);
+        let own = crate::instance_symbol_name(tcx, wrapper.unwrap_or(caller));
         let dep = crate::instance_symbol_name(tcx, target);
         let defs: Vec<_> = obj.symbols().filter(|s| s.is_definition() && s.is_global()).filter_map(|s| s.name().ok()).collect();
         let imports: Vec<_> = obj.symbols().filter(|s| s.is_undefined()).filter_map(|s| s.name().ok()).filter(|n| !n.is_empty()).collect();

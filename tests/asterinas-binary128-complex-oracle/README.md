@@ -198,3 +198,29 @@ provider CGU leaves the real volatile precondition undefined. The final
 ELF is static, has no unresolved symbols, and uses no SIMD/FP registers.
 This qualifies the original exponent helper, not the integrated quotient
 or the full archive.
+
+### Original complex quotient: private native replay
+
+`replay-native.sh OSDK_CAPTURE FORGE_BACKEND CHECKER RUST_LLD NEW_OUTPUT`
+uses the pinned Alpine/Nov 9 environment and original OSDK capture. It
+collects 42 sealed Forge-built objects, including the original weak
+`__rust_divtc3` from CGU .06 and the original hidden infinity trait
+wrapper calling its CGU .00 local helper. The existing default refusal
+still emits no compiler archive. The private output mode is separately
+guarded and stops after the original owner, call and object checks.
+
+For the test link only, the runner reconciles three redundant whole
+inputs and localizes eight overlapping hidden definitions after comparing
+the exact code and relocation records. It checks the sealed 39-object
+manifest and refuses duplicate globals. The final static x86-64 link
+uses the freestanding C/assembly test harness and no LLVM-built Rust
+provider objects. It rejects a missing original exponent provider,
+checks that the swapped-result and swapped-stack-limb controls both
+return 33, and compares the result receipt to pinned LLVM. The receipt
+covers 58,000 independently checked finite quotients, 7 special cases
+and 16,000 raw differential pairs.
+The native executable SHA-256 is
+`9c9226bb1996751d54684a4bb20b1de120719f9b87002600f5a6b081f4c2c0d5`.
+
+This is a test of the original quotient and its private link closure.
+It does not qualify the original full archive or an Asterinas guest.
