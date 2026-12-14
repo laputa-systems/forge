@@ -323,4 +323,4 @@ scripts/xsh/run bench/worktree_cache.xsh --help   # second-checkout builds with 
 scripts/xsh/run tests/corpus/run.xsh                        # 185 registry crates + 13 programs, LLVM vs Forge
 ```
 
-[`bench/frontend-overhead.md`](../bench/frontend-overhead.md) explains how to separate frontend cost from backend cost. The `bench/*.md` reports hold the per-change measurements behind recent optimizations.
+[`bench/frontend-overhead.md`](../bench/frontend-overhead.md) explains how to separate frontend cost from backend cost.

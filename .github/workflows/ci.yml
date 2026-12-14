@@ -426,10 +426,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: sh -n
-        run: sh -n scripts/ci/musl-host.sh && sh -n scripts/release/build-stage2-pgo.sh && sh -n scripts/release/buildlib.sh
+        run: sh -n scripts/ci/musl-host.sh && sh -n scripts/release/buildlib.sh
       - name: shellcheck
-        run: shellcheck -s sh scripts/release/build-stage2-pgo.sh scripts/release/buildlib.sh
+        run: shellcheck -s sh scripts/release/buildlib.sh
       - name: YAML parses
         run: python3 -c 'import sys, yaml; [yaml.safe_load(open(p)) for p in sys.argv[1:]]' .github/workflows/*.yml .github/actions/*/action.yml
-      - name: release script unit tests
-        run: scripts/xsh/run scripts/release/test-merge-fprof.xsh
