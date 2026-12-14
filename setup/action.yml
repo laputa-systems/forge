@@ -1,0 +1,40 @@
+name: Set up the fleet Forge toolchain
+description: Install locked Forge with Buildlib and prove the exact Rust compiler and backend work together.
+inputs:
+  lock:
+    description: Checkout-relative Buildlib tools.lock.json containing the Forge release pin.
+    default: .github/tools.lock.json
+outputs:
+  forge:
+    description: Absolute path to the locked Forge executable.
+    value: ${{ steps.prove.outputs.forge }}
+  backend:
+    description: Absolute path to the selected Forge backend.
+    value: ${{ steps.prove.outputs.backend }}
+  toolchain:
+    description: Full rustup toolchain name, including host triple.
+    value: ${{ steps.prove.outputs.toolchain }}
+  rustc-commit:
+    description: Verified rustc commit hash.
+    value: ${{ steps.prove.outputs.rustc-commit }}
+runs:
+  using: composite
+  steps:
+    - name: Check Forge setup prerequisites
+      shell: bash
+      env:
+        FORGE_SETUP_LOCK: ${{ inputs.lock }}
+      run: bash "$GITHUB_ACTION_PATH/run" preflight
+
+    - name: Install locked Forge via Buildlib
+      uses: laputa-systems/buildlib/setup@251b059ba139c87f4e0b7c41ada8b852d32357c4 # v0.15.0
+      with:
+        tools: forge
+        lock: ${{ inputs.lock }}
+
+    - name: Install exact rustc and prove native Forge code generation
+      id: prove
+      shell: bash
+      env:
+        FORGE_SETUP_LOCK: ${{ inputs.lock }}
+      run: bash "$GITHUB_ACTION_PATH/run" install

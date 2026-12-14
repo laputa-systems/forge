@@ -7,7 +7,7 @@
 #   - Stage 1 (build-forge-linux, build-forge-macos) has contents: read ONLY,
 #     persist-credentials: false, builds baseline + head binaries from 0xtlt/forge
 #     and stages a self-contained bench harness artifact.
-#   - Untrusted third-party / sandboxed Stage 2 workloads (bench-shopify: wasm32-wasip1,
+#   - Untrusted third-party / sandboxed Stage 2 workloads (
 #     bench-external-linux: laravel/freya, bench-rust-apps-linux: ripgrep/typst,
 #     bench-poquelin-linux: poquelin, bench-worktree-stress-linux: multi-worktree stress,
 #     bench-top500: crates.io top-N) run strictly on Linux
@@ -40,7 +40,6 @@ on:
         options:
           - all
           - core
-          - shopify
           - external
           - rust-apps
           - poquelin
@@ -110,7 +109,7 @@ jobs:
           spec.loader.exec_module(mod)
 
           raw_suites = os.environ.get("INPUT_SUITES", "all").strip()
-          allowed_suites = {"all", "core", "shopify", "external", "rust-apps", "poquelin", "worktree-stress", "top500"}
+          allowed_suites = {"all", "core", "external", "rust-apps", "poquelin", "worktree-stress", "top500"}
           if raw_suites not in allowed_suites:
               raise SystemExit(f"invalid suites input: {raw_suites!r} (expected one of {sorted(allowed_suites)})")
           mod.validate_suite_list(raw_suites)
@@ -195,7 +194,6 @@ jobs:
           cp -R bench/kernels harness/bench/kernels
           cp -R bench/compile/synbench harness/bench/compile/synbench
           cp -R bench/realworld harness/bench/realworld
-          cp -R benchmarks/shopify-function harness/benchmarks/shopify-function
           git show "${HEAD_SHA}:rust-toolchain.toml" > harness/rust-toolchain.toml
           python3 - <<'PY'
           import importlib.util
@@ -324,7 +322,6 @@ jobs:
           cp -R bench/kernels harness/bench/kernels
           cp -R bench/compile/synbench harness/bench/compile/synbench
           cp -R bench/realworld harness/bench/realworld
-          cp -R benchmarks/shopify-function harness/benchmarks/shopify-function
           git show "${HEAD_SHA}:rust-toolchain.toml" > harness/rust-toolchain.toml
           python3 - <<'PY'
           import importlib.util
@@ -513,116 +510,6 @@ jobs:
           path: results/*.json
           retention-days: 1
           if-no-files-found: error
-
-  bench-shopify:
-    name: shopify wasm (x86_64-unknown-linux-gnu, sandboxed)
-    needs: [build-forge-linux]
-    if: inputs.suites == 'all' || inputs.suites == 'shopify'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions: {}
-    steps:
-      - name: Download benchmark harness
-        uses: actions/download-artifact@v4
-        with:
-          name: bench-harness
-          path: harness
-
-      - name: Download prebuilt Forge binaries
-        uses: actions/download-artifact@v4
-        with:
-          name: forge-bins-x86_64-unknown-linux-gnu
-          path: prebuilt
-
-      - name: Install Rust toolchain and wasm32-wasip1 target on host (mounted read-only into sandbox)
-        run: |
-          set -euo pipefail
-          chmod +x prebuilt/baseline/bin/forge prebuilt/head/bin/forge harness/bench/bench.py
-          channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' harness/rust-toolchain.toml)
-          rustup toolchain install "$channel" --profile minimal \
-            --component rustc-dev,llvm-tools,rust-src \
-            --target wasm32-wasip1
-
-      - name: Build ephemeral Shopify wasm sandbox image (wasmtime fuel + wasm-tools)
-        run: |
-          set -euo pipefail
-          mkdir -p docker-ctx
-          cat > docker-ctx/Dockerfile <<'EOF'
-          FROM ubuntu:24.04
-          ENV DEBIAN_FRONTEND=noninteractive
-          RUN apt-get update && apt-get install -y --no-install-recommends \
-                build-essential ca-certificates curl python3 python3-venv \
-              && rm -rf /var/lib/apt/lists/*
-          # Pinned Python wasmtime wheel for exact executed instruction counts via fuel metering
-          RUN python3 -m venv /opt/venv \
-              && /opt/venv/bin/pip install --no-cache-dir wasmtime==51.0.0 \
-              && /opt/venv/bin/python3 -c 'import wasmtime; print("wasmtime ok:", wasmtime.__file__)'
-          # Pinned wasm-tools v1.264.0 (SHA-256 verified) for Code section / static instruction / local stats
-          RUN curl -fsSL -o /tmp/wasm-tools.tar.gz \
-                https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz \
-              && echo "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1  /tmp/wasm-tools.tar.gz" | sha256sum -c - \
-              && tar -xzf /tmp/wasm-tools.tar.gz -C /tmp \
-              && install -m 0755 /tmp/wasm-tools-1.264.0-x86_64-linux/wasm-tools /usr/local/bin/wasm-tools \
-              && rm -rf /tmp/wasm-tools.tar.gz /tmp/wasm-tools-1.264.0-x86_64-linux \
-              && /usr/local/bin/wasm-tools --version
-          EOF
-          docker build -q -t forge-sandbox-shopify docker-ctx
-
-      - name: Run Shopify wasm32-wasip1 benchmark inside unprivileged Docker sandbox
-        env:
-          INPUT_MAX_REGRESSION_PCT: ${{ inputs.max_regression_pct }}
-        run: |
-          set -euo pipefail
-          mkdir -p sandbox-work/home sandbox-work/tmp sandbox-work/cargo-home sandbox-work/results
-          docker run --rm \
-            --user "$(id -u):$(id -g)" \
-            --security-opt no-new-privileges:true \
-            --cap-drop ALL \
-            --pids-limit 4096 \
-            -v "$PWD/harness:/harness:ro" \
-            -v "$PWD/prebuilt:/prebuilt:ro" \
-            -v "$HOME/.rustup:/opt/rustup:ro" \
-            -v "$HOME/.cargo/bin:/opt/cargo-bin:ro" \
-            -v "$PWD/sandbox-work:/work:rw" \
-            -w /work \
-            -e HOME=/work/home \
-            -e TMPDIR=/work/tmp \
-            -e CARGO_HOME=/work/cargo-home \
-            -e RUSTUP_HOME=/opt/rustup \
-            -e PATH="/opt/venv/bin:/opt/cargo-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-            -e CARGO_TERM_COLOR=never \
-            -e CARGO_INCREMENTAL=0 \
-            -e NO_COLOR=1 \
-            -e MAX_REGRESSION_PCT="$INPUT_MAX_REGRESSION_PCT" \
-            forge-sandbox-shopify \
-            sh -c 'exec /opt/venv/bin/python3 /harness/bench/bench.py \
-              --only shopify \
-              --baseline-bin-dir /prebuilt/baseline \
-              --head-bin-dir /prebuilt/head \
-              --max-regression "$MAX_REGRESSION_PCT" \
-              --json /work/results/shopify-x86_64-unknown-linux-gnu.json'
-
-      - name: Stage regular Shopify result files (reject symlinks)
-        if: always()
-        run: |
-          set -euo pipefail
-          rm -rf upload && mkdir upload
-          if [ -d sandbox-work/results ] && [ ! -L sandbox-work/results ]; then
-            find sandbox-work/results -maxdepth 1 -type f -name '*.json' -size -100M -exec cp -- {} upload/ \;
-          fi
-
-      - name: Upload Shopify benchmark results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: bench-result-shopify-x86_64-unknown-linux-gnu
-          path: upload/*.json
-          retention-days: 1
-          if-no-files-found: warn
-
-      - name: Clean up ephemeral Shopify sandbox image
-        if: always()
-        run: docker rmi -f forge-sandbox-shopify >/dev/null 2>&1 || true
 
   bench-external-linux:
     name: external laravel+freya (x86_64-unknown-linux-gnu, sandboxed)
@@ -1143,7 +1030,6 @@ jobs:
       - build-forge-macos
       - bench-core-linux
       - bench-core-macos
-      - bench-shopify
       - bench-external-linux
       - bench-rust-apps-linux
       - bench-poquelin-linux

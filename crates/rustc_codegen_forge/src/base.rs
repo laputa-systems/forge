@@ -125,11 +125,11 @@ impl<'tcx> ModuleCx<'tcx> {
             None
         };
         // `Session::stack_protector` is `None` on targets without support
-        // (rustc warns about the flag there). This rustc has no `basic`
-        // mode; the IR's `Basic` serves Forge IR written by hand.
+        // (rustc warns about the flag there). Since nightly-2026-11-13 rustc
+        // has no `basic` mode; the IR's `Basic` serves Forge IR written by hand.
         let stack_protector = match tcx.sess.stack_protector() {
             rustc_target::spec::StackProtector::None => forge_ir::StackProtector::None,
-            #[cfg(not(forge_rustc_1_102))]
+            #[cfg(not(forge_rustc_2026_11_09))]
             rustc_target::spec::StackProtector::Basic => forge_ir::StackProtector::Basic,
             rustc_target::spec::StackProtector::Strong => forge_ir::StackProtector::Strong,
             rustc_target::spec::StackProtector::All => forge_ir::StackProtector::All,
@@ -2719,12 +2719,27 @@ fn codegen_inline_asm<'tcx>(
             return;
         }
     }
-    // `__cpuid_count`: the instruction, with the features Forge cannot
-    // compile code for hidden (see `codegen_cpuid`), unified across Linux,
-    // macOS, and Win64.
+    // Hosted dispatch must not select instructions that Forge cannot compile.
+    // The exact bare-metal target instead consumes CPUID to configure the CPU
+    // itself (e.g. CR4.FSGSBASE and OSXSAVE). That query must be architectural.
+    let raw_cpuid = matches!(&fx.tcx.sess.opts.target_triple,
+        rustc_target::spec::TargetTuple::TargetTuple(triple) if triple == "x86_64-unknown-none")
+        && fx.tcx.sess.target.llvm_target == "x86_64-unknown-none-elf";
+    let canonical_cpuid = || {
+        if code != "mov{},rbxcpuidxchg{},rbx" {
+            return false;
+        }
+        let mut placeholders = template.iter().filter_map(|piece| match piece {
+            InlineAsmTemplatePiece::Placeholder { operand_idx, modifier, .. } => Some((*operand_idx, *modifier)),
+            _ => None,
+        });
+        matches!((placeholders.next(), placeholders.next(), placeholders.next()),
+            (Some((lhs, Some('r'))), Some((rhs, Some('r'))), None) if lhs == rhs)
+    };
     if fx.tcx.sess.target.arch == rustc_target::spec::Arch::X86_64
         && code.contains("cpuid")
-        && crate::simd::codegen_cpuid(fx, &code, operands)
+        && (!raw_cpuid || canonical_cpuid())
+        && crate::simd::codegen_cpuid(fx, &code, operands, raw_cpuid)
     {
         leave_inline_asm(fx, operands, options, targets, None);
         return;
@@ -2738,9 +2753,10 @@ fn codegen_inline_asm<'tcx>(
         leave_inline_asm(fx, operands, options, targets, None);
         return;
     }
-    // Any other form of raw `cpuid` detection: report zero so callers cannot
-    // bypass Forge's CPUID mask.
-    let no_features = code.contains("cpuid");
+    // Hosted CPUID forms retain the existing mask-bypass policy. On the
+    // bare-metal target, other templates get ordinary asm lowering or its
+    // explicit unsupported-asm diagnostic, never fabricated feature bits.
+    let no_features = !raw_cpuid && code.contains("cpuid");
     let hint = matches!(code.as_str(), "nop" | "pause" | "mfence" | "lfence" | "sfence");
     match code.as_str() {
         "" => {}

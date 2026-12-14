@@ -490,6 +490,51 @@ fn coff_wrapper(sym: &str, body: &str, msvc: bool) -> String {
     format!("{section}\t.globl {sym}\n\t.p2align 4\n\t.seh_proc {sym}\n{sym}:\n{body}\n\t.seh_endproc\n")
 }
 
+/// Joins a directional label reference that Intel syntax spells with a space,
+/// `2 b` or `2 f`, into the `2b` or `2f` that GAS takes. LLVM's Intel parser
+/// reads an integer followed by the identifier `b` or `f` as a reference to
+/// the nearest local label `2:`, and templates written for it (graviola's
+/// `Label!` macro, which uses `stringify!`) rely on that. GAS takes only the
+/// joined form and rejects the template. Text in double quotes is kept.
+fn gas_directional_labels(body: &str) -> String {
+    let b = body.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    let mut quoted = false;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' && (i == 0 || b[i - 1] != b'\\') {
+            quoted = !quoted;
+        }
+        let starts_number = !quoted
+            && c.is_ascii_digit()
+            && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'_' | b'.' | b'$' | b'@')));
+        if !starts_number {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        let mut k = j;
+        while k < b.len() && matches!(b[k], b' ' | b'\t') {
+            k += 1;
+        }
+        let ends = |at: usize| at >= b.len() || !(b[at].is_ascii_alphanumeric() || matches!(b[at], b'_' | b'.' | b'$' | b'@'));
+        out.extend_from_slice(&b[i..j]);
+        if k > j && k < b.len() && matches!(b[k], b'b' | b'f') && ends(k + 1) {
+            out.push(b[k]);
+            i = k + 1;
+        } else {
+            i = j;
+        }
+    }
+    // Only ASCII spaces and tabs are removed, so the bytes stay UTF-8.
+    String::from_utf8(out).expect("removing ASCII whitespace keeps UTF-8")
+}
+
 pub(crate) fn codegen<'tcx>(
     fx: &mut FunctionCx<'_, '_, 'tcx>,
     template: &[InlineAsmTemplatePiece],
@@ -643,6 +688,7 @@ pub(crate) fn codegen<'tcx>(
             },
         }
     }
+    let mut body = super::strip_comments(&body, false);
     let inputs: Vec<_> = operands
         .iter()
         .map(|o| {
@@ -669,6 +715,9 @@ pub(crate) fn codegen<'tcx>(
     // dollar escaping. GAS Intel syntax takes the unprefixed immediate.
     if win64 && !att && body.trim() == "int $$0x29" {
         body = "int 0x29".into();
+    }
+    if !att {
+        body = gas_directional_labels(&body);
     }
     let in_place = match out_of_line {
         Some(reason) => inline::Outcome::OutOfLine(reason),
@@ -835,6 +884,17 @@ pub(super) mod inline;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn directional_labels_with_a_space_are_joined_for_gas() {
+        assert_eq!(gas_directional_labels("2:\n    jne             2 b\n    jmp 3 f\n3:"), "2:\n    jne             2b\n    jmp 3f\n3:");
+        assert_eq!(gas_directional_labels("jne 2\tb;"), "jne 2b;");
+        // Already joined, or not a label reference: unchanged.
+        for keep in ["jne 2b", "mov rax, 2", "mov rax, 2 + rbx", "add r8, 1 bl", "mov rax, [rsp + 8 * 2]", "lea rax, [r12 + 2]", "x2 b", "call foo2 f", ".ascii \"2 b\"", "vpaddd ymm1, ymm2, ymm3", "mov ecx, 2 # b"] {
+            assert_eq!(gas_directional_labels(keep), keep);
+        }
+        assert_eq!(gas_directional_labels("nop # é 2 b"), "nop # é 2b");
+    }
+
     #[test]
     fn win64_helpers_live_in_a_discard_comdat() {
         let msvc = coff_wrapper("__forge_asm_x86_1", "\tret", true);

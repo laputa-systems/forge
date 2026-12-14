@@ -734,7 +734,7 @@ The target's `proc_macro`, which cargo builds with std, stays on LLVM there
 AArch64; nothing links it into the program). The sources are remapped to
 `/rustc/<commit>`, as in the prebuilt std: no home directory in panic
 locations, and the store shares the crates between users. On the Shopify
-Function benchmark (`benchmarks/shopify-function`), `Oz` with the
+Function benchmark ([upstream benchmark fixture](https://github.com/0xtlt/forge/tree/349bab09df746bb4e036789a39e9a7d60cc1ce93/benchmarks/shopify-function)), `Oz` with the
 whole-program step goes from 131.0 KB to 127.4 KB with std in the program
 (LLVM's fat LTO: 119.0 KB), 3.75M instructions on the 200-line cart (LLVM
 4.19M); at `O3` it is 4 KB larger than without (std at -O2 inlined into the

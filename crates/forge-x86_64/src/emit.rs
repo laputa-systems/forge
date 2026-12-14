@@ -260,6 +260,9 @@ struct Frame {
     /// Function uses the Win64 calling convention (including off Windows).
     win64_abi: bool,
     msvc: bool,
+    bare_metal: bool,
+    /// Saves a live parallel-move R11 value across a scalar stack copy.
+    scalar_move_save: Option<u32>,
     /// Function target features enable AVX (`+avx` or higher): allowlisted
     /// legacy SSE ops are re-encoded as VEX.128 (`L=0`).
     avx: bool,
@@ -518,6 +521,21 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
         ec.eh_out.unwind_help_slot = Some((f.slots.len() + lc.extra_slots.len() - 1) as u32);
     }
     machine_dce(lc, &mut ec.dce_uses, &mut ec.scratch_bool, &mut ec.scratch_u32);
+    if lc.bare_metal {
+        let mut forbidden = lc.vreg_class.iter().any(|&c| c != RegClass::Int)
+            || lc.asm_regs.iter().any(|p| is_xmm(p) || is_k(p));
+        for mut mi in lc.insts.iter().copied() {
+            // Some instructions use an implicit vector scratch, without a
+            // vector operand for the normal register visitor to see.
+            forbidden |= matches!(mi, MInst::MemInline { kind: MemKind::Move, .. });
+            mi.visit_operands(&lc.call_infos, &mut |r, _| {
+                forbidden |= r.as_preg().is_some_and(|p| is_xmm(p) || is_k(p))
+            });
+        }
+        if forbidden {
+            return Err(CodegenError::Unsupported("freestanding x86-64 lowering requested floating point or SIMD registers".into()));
+        }
+    }
     // `env` has `xmm16..xmm31` exactly when the function allocates them.
     build_ra_func(lc, ec, env.allocatable[1].contains(&crate::regs::simd(16)))?;
     // The SSE scratch register (`Frame::xscratch`) is never allocated and
@@ -2076,7 +2094,7 @@ fn machine_dce(lc: &mut LowerCtx, uses: &mut Vec<u32>, dead: &mut Vec<bool>, wid
         any |= three_way_sbb(lc, &infos, uses, dead);
         any |= narrow_ext_tests(lc, &infos, uses, dead);
     }
-    if !lc.volatile_imm_store && peepholes() {
+    if !lc.bare_metal && !lc.volatile_imm_store && peepholes() {
         any |= merge_zero_stores(lc, &infos, dead);
     }
     lc.call_infos = infos;
@@ -2613,6 +2631,13 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
     let used = if win64 && xscratch == 15 { used.with(xmm(15)) } else { used };
     let saved: Vec<PReg> = saved_gprs(win64).iter().copied().filter(|&p| used.contains(p)).collect();
     let mut outgoing = align_up(lc.outgoing_size, 16);
+    let scalar_move_save = if lc.bare_metal && ec.ra_out.edits.iter().any(|e| matches!((e.from, e.to), (Loc::Stack(_), Loc::Stack(_)))) {
+        let off = outgoing;
+        outgoing = outgoing.checked_add(8).ok_or_else(|| CodegenError::Abi("stack frame too large".into()))?;
+        Some(off)
+    } else {
+        None
+    };
     let mut saved_xmm = Vec::new();
     if win64 {
         for r in 6..16 {
@@ -2950,6 +2975,8 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
         win64: lc.win64,
         win64_abi: win64,
         msvc: lc.msvc,
+        bare_metal: lc.bare_metal,
+        scalar_move_save,
         avx: lc.avx,
         avx2: lc.avx2,
         ymm,
@@ -5066,7 +5093,25 @@ impl Emitter<'_> {
             (None, None) => {
                 let (Loc::Stack(s), Loc::Stack(d)) = (from, to) else { return err("bad edit") };
                 let (ms, md) = (self.spill(s), self.spill(d));
-                if self.xscratch_busy {
+                if self.frame.bare_metal {
+                    if class != RegClass::Int {
+                        return err("freestanding stack copy is not integral");
+                    }
+                    let save = if self.scratch_busy {
+                        let off = self.frame.scalar_move_save.ok_or_else(|| CodegenError::Invalid("missing scalar move scratch slot".into()))?;
+                        Some(self.sp_mem(i64::from(off)))
+                    } else {
+                        None
+                    };
+                    if let Some(mem) = save {
+                        self.store64(R11H, mem);
+                    }
+                    self.load64(R11H, ms);
+                    self.store64(R11H, md);
+                    if let Some(mem) = save {
+                        self.load64(R11H, mem);
+                    }
+                } else if self.xscratch_busy {
                     // The SSE scratch register is taken, so r11 is free (one scratch value at a time).
                     let units = match class {
                         RegClass::Vector if self.frame.zmm => 8,
@@ -7532,6 +7577,25 @@ impl Emitter<'_> {
         self.xscratch_mask = None;
         let d = |off: i32| Mem::base(dst, off);
         let s = |off: i32| Mem::base(src, off);
+        if self.frame.bare_metal {
+            // Copy is nonoverlapping; Set already provides a GPR filled
+            // with repetitions of the byte. Never widen the final access.
+            assert!(matches!(kind, MemKind::Copy | MemKind::Set));
+            let mut off = 0;
+            for sz in [Sz::Q, Sz::L, Sz::W, Sz::B] {
+                while len - off >= sz.bytes() as i32 {
+                    let value = if kind == MemKind::Copy {
+                        self.loadz(sz, R11H, s(off));
+                        R11H
+                    } else {
+                        src
+                    };
+                    self.store(sz, value, d(off));
+                    off += sz.bytes() as i32;
+                }
+            }
+            return;
+        }
         match kind {
             MemKind::Copy => {
                 // Chunks of the widest vector the function already holds
@@ -7657,6 +7721,8 @@ fn encode_inst_with(mi: &MInst, flags_live: bool, features: crate::X86Features, 
         win64: false,
         win64_abi: false,
         msvc: false,
+        bare_metal: false,
+        scalar_move_save: None,
         avx: features.avx,
         avx2: features.avx2,
         ymm,

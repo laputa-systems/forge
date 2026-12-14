@@ -109,13 +109,19 @@ fn run_assembler(triple: &str, text: &str) -> Result<Vec<u8>, &'static str> {
 }
 
 /// One non-empty text section, no data, no symbol definitions, relocations only against undefined symbols.
+///
+/// Sections a program never loads are dropped, like notes: an assembler
+/// that writes DWARF for the template (`zig cc` does, unasked) describes
+/// code that goes in place and leaves the code itself as it is.
 fn extract(obj: &[u8]) -> Result<Assembled, &'static str> {
-    use object::{Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, SectionKind, SymbolKind};
+    use object::{Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, SectionFlags, SectionKind, SymbolKind};
     let file = object::File::parse(obj).map_err(|_| "unreadable assembler output")?;
     let mut text = None;
     for s in file.sections() {
+        let unloaded = matches!(s.flags(), SectionFlags::Elf { sh_flags } if sh_flags & u64::from(object::elf::SHF_ALLOC) == 0);
         match s.kind() {
             _ if s.size() == 0 => {}
+            _ if unloaded => {}
             SectionKind::Text if text.is_none() => text = Some(s),
             SectionKind::Metadata | SectionKind::Note | SectionKind::Linker | SectionKind::Debug | SectionKind::DebugString | SectionKind::OtherString => {}
             _ => return Err("the template emits data or a second section"),
@@ -481,6 +487,9 @@ mod tests {
             _ if cfg!(target_vendor = "apple") => "x86_64-apple-macosx10.12.0",
             _ => return,
         };
+        // GAS rejects LLVM's spaced `2 b`; joined, it assembles to the same jump.
+        let spaced = super::super::gas_directional_labels(".intel_syntax noprefix\n2:\ndec rcx\njnz 2 b\njmp 3 f\n3:\n");
+        assert_eq!(assemble(triple, &spaced).unwrap().code, [0x48, 0xff, 0xc9, 0x75, 0xfb, 0xeb, 0x00]);
         let a = assemble(triple, ".intel_syntax noprefix\n.p2align 5\n2:\ndec rcx\njnz 2b\n").unwrap();
         assert_eq!((a.align, a.code.len()), (32, 5));
         let a = assemble(triple, ".intel_syntax noprefix\nnop\n.p2align 5, , 9\nnop\n").unwrap();
@@ -516,6 +525,37 @@ mod tests {
         for out_of_line in [".intel_syntax noprefix\n.pushsection .data\n.quad 1\n.popsection\n", ".intel_syntax noprefix\nfoo:\nret\n", ".intel_syntax noprefix\nmov eax, offset VALUE\n", ".intel_syntax noprefix\nnot an instruction\n"] {
             assert!(assemble(triple, out_of_line).is_err(), "{out_of_line}");
         }
+    }
+
+    #[test]
+    fn debug_sections_of_the_assembler_are_dropped() {
+        use object::write::{Object as Writer, Relocation, StandardSection};
+        use object::{Architecture, BinaryFormat, Endianness, RelocationEncoding, RelocationFlags, RelocationKind, SectionKind};
+        // What `zig cc -c` writes for `vzeroall`: the code, and DWARF for it
+        // with relocations against the text section.
+        let mut w = Writer::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+        let text = w.section_id(StandardSection::Text);
+        w.append_section_data(text, &[0xC5, 0xFC, 0x77], 4);
+        let info = w.add_section(Vec::new(), b".debug_info".to_vec(), SectionKind::Debug);
+        w.append_section_data(info, &[0; 16], 1);
+        let text_sym = w.section_symbol(text);
+        let flags = RelocationFlags::Generic { kind: RelocationKind::Absolute, encoding: RelocationEncoding::Generic, size: 64 };
+        w.add_relocation(info, Relocation { offset: 8, symbol: text_sym, addend: 0, flags }).unwrap();
+        let obj = w.write().unwrap();
+        use object::{Object as _, ObjectSection as _};
+        let file = object::File::parse(&*obj).unwrap();
+        // The DWARF really is there, as a section `kind` alone would not drop.
+        assert!(file.sections().any(|s| s.name() == Ok(".debug_info") && s.kind() == SectionKind::Other && s.size() == 16));
+        let a = extract(&obj).unwrap();
+        assert_eq!(a.code, [0xC5, 0xFC, 0x77]);
+        assert!(a.relocs.is_empty());
+        // Loaded data still keeps the template out of line.
+        let mut w = Writer::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+        let text = w.section_id(StandardSection::Text);
+        w.append_section_data(text, &[0xC3], 1);
+        let data = w.section_id(StandardSection::Data);
+        w.append_section_data(data, &[1], 1);
+        assert_eq!(extract(&w.write().unwrap()).err(), Some("the template emits data or a second section"));
     }
 
     #[test]

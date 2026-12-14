@@ -418,22 +418,60 @@ pub(crate) fn try_codegen_aarch64<'tcx>(
     true
 }
 
+/// Template text without the comments LLVM's assembler reads: `/* */`, and
+/// `//` (with `semicolon`, also `;`) to the end of the line, outside string
+/// literals. GNU `as` for x86 reads `//` as a division, so text for the
+/// system assembler has them removed.
 fn strip_comments(text: &str, semicolon: bool) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while !rest.is_empty() {
+    while let Some(c) = rest.chars().next() {
         if let Some(r) = rest.strip_prefix("/*") {
             rest = r.find("*/").map_or("", |e| &r[e + 2..]);
             out.push(' ');
-        } else if rest.starts_with("//") || (semicolon && rest.starts_with(';')) {
+        } else if rest.starts_with("//") || (semicolon && c == ';') {
             rest = rest.find('\n').map_or("", |e| &rest[e..]);
         } else {
-            let c = rest.chars().next().unwrap();
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
+            let len = if c == '"' { string_literal_len(rest) } else { c.len_utf8() };
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
         }
     }
     out
+}
+
+/// The length of the string literal `text` starts with: to the quote no
+/// backslash escapes, or to the end of the line.
+fn string_literal_len(text: &str) -> usize {
+    let mut chars = text.char_indices().skip(1);
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return i + 1,
+            '\n' => return i,
+            '\\' => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::strip_comments;
+
+    #[test]
+    fn comments_go_and_string_literals_keep_theirs() {
+        assert_eq!(strip_comments("mov r11, rax // copy the argument\nret", false), "mov r11, rax \nret");
+        assert_eq!(strip_comments("movq %rdi, %rax /* in\nout */ ret", false), "movq %rdi, %rax   ret");
+        assert_eq!(strip_comments(".asciz \"a // b /* c */\" // d", false), ".asciz \"a // b /* c */\" ");
+        assert_eq!(strip_comments(".asciz \"\\\" // e\" // f", false), ".asciz \"\\\" // e\" ");
+        assert_eq!(strip_comments(".asciz \"\\\\\" // g", false), ".asciz \"\\\\\" ");
+        assert_eq!(strip_comments(".ascii \"open // h\nnop // i", false), ".ascii \"open // h\nnop ");
+        assert_eq!(strip_comments("nop ; ret // j", false), "nop ; ret ");
+        assert_eq!(strip_comments("nop ; ret", true), "nop ");
+    }
 }
 
 /// Splits at commas outside brackets.
@@ -1647,18 +1685,19 @@ pub(crate) fn codegen_global_asm<'tcx>(mcx: &mut crate::base::ModuleCx<'tcx>, it
             text.push_str("\t.intel_syntax noprefix\n");
         }
     }
+    let mut template = String::new();
     for piece in asm.template {
         match piece {
-            InlineAsmTemplatePiece::String(s) => text.push_str(s),
+            InlineAsmTemplatePiece::String(s) => template.push_str(s),
             InlineAsmTemplatePiece::Placeholder { operand_idx, span, .. } => match &asm.operands[*operand_idx].0 {
                 rustc_hir::InlineAsmOperand::Const { anon_const } => match tcx.const_eval_poly(anon_const.def_id.to_def_id()) {
                     Ok(rustc_middle::mir::ConstValue::Scalar(rustc_middle::mir::interpret::Scalar::Int(int))) => {
                         let ty = tcx.typeck_body(anon_const.body).node_type(anon_const.hir_id);
                         let layout = tcx.layout_of(ty::TypingEnv::fully_monomorphized().as_query_input(ty)).unwrap();
-                        text.push_str(&rustc_codegen_ssa::common::asm_const_to_str(tcx, *span, int, layout));
+                        template.push_str(&rustc_codegen_ssa::common::asm_const_to_str(tcx, *span, int, layout));
                     }
                     Ok(rustc_middle::mir::ConstValue::Scalar(rustc_middle::mir::interpret::Scalar::Ptr(ptr, _))) => {
-                        push_const_ptr(mcx, &mut text, ptr, *span, darwin)
+                        push_const_ptr(mcx, &mut template, ptr, *span, darwin)
                     }
                     Ok(_) => tcx.dcx().span_fatal(*span, "unsupported global_asm! const operand"),
                     Err(_) => {}
@@ -1668,19 +1707,20 @@ pub(crate) fn codegen_global_asm<'tcx>(mcx: &mut crate::base::ModuleCx<'tcx>, it
                     let &ty::FnDef(def_id, args) = ty.kind() else { tcx.dcx().span_fatal(*span, "asm sym is not a function") };
                     let instance = Instance::expect_resolve(tcx, ty::TypingEnv::fully_monomorphized(), def_id, args.no_bound_vars().unwrap(), expr.span);
                     let name = crate::instance_symbol_name(tcx, instance);
-                    text.push_str(&symbol_text(name, 0, darwin));
+                    template.push_str(&symbol_text(name, 0, darwin));
                     mcx.asm_syms.push(name.to_string());
                 }
                 rustc_hir::InlineAsmOperand::SymStatic { def_id, .. } => {
                     let instance = Instance::mono(tcx, *def_id);
                     let name = crate::instance_symbol_name(tcx, instance);
-                    text.push_str(&symbol_text(name, 0, darwin));
+                    template.push_str(&symbol_text(name, 0, darwin));
                     mcx.asm_syms.push(name.to_string());
                 }
                 _ => tcx.dcx().span_fatal(*span, "unsupported global_asm! operand"),
             },
         }
     }
+    text.push_str(&strip_comments(&template, false));
     text.push('\n');
     if x86_64 { text.push_str("\t.att_syntax prefix\n"); }
     mcx.asm.push((String::new(), text));
@@ -1840,9 +1880,10 @@ pub(crate) fn codegen_naked_fn<'tcx>(
     if x86_64_intel_naked(&tcx.sess.target.arch, options) {
         text.push_str("\t.intel_syntax noprefix\n");
     }
+    let mut body = String::new();
     for piece in template {
         match piece {
-            InlineAsmTemplatePiece::String(s) => text.push_str(s),
+            InlineAsmTemplatePiece::String(s) => body.push_str(s),
             InlineAsmTemplatePiece::Placeholder { operand_idx, span, .. } => match &operands[*operand_idx] {
                 InlineAsmOperand::Const { value } => {
                     let c = instance
@@ -1853,31 +1894,32 @@ pub(crate) fn codegen_naked_fn<'tcx>(
                     let int = match c {
                         ConstValue::Scalar(Scalar::Int(int)) => int,
                         ConstValue::Scalar(Scalar::Ptr(ptr, _)) => {
-                            push_const_ptr(mcx, &mut text, ptr, *span, darwin);
+                            push_const_ptr(mcx, &mut body, ptr, *span, darwin);
                             continue;
                         }
                         _ => tcx.dcx().span_fatal(*span, "unsupported naked_asm! const operand"),
                     };
                     let layout = tcx.layout_of(env.as_query_input(ty)).unwrap();
-                    text.push_str(&rustc_codegen_ssa::common::asm_const_to_str(tcx, *span, int, layout));
+                    body.push_str(&rustc_codegen_ssa::common::asm_const_to_str(tcx, *span, int, layout));
                 }
                 InlineAsmOperand::SymFn { value } => {
                     let ty = instance.instantiate_mir_and_normalize_erasing_regions(tcx, env, ty::EarlyBinder::bind(tcx, value.ty()));
                     let &ty::FnDef(def_id, args) = ty.kind() else { tcx.dcx().span_fatal(*span, "asm sym is not a function") };
                     let f = Instance::expect_resolve(tcx, env, def_id, args.no_bound_vars().unwrap(), value.span);
                     let name = crate::instance_symbol_name(tcx, f);
-                    text.push_str(&symbol_text(name, 0, darwin));
+                    body.push_str(&symbol_text(name, 0, darwin));
                     mcx.asm_syms.push(name.to_string());
                 }
                 InlineAsmOperand::SymStatic { def_id } => {
                     let name = crate::instance_symbol_name(tcx, Instance::mono(tcx, *def_id));
-                    text.push_str(&symbol_text(name, 0, darwin));
+                    body.push_str(&symbol_text(name, 0, darwin));
                     mcx.asm_syms.push(name.to_string());
                 }
                 _ => tcx.dcx().span_fatal(*span, "invalid operand for naked_asm!"),
             },
         }
     }
+    text.push_str(&strip_comments(&body, false));
     text.push('\n');
     if x86_64 { text.push_str("\t.att_syntax prefix\n"); }
     text.push_str(&naked_section_epilogue(format, &sym));

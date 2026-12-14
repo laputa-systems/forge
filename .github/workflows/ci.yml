@@ -254,8 +254,24 @@ jobs:
           target: ${{ matrix.target }}
           store: test-e2e
 
+      # The freestanding x86-64 target is opt-in: the run above checks the
+      # refusal, this one checks what the opt-in compiles.
+      - name: cargo test (freestanding x86-64 opt-in)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          FORGE_EXPERIMENTAL_X86_NONE: "1"
+        run: scripts/ci/forge.sh test -p forge --test targets --locked
+
       - name: Build the release backend for the end-to-end tests
         run: scripts/ci/forge.sh build --release --locked -p rustc_codegen_forge --target-dir target-plugin
+
+      - name: Test freestanding x86_64-unknown-none through the plugin on Linux x86-64
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
+        run: |
+          rustup target add --toolchain "$FORGE_TOOLCHAIN" x86_64-unknown-none
+          tests/run_x86_none.sh
 
       - name: Test x86-64 ISA, SIMD, and CodeView suites on Linux x86-64
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -341,6 +357,11 @@ jobs:
           PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
           TARGET: ${{ matrix.target }}
         run: tests/run_c_variadic.sh
+
+      - name: Test that large locals of disjoint scopes share stack
+        env:
+          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
+        run: tests/run_stack_lifetimes.sh
 
       - name: Test portable SIMD suites
         env:
@@ -588,6 +609,17 @@ jobs:
           FORGE_TOOLCHAIN: "1.99.1"
           FORGE_BACKEND: ${{ github.workspace }}/target-plugin-stable/release/${{ matrix.plugin }}
         run: scripts/ci/forge.sh +1.99.1 test --locked -p rustc_codegen_forge --lib --target-dir target-plugin-stable
+
+      # XSH pins nightly-2026-11-09, which predates two rustc API changes in
+      # Forge's own pin (build.rs: forge_rustc_2026_11_09).
+      - name: Build and unit-test the nightly-2026-11-09 backend
+        env:
+          FORGE_TOOLCHAIN: "nightly-2026-11-09"
+          FORGE_BACKEND: ${{ github.workspace }}/target-plugin-1109/release/${{ matrix.plugin }}
+        run: |
+          rustup toolchain install nightly-2026-11-09 --profile minimal --component rustc-dev,llvm-tools,rust-src
+          scripts/ci/forge.sh +nightly-2026-11-09 build --release --locked -p rustc_codegen_forge --target-dir target-plugin-1109
+          scripts/ci/forge.sh +nightly-2026-11-09 test --locked -p rustc_codegen_forge --lib --target-dir target-plugin-1109
 
       - name: Smoke test forge build --release on stable ${{ matrix.stable_version }}
         run: |
@@ -840,15 +872,28 @@ jobs:
           fi
           echo "All split Windows test jobs succeeded."
 
+  # A musl Linux host (Alpine): the plugin on that host's dynamically linked
+  # rustc, a static forge, and a program built with no LLVM fallback.
+  musl-host:
+    name: musl host (x86_64-unknown-linux-musl)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and use Forge in Alpine
+        # A copy owned by the container's root: `forge setup` refuses a
+        # plugin from a directory another user owns.
+        run: docker run --rm -v "$PWD:/checkout:ro" alpine:3.24 sh -c 'cp -R /checkout /src && sh /src/scripts/ci/musl-host.sh'
+
   scripts:
     name: install.sh and workflow syntax
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: sh -n install.sh
-        run: sh -n install.sh && sh -n scripts/release/package.sh && sh -n scripts/release/build-stage2-pgo.sh && sh -n scripts/ci/forge.sh && sh -n tests/run_neon_structured.sh
+        run: sh -n install.sh && sh -n scripts/ci/musl-host.sh && sh -n scripts/release/package.sh && sh -n scripts/release/build-stage2-pgo.sh && sh -n scripts/ci/forge.sh && sh -n tests/run_neon_structured.sh && sh -n scripts/release/buildlib.sh
       - name: shellcheck
-        run: shellcheck -s sh install.sh scripts/release/package.sh scripts/release/build-stage2-pgo.sh scripts/ci/forge.sh tests/run_neon_structured.sh
+        run: shellcheck -s sh install.sh scripts/release/package.sh scripts/release/build-stage2-pgo.sh scripts/ci/forge.sh tests/run_neon_structured.sh scripts/release/buildlib.sh
       - name: install.ps1 parses
         shell: pwsh
         run: |
