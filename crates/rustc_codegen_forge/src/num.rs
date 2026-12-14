@@ -220,6 +220,93 @@ fn int_min_max(fx: &mut FunctionCx<'_, '_, '_>, ty: Type, signed: bool) -> (Valu
 /// Win64 passes operands by address and uses sret for a binary128 result;
 /// AAPCS64 and SysV x86-64 pass and return binary128 directly in `q0..q7` / `xmm0..xmm7` (`Type::V128`).
 pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs: CValue<'tcx>, rhs: CValue<'tcx>) -> CValue<'tcx> {
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if let Some((primitive, root, expected)) = fx.mcx.quad_div_primitive.map(|(caller, target)| (caller, target, BinOp::Div))
+        .or_else(|| fx.mcx.quad_mul_assign_primitive.map(|(caller, target)| (caller, target, BinOp::Mul)))
+        .or(fx.mcx.quad_rint_arithmetic)
+        && fx.instance == primitive
+    {
+        if op != expected || lhs.layout().ty != fx.tcx.types.f128 || rhs.layout().ty != fx.tcx.types.f128 {
+            fx.tcx.dcx().fatal("unreviewed scalar operation in the exact Div primitive");
+        }
+        let mut lanes = [lhs.load_scalar(fx), rhs.load_scalar(fx)].into_iter().flat_map(|value| {
+            if fx.bcx.ty(value) != Type::I128 { fx.tcx.dcx().fatal("missing integer carrier in Div primitive"); }
+            let lo = fx.bcx.int_cast(value, Type::I64, false);
+            let shift = fx.bcx.iconst(Type::I128, 64);
+            let hi = fx.bcx.ushr(value, shift);
+            [lo, fx.bcx.int_cast(hi, Type::I64, false)]
+        });
+        let args = std::array::from_fn::<_, 4, _>(|_| lanes.next().unwrap());
+        let callee = fx.mcx.get_func(root);
+        let inst = fx.bcx.call(callee, &args, &[Type::I64; 2]);
+        let results: smallvec::SmallVec<[Value; 2]> = fx.bcx.func.inst_results(inst).collect();
+        let lo = fx.bcx.int_cast(results[0], Type::I128, false);
+        let hi = fx.bcx.int_cast(results[1], Type::I128, false);
+        let shift = fx.bcx.iconst(Type::I128, 64);
+        let hi = fx.bcx.ishl(hi, shift);
+        let result = fx.bcx.bor(lo, hi);
+        return CValue::by_val(result, lhs.layout());
+    }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if let Some((caller, target, expected)) = fx.mcx.quad_rint_eq.map(|(caller, target)| (caller, target, BinOp::Eq))
+        .or_else(|| fx.mcx.quad_complex_cmp.get(&fx.instance).map(|&(target, op)| (fx.instance, target, op)))
+        && fx.instance == caller
+    {
+        let pred = match (op, expected) {
+            (BinOp::Eq, BinOp::Eq) => IntCC::Eq,
+            (BinOp::Ne, BinOp::Ne) => IntCC::Ne,
+            (BinOp::Lt, BinOp::Lt) => IntCC::Slt,
+            _ => fx.tcx.dcx().fatal("unexpected operation in original quad comparison"),
+        };
+        if lhs.layout().ty != fx.tcx.types.f128 || rhs.layout().ty != fx.tcx.types.f128 {
+            fx.tcx.dcx().fatal("expected two original quad operands");
+        }
+        let mut limbs = [lhs.load_scalar(fx), rhs.load_scalar(fx)].into_iter().flat_map(|value| {
+            if fx.bcx.ty(value) != Type::I128 { fx.tcx.dcx().fatal("equality requires an integer carrier"); }
+            let shift = fx.bcx.iconst(Type::I128, 64);
+            let hi = fx.bcx.ushr(value, shift);
+            [fx.bcx.int_cast(value, Type::I64, false), fx.bcx.int_cast(hi, Type::I64, false)]
+        });
+        let args = std::array::from_fn::<_, 4, _>(|_| limbs.next().unwrap());
+        let call = fx.bcx.call(fx.mcx.get_func(target), &args, &[Type::I64]);
+        let word = fx.bcx.func.inst_results(call).next().unwrap();
+        return CValue::by_val(fx.bcx.icmp_imm(pred, word, 0), fx.layout_of(fx.tcx.types.bool));
+    }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if crate::pinned_quad_powi_object() {
+        // The pre-emission typed manifest has exactly these two primitive
+        // quad sites. Two fresh integer-carried quads use four GPRs, so
+        // there is no register/stack split to choose in this call shape.
+        let name = match (crate::base::quad_instance_hash(fx.tcx, fx.instance), op) {
+            ((487512371845802820, 7874044970876521936), BinOp::Mul) => "__multf3",
+            ((487512371845802820, 13207065961367959220), BinOp::Div) => "__divtf3",
+            _ => fx.tcx.dcx().fatal("quad powi has an unreviewed primitive lowering"),
+        };
+        let a = lhs.load_scalar(fx);
+        let b = rhs.load_scalar(fx);
+        let v = fx.lib_call(name, &[Type::I128; 2], &[Type::I128], &[a, b])[0];
+        return CValue::by_val(v, lhs.layout());
+    }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if crate::pinned_quad_minmax_object() {
+        // Exactly these typed sites in the sealed closure; preserve NaN
+        // selection and canonicalization rather than replacing libm.
+        let (helper, condition) = match (crate::base::quad_instance_hash(fx.tcx, fx.instance), op) {
+            ((487512371845802820, 12008989746701287641), BinOp::Ne) => ("__netf2", Some(IntCC::Ne)),
+            ((487512371845802820, 5827455342702129899), BinOp::Lt) => ("__lttf2", Some(IntCC::Slt)),
+            ((487512371845802820, 3764428897626141790), BinOp::Mul) => ("__multf3", None),
+            _ => fx.tcx.dcx().fatal("quad min/max has an unreviewed primitive lowering"),
+        };
+        let a = lhs.load_scalar(fx);
+        let b = rhs.load_scalar(fx);
+        let ty = if condition.is_some() { Type::I64 } else { Type::I128 };
+        let v = fx.lib_call(helper, &[Type::I128; 2], &[ty], &[a, b])[0];
+        return if let Some(cc) = condition {
+            CValue::by_val(fx.bcx.icmp_imm(cc, v, 0), fx.layout_of(fx.tcx.types.bool))
+        } else {
+            CValue::by_val(v, lhs.layout())
+        };
+    }
     let win64 = crate::is_win64(&fx.tcx.sess.target);
     let cmp = match op {
         BinOp::Eq => Some(("__eqtf2", IntCC::Eq)),

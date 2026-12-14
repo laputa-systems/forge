@@ -1072,6 +1072,8 @@ mod tests {
             win64: false,
             win64_abi: false,
             msvc: false,
+            bare_metal: false,
+            scalar_move_save: None,
             avx: false,
             avx2: false,
             ymm: false,

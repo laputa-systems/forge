@@ -94,7 +94,22 @@ pub(crate) type InitSession = EarlySession;
 #[cfg(not(forge_rustc_1_100))]
 pub(crate) type InitSession = Session;
 
+#[cfg(all(target_os = "linux", forge_rustc_1_100))]
+#[allow(dead_code)] // Scratch archive experiment; no compiler path calls it yet.
+mod builtins_archive;
+#[cfg(all(target_os = "linux", forge_rustc_1_100))]
+#[allow(dead_code)]
+mod builtins_stage;
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+mod builtins_admission;
+// Check presence, not truthiness: a malformed opt-in should fail rather than
+// falling through to the normal archive writer.
+const BUILTINS_SCRATCH: &str = "FORGE_SCRATCH_X86_NONE_BUILTINS";
+
 pub struct ForgeCodegenBackend {
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    builtins_receipt: std::sync::Mutex<Option<builtins_admission::Receipt>>,
     #[cfg(not(forge_rustc_1_100))]
     thin_lto: std::sync::atomic::AtomicBool,
     /// `__FORGE_LLVM_CODEGEN`: LLVM generates this crate's code, and Forge
@@ -111,6 +126,8 @@ pub struct ForgeCodegenBackend {
 impl ForgeCodegenBackend {
     fn new() -> Self {
         ForgeCodegenBackend {
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            builtins_receipt: std::sync::Mutex::new(None),
             #[cfg(not(forge_rustc_1_100))]
             thin_lto: std::sync::atomic::AtomicBool::new(driver::crate_wide_opt(false)),
             llvm: None,
@@ -147,6 +164,19 @@ pub(crate) fn layout_align(layout: rustc_middle::ty::layout::TyAndLayout<'_>) ->
     #[cfg(not(forge_rustc_1_102))]
     {
         *layout.align
+    }
+}
+
+fn require_supported_builtins_scratch(sess: &InitSession, llvm: bool) {
+    if std::env::var_os(BUILTINS_SCRATCH).is_none() {
+        return;
+    }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    builtins_admission::early(sess, llvm);
+    #[cfg(not(all(target_os = "linux", forge_pinned_nov09, feature = "backend")))]
+    {
+        let _ = llvm;
+        sess.dcx().fatal("Forge builtins scratch mode requires the pinned Nov 9 Linux native backend");
     }
 }
 
@@ -210,6 +240,7 @@ impl CodegenBackend for ForgeCodegenBackend {
 
     #[cfg(forge_rustc_1_100)]
     fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {
+        require_supported_builtins_scratch(sess, self.llvm.is_some());
         // LLVM's target machine features; the rest is what Forge says, so
         // that the MIR rustc writes in the metadata is the same.
         let global_backend_features = match self.llvm.as_mut() {
@@ -229,6 +260,7 @@ impl CodegenBackend for ForgeCodegenBackend {
 
     #[cfg(not(forge_rustc_1_100))]
     fn init(&self, sess: &Session) {
+        require_supported_builtins_scratch(sess, self.llvm.is_some());
         match &self.llvm {
             Some(llvm) => llvm.init(sess),
             None => init_common(sess),
@@ -357,6 +389,302 @@ impl CodegenBackend for ForgeCodegenBackend {
     }
 
     fn codegen_crate(&self, tcx: TyCtxt<'_>) -> Box<dyn Any> {
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        {
+            let scopes = [
+                "FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_MUL_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_CMP_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_NARROW_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_FIX_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_FIXTI_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_FLOATTI_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_SI_INSTANCE",
+                "FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS",
+                "FORGE_AUDIT_PINNED_QUAD_CEIL_STATUS",
+                "FORGE_AUDIT_PINNED_QUAD_MINMAX",
+                "FORGE_AUDIT_PINNED_QUAD_SIGN",
+                "FORGE_AUDIT_PINNED_QUAD_FLOOR_STATUS",
+            ].into_iter().filter(|key| std::env::var_os(key).is_some()).count();
+            let added = [
+                ("FORGE_AUDIT_PINNED_QUAD_FLOATTI_INSTANCE", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_FLOATTI_OBJECT"),
+                ("FORGE_AUDIT_PINNED_QUAD_SI_INSTANCE", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_SI_OBJECT"),
+                ("FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRUNC_STATUS_OBJECT"),
+                ("FORGE_AUDIT_PINNED_QUAD_SIGN", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_SIGN_OBJECT"),
+                ("FORGE_AUDIT_PINNED_QUAD_MINMAX", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_MINMAX_OBJECT"),
+                ("FORGE_AUDIT_PINNED_QUAD_CEIL_STATUS", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_CEIL_OBJECT"),
+                ("FORGE_AUDIT_PINNED_QUAD_FLOOR_STATUS", "FORGE_EXPERIMENTAL_X86_NONE_QUAD_FLOOR_OBJECT"),
+            ];
+            if added.iter().any(|(scope, object)| env_flag(object) && !env_flag(scope)) {
+                tcx.dcx().fatal("pinned scalar emission requires its exact root selector");
+            }
+            if added.iter().any(|(scope, _)| std::env::var_os(scope).is_some())
+                && [
+                    "FORGE_AUDIT_X86_NONE_QUAD_TRANSPORT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT",
+                    "FORGE_AUDIT_PINNED_QUAD_ADD_CLOSURE",
+                    "FORGE_AUDIT_PINNED_QUAD_SUB_CLOSURE",
+                    "FORGE_AUDIT_PINNED_QUAD_DIV_CLOSURE",
+                    "FORGE_AUDIT_PINNED_QUAD_POWI_CLOSURE",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_DIV_OBJECT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_POWI_OBJECT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_QUAD_NORMALIZE_OBJECT",
+                    "FORGE_EXPERIMENTAL_X86_NONE_WIDE_SHIFT_OBJECT",
+                ].into_iter().any(env_flag)
+            {
+                tcx.dcx().fatal("pinned scalar mode requires exactly one experiment");
+            }
+            if scopes != 0 {
+                if self.llvm.is_some() || std::env::var_os(BUILTINS_SCRATCH).is_some() || scopes != 1 {
+                    tcx.dcx().fatal("quad inventory refuses LLVM fallback, builtins staging, or multiple root scopes");
+                }
+                crate::base::inventory_pinned_quad_add(tcx);
+            }
+        }
+
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if scratch_quad_transport() || std::env::var_os("FORGE_AUDIT_X86_NONE_QUAD_TRANSPORT").is_some() {
+            use rustc_session::config::OutputType;
+            if self.llvm.is_some() || std::env::var_os(BUILTINS_SCRATCH).is_some()
+                || tcx.dep_graph.is_fully_enabled()
+                || !matches!(driver::lto_role(tcx), lto::Role::None)
+                || !tcx.native_libraries(rustc_hir::def_id::LOCAL_CRATE).is_empty()
+                || tcx.crate_types() != [CrateType::Rlib]
+                || tcx.sess.opts.output_types.len() != 1
+                || !tcx.sess.opts.output_types.contains_key(&OutputType::Object)
+            {
+                tcx.dcx().fatal("Forge scalar f128 proof accepts only isolated object codegen without LLVM, incremental, LTO or native libraries");
+            }
+            let (bodies, quad_slots, calls) = crate::base::audit_scalar_quad_transport(tcx);
+            if !scratch_quad_transport() || std::env::var_os("FORGE_AUDIT_X86_NONE_QUAD_TRANSPORT").is_some() {
+                tcx.dcx().fatal(format!("Forge scalar f128 audit: {bodies} bodies, {quad_slots} quad slots, {calls} calls; no artifact emitted"));
+            }
+            return Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx));
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_TEST_OBJECTS")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_STAGE")
+        {
+            tcx.dcx().fatal("Pow numeric witness requires the selected original Pow stage");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_STAGE")
+            && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_TEST_OBJECT"))
+        {
+            tcx.dcx().fatal("Pow native stage requires the selected MulAssign without object export");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL") && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_TEST_OBJECT") && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_MULASSIGN_ORIGINAL"))
+        {
+            tcx.dcx().fatal("MulAssign diagnostic requires the original Pow and Div census");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_STAGE")
+            && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_EQ")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_TEST_OBJECTS")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_STAGE"))
+        {
+            tcx.dcx().fatal("native rounding requires the original owner census without isolated leaf modes");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_EQ")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_EQ_OBJECT")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_EQ"))
+        {
+            tcx.dcx().fatal("rint equality requires the original owner census and its staged Div proof, without arithmetic mode");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH_OBJECTS")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH"))
+        {
+            tcx.dcx().fatal("rint arithmetic requires the original owner census and its staged Div proof");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS")
+            && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_MUL")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_MUL")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_INT")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_INT")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_MUL")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE_OBJECTS")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_REUSE_DIV")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE_OBJECTS"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_INT_OBJECTS")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_INT"))
+        {
+            tcx.dcx().fatal("fmod census requires the selected Div primitive without another slice or object export");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS")
+            && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE_OBJECT")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP_TRAIT")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SIGN")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SIGN")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SIGN")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB_OBJECTS")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE_OBJECTS")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE"))
+        {
+            tcx.dcx().fatal("complex census requires the selected Div primitive alone");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS")
+            && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL"))
+        {
+            tcx.dcx().fatal("rint original census requires the selected Div primitive without object export");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL")
+            && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS"))
+        {
+            tcx.dcx().fatal("Pow original census requires the selected Div primitive without object export");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED")
+        {
+            tcx.dcx().fatal("Div primitive requires the selected original native closure");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED")
+        {
+            tcx.dcx().fatal("Div numeric witness requires the selected native closure");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS")
+        {
+            tcx.dcx().fatal("Div closure diagnostic requires the original provider census");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE")
+        {
+            tcx.dcx().fatal("Div provider census requires the native diagnostic");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_IR")
+        {
+            tcx.dcx().fatal("Div native diagnostic requires the selected IR diagnostic");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_IR")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_BITS")
+        {
+            tcx.dcx().fatal("Div IR diagnostic requires the exact bit and inbound diagnostics");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_BITS")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_SHARED")
+        {
+            tcx.dcx().fatal("Div bit diagnostic requires the shared Div diagnostic");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_SHARED")
+            && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS")
+        {
+            tcx.dcx().fatal("Shared Div diagnostic requires the original Div owner diagnostic");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS")
+            && (std::env::var_os(BUILTINS_SCRATCH).is_none() || self.llvm.is_some())
+        {
+            tcx.dcx().fatal("Div owner diagnostic requires trusted Forge scratch admission without LLVM fallback");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP_BIT_TRANSPORT")
+            && !crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP")
+        {
+            tcx.dcx().fatal("staged quad bit transport requires the exact comparator scope");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_AUDIT_PINNED_BUILTINS_NATIVE_FRONTIER")
+            && (std::env::var_os(BUILTINS_SCRATCH).is_none()
+                || !crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP_BIT_TRANSPORT")
+                || !crate::env_flag("FORGE_ALLOW_PINNED_NOV09_PROBESTACK"))
+        {
+            tcx.dcx().fatal("native builtins frontier requires trusted scratch, projected comparator and pinned stack probe");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP") && std::env::var_os(BUILTINS_SCRATCH).is_none() {
+            tcx.dcx().fatal("staged comparator requires existing trusted compiler-builtins scratch admission");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if std::env::var_os(BUILTINS_SCRATCH).is_some() {
+            let receipt = builtins_admission::admit(tcx).unwrap_or_else(|e|
+                tcx.dcx().fatal(format!("Forge builtins scratch admission refused: {e}")));
+            let mut slot = self.builtins_receipt.lock().unwrap();
+            if slot.replace(receipt).is_some() {
+                tcx.dcx().fatal("duplicate Forge builtins scratch receipt");
+            }
+            drop(slot);
+            return Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx));
+        }
         if let Some(llvm) = &self.llvm {
             return llvm.codegen_crate(tcx);
         }
@@ -385,6 +713,9 @@ impl CodegenBackend for ForgeCodegenBackend {
                 let program = format!("{:x}", tcx.stable_crate_id(rustc_hir::def_id::LOCAL_CRATE).as_u64());
                 lto::prefetch(paths, hint.hex(), program);
             }
+        if crate::env_flag("FORGE_AUDIT_X86_NONE_BUILTINS") {
+            driver::audit_freestanding_builtin_cgus(tcx);
+        }
         driver::lower_ahead(tcx);
         Box::new(rustc_codegen_ssa::base::codegen_crate(driver::ForgeDriver, tcx))
     }
@@ -404,6 +735,20 @@ impl CodegenBackend for ForgeCodegenBackend {
             .downcast::<rustc_codegen_ssa::back::write::OngoingCodegen<driver::ForgeDriver>>()
             .unwrap()
             .join(sess, incr_comp_session, crate_info);
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if std::env::var_os(BUILTINS_SCRATCH).is_some() {
+            let slot = self.builtins_receipt.lock().unwrap();
+            let receipt = slot.as_ref().unwrap_or_else(||
+                sess.dcx().fatal("missing Forge builtins scratch receipt at join"));
+            if incr_comp_session.is_some() || !products.is_empty() || !driver::audited_builtin_cgus_drained() {
+                sess.dcx().fatal("Forge builtins scratch CGU set not exhausted or incremental output present");
+            }
+            receipt.validate_modules(&modules).unwrap_or_else(|e|
+                sess.dcx().fatal(format!("Forge builtins CGU handoff refused: {e}")));
+            timings::backend_done();
+            // This path does not load any deferred dependency or assembly objects.
+            return (modules, products);
+        }
         // The native code of the dependencies that left it to this link.
         match driver::deferred_objects(outputs) {
             Ok(more) => modules.modules.extend(more),
@@ -427,6 +772,20 @@ impl CodegenBackend for ForgeCodegenBackend {
     ) {
         if let Some(llvm) = &self.llvm {
             return llvm.link(sess, compiled_modules, crate_info, metadata, outputs);
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if std::env::var_os(BUILTINS_SCRATCH).is_some() {
+            let receipt = self.builtins_receipt.lock().unwrap().take().unwrap_or_else(||
+                sess.dcx().fatal("missing Forge builtins scratch receipt at link"));
+            if crate::env_flag("FORGE_STAGE_PINNED_QUAD_CMP") {
+                sess.dcx().fatal("staged comparator qualification stops before archive publication: native provider proof required");
+            }
+            let archive = receipt.archive(sess, outputs, &crate_info, &compiled_modules).unwrap_or_else(|e|
+                sess.dcx().fatal(format!("Forge builtins scratch link refused: {e}")));
+            rustc_codegen_ssa::back::link::link_binary(
+                sess, &archive, compiled_modules, crate_info, metadata, outputs, self.name(),
+            );
+            return;
         }
         let link_started = timings::enabled().then(|| (crate_info.local_crate_name.to_string(), timings::now_us()));
         hide_rust_symbols_of_executable(sess, &mut crate_info);
@@ -3707,4 +4066,123 @@ fn main() {
         ]);
         assert_eq!(x86_cfg("native", "", &[]), ["x87", "fxsr", "sse", "sse2"]);
     }
+}
+
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_add_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE")
+        && (env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_ADD_OBJECT") || pinned_quad_sub_object())
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_sub_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SUB_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_mul_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_MUL_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_MUL_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_cmp_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_CMP_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_CMP_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) const PINNED_QUAD_CMP_ROOTS: [&str; 7] = [
+    "__eqtf2", "__getf2", "__gttf2", "__letf2", "__lttf2", "__netf2", "__unordtf2",
+];
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) const PINNED_QUAD_FIX_ROOTS: [&str; 2] = ["__fixtfdi", "__fixunstfdi"];
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_fix_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_FIX_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_FIX_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) const PINNED_QUAD_FIXTI_ROOTS: [&str; 2] = ["__fixtfti", "__fixunstfti"];
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_fixti_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_FIXTI_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_FIXTI_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_narrow_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_NARROW_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_NARROW_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_width_object() -> bool {
+    std::env::var_os("FORGE_AUDIT_PINNED_QUAD_WIDTH_INSTANCE").is_some()
+        && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_WIDTH_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_wide_shift_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_WIDE_SHIFT_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_div_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_DIV_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_powi_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_ADD_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_POWI_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) const PINNED_QUAD_FLOATTI_ROOTS: [&str; 2] = ["__floattitf", "__floatuntitf"];
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_floatti_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_FLOATTI_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_FLOATTI_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) const PINNED_QUAD_SI_ROOTS: [&str; 4] = ["__fixtfsi", "__fixunstfsi", "__floatsitf", "__floatunsitf"];
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_si_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_SI_INSTANCE") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SI_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_sign_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_SIGN") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_SIGN_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_minmax_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_MINMAX") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_MINMAX_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_ceil_floor_object() -> Option<&'static str> {
+    match (
+        env_flag("FORGE_AUDIT_PINNED_QUAD_CEIL_STATUS"),
+        env_flag("FORGE_AUDIT_PINNED_QUAD_FLOOR_STATUS"),
+        env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_CEIL_OBJECT"),
+        env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_FLOOR_OBJECT"),
+    ) {
+        (true, false, true, false) => Some("ceilf128"),
+        (false, true, false, true) => Some("floorf128"),
+        _ => None,
+    }
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_quad_trunc_status_object() -> bool {
+    env_flag("FORGE_AUDIT_PINNED_QUAD_TRUNC_STATUS") && env_flag("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRUNC_STATUS_OBJECT")
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn scratch_quad_transport() -> bool {
+    pinned_quad_sign_object() || pinned_quad_minmax_object() || pinned_quad_ceil_floor_object().is_some() || pinned_quad_add_object() || pinned_quad_div_object() || pinned_quad_powi_object() || pinned_quad_mul_object() || pinned_quad_cmp_object() || pinned_quad_fix_object() || pinned_quad_fixti_object() || pinned_quad_narrow_object() || pinned_quad_width_object() || pinned_quad_floatti_object() || pinned_quad_si_object() || pinned_quad_trunc_status_object() || std::env::var_os("FORGE_EXPERIMENTAL_X86_NONE_QUAD_TRANSPORT").is_some_and(|v| v == "1")
 }

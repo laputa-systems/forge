@@ -1,0 +1,53 @@
+#![no_std]
+#![feature(f128)]
+#[unsafe(no_mangle)] pub extern "C" fn OWN_identity(a: f128) -> f128 { a }
+#[unsafe(no_mangle)] pub extern "C" fn OWN_partial(_:u64,_:u64,_:u64,_:u64,_:u64,q:f128,_:u64)->f128 {q}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_odd(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,q:f128,_:u64)->f128 {q}
+unsafe extern "C" {
+    fn PEER_identity(a:f128)->f128;
+    fn PEER_partial(a:u64,b:u64,c:u64,d:u64,e:u64,q:f128,f:u64)->f128;
+    fn PEER_odd(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,q:f128,h:u64)->f128;
+}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_via_identity(a:f128)->f128{unsafe{PEER_identity(a)}}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_via_partial(a:u64,b:u64,c:u64,d:u64,e:u64,q:f128,f:u64)->f128{unsafe{PEER_partial(a,b,c,d,e,q,f)}}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_via_odd(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,q:f128,h:u64)->f128{unsafe{PEER_odd(a,b,c,d,e,f,g,q,h)}}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_partial_tail(_:u64,_:u64,_:u64,_:u64,_:u64,_:f128,f:u64)->u64 {f}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_odd_tail(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,_:f128,h:u64)->u64 {h}
+unsafe extern "C" {
+    fn PEER_partial_tail(a:u64,b:u64,c:u64,d:u64,e:u64,q:f128,f:u64)->u64;
+    fn PEER_odd_tail(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,q:f128,h:u64)->u64;
+}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_via_partial_tail(a:u64,b:u64,c:u64,d:u64,e:u64,q:f128,f:u64)->u64{unsafe{PEER_partial_tail(a,b,c,d,e,q,f)}}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_via_odd_tail(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,q:f128,h:u64)->u64{unsafe{PEER_odd_tail(a,b,c,d,e,f,g,q,h)}}
+
+// Move the entry quad from GPRs into a newly constructed spill layout.
+#[unsafe(no_mangle)] pub extern "C" fn OWN_new_split(q:f128,a:u64,b:u64,c:u64,d:u64,e:u64,f:u64)->f128 {
+    let v = unsafe { PEER_partial(a,b,c,d,e,q,f) };
+    unsafe { PEER_identity(v) }
+}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_new_odd(q:f128,a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,h:u64)->f128 {
+    let v = unsafe { PEER_odd(a,b,c,d,e,f,g,q,h) };
+    unsafe { PEER_identity(v) }
+}
+
+#[unsafe(no_mangle)] pub extern "C" fn OWN_to_bits(q:f128)->u128 { q.to_bits() }
+#[unsafe(no_mangle)] pub extern "C" fn OWN_from_bits(n:u128)->f128 { f128::from_bits(n) }
+#[unsafe(no_mangle)] pub extern "C" fn OWN_q_split_bits(_:u64,_:u64,_:u64,_:u64,_:u64,q:f128,_:u64)->u128 {q.to_bits()}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_i_split_bits(_:u64,_:u64,_:u64,_:u64,_:u64,i:u128,_:u64)->f128 {f128::from_bits(i)}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_i_split_tail(_:u64,_:u64,_:u64,_:u64,_:u64,_:u128,last:u64)->u64 {last}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_q_odd_bits(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,q:f128,_:u64)->u128 {q.to_bits()}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_i_odd_bits(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,i:u128,_:u64)->f128 {f128::from_bits(i)}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_i_odd_tail(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,_:u64,_:u128,last:u64)->u64 {last}
+unsafe extern "C" {
+    fn PEER_to_bits(q:f128)->u128;
+    fn PEER_from_bits(n:u128)->f128;
+}
+#[unsafe(no_mangle)] pub extern "C" fn OWN_bits_roundtrip(q:f128)->f128 {
+    let n = unsafe { PEER_to_bits(q) };
+    unsafe { PEER_from_bits(n) }
+}
+
+#[allow(unnecessary_transmutes)]
+#[unsafe(no_mangle)] pub extern "C" fn OWN_exact_raw_to(q:f128)->u128 {unsafe{core::mem::transmute(q)}}
+#[allow(unnecessary_transmutes)]
+#[unsafe(no_mangle)] pub extern "C" fn OWN_exact_raw_from(n:u128)->f128 {unsafe{core::mem::transmute(n)}}

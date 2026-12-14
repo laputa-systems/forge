@@ -668,7 +668,27 @@ fn call_arg_abi<'a, 'tcx>(
 
 /// LLVM legalizes a direct fp128 in the Rust ABI to a Win64 pointer (sret
 /// for results). rustc already makes the same adjustment for extern "C".
-pub(crate) fn native_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, abi: &'tcx FnAbi<'tcx, Ty<'tcx>>) -> &'tcx FnAbi<'tcx, Ty<'tcx>> {
+pub(crate) fn native_fn_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &'tcx FnAbi<'tcx, Ty<'tcx>>, _stage_cmp: bool,
+) -> &'tcx FnAbi<'tcx, Ty<'tcx>> {
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if crate::scratch_quad_transport() || _stage_cmp {
+        use rustc_target::callconv::Uniform;
+        let mut wire = abi.clone();
+        for arg in &mut wire.args {
+            if matches!(arg.layout.ty.kind(), ty::Float(ty::FloatTy::F128)) {
+                if !matches!(arg.mode, PassMode::Direct(_)) {
+                    tcx.dcx().fatal("Forge scalar f128 scratch disagrees with typed argument audit");
+                }
+                arg.mode = PassMode::Cast {
+                    cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+                    pad_i32_count: 0,
+                };
+            }
+        }
+        return tcx.arena.alloc(wire);
+    }
+
     if !crate::is_win64(&tcx.sess.target) {
         return abi;
     }
@@ -685,6 +705,127 @@ pub(crate) fn native_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, abi: &'tcx FnAbi<'tcx, Ty<'
         if direct_quad(arg) { arg.make_indirect(); }
     }
     tcx.arena.alloc(abi)
+}
+
+// Only checked input/output slots, not references, scalar pairs or sret.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn has_direct_fmod_quad<'tcx>(tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>) -> bool {
+    std::iter::once(&abi.ret).chain(&abi.args).any(|a| a.layout.ty == tcx.types.f128)
+}
+
+// Only used inside the selected original rint/fmod diagnostic instance sets.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_rint_stage_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,
+) -> FnAbi<'tcx, Ty<'tcx>> {
+    use rustc_target::callconv::Uniform;
+    if !matches!(abi.conv, CanonAbi::C | CanonAbi::Rust) || abi.c_variadic || abi.can_unwind {
+        tcx.dcx().fatal("changed original rounding calling convention");
+    }
+    let mut wire = abi.clone();
+    for a in std::iter::once(&mut wire.ret).chain(&mut wire.args) {
+        if a.layout.ty != tcx.types.f128 { continue; }
+        if a.layout.size.bytes() != 16 || a.layout.align.bytes() != 16
+            || !matches!(a.mode, PassMode::Direct(_))
+        { tcx.dcx().fatal("changed original rounding f128 scalar slot"); }
+        a.mode = PassMode::Cast {
+            cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+            pad_i32_count: 0,
+        };
+    }
+    wire
+}
+
+// The audited Div signature must not depend on whether declaration
+// precedes the per-body f128 carrier scope. This helper is not routed into
+// regular declarations or calls outside the pinned diagnostic.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_div_wire_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,
+) -> FnAbi<'tcx, Ty<'tcx>> {
+    use rustc_target::callconv::Uniform;
+    if !matches!(abi.conv, CanonAbi::C | CanonAbi::Rust) || abi.c_variadic || abi.can_unwind || abi.args.len() != 2 {
+        tcx.dcx().fatal("unexpected original Div callable ABI");
+    }
+    let mut wire = abi.clone();
+    for a in std::iter::once(&mut wire.ret).chain(&mut wire.args) {
+        if a.layout.ty != tcx.types.f128 || a.layout.size.bytes() != 16 || a.layout.align.bytes() != 16
+            || !matches!(a.mode, PassMode::Direct(_))
+        { tcx.dcx().fatal("unexpected original Div scalar ABI"); }
+        a.mode = PassMode::Cast {
+            cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+            pad_i32_count: 0,
+        };
+    }
+    wire
+}
+
+// Add/Sub carry a tracked caller pointer after both quad arguments. Keep its
+// stock slot and attributes; only the checked quad scalar slots are recast.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_rint_arithmetic_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,
+) -> FnAbi<'tcx, Ty<'tcx>> {
+    use rustc_target::callconv::Uniform;
+    let [_, _, loc] = &*abi.args else { tcx.dcx().fatal("changed rint arithmetic caller-location slot"); };
+    if abi.conv != CanonAbi::Rust || abi.c_variadic || abi.can_unwind
+        || !matches!(loc.layout.ty.kind(), ty::Ref(..)) || loc.layout.size.bytes() != 8
+        || !matches!(loc.mode, PassMode::Direct(_))
+    { tcx.dcx().fatal("changed original tracked rint arithmetic ABI"); }
+    let mut wire = abi.clone();
+    for arg in std::iter::once(&mut wire.ret).chain(wire.args.iter_mut().take(2)) {
+        if arg.layout.ty != tcx.types.f128 || arg.layout.size.bytes() != 16 || arg.layout.align.bytes() != 16
+            || !matches!(arg.mode, PassMode::Direct(_))
+        { tcx.dcx().fatal("changed original rint arithmetic operand or return"); }
+        arg.mode = PassMode::Cast {
+            cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+            pad_i32_count: 0,
+        };
+    }
+    wire
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_mul_assign_wire_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,
+) -> FnAbi<'tcx, Ty<'tcx>> {
+    use rustc_target::callconv::Uniform;
+    let [place, scalar, location] = &*abi.args else { tcx.dcx().fatal("wrong MulAssign argument count"); };
+    let plain = |a: &ArgAbi<'tcx, Ty<'tcx>>, size| a.layout.size.bytes() == size
+        && matches!(a.mode, PassMode::Direct(_));
+    if abi.conv != CanonAbi::Rust || abi.c_variadic || abi.can_unwind
+        || abi.ret.layout.ty != tcx.types.unit || !matches!(abi.ret.mode, PassMode::Ignore)
+        || !plain(place, 8) || !matches!(place.layout.ty.kind(), ty::Ref(_, referent, _) if *referent == tcx.types.f128)
+        || !plain(scalar, 16) || scalar.layout.ty != tcx.types.f128 || scalar.layout.align.bytes() != 16
+        || !plain(location, 8) || !matches!(location.layout.ty.kind(), ty::Ref(..))
+    { tcx.dcx().fatal("unexpected original MulAssign ABI"); }
+    let mut wire = abi.clone();
+    wire.args[1].mode = PassMode::Cast {
+        cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+        pad_i32_count: 0,
+    };
+    wire
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_pow_wire_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,
+) -> FnAbi<'tcx, Ty<'tcx>> {
+    use rustc_target::callconv::Uniform;
+    let [base, exponent] = &*abi.args else { tcx.dcx().fatal("wrong Pow argument count"); };
+    let quad = |a: &ArgAbi<'tcx, Ty<'tcx>>| a.layout.ty == tcx.types.f128 && a.layout.size.bytes() == 16
+        && a.layout.align.bytes() == 16 && matches!(a.mode, PassMode::Direct(_));
+    if !matches!(abi.conv, CanonAbi::Rust | CanonAbi::C) || abi.c_variadic || abi.can_unwind
+        || !quad(base) || !quad(&abi.ret) || exponent.layout.ty != tcx.types.i32 || !matches!(exponent.mode, PassMode::Direct(_))
+    { tcx.dcx().fatal("wrong original Pow ABI"); }
+    let mut wire = abi.clone();
+    for a in [&mut wire.args[0], &mut wire.ret] {
+        a.mode = PassMode::Cast {
+            cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+            pad_i32_count: 0,
+        };
+    }
+    wire
 }
 
 pub(crate) fn sig_from_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, fn_abi: &FnAbi<'tcx, Ty<'tcx>>) -> Signature {
@@ -1380,9 +1521,10 @@ pub(crate) fn codegen_terminator_call<'tcx>(
     args: &[Spanned<Operand<'tcx>>],
     destination: Place<'tcx>,
     target: Option<BasicBlock>,
+    site: BasicBlock,
 ) {
     let target = target.map(|t| fx.get_block(t));
-    codegen_call(fx, source_info, func, args, destination, CallExit::Jump(target))
+    codegen_call(fx, source_info, func, args, destination, CallExit::Jump(target), Some(site))
 }
 
 /// `become func(args)`: the callee returns for this function. On wasm32 it
@@ -1393,7 +1535,7 @@ pub(crate) fn codegen_tail_call<'tcx>(
     func: &Operand<'tcx>,
     args: &[Spanned<Operand<'tcx>>],
 ) {
-    codegen_call(fx, source_info, func, args, Place::return_place(), CallExit::Return)
+    codegen_call(fx, source_info, func, args, Place::return_place(), CallExit::Return, None)
 }
 
 /// A call's argument, before the ABI splits it.
@@ -1501,6 +1643,7 @@ fn codegen_call<'tcx>(
     args: &[Spanned<Operand<'tcx>>],
     destination: Place<'tcx>,
     exit: CallExit,
+    _site: Option<BasicBlock>,
 ) {
     let func = codegen_operand(fx, func);
     let fn_sig = func.layout().ty.fn_sig(fx.tcx);
@@ -1556,7 +1699,191 @@ fn codegen_call<'tcx>(
         None => fx.fn_abi_of_fn_ptr(fn_sig, extra_args),
     };
 
-    let fn_abi = native_fn_abi(fx.tcx, fn_abi);
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if fx.mcx.quad_cmp_projection && fx.mcx.quad_cmp_stage.contains(&fx.instance) {
+        if let Some(site) = _site {
+            let key = (crate::base::quad_instance_hash(fx.tcx, fx.instance), site.index());
+            let projection = match key {
+                ((1822944698280730987, 2579177281031528484), 1) => Some((0, false)),
+                ((1822944698280730987, 2579177281031528484), 2) => Some((1, false)),
+                ((1822944698280730987, 2579177281031528484), 14) => Some((2, true)),
+                ((1822944698280730987, 2579177281031528484), 15) => Some((3, true)),
+                ((1822944698280730987, 6742840487164504394), 1) => Some((4, false)),
+                ((1822944698280730987, 6742840487164504394), 2) => Some((5, false)),
+                _ => None,
+            };
+            if let Some((idx, signed)) = projection {
+                let target = if signed { 11810020380763447431 } else { 16999325499369699601 };
+                let ret = if signed { fx.tcx.types.i128 } else { fx.tcx.types.u128 };
+                let callee = instance.unwrap_or_else(|| fx.tcx.dcx().fatal("staged quad projection requires a direct callee"));
+                let [arg] = args else { fx.tcx.dcx().fatal("staged quad projection requires one argument") };
+                let local = matches!(&arg.node, Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty());
+                if crate::base::quad_instance_hash(fx.tcx, callee) != (1822944698280730987, target)
+                    || !local || !destination.projection.is_empty()
+                    || fn_abi.conv != CanonAbi::Rust || fn_abi.c_variadic || fn_abi.can_unwind
+                    || !matches!(&*fn_abi.args, [a] if a.layout.ty == fx.tcx.types.f128
+                        && matches!(a.mode, PassMode::Direct(_)) && a.layout.size.bytes() == 16)
+                    || fn_abi.ret.layout.ty != ret || !matches!(fn_abi.ret.mode, PassMode::Direct(_))
+                    || ret_place.layout().ty != ret || !matches!(exit, CallExit::Jump(Some(_)))
+                    || fx.mcx.quad_cmp_projected_sites & (1 << idx) != 0
+                {
+                    fx.tcx.dcx().fatal("staged quad projection does not match its typed comparison call site");
+                }
+                let a = codegen_operand(fx, &arg.node);
+                if a.layout().ty != fx.tcx.types.f128 {
+                    fx.tcx.dcx().fatal("staged quad projection operand is not a scalar f128");
+                }
+                let value = a.load_scalar(fx);
+                if fx.bcx.func.value_type(value) != Type::I128 {
+                    fx.tcx.dcx().fatal("staged quad projection lost its exact integer carrier");
+                }
+                let layout = ret_place.layout();
+                ret_place.write_cvalue(fx, CValue::by_val(value, layout));
+                fx.mcx.quad_cmp_projected_sites |= 1 << idx;
+                eprintln!("Forge staged cmp projection: {} {site:?} -> {} bits", crate::instance_symbol_name(fx.tcx, fx.instance), if signed { "signed" } else { "unsigned" });
+                exit.finish(fx);
+                return;
+            }
+        }
+    }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    if fx.mcx.quad_div_stage.contains(&fx.instance)
+        && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 12569793887556023740)
+        && let Some(site) = _site
+        && let Some(idx) = crate::base::DIV_BIT_SITES.iter().position(|&n| n == site.index())
+    {
+        let callee = instance.unwrap_or_else(|| fx.tcx.dcx().fatal("missing selected Div bit callee"));
+        let to_bits = idx < 2;
+        let (callee_id, from, to) = if to_bits {
+            (16999325499369699601, fx.tcx.types.f128, fx.tcx.types.u128)
+        } else {
+            (17590633265264641392, fx.tcx.types.u128, fx.tcx.types.f128)
+        };
+        let [arg] = args else { fx.tcx.dcx().fatal("selected Div bit call must have one argument") };
+        if crate::base::quad_instance_hash(fx.tcx, callee) != (1822944698280730987, callee_id)
+            || fn_abi.conv != CanonAbi::Rust || fn_abi.c_variadic || fn_abi.can_unwind
+            || !matches!(&arg.node, Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty())
+            || !matches!(&*fn_abi.args, [a] if a.layout.ty == from && matches!(a.mode, PassMode::Direct(_)))
+            || fn_abi.ret.layout.ty != to || !matches!(fn_abi.ret.mode, PassMode::Direct(_))
+            || !destination.projection.is_empty() || ret_place.layout().ty != to
+            || !matches!(exit, CallExit::Jump(Some(_))) || fx.mcx.quad_div_projected_sites & (1 << idx) != 0
+        { fx.tcx.dcx().fatal("changed Div projection site"); }
+        let a = codegen_operand(fx, &arg.node);
+        let v = a.load_scalar(fx);
+        if a.layout().ty != from || fx.bcx.func.value_type(v) != Type::I128 {
+            fx.tcx.dcx().fatal("Div projection lost its exact scalar integer carrier");
+        }
+        let layout = ret_place.layout();
+        ret_place.write_cvalue(fx, CValue::by_val(v, layout));
+        fx.mcx.quad_div_projected_sites |= 1 << idx;
+        exit.finish(fx);
+        return;
+    }
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    let div_wire = instance.filter(|callee| fx.mcx.quad_div_stage.contains(callee)).map(|callee| {
+        let pow_div = fx.mcx.quad_pow_stage.contains(&fx.instance)
+            && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 17224833958289670274)
+            && crate::base::quad_instance_hash(fx.tcx, callee) == (487512371845802820, 13207065961367959220)
+            && _site.is_some_and(|site| site.index() == 8);
+        let rounding_div = fx.mcx.quad_rint_stage.contains(&fx.instance)
+            && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 15494859977412619701)
+            && crate::base::quad_instance_hash(fx.tcx, callee) == (487512371845802820, 13207065961367959220)
+            && _site.is_some_and(|site| site.index() == 0);
+        let fmod_div = fx.mcx.quad_fmod_stage.contains(&fx.instance)
+            && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 11182447896290296811)
+            && crate::base::quad_instance_hash(fx.tcx, callee) == (487512371845802820, 13207065961367959220)
+            && _site.is_some_and(|site| site.index() == 16);
+        let complex_div = fx.mcx.quad_complex_stage.contains(&fx.instance)
+            && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 11378569037821927640)
+            && crate::base::quad_instance_hash(fx.tcx, callee) == (487512371845802820, 13207065961367959220)
+            && _site.is_some_and(|site| matches!(site.index(), 19 | 25));
+        if !fx.mcx.quad_div_stage.contains(&fx.instance) && !pow_div && !rounding_div && !fmod_div && !complex_div {
+            fx.tcx.dcx().fatal(format!("selected Div has unreviewed caller {:?}", callee));
+        }
+        pinned_div_wire_abi(fx.tcx, fn_abi)
+    });
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    let pow_wire = instance.filter(|callee| fx.mcx.quad_pow_stage.contains(callee)).map(|_| {
+        if !fx.mcx.quad_pow_stage.contains(&fx.instance) {
+            fx.tcx.dcx().fatal("selected Pow function has an unreviewed caller");
+        }
+        pinned_pow_wire_abi(fx.tcx, fn_abi)
+    });
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    let mul_assign_wire = instance.filter(|callee| fx.mcx.quad_mul_assign_primitive.is_some_and(|(assign, _)| assign == *callee)
+        || fx.mcx.quad_complex_scale_assign == Some(*callee)).map(|callee| {
+        let caller = crate::base::quad_instance_hash(fx.tcx, fx.instance);
+        let pow = fx.mcx.quad_mul_assign_primitive.is_some_and(|(assign, _)| assign == callee)
+            && fx.mcx.quad_pow_stage.contains(&fx.instance) && caller == (1822944698280730987, 17224833958289670274)
+            && _site.is_some_and(|site| matches!(site.index(), 3 | 7));
+        let scale = fx.mcx.quad_complex_scale_assign == Some(callee)
+            && fx.mcx.quad_complex_stage.contains(&fx.instance) && caller == (1822944698280730987, 3863588873522121138)
+            && _site.is_some_and(|site| matches!(site.index(), 13 | 16 | 33 | 36 | 45 | 53));
+        if !pow && !scale {
+            fx.tcx.dcx().fatal("selected MulAssign has an unreviewed caller");
+        }
+        pinned_mul_assign_wire_abi(fx.tcx, fn_abi)
+    });
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    let rounding_wire = instance.and_then(|callee| {
+        if fx.mcx.quad_rint_tracked.contains(&callee) {
+            let site = _site.map(|bb| bb.index());
+            let target = crate::base::quad_instance_hash(fx.tcx, callee);
+            let fmod_mul = fx.mcx.quad_fmod_stage.contains(&fx.instance)
+                && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 11182447896290296811)
+                && target == (487512371845802820, 3764428897626141790)
+                && matches!(site, Some(14 | 15));
+            let complex_arith = fx.mcx.quad_complex_stage.contains(&fx.instance)
+                && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 11378569037821927640)
+                && matches!((target, site),
+                    ((487512371845802820, 13232184085885024236), Some(15 | 18 | 57 | 74))
+                    | ((487512371845802820, 1277883460860769509), Some(24 | 61 | 78))
+                    | ((487512371845802820, 3764428897626141790), Some(13 | 14 | 16 | 17 | 22 | 23 | 41 | 43 | 55 | 56 | 58 | 59 | 60 | 62 | 72 | 73 | 75 | 76 | 77 | 79)));
+            let scale_mul = fx.mcx.quad_complex_scale_assign.is_some()
+                && fx.mcx.quad_complex_stage.contains(&fx.instance)
+                && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 3863588873522121138)
+                && target == (487512371845802820, 3764428897626141790)
+                && matches!(site, Some(22 | 59));
+            let canonicalize_mul = fx.mcx.quad_complex_stage.contains(&fx.instance)
+                && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 16503911257891525226)
+                && target == (487512371845802820, 3764428897626141790)
+                && site == Some(0);
+            if !fmod_mul && !complex_arith && !scale_mul && !canonicalize_mul && (!fx.mcx.quad_rint_stage.contains(&fx.instance)
+                || crate::base::quad_instance_hash(fx.tcx, fx.instance) != (1822944698280730987, 15494859977412619701)
+                || !matches!((target, site),
+                    ((487512371845802820, 13232184085885024236), Some(8 | 14))
+                    | ((487512371845802820, 1277883460860769509), Some(10 | 12))))
+            { fx.tcx.dcx().fatal("unreviewed tracked quad call"); }
+            Some(pinned_rint_arithmetic_abi(fx.tcx, fn_abi))
+        } else if fx.mcx.quad_rint_stage.contains(&callee) {
+            if !fx.mcx.quad_rint_stage.contains(&fx.instance) {
+                fx.tcx.dcx().fatal("unreviewed caller into original rounding stage");
+            }
+            Some(pinned_rint_stage_abi(fx.tcx, fn_abi))
+        } else if (fx.mcx.quad_fmod_stage.contains(&callee) || fx.mcx.quad_complex_stage.contains(&callee))
+            && has_direct_fmod_quad(fx.tcx, fn_abi)
+        {
+            if !fx.mcx.quad_fmod_stage.contains(&fx.instance) && !fx.mcx.quad_complex_stage.contains(&fx.instance) {
+                fx.tcx.dcx().fatal("unreviewed caller into original remainder/complex stage");
+            }
+            Some(pinned_rint_stage_abi(fx.tcx, fn_abi))
+        } else { None }
+    });
+    let stage_cmp = instance.is_some_and(|callee| fx.mcx.quad_cmp_stage.contains(&callee));
+    if stage_cmp && !fx.mcx.quad_cmp_stage.contains(&fx.instance)
+        && fn_abi.args.iter().any(|a| a.layout.ty == fx.tcx.types.f128)
+    {
+        let callee = instance.expect("staged comparison target resolved");
+        fx.tcx.dcx().fatal(format!(
+            "staged comparator has an unreviewed inbound scalar-quad caller: {} -> {} (target {:?})",
+            crate::instance_symbol_name(fx.tcx, fx.instance),
+            crate::instance_symbol_name(fx.tcx, callee),
+            fn_abi.conv,
+        ));
+    }
+    let fn_abi = native_fn_abi(fx.tcx, fn_abi, stage_cmp);
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    let fn_abi = div_wire.as_ref().or(pow_wire.as_ref()).or(mul_assign_wire.as_ref()).or(rounding_wire.as_ref()).unwrap_or(fn_abi);
     let is_cold = fn_sig.abi() == ExternAbi::RustCold
         || instance.is_some_and(|i| fx.tcx.codegen_instance_attrs(i.def).flags.contains(CodegenFnAttrFlags::COLD));
     if is_cold {

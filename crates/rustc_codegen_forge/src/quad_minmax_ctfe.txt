@@ -1,0 +1,2 @@
+1822944698280730987:16503911257891525226:Discriminant(0):[f128]	0:0	f128	Bits/3fff0000000000000000000000000000/16
+CallerLocation	1822944698280730987:16503911257891525226:Discriminant(0):[f128]	0	487512371845802820:3764428897626141790:Discriminant(0):[]	/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/math/../../../libm/src/math/support/float_traits.rs:251:9: 251:25

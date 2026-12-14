@@ -1,0 +1,6 @@
+E	1822944698280730987:13544508157667220985:Discriminant(0):[]	0	1822944698280730987:9014872303172087329:Discriminant(0):[]
+E	1822944698280730987:9014872303172087329:Discriminant(0):[]	0	487512371845802820:18445420168947002041:Discriminant(0):[]
+E	1822944698280730987:9014872303172087329:Discriminant(0):[]	1	487512371845802820:18169631924350735896:Discriminant(0):[]
+E	1822944698280730987:9014872303172087329:Discriminant(0):[]	2	1822944698280730987:1470597643387663337:Discriminant(0):[]
+N	1822944698280730987:13544508157667220985:Discriminant(0):[]	C/false/false	f128/Direct(ArgAttributes { regular: NoUndef, arg_ext: None, pointee_size: Size(0 bytes), pointee_align: None })/16/16;f128/Direct(ArgAttributes { regular: NoUndef, arg_ext: None, pointee_size: Size(0 bytes), pointee_align: None })/16/16	f128/Direct(ArgAttributes { regular: NoUndef, arg_ext: None, pointee_size: Size(0 bytes), pointee_align: None })/16/16
+N	1822944698280730987:9014872303172087329:Discriminant(0):[]	C/false/false	f128/Direct(ArgAttributes { regular: NoUndef, arg_ext: None, pointee_size: Size(0 bytes), pointee_align: None })/16/16;f128/Direct(ArgAttributes { regular: NoUndef, arg_ext: None, pointee_size: Size(0 bytes), pointee_align: None })/16/16	f128/Direct(ArgAttributes { regular: NoUndef, arg_ext: None, pointee_size: Size(0 bytes), pointee_align: None })/16/16

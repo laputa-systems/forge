@@ -7,7 +7,23 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod builtin_graph;
 mod soft_float;
+
+/// Audit a complete set of freestanding compiler-builtins CGUs without native
+/// emission. This diagnostic does not grant permission to bypass recursion checks.
+pub fn audit_freestanding_builtin_cgus(modules: &[&ir::Module]) -> Result<(usize, usize), Error> {
+    builtin_graph::audit(modules)
+}
+
+/// Consume a complete scratch compiler-builtins archive, audit its projected
+/// and actual helper graph, and return the IR in the original CGU order.
+/// Failure never returns a partially legalized archive. No objects are emitted.
+pub fn audit_then_prelegalize_freestanding_builtin_cgus(
+    modules: Vec<ir::Module>,
+) -> Result<(Vec<ir::Module>, (usize, usize)), Error> {
+    builtin_graph::prelegalize(modules)
+}
 
 pub use forge_codegen as codegen;
 pub use forge_codegen::{CodegenError, CompiledFunction, TargetIsa, TlsModel, TlsOptions, Triple};

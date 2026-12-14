@@ -1163,7 +1163,8 @@ fn quad_float_intrinsic<'tcx>(
             let bits = fx.bitcast_to(a, Type::I128);
             let mask = fx.iconst_bits(Type::I128, u128::MAX >> 1);
             let cleared = fx.bcx.band(bits, mask);
-            fx.bitcast_to(cleared, Type::V128)
+            let transport = fx.bcx.func.value_type(a);
+            fx.bitcast_to(cleared, transport)
         }
         "copysign" => {
             let a = codegen_operand(fx, &args[0].node).load_scalar(fx);
@@ -1175,7 +1176,8 @@ fn quad_float_intrinsic<'tcx>(
             let mag = fx.bcx.band(a_bits, mag_mask);
             let sign = fx.bcx.band(b_bits, sign_mask);
             let combined = fx.bcx.bor(mag, sign);
-            fx.bitcast_to(combined, Type::V128)
+            let transport = fx.bcx.func.value_type(a);
+            fx.bitcast_to(combined, transport)
         }
         "powi" => {
             let b = codegen_operand(fx, &args[1].node).load_scalar(fx);

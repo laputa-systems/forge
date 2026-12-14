@@ -600,8 +600,9 @@ fn freestanding_x86_soft_float_arithmetic_imports_only_expected_builtins() {
         let compile = |src: &str, opts: &forge::CompileOptions| {
             forge::compile_module(forge::ir::parse::parse_module(src).unwrap(), opts)
         };
-        for (ty, suffix) in [("f32", "sf3"), ("f64", "df3")] {
+        for (ty, suffix) in [("f16", "hf3"), ("f32", "sf3"), ("f64", "df3")] {
             for (op, prefix) in [("fadd", "add"), ("fsub", "sub"), ("fmul", "mul"), ("fdiv", "div")] {
+                if ty == "f16" && op == "fdiv" { continue; }
                 let helper = format!("__{prefix}{suffix}");
                 let source = format!("func @operation({ty}, {ty}) -> {ty} export {{\nblock0(a: {ty}, b: {ty}):\n  r = {op} a, b\n  return r\n}}\n");
                 let bytes = compile(&source, &opts).unwrap();
@@ -644,6 +645,8 @@ fn freestanding_x86_soft_float_cast_imports_and_recursive_refusal() {
                 }
             }
         }
+        casts.push(("f16", "f32", "fpromote", "__extendhfsf2".into()));
+        casts.push(("f32", "f16", "fdemote", "__truncsfhf2".into()));
         casts.push(("f32", "f64", "fpromote", "__extendsfdf2".into()));
         casts.push(("f64", "f32", "fdemote", "__truncdfsf2".into()));
         for (src, dst, op, helper) in casts {
@@ -655,8 +658,56 @@ fn freestanding_x86_soft_float_cast_imports_and_recursive_refusal() {
             assert_eq!(unresolved, [helper.as_str()], "{t} {op} {src} to {dst}");
             let err = compile(&text, &guard).unwrap_err().to_string();
             assert!(err.contains("recursive") && err.contains(&helper), "{err}");
+            if src == "f16" || dst == "f16" {
+                let self_reference = text.replace("@cast", &format!("@{helper}"));
+                let err = compile(&self_reference, &opts).unwrap_err().to_string();
+                assert!(err.contains("recursive") && err.contains(&helper), "{err}");
+            }
         }
         let valid_i128_call = "decl @__floatuntidf(i128) -> f64 import\nfunc @cast(i128) -> f64 export {\nblock0(a: i128):\n  r = call @__floatuntidf(a)\n  return r\n}\n";
         assert!(compile(valid_i128_call, &opts).is_ok());
+    }
+}
+
+#[test]
+fn freestanding_x86_half_transport_sign_and_compare_are_helper_free() {
+    use object::{Object, ObjectSymbol};
+    if std::env::var("FORGE_EXPERIMENTAL_X86_NONE").as_deref() != Ok("1") {
+        return;
+    }
+    let source = r#"
+func @half_wire(i64, f16, f16) -> f16 export {
+block0(p: i64, a: f16, b: f16):
+  x = load.f16 volatile p
+  y = fabs.f16 x
+  z = fneg.f16 a
+  s = fcopysign y, z
+  c = fcmp lt a, b
+  r = select c, s, b
+  store volatile r, p
+  return r
+}
+"#;
+    for t in ["x86_64-unknown-none", "x86_64-unknown-none-elf"] {
+        let opts = forge::CompileOptions {
+            triple: t.into(), static_reloc: true, verify: true, compiler_builtins: true,
+            ..Default::default()
+        };
+        let bytes = forge::compile_module(forge::ir::parse::parse_module(source).unwrap(), &opts).unwrap();
+        let elf = object::File::parse(bytes.as_slice()).unwrap();
+        let undefined: Vec<_> = elf.symbols().filter(|s| s.is_undefined())
+            .filter_map(|s| s.name().ok()).filter(|s| !s.is_empty()).collect();
+        assert!(undefined.is_empty(), "{t}: {undefined:?}");
+
+        let opts = forge::CompileOptions { compiler_builtins: false, ..opts };
+        for (source, expected) in [
+            (source.replace("fcopysign y, z", "fmin y, z"), "unsupported soft-float min/max or sign-copy type f16"),
+            ("func @widen(f16) -> f64 export {\nblock0(a: f16):\n  b = fpromote.f64 a\n  return b\n}\n".into(),
+                "unsupported freestanding soft-float cast fpromote from f16 to f64"),
+        ] {
+            let error = forge::compile_module(forge::ir::parse::parse_module(&source).unwrap(), &opts)
+                .unwrap_err().to_string();
+            assert!(error.contains(expected), "{t}: {error}");
+        }
     }
 }
