@@ -338,3 +338,30 @@ These are isolated linked witnesses, not the full original Add/Sub
 CGU provider closures or a native rint object. The remaining arithmetic
 primitive for rint is the exact .03 pointer-input PartialEq calling the
 weak .04 `__eqtf2` provider, followed by the rint caller/result integration.
+
+### Original pointer-input equality
+
+The next selected leaf is the actual hidden .03
+`<f128 as PartialEq>::eq`, with two 16-byte-aligned read-only quad
+references and an unchanged byte-bool result. Its exact MIR loads the
+two referenced scalars, then compares them. The selected Forge body
+passes the four value limbs to the actual weak .04 `__eqtf2` and compares
+the signed word result with zero. It does not replace the operation
+with raw bit equality (which would mishandle both signed zero and NaN).
+
+Run `rint-eq` for the in-memory object audit or `rint-eq-object` for
+the private `eq-03.o` witness. Both require the staged Div proof and
+unchanged rint census. Run the comparison oracle's `emit-cmp.sh` to
+rebuild the already qualified comparator object, then use the
+companion `run-original-eq.sh`. The reference link is separate; the
+candidate gets only the selected native Rust and Forge C providers.
+The fixture verifies both referenced inputs and their guards were not
+modified, and tests the real signed-zero and NaN behavior.
+
+All 460,304 cases passed through the original pointer-input Eq on
+both the Forge-only and pinned LLVM reference links. Both omissions
+and a second provider were refused; an inverted expectation failed
+on execution. The Forge ELF digest is
+`d6f65de446327099e2d27a790e639ca359bb5cfbc57bb85608888661ffc916a9`.
+This qualifies the last arithmetic leaf required by rounding, not the
+original `rint_status` callers, full archive, or guest.

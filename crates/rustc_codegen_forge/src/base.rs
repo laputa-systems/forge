@@ -82,6 +82,8 @@ pub(crate) struct ModuleCx<'tcx> {
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_div_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_rint_eq: Option<(Instance<'tcx>, Instance<'tcx>)>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_rint_arithmetic: Option<(Instance<'tcx>, Instance<'tcx>, BinOp)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_mul_assign_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
@@ -223,6 +225,8 @@ impl<'tcx> ModuleCx<'tcx> {
             quad_div_projected_sites: 0,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_div_primitive: None,
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_rint_eq: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_rint_arithmetic: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
@@ -374,7 +378,8 @@ impl<'tcx> ModuleCx<'tcx> {
                 && (linkage.is_definition() || self.quad_cmp_stage.contains(&instance) || self.quad_div_stage.contains(&instance)))
                 || (linkage.is_definition()
                     && (self.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)
-                        || self.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance))))
+                        || self.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance)
+                        || self.quad_rint_eq.is_some_and(|(caller, _)| caller == instance))))
                 && tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
                 && tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
                 && std::env::var_os(crate::BUILTINS_SCRATCH).is_some()
@@ -1093,7 +1098,8 @@ pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx
         Scope(QUAD_WIRE_BODY.replace(mcx.quad_cmp_stage.contains(&instance) || mcx.quad_div_stage.contains(&instance)
             || mcx.quad_pow_stage.contains(&instance)
             || mcx.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)
-            || mcx.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance)))
+            || mcx.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance)
+            || mcx.quad_rint_eq.is_some_and(|(caller, _)| caller == instance)))
     };
 
     let tcx = mcx.tcx;
@@ -4405,6 +4411,53 @@ fn audit_original_rint_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> !
     if !seen.contains(&status) || div_sites != 1 { refuse("weak roots did not reach exact status and Div"); }
     eprintln!("QRI_LAYOUT\t{}\t32\t16\tval@0/f128\tstatus@16/1", id(status));
     for row in rows { eprintln!("QRI_ROW\t{row}"); }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_EQ") {
+        use rustc_attr_ir::Linkage;
+        use rustc_middle::mono::Visibility;
+        let caller = seen.iter().copied().find(|&i| quad_instance_hash(tcx, i) == (487512371845802820, 12164383975485113450))
+            .unwrap_or_else(|| refuse("missing original core PartialEq"));
+        let mut caller_count = 0;
+        let mut root = None;
+        for unit in tcx.collect_and_partition_mono_items(()).codegen_units {
+            for (mono, attrs) in unit.items_in_deterministic_order(tcx) {
+                let MonoItem::Fn(i) = mono else { continue };
+                if i == caller {
+                    if unit.name().as_str() != "compiler_builtins.194c668b7234616b-cgu.03"
+                        || attrs.linkage != Linkage::External || attrs.visibility != Visibility::Hidden
+                    { refuse("changed original PartialEq owner"); }
+                    caller_count += 1;
+                }
+                if crate::instance_symbol_name(tcx, i) == "__eqtf2" {
+                    if unit.name().as_str() != "compiler_builtins.194c668b7234616b-cgu.04"
+                        || attrs.linkage != Linkage::WeakAny || attrs.visibility != Visibility::Default
+                        || !i.args.is_empty() || root.replace(i).is_some()
+                    { refuse("changed original weak equality root"); }
+                }
+            }
+        }
+        let Some(root) = root else { refuse("missing original weak equality root"); };
+        if caller_count != 1 || !caller.args.is_empty() { refuse("expected one concrete Rust equality owner"); }
+        let body = tcx.instance_mir(caller.def);
+        let first = &body.basic_blocks[START_BLOCK];
+        let local = |p: &Place<'tcx>, n| p.projection.is_empty() && p.local.index() == n;
+        let operand = |o: &Operand<'tcx>, n| matches!(o, Operand::Copy(p) | Operand::Move(p) if local(p, n));
+        let load = |s: &Statement<'tcx>, from, to| matches!(&s.kind, StatementKind::Assign(a)
+            if local(&a.0, to) && matches!(&a.1, Rvalue::Use(Operand::Copy(p), _)
+                if p.local.index() == from && p.projection.len() == 1
+                    && matches!(p.projection.into_iter().next(), Some(PlaceElem::Deref))));
+        if body.arg_count != 2 || body.basic_blocks.len() != 1 || body.local_decls.len() != 5
+            || body.local_decls[Local::from_usize(3)].ty != tcx.types.f128
+            || body.local_decls[Local::from_usize(4)].ty != tcx.types.f128
+            || !matches!(first.terminator().kind, TerminatorKind::Return)
+            || !matches!(first.statements.as_slice(), [a, b, eq] if load(a, 1, 3) && load(b, 2, 4)
+                && matches!(&eq.kind, StatementKind::Assign(s) if local(&s.0, 0)
+                    && matches!(&s.1, Rvalue::BinaryOp(BinOp::Eq, ops) if operand(&ops.0, 3) && operand(&ops.1, 4))))
+        {
+            refuse(&format!("changed original pointer equality MIR: {:?}", first.statements.iter().map(|s| &s.kind).collect::<Vec<_>>()));
+        }
+        crate::driver::audit_original_rint_eq(tcx, caller, root).unwrap_or_else(|e| refuse(&e.to_string()));
+        tcx.dcx().fatal("QRI_EQ_END: selected original PartialEq; no archive");
+    }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH") {
         let select = |item, root_item, root_symbol, root_cgu, op| {
             use rustc_attr_ir::Linkage as RLink;

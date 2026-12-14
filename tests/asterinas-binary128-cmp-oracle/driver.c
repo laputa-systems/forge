@@ -17,6 +17,9 @@ static const uint64_t sign = UINT64_C(0x8000000000000000);
 static const uint64_t infinity = UINT64_C(0x7fff000000000000);
 static const uint64_t fraction = UINT64_C(0x0000ffffffffffff);
 static wire pack(bits a) { return (wire)a.hi << 64 | a.lo; }
+#ifdef ORIGINAL_EQ
+extern unsigned char ORIGINAL_EQ(const wire *, const wire *);
+#endif
 
 /* Distinguish IEEE ordering from the arbitrary integral return convention. */
 static int ieee(bits a, bits b) {
@@ -37,6 +40,17 @@ static int ieee(bits a, bits b) {
 
 static int check(bits a, bits b) {
     const int cmp = ieee(a, b);
+#ifdef ORIGINAL_EQ
+    struct Guarded { wire left, value, right; };
+    volatile struct Guarded x = {1, pack(a), 2}, y = {3, pack(b), 4};
+    unsigned expected = cmp == 0;
+#ifdef WRONG_EQ
+    expected ^= 1;
+#endif
+    if (ORIGINAL_EQ((const wire *)&x.value, (const wire *)&y.value) != expected) return 21;
+    if (x.left != 1 || x.value != pack(a) || x.right != 2
+        || y.left != 3 || y.value != pack(b) || y.right != 4) return 22;
+#else
     const long lt = cmp == 2 ? 1 : cmp;
     const long gt = cmp == 2 ? -1 : cmp;
     const long unordered = cmp == 2;
@@ -48,6 +62,7 @@ static int check(bits a, bits b) {
     if (__lttf2(x, y) != lt) return 15;
     if (__netf2(x, y) != lt) return 16;
     if (__unordtf2(x, y) != unordered) return 17;
+#endif
     return 0;
 }
 

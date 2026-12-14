@@ -9,7 +9,7 @@ out=$root/$mode
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "93d21835c3e47a043e2270cd63900ad7eb182355eacee8c89ae2299d96619f46" "$plugin" | sha256sum -c -
+  "eaf853d57dc7d0273be7253caa2d507e9c64ea2814b5f58f7b5832a74f016755" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -21,6 +21,10 @@ extra=()
 bits=("${stage[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_SHARED=1 FORGE_AUDIT_PINNED_QUAD_DIV_BITS=1)
 case $mode in
  rint-owners) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS=1 FORGE_VERIFY=1); receipt='QRI_END:';;
+ rint-eq|rint-eq-object) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS=1 FORGE_VERIFY=1); receipt='QRI_EQ_END:'
+   args+=(FORGE_AUDIT_PINNED_QUAD_RINT_EQ=1)
+   if [[ $mode == rint-eq-object ]]; then args+=(FORGE_AUDIT_PINNED_QUAD_RINT_EQ_OBJECT=1); fi;;
+ rint-eq-naked) args=(FORGE_AUDIT_PINNED_QUAD_RINT_EQ_OBJECT=1); receipt='rint equality requires the original owner census';;
  rint-arith|rint-arith-objects) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS=1 FORGE_VERIFY=1); receipt='QRI_ARITH_END:'
    args+=(FORGE_AUDIT_PINNED_QUAD_RINT_ARITH=1)
    if [[ $mode == rint-arith-objects ]]; then args+=(FORGE_AUDIT_PINNED_QUAD_RINT_ARITH_OBJECTS=1); fi;;
@@ -78,7 +82,11 @@ env -i PATH=/work/tc09/bin:/usr/bin:/bin LD_LIBRARY_PATH=/work/tc09/lib \
     "${argv[@]}" "-Zcodegen-backend=$plugin" -Clto=off "${extra[@]}" >"$out/stdout" 2>"$out/stderr" || rc=$?
 test "$rc" -eq 1
 grep -F "$receipt" "$out/stderr"
-if [[ $mode == rint-arith-objects ]]; then
+if [[ $mode == rint-eq-object ]]; then
+    test -f "$out/eq-03.o"
+    printf "%s  %s\n" e4112eba3c8500787b301895cc1da40412a71c6dae8e701a921ae82b613b8f8f "$out/eq-03.o" | sha256sum -c -
+    test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name eq-03.o -print)"
+elif [[ $mode == rint-arith-objects ]]; then
     test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name rint-arithmetic-witness -print)"
     test "$(find "$out/rint-arithmetic-witness" -maxdepth 1 -type f | wc -l)" -eq 2
     printf '%s  %s\n' \
@@ -101,7 +109,7 @@ elif [[ $mode == div-objects || $mode == primitive-objects ]]; then
 else
 test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout -print)"
 fi
-if [[ $mode == rint-owners-naked || $mode == rint-arith-naked ]]; then
+if [[ $mode == rint-owners-naked || $mode == rint-arith-naked || $mode == rint-eq-naked ]]; then
     ! grep -q '^QRI_' "$out/stderr"
 elif [[ $mode == div ]]; then
     test "$(grep -c '^QDI_OWNER' "$out/stderr")" -eq 3
@@ -111,7 +119,7 @@ elif [[ $mode == div ]]; then
     grep -F $'QDI_OWNER\t1\t1240360084284758336\tcompiler_builtins.194c668b7234616b-cgu.14\tExternal\tHidden\t' "$out/stderr"
     grep -F $'QDI_OWNER\t2\t12569793887556023740\tcompiler_builtins.194c668b7234616b-cgu.14\tInternal\tDefault\t' "$out/stderr"
     grep -E '^QDI_EDGE' "$out/stderr"
-elif [[ $mode == rint-owners || $mode == rint-arith* ]]; then
+elif [[ $mode == rint-owners || $mode == rint-arith* || $mode == rint-eq* ]]; then
     grep -Fx $'QRI_LAYOUT\t1822944698280730987:15494859977412619701:Discriminant(0):[f128]\t32\t16\tval@0/f128\tstatus@16/1' "$out/stderr"
     grep -Fx $'QRI_ROW\tE\t1822944698280730987:15494859977412619701:Discriminant(0):[f128]\t0\t487512371845802820:13207065961367959220:Discriminant(0):[]' "$out/stderr"
     test "$(grep -c $'^QRI_ROW\tN\t' "$out/stderr")" -eq 22
@@ -122,6 +130,9 @@ elif [[ $mode == rint-owners || $mode == rint-arith* ]]; then
     if [[ $mode == rint-arith* ]]; then
         test "$(grep -c $'^QRI_ARITH_NATIVE\t' "$out/stderr")" -eq 2
         grep -E '^QRI_ARITH_NATIVE' "$out/stderr"
+    elif [[ $mode == rint-eq* ]]; then
+        test "$(grep -c $'^QRI_EQ_NATIVE\t' "$out/stderr")" -eq 1
+        grep -E '^QRI_EQ_NATIVE' "$out/stderr"
     fi
 elif [[ $mode == pow-stage || $mode == pow-objects ]]; then
     grep -Fx $'QPI_STAGE_WIRES\t1\t1\t1\t2' "$out/stderr"

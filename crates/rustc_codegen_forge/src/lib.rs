@@ -484,6 +484,15 @@ impl CodegenBackend for ForgeCodegenBackend {
             tcx.dcx().fatal("MulAssign diagnostic requires the original Pow and Div census");
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_EQ")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_EQ_OBJECT")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_EQ"))
+        {
+            tcx.dcx().fatal("rint equality requires the original owner census and its staged Div proof, without arithmetic mode");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH")
                 && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS"))
             || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH_OBJECTS")

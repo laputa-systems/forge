@@ -1792,6 +1792,71 @@ pub(crate) fn audit_original_mul_assign<'tcx>(
 }
 
 
+// The original Rust PartialEq keeps its two reference arguments. Only the
+// direct call to the exact C comparison root transports four integer limbs.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_original_rint_eq<'tcx>(
+    tcx: TyCtxt<'tcx>, caller: rustc_middle::ty::Instance<'tcx>, root: rustc_middle::ty::Instance<'tcx>,
+) -> Result<(), forge::Error> {
+    use forge_ir::{InstData, Linkage, Type};
+    use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget};
+    use rustc_target::callconv::PassMode;
+    let fail = |why: &str| forge::Error(format!("original rint equality: {why}"));
+    let mut cx = ModuleCx::new(tcx);
+    let stock = cx.fn_abi(caller);
+    if stock.c_variadic || stock.can_unwind || stock.args.len() != 2
+        || stock.ret.layout.ty != tcx.types.bool || !matches!(stock.ret.mode, PassMode::Direct(_))
+        || stock.args.iter().any(|a| a.layout.size.bytes() != 8
+            || !matches!(a.layout.ty.kind(), rustc_middle::ty::Ref(_, t, rustc_hir::Mutability::Not) if *t == tcx.types.f128)
+            || !matches!(&a.mode, PassMode::Direct(attrs) if attrs.pointee_align.is_some_and(|align| align.bytes() == 16)))
+    { return Err(fail("changed two aligned shared references or bool return")); }
+    cx.quad_cmp_stage.insert(root);
+    cx.quad_rint_eq = Some((caller, root));
+    let callee = cx.declare_instance(root, Linkage::Import);
+    let entry = cx.declare_instance(caller, Linkage::Hidden);
+    crate::base::codegen_fn(&mut cx, caller);
+    cx.finalize_constants();
+    forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+    let provider = cx.module.decls.func(callee);
+    let decl = cx.module.decls.func(entry);
+    if !decl.nounwind || !provider.nounwind
+        || decl.sig != crate::abi::sig_from_fn_abi(tcx, stock)
+        || !decl.sig.params.iter().map(|a| a.ty).eq([Type::I64; 2])
+        || !decl.sig.returns.iter().map(|a| a.ty).eq([Type::I8])
+        || !provider.sig.params.iter().map(|a| a.ty).eq([Type::I64; 4])
+        || !provider.sig.returns.iter().map(|a| a.ty).eq([Type::I64])
+        || !cx.asm.is_empty() || !cx.module.decls.datas.is_empty()
+    { return Err(fail(&format!("wrong comparison wire: {:?}, {:?}", decl.sig, provider.sig))); }
+    let funcs: Vec<_> = cx.module.defined_funcs().collect();
+    let [(id, body)] = funcs.as_slice() else { return Err(fail("expected one original Rust definition")); };
+    let edges: Vec<_> = body.layout_insts().filter_map(|(_, site)| match *body.inst(site) {
+        InstData::Call { callee, .. } => Some(callee), _ => None,
+    }).collect();
+    if *id != entry || edges != [callee] { return Err(fail("unexpected native call graph")); }
+    let mut options = compile_options(tcx);
+    options.verify = true;
+    let bytes = crate::backend::compile_module(cx.module, &options).map_err(|e| fail(&e.to_string()))?;
+    let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+    if obj.format() != object::BinaryFormat::Elf || obj.kind() != object::ObjectKind::Relocatable
+        || obj.architecture() != object::Architecture::X86_64
+    { return Err(fail("unexpected object format")); }
+    let actual = crate::instance_symbol_name(tcx, caller);
+    let defs: Vec<_> = obj.symbols().filter(|s| s.is_definition() && s.is_global()).filter_map(|s| s.name().ok()).collect();
+    let imports: Vec<_> = obj.symbols().filter(|s| s.is_undefined()).filter_map(|s| s.name().ok()).filter(|n| !n.is_empty()).collect();
+    let edges = obj.sections().filter(|s| s.kind() == object::SectionKind::Text)
+        .flat_map(|s| s.relocations()).filter(|(_, r)| matches!(r.target(), RelocationTarget::Symbol(i)
+            if obj.symbol_by_index(i).ok().and_then(|s| s.name().ok()) == Some("__eqtf2"))).count();
+    if defs != [actual] || imports != ["__eqtf2"] || edges != 1 { return Err(fail("changed ELF owner or edge")); }
+    eprintln!("QRI_EQ_NATIVE\t{actual}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_EQ_OBJECT") {
+        use std::io::Write;
+        let out = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing admitted output directory"))?;
+        std::fs::OpenOptions::new().write(true).create_new(true).open(out.join("eq-03.o"))
+            .and_then(|mut f| f.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+    }
+    Ok(())
+}
+
 // Keep Rust's real tracked scalar operations distinct from the C providers.
 // These objects are only written by the explicitly selected scratch witness.
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
