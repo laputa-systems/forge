@@ -38,4 +38,22 @@ this boundary neither qualify the imported classification/scaling
 closure nor run a Forge complex quotient. Default admission and
 shipped-artifact backend are unchanged; no archive is emitted.
 
-Backend SHA-256: `49bf1b0019550c223cf2754431df64ebbc4bc166cf5302e32652877075e20255`.
+Replay `complex-cmp` to isolate the four Rust comparison and
+classification leaves in the sealed graph. They use the original weak
+CGU comparator identities, four integer argument limbs and a full signed
+word return. Their Rust boundary is either one scalar input (two limbs) or
+two aligned shared references; each returns a byte-sized Boolean. The
+fixture links the selected objects with `../asterinas-binary128-cmp-oracle/emit-cmp.sh`'s
+exact comparator object, without an LLVM provider. Run
+`bash run-cmp.sh WITNESS_DIR CMP_OBJECT NEW_OUTPUT` for the independent
+bitwise oracle and the swapped-classifier and omitted-provider controls.
+The native probe passed 262,512 pairs (six independent checks per pair),
+including signed zero, infinities and one-hot NaN payloads. Both negative
+controls failed as expected. The original weak comparator owners are
+`.15 __netf2`, `.04 __eqtf2` and `.12 __lttf2`; the isolated comparator
+object is a test link, not a replacement for those original owners in a
+future full archive. Next qualify the original .09 scaling closure,
+retaining its six MulAssign and two Mul routes, then link the quotient.
+This is not the full native quotient or full archive.
+
+Backend SHA-256: `9a86d56834e7b2054dd1f0d9c15af7e271b2d9fda9a501994cdf9d16aaaf3078`.

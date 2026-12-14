@@ -94,6 +94,8 @@ pub(crate) struct ModuleCx<'tcx> {
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_rint_eq: Option<(Instance<'tcx>, Instance<'tcx>)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_complex_cmp: Option<(Instance<'tcx>, Instance<'tcx>, BinOp)>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_rint_arithmetic: Option<(Instance<'tcx>, Instance<'tcx>, BinOp)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_mul_assign_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
@@ -248,6 +250,8 @@ impl<'tcx> ModuleCx<'tcx> {
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_rint_eq: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_complex_cmp: None,
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_rint_arithmetic: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_mul_assign_primitive: None,
@@ -305,7 +309,8 @@ impl<'tcx> ModuleCx<'tcx> {
             wire = self.tcx.arena.alloc(crate::abi::pinned_rint_arithmetic_abi(self.tcx, abi));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-        if self.quad_complex_constructor == Some(instance)
+        if self.quad_complex_cmp.is_some_and(|(caller, _, _)| caller == instance)
+            || self.quad_complex_constructor == Some(instance)
             || self.quad_rint_stage.contains(&instance) || ((self.quad_fmod_stage.contains(&instance) || self.quad_complex_stage.contains(&instance))
             && crate::abi::has_direct_fmod_quad(self.tcx, abi)) {
             wire = self.tcx.arena.alloc(crate::abi::pinned_rint_stage_abi(self.tcx, abi));
@@ -406,6 +411,7 @@ impl<'tcx> ModuleCx<'tcx> {
                     && (self.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)
                         || self.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance)
                         || self.quad_rint_eq.is_some_and(|(caller, _)| caller == instance)
+                        || self.quad_complex_cmp.is_some_and(|(caller, _, _)| caller == instance)
                         || self.quad_complex_constructor == Some(instance))))
                 && tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
                 && tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
@@ -1125,6 +1131,7 @@ pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx
         Scope(QUAD_WIRE_BODY.replace(mcx.quad_cmp_stage.contains(&instance) || mcx.quad_div_stage.contains(&instance)
             || mcx.quad_complex_stage.contains(&instance)
             || mcx.quad_complex_constructor == Some(instance)
+            || mcx.quad_complex_cmp.is_some_and(|(caller, _, _)| caller == instance)
             || mcx.quad_fmod_stage.contains(&instance)
             || mcx.quad_rint_stage.contains(&instance)
             || mcx.quad_pow_stage.contains(&instance)
@@ -5062,6 +5069,34 @@ fn audit_original_complex_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -
     }
     if ledger.finalize().to_hex().as_str() != "c8a02acfbc5e1d13c62861723f7d358725e66777b05a0af7aa118756181ef942"
     { refuse("changed exact complex owner ledger"); }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP") {
+        let routes = [
+            (12008989746701287641, BinOp::Ne, "__netf2", "15", 1, true, "is-nan.o"),
+            (17561410720250438643, BinOp::Eq, "__eqtf2", "04", 2, true, "is-infinite.o"),
+            (5870851451869206294, BinOp::Ne, "__netf2", "15", 1, false, "ne.o"),
+            (5827455342702129899, BinOp::Lt, "__lttf2", "12", 1, false, "lt.o"),
+        ];
+        // Membership, ABI, linkage and scalar operation sites are covered by the
+        // sealed census above. Each comparator has one original weak
+        // provider, not an inferred compiler helper or LLVM import.
+        let routes = routes.map(|(id, op, provider, group, edges, scalar, file)| {
+            let mut callers = seen.iter().copied().filter(|&i|
+                quad_instance_hash(tcx, i) == (487512371845802820, id));
+            let caller = callers.next().unwrap_or_else(|| refuse("missing complex comparison leaf"));
+            if callers.next().is_some() || !caller.args.is_empty() || !owners.get(&caller).is_some_and(|v| v.len() == 1) {
+                refuse("changed complex comparison leaf ownership");
+            }
+            let mut providers = owners.iter().filter_map(|(&i, v)|
+                (crate::instance_symbol_name(tcx, i) == provider).then_some((i, v)));
+            let (root, v) = providers.next().unwrap_or_else(|| refuse("missing original weak comparator"));
+            if providers.next().is_some() || !root.args.is_empty() || !matches!(v.as_slice(), [row] if
+                row == &format!("compiler_builtins.194c668b7234616b-cgu.{group}\tWeakAny\tDefault\t{provider}"))
+            { refuse(&format!("changed original weak comparator {provider} owner: {v:?}")); }
+            (caller, root, op, edges, scalar, file)
+        });
+        crate::driver::audit_complex_comparisons(tcx, routes).unwrap_or_else(|e| refuse(&e.to_string()));
+        tcx.dcx().fatal("QCD_CMP_END: exact comparison witnesses only; no archive");
+    }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE") {
         use forge_ir::Linkage as FL;
         use rustc_attr_ir::Linkage as RL;

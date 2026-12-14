@@ -4150,3 +4150,87 @@ pub(crate) fn audit_complex_boundary<'tcx>(
     eprintln!("QCD_STAGE_NATIVE	{}	{}", bytes.len(), blake3::hash(&bytes).to_hex());
     Ok(())
 }
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_complex_comparisons<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    routes: [(rustc_middle::ty::Instance<'tcx>, rustc_middle::ty::Instance<'tcx>, rustc_middle::mir::BinOp, usize, bool, &str); 4],
+) -> Result<(), forge::Error> {
+    use forge_ir::{InstData, Linkage, Type};
+    use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget};
+    use rustc_target::callconv::PassMode;
+    use std::io::Write;
+    let fail = |s: &str| forge::Error(format!("original complex comparisons: {s}"));
+    let mut options = compile_options(tcx);
+    options.verify = true;
+    let mut objects = Vec::new();
+    for (caller, target, op, edge_count, scalar, file) in routes {
+        let mut cx = ModuleCx::new(tcx);
+        let stock = ModuleCx::new(tcx).fn_abi(caller);
+        if stock.conv != rustc_abi::CanonAbi::Rust || stock.c_variadic || stock.can_unwind
+            || stock.args.len() != if scalar { 1 } else { 2 }
+            || stock.ret.layout.ty != tcx.types.bool || !matches!(stock.ret.mode, PassMode::Direct(_))
+            || !stock.args.iter().all(|a| if scalar {
+                a.layout.ty == tcx.types.f128 && a.layout.size.bytes() == 16 &&
+                    matches!(a.mode, PassMode::Direct(_))
+            } else {
+                matches!(a.layout.ty.kind(), rustc_middle::ty::Ref(_, t, rustc_hir::Mutability::Not) if *t == tcx.types.f128)
+                    && a.layout.size.bytes() == 8
+                    && matches!(&a.mode, PassMode::Direct(attrs)
+                        if attrs.pointee_align.is_some_and(|align| align.bytes() == 16))
+            })
+        { return Err(fail("changed original argument or bool return ABI")); }
+        cx.quad_cmp_stage.insert(target);
+        cx.quad_complex_cmp = Some((caller, target, op));
+        let callee = cx.declare_instance(target, Linkage::Import);
+        let id = cx.declare_instance(caller, Linkage::Hidden);
+        crate::base::codegen_fn(&mut cx, caller);
+        cx.finalize_constants();
+        forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+        let leaf = cx.module.decls.func(id);
+        let root = cx.module.decls.func(callee);
+        if !leaf.nounwind || !root.nounwind
+            || !leaf.sig.params.iter().map(|a| a.ty).eq([Type::I64; 2])
+            || !leaf.sig.returns.iter().map(|a| a.ty).eq([Type::I8])
+            || !root.sig.params.iter().map(|a| a.ty).eq([Type::I64; 4])
+            || !root.sig.returns.iter().map(|a| a.ty).eq([Type::I64])
+            || (!scalar && leaf.sig != crate::abi::sig_from_fn_abi(tcx, stock))
+            || !cx.asm.is_empty() || !cx.asm_syms.is_empty() || !cx.module.decls.datas.is_empty()
+        { return Err(fail(&format!("changed call ABI in {file}: {:?} -> {:?}", leaf.sig, root.sig))); }
+        let defs: Vec<_> = cx.module.defined_funcs().collect();
+        let [(defined, code)] = defs.as_slice() else { return Err(fail("expected one original leaf")); };
+        let calls: Vec<_> = code.layout_insts().filter_map(|(_, site)| match *code.inst(site) {
+            InstData::Call { callee, .. } => Some(callee), _ => None,
+        }).collect();
+        if *defined != id || calls.len() != edge_count || !calls.iter().all(|&c| c == callee) {
+            return Err(fail(&format!("changed comparison calls in {file}: {}", calls.len())));
+        }
+        let bytes = crate::backend::compile_module(cx.module, &options).map_err(|e| fail(&e.to_string()))?;
+        let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+        if obj.format() != object::BinaryFormat::Elf || obj.kind() != object::ObjectKind::Relocatable
+            || obj.architecture() != object::Architecture::X86_64
+        { return Err(fail("unexpected object format")); }
+        let own = crate::instance_symbol_name(tcx, caller);
+        let dep = crate::instance_symbol_name(tcx, target);
+        let defs: Vec<_> = obj.symbols().filter(|s| s.is_definition() && s.is_global()).filter_map(|s| s.name().ok()).collect();
+        let imports: Vec<_> = obj.symbols().filter(|s| s.is_undefined()).filter_map(|s| s.name().ok()).filter(|n| !n.is_empty()).collect();
+        let relocs = obj.sections().filter(|s| s.kind() == object::SectionKind::Text)
+            .flat_map(|s| s.relocations()).filter(|(_, r)| matches!(r.target(), RelocationTarget::Symbol(i)
+                if obj.symbol_by_index(i).ok().and_then(|s| s.name().ok()) == Some(dep))).count();
+        // Native simplification may reduce repeated calls, but neither add
+        // dependencies nor erase the only relocation into the real owner.
+        if defs != [own] || imports != [dep] || relocs == 0 || relocs > edge_count {
+            return Err(fail(&format!("changed native owner or relocation in {file}")));
+        }
+        eprintln!("QCD_CMP_NATIVE\t{file}\t{own}\t{dep}\t{edge_count}\t{relocs}\t{}", blake3::hash(&bytes).to_hex());
+        objects.push((file, bytes));
+    }
+    let out = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing private output directory"))?
+        .join("complex-cmp-witness");
+    std::fs::create_dir(&out).map_err(|e| fail(&e.to_string()))?;
+    for (file, bytes) in objects {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(out.join(file))
+            .and_then(|mut f| f.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+    }
+    Ok(())
+}

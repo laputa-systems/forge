@@ -248,9 +248,18 @@ pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs
         return CValue::by_val(result, lhs.layout());
     }
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-    if let Some((caller, target)) = fx.mcx.quad_rint_eq && fx.instance == caller {
-        if op != BinOp::Eq || lhs.layout().ty != fx.tcx.types.f128 || rhs.layout().ty != fx.tcx.types.f128 {
-            fx.tcx.dcx().fatal("unexpected operation in original pointer-input quad equality");
+    if let Some((caller, target, expected)) = fx.mcx.quad_rint_eq.map(|(caller, target)| (caller, target, BinOp::Eq))
+        .or(fx.mcx.quad_complex_cmp)
+        && fx.instance == caller
+    {
+        let pred = match (op, expected) {
+            (BinOp::Eq, BinOp::Eq) => IntCC::Eq,
+            (BinOp::Ne, BinOp::Ne) => IntCC::Ne,
+            (BinOp::Lt, BinOp::Lt) => IntCC::Slt,
+            _ => fx.tcx.dcx().fatal("unexpected operation in original quad comparison"),
+        };
+        if lhs.layout().ty != fx.tcx.types.f128 || rhs.layout().ty != fx.tcx.types.f128 {
+            fx.tcx.dcx().fatal("expected two original quad operands");
         }
         let mut limbs = [lhs.load_scalar(fx), rhs.load_scalar(fx)].into_iter().flat_map(|value| {
             if fx.bcx.ty(value) != Type::I128 { fx.tcx.dcx().fatal("equality requires an integer carrier"); }
@@ -261,7 +270,7 @@ pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs
         let args = std::array::from_fn::<_, 4, _>(|_| limbs.next().unwrap());
         let call = fx.bcx.call(fx.mcx.get_func(target), &args, &[Type::I64]);
         let word = fx.bcx.func.inst_results(call).next().unwrap();
-        return CValue::by_val(fx.bcx.icmp_imm(IntCC::Eq, word, 0), fx.layout_of(fx.tcx.types.bool));
+        return CValue::by_val(fx.bcx.icmp_imm(pred, word, 0), fx.layout_of(fx.tcx.types.bool));
     }
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     if crate::pinned_quad_powi_object() {
