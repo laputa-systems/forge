@@ -633,7 +633,7 @@ jobs:
           if ($errors) { $errors | ForEach-Object { Write-Error "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
       - name: YAML parses
         run: python3 -c 'import sys, yaml; [yaml.safe_load(open(p)) for p in sys.argv[1:]]' .github/workflows/*.yml .github/actions/*/action.yml
-      - name: bench.py and release script unit tests
-        run: |
-          python3 -m unittest -v bench/test_bench.py
-          scripts/xsh/run scripts/release/test-merge-fprof.xsh
+      - name: bench.py unit tests
+        run: python3 -m unittest -v bench/test_bench.py
+      - name: release script unit tests
+        run: scripts/xsh/run scripts/release/test-merge-fprof.xsh
