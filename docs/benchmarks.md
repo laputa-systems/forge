@@ -380,7 +380,7 @@ scripts/xsh/run bench/compile.xsh --crate bench/realworld --run-args
 scripts/xsh/run bench/forge_cargo.xsh --forge target/release/forge --plugin target/release/librustc_codegen_forge.dylib
 bench/cargo_vs_forge.py --runs 3           # release build, install, size, run time
 bench/worktree_cache.py --help             # second-checkout builds with a shared store
-tests/corpus/run.py                        # 185 registry crates + 13 programs, LLVM vs Forge
+scripts/xsh/run tests/corpus/run.xsh                        # 185 registry crates + 13 programs, LLVM vs Forge
 ```
 
 [`bench/frontend-overhead.md`](../bench/frontend-overhead.md) explains how to separate frontend cost from backend cost. The `bench/*.md` reports hold the per-change measurements behind recent optimizations.
