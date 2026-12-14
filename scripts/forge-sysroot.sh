@@ -4,14 +4,14 @@
 #   scripts/forge-sysroot.sh OUT [unwind|abort]     # default: unwind
 #   rustc --sysroot OUT -Zcodegen-backend=$PLUGIN ...
 #   SYSROOT=OUT tests/run_unwind.sh
-#   bench/run.py --dir tests/rust --sysroot OUT
+#   scripts/xsh/run bench/run.xsh --dir tests/rust --sysroot OUT
 #
 # `cargo -Zbuild-std` (needs the `rust-src` component) builds std, test and
 # proc_macro for $TARGET (default: the host) with the plugin; the rlibs and
 # their metadata are copied to OUT/lib/rustlib/$TARGET/lib.
 #
 # The whole sysroot has one panic strategy, panic_abort included: programs
-# built with `-Cpanic=abort` (bench/run.py) need the `abort` one, the others
+# built with `-Cpanic=abort` (scripts/xsh/run bench/run.xsh) need the `abort` one, the others
 # (tests/run_unwind.sh) the `unwind` one.
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

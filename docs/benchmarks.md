@@ -58,7 +58,7 @@ Forge has compiled `rustc` itself:
 
 These tables come from the [engineering notes](engineering-notes.md), which have the full context. Each was measured on its own date, so results move between tables as the backend improves.
 
-### `forge` vs `cargo` (`bench/forge_cargo.py`)
+### `forge` vs `cargo` (`bench/forge_cargo.xsh`)
 
 Minimum of 5 interleaved runs on a busy machine (load average about 30, so expect ±10%). `cargo` means `cargo +nightly build --release`. CPU is user + sys time of Cargo and every rustc.
 
@@ -196,7 +196,7 @@ Measured on **2026-12-11** on the `v0.2.0` release candidate (`main` at `79eb21b
 
 ### Run time on single-file programs
 
-The 13 programs in [`bench/programs`](../bench/programs), each compiled 5 times per backend with `rustc -Copt-level=3 -Cpanic=abort -Cdebuginfo=0` (the flags of `bench/run.py --opt 3`), then run 11 times. Median wall time:
+The 13 programs in [`bench/programs`](../bench/programs), each compiled 5 times per backend with `rustc -Copt-level=3 -Cpanic=abort -Cdebuginfo=0` (the flags of `scripts/xsh/run bench/run.xsh --opt 3`), then run 11 times. Median wall time:
 
 | Program | LLVM | Forge | Forge / LLVM |
 |---|---:|---:|---:|
@@ -371,11 +371,13 @@ Against Forge `v0.1.10`, the run flags 12 deltas above its thresholds (5% for ti
 
 ## Reproduce
 
+`scripts/xsh/run` runs a script with the XSH runtime pinned in `scripts/xsh/xsh-runtime.lock`, which it downloads and verifies on first use. The lock covers macOS arm64 and Linux x86-64 and arm64.
+
 ```sh
-bench/run.py --opt 3                       # run time + compile time, 13 programs
-bench/compile.py                           # syn, dev + release, both backends
-bench/compile.py --crate bench/realworld --run-args
-bench/forge_cargo.py --forge target/release/forge --plugin target/release/librustc_codegen_forge.dylib
+scripts/xsh/run bench/run.xsh --opt 3                       # run time + compile time, 13 programs
+scripts/xsh/run bench/compile.xsh                           # syn, dev + release, both backends
+scripts/xsh/run bench/compile.xsh --crate bench/realworld --run-args
+scripts/xsh/run bench/forge_cargo.xsh --forge target/release/forge --plugin target/release/librustc_codegen_forge.dylib
 bench/cargo_vs_forge.py --runs 3           # release build, install, size, run time
 bench/worktree_cache.py --help             # second-checkout builds with a shared store
 tests/corpus/run.py                        # 185 registry crates + 13 programs, LLVM vs Forge

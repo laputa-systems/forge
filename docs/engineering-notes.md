@@ -775,7 +775,7 @@ code references becomes local. A dylib re-exporting `forge-opt` and
 (`tests/run_forge_dylib_lto.sh` checks a small one end to end).
 `scripts/forge-sysroot.sh` builds the same std as a sysroot for
 `rustc --sysroot` (`SYSROOT=dir tests/run_unwind.sh`,
-`bench/run.py --sysroot dir`).
+`scripts/xsh/run bench/run.xsh --sysroot dir`).
 
 | cargo command | what `forge` does |
 |---|---|
@@ -1248,7 +1248,7 @@ includes their bytes in the same `--max-size` budget as compiled units.
 
 ### Numbers
 
-`bench/forge_cargo.py`, Apple M4 Pro (14 cores), `/usr/bin/time -p`, minimum
+`bench/forge_cargo.xsh`, Apple M4 Pro (14 cores), `/usr/bin/time -p`, minimum
 of 5 interleaved runs on a busy machine (load average ~30; expect ±10%).
 `cargo` is `cargo +nightly build --release`; CPU is user+sys of cargo and
 every rustc.
@@ -2106,8 +2106,8 @@ not what the whole-program step can see.
 ## Reproduce
 
 ```sh
-bench/run.py --opt 3              # runtime + compile time, 10 programs
-bench/run.py --dir tests/rust     # correctness programs
+scripts/xsh/run bench/run.xsh --opt 3              # runtime + compile time, 10 programs
+scripts/xsh/run bench/run.xsh --dir tests/rust     # correctness programs
 tests/run_torture.sh              # tests/rust_torture vs LLVM -O2, Forge -O0..-O3 (TARGET=x86_64-apple-darwin: Rosetta 2)
 tests/torture_gen.py --seeds 0:200 # random UB-free Rust programs, LLVM vs Forge -O0..-O3
 tests/run_interop.sh              # Forge <-> LLVM ABI interop
@@ -2122,12 +2122,12 @@ tests/run_stack_protector.sh      # -Zstack-protector=none/strong/all: canary ab
 TARGET=x86_64-apple-darwin tests/run_unwind.sh   # the same for x86-64 (runs under Rosetta 2)
 tests/bootstrap.sh                # Forge builds Forge: test suite, same objects, stage 2 = stage 3
 tests/corpus/run.py               # 185 registry crates + 13 programs, LLVM vs Forge (offline)
-bench/compile.py                  # syn, dev + release, both backends
-bench/compile.py --crate bench/realworld --run-args
+scripts/xsh/run bench/compile.xsh                  # syn, dev + release, both backends
+scripts/xsh/run bench/compile.xsh --crate bench/realworld --run-args
 tests/run_forge_cargo.sh target/release/forge target/release/librustc_codegen_forge.dylib   # forge as cargo, end to end
 tests/run_forge_lazy_libs.sh target/release/forge target/release/librustc_codegen_forge.dylib   # libraries without native code
 FORGE_BACKEND=$PWD/target/release/librustc_codegen_forge.dylib cargo +nightly test -p forge-tool --test relocatable_workspace   # workspace crates in several checkouts, and Forge's DWARF for them
-bench/forge_cargo.py --forge target/release/forge --plugin target/release/librustc_codegen_forge.dylib
+scripts/xsh/run bench/forge_cargo.xsh --forge target/release/forge --plugin target/release/librustc_codegen_forge.dylib
 CARGO_TARGET_DIR=target-backend-nightly ~/.cargo/bin/cargo test --release \
   -p forge-ir -p forge-opt -p forge-interp -p forge-codegen -p forge-aarch64 -p forge-object -p forge
 ```

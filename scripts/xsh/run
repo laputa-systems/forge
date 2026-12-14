@@ -14,6 +14,8 @@ case "$(uname -sm)" in
         exit 2
         ;;
 esac
+XSH_MODULE_PATH=$here
+export XSH_MODULE_PATH
 script=$1
 shift
 exec sh "$here/xsh-run" "$triple" "$here/xsh-runtime.lock" "$script" -- "$@"
