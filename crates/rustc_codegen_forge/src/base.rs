@@ -4277,6 +4277,9 @@ pub(crate) fn audit_pinned_quad_div_owners<'tcx>(tcx: TyCtxt<'tcx>) -> ! {
                         { refuse("changed original primitive MIR body"); }
                         crate::driver::audit_original_div_primitive(tcx, primitive, root)
                             .unwrap_or_else(|e| refuse(&e.to_string()));
+                        if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS") {
+                            audit_original_fmod_owners(tcx, primitive);
+                        }
                         if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS") {
                             audit_original_rint_owners(tcx, primitive);
                         }
@@ -4715,4 +4718,133 @@ fn audit_original_powi_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) {
         tcx.dcx().fatal("QPI_MULASSIGN_END: selected original MulAssign native relocation; no archive");
     }
 
+}
+
+// Read-only inventory of the exact fmod caller and integer remainder paths.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+fn audit_original_fmod_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> ! {
+    use rustc_middle::mono::MonoItem;
+    use std::collections::{BTreeSet, BTreeMap};
+    use std::fmt::Write as _;
+
+    let refuse = |msg: &str| -> ! { tcx.dcx().fatal(format!("original fmod census: {msg}")) };
+    let env = ty::TypingEnv::fully_monomorphized();
+    let cx = FullyMonomorphizedLayoutCx(tcx);
+    let identity = |i: Instance<'tcx>| {
+        let (krate, item) = quad_instance_hash(tcx, i);
+        let args = tcx.normalize_erasing_regions(env, ty::Unnormalized::new_wip(i.args));
+        format!("{krate}:{item}:{:?}:{args:?}", std::mem::discriminant(&i.def))
+    };
+    let mut owners = FxHashMap::<_, Vec<_>>::default();
+    let mut public = None;
+    let mut generic = None;
+    for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
+        for (item, attrs) in cgu.items_in_deterministic_order(tcx) {
+            let MonoItem::Fn(i) = item else { continue };
+            let name = crate::instance_symbol_name(tcx, i);
+            if name == "fmodf128" && (attrs.linkage != rustc_attr_ir::Linkage::WeakAny
+                || public.replace(i).is_some())
+            { refuse("expected one original weak fmodf128 export"); }
+            if quad_instance_hash(tcx, i) == (1822944698280730987, 11182447896290296811)
+                && i.args.len() == 1 && i.args.type_at(0) == tcx.types.f128
+                && (!cgu.name().as_str().ends_with("-cgu.05") || generic.replace(i).is_some())
+            { refuse("expected one original .05 generic fmod<f128>"); }
+            owners.entry(i).or_default().push(format!("{}\t{:?}\t{:?}\t{name}",
+                cgu.name(), attrs.linkage, attrs.visibility));
+        }
+    }
+    let Some(public) = public else { refuse("missing weak public root"); };
+    let Some(generic) = generic else { refuse("missing exact generic root"); };
+    let mut work = vec![public];
+    let mut seen = FxHashSet::default();
+    let mut rows = BTreeSet::new();
+    let mut identities = BTreeMap::new();
+    let mut div_edges = 0;
+    while let Some(i) = work.pop() {
+        if !seen.insert(i) { continue; }
+        if seen.len() > 256 { refuse("unexpected original fmod expansion"); }
+        let key = identity(i);
+        if identities.insert(key.clone(), i).is_some() { refuse("non-unique typed owner identity"); }
+        let abi = cx.fn_abi_of_instance(i, ty::List::empty());
+        let mut abi_text = format!("{:?}/{}/{}", abi.conv, abi.c_variadic, abi.can_unwind);
+        for a in std::iter::once(&abi.ret).chain(&abi.args) {
+            write!(abi_text, "\t{:?}/{:?}/{}/{}", a.layout.ty, a.mode, a.layout.size.bytes(), a.layout.align.bytes()).unwrap();
+        }
+        rows.insert(format!("N\t{key}\t{}\t{abi_text}", tcx.def_path_str(i.def_id())));
+        let Some(original) = owners.get(&i) else {
+            rows.insert(format!("O\t{key}\tNO_ORIGINAL_ITEM"));
+            continue;
+        };
+        for owner in original { rows.insert(format!("O\t{key}\t{owner}")); }
+        if i == div { continue; }
+        let body = tcx.instance_mir(i.def);
+        let norm = |t| i.instantiate_mir_and_normalize_erasing_regions(tcx, env, ty::EarlyBinder::bind(tcx, t));
+        for (bb, block) in body.basic_blocks.iter_enumerated() {
+            for (idx, stmt) in block.statements.iter().enumerate() {
+                if let StatementKind::Assign(pair) = &stmt.kind
+                    && let Rvalue::BinaryOp(op, operands) = &pair.1
+                    && norm(operands.0.ty(body, tcx)) == tcx.types.f128
+                {
+                    rows.insert(format!("F\t{key}\t{}\t{idx}\t{op:?}", bb.index()));
+                }
+            }
+            let func = match &block.terminator().kind {
+                TerminatorKind::Call { func, .. } => func,
+                TerminatorKind::TailCall { .. } | TerminatorKind::InlineAsm { .. } => refuse("unreviewed fmod tail call or assembly"),
+                _ => continue,
+            };
+            let ty::FnDef(def, args) = *norm(func.ty(body, tcx)).kind() else { refuse("unresolved direct call"); };
+            let args = args.no_bound_vars().unwrap_or_else(|| refuse("bound call arguments"));
+            let target = Instance::try_resolve(tcx, env, def, args).ok().flatten()
+                .unwrap_or_else(|| refuse("missing exact callee"));
+            if target == div {
+                if i != generic || bb.index() != 16 { refuse("changed fmod Div site"); }
+                div_edges += 1;
+            }
+            rows.insert(format!("E\t{key}\t{}\t{}", bb.index(), identity(target)));
+            work.push(target);
+        }
+    }
+    if !seen.contains(&generic) || div_edges != 1 { refuse("missing exact fmod route to Div"); }
+    let mut ledger = blake3::Hasher::new();
+    for row in rows {
+        ledger.update(b"QFM_ROW\t");
+        ledger.update(row.as_bytes());
+        ledger.update(b"\n");
+        eprintln!("QFM_ROW\t{row}");
+    }
+    if ledger.finalize().to_hex().as_str() != "9e0607fff6b7ef6d542850a9ec78eac3caea654ce0a171e96231ca61a1f8e6da" { refuse("changed original fmod graph"); }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_MUL") {
+        use rustc_attr_ir::Linkage as RL;
+        use rustc_middle::mono::Visibility as V;
+        let mul = seen.iter().copied().find(|&i| quad_instance_hash(tcx, i) == (487512371845802820, 3764428897626141790))
+            .unwrap_or_else(|| refuse("missing tracked f128 Mul"));
+        let mut root = None;
+        for cgu in tcx.collect_and_partition_mono_items(()).codegen_units {
+            for (item, attrs) in cgu.items_in_deterministic_order(tcx) {
+                let MonoItem::Fn(i) = item else { continue };
+                if crate::instance_symbol_name(tcx, i) == "__multf3"
+                    && (!cgu.name().as_str().ends_with("-cgu.12")
+                        || attrs.linkage != RL::WeakAny || attrs.visibility != V::Default
+                        || quad_instance_hash(tcx, i) != (1822944698280730987, 274921645849867640)
+                        || !i.args.is_empty() || root.replace(i).is_some())
+                { refuse("changed exact weak f128 Mul provider"); }
+            }
+        }
+        let root = root.unwrap_or_else(|| refuse("missing exact weak f128 Mul provider"));
+        let body = tcx.instance_mir(mul.def);
+        let direct = |p: &Place<'tcx>, n| p.projection.is_empty() && p.local.index() == n;
+        let operand = |op: &Operand<'tcx>, n| matches!(op, Operand::Copy(p) | Operand::Move(p) if direct(p, n));
+        if body.arg_count != 2 || body.basic_blocks.len() != 1 || body.local_decls.len() != 3
+            || body.local_decls.iter().any(|d| d.ty != tcx.types.f128)
+            || !matches!(body.basic_blocks[START_BLOCK].terminator().kind, TerminatorKind::Return)
+            || !matches!(body.basic_blocks[START_BLOCK].statements.as_slice(), [stmt]
+                if matches!(&stmt.kind, StatementKind::Assign(pair)
+                    if direct(&pair.0, 0) && matches!(&pair.1, Rvalue::BinaryOp(BinOp::Mul, ops)
+                        if operand(&ops.0, 1) && operand(&ops.1, 2))))
+        { refuse("changed tracked Mul MIR"); }
+        crate::driver::audit_original_tracked_quad(tcx, &[(mul, root, BinOp::Mul, "__multf3", "mul-12.o")],
+            "QFM_MUL_NATIVE", Some("fmod-mul-witness")).unwrap_or_else(|e| refuse(&e.to_string()));
+    }
+    tcx.dcx().fatal("QFM_END: original fmod census and selected witness only; no fmod object or archive");
 }

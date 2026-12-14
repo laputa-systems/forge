@@ -9,7 +9,7 @@ out=$root/$mode
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "44cbbdec1d3234dabbd9fb08b2bcb6bc78a3ddfe8378528cbe78f602750c208b" "$plugin" | sha256sum -c -
+  "1de0da85190d2a98ee20e5111ff577f99365b85980126d877356af27b0f35503" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -21,6 +21,10 @@ extra=()
 bits=("${stage[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_SHARED=1 FORGE_AUDIT_PINNED_QUAD_DIV_BITS=1)
 case $mode in
  rint-owners) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS=1 FORGE_VERIFY=1); receipt='QRI_END:';;
+ fmod-owners) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS=1 FORGE_VERIFY=1); receipt='QFM_END:';;
+ fmod-mul) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_FMOD_MUL=1 FORGE_VERIFY=1); receipt='QFM_END:';;
+ fmod-mul-naked) args=(FORGE_AUDIT_PINNED_QUAD_FMOD_MUL=1); receipt='fmod census requires the selected Div primitive';;
+ fmod-owners-naked) args=(FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS=1); receipt='fmod census requires the selected Div primitive';;
  rint-stage|rint-objects) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_RINT_STAGE=1 FORGE_VERIFY=1); receipt='QRI_STAGE_END:'
    if [[ $mode == rint-objects ]]; then args+=(FORGE_AUDIT_PINNED_QUAD_RINT_TEST_OBJECTS=1); fi;;
  rint-stage-naked) args=(FORGE_AUDIT_PINNED_QUAD_RINT_TEST_OBJECTS=1); receipt='native rounding requires the original owner census';;
@@ -85,7 +89,10 @@ env -i PATH=/work/tc09/bin:/usr/bin:/bin LD_LIBRARY_PATH=/work/tc09/lib \
     "${argv[@]}" "-Zcodegen-backend=$plugin" -Clto=off "${extra[@]}" >"$out/stdout" 2>"$out/stderr" || rc=$?
 test "$rc" -eq 1
 grep -F "$receipt" "$out/stderr"
-if [[ $mode == rint-objects ]]; then
+if [[ $mode == fmod-mul ]]; then
+    test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name fmod-mul-witness -print)"
+    test "$(find "$out/fmod-mul-witness" -maxdepth 1 -type f -name 'mul-12.o' | wc -l)" -eq 1
+elif [[ $mode == rint-objects ]]; then
     test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name rounding-witness -print)"
     test "$(find "$out/rounding-witness" -maxdepth 1 -type f -name 'rint-*.o' | wc -l)" -eq 8
 elif [[ $mode == rint-eq-object ]]; then
@@ -115,7 +122,13 @@ elif [[ $mode == div-objects || $mode == primitive-objects ]]; then
 else
 test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout -print)"
 fi
-if [[ $mode == rint-stage-naked || $mode == rint-owners-naked || $mode == rint-arith-naked || $mode == rint-eq-naked ]]; then
+if [[ $mode == fmod-owners-naked || $mode == fmod-mul-naked ]]; then
+    ! grep -q '^QFM_' "$out/stderr"
+elif [[ $mode == fmod-owners || $mode == fmod-mul ]]; then
+    grep $'^QFM_ROW\t' "$out/stderr" | sha256sum | grep -Fx '5d0fbb549d5c02a8d1a8bf6aade04f4889554dffea91eac4fe654fa31b71e24f  -'
+    if [[ $mode == fmod-mul ]]; then grep $'^QFM_MUL_NATIVE\t' "$out/stderr"; fi
+    grep -F $'QFM_ROW\tE\t1822944698280730987:11182447896290296811:Discriminant(0):[f128]\t16\t487512371845802820:13207065961367959220:' "$out/stderr"
+elif [[ $mode == rint-stage-naked || $mode == rint-owners-naked || $mode == rint-arith-naked || $mode == rint-eq-naked ]]; then
     ! grep -q '^QRI_' "$out/stderr"
 elif [[ $mode == div ]]; then
     test "$(grep -c '^QDI_OWNER' "$out/stderr")" -eq 3

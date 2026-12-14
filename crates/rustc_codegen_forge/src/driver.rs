@@ -1863,16 +1863,27 @@ pub(crate) fn audit_original_rint_eq<'tcx>(
 pub(crate) fn audit_original_rint_arithmetic<'tcx>(
     tcx: TyCtxt<'tcx>, pairs: [(rustc_middle::ty::Instance<'tcx>, rustc_middle::ty::Instance<'tcx>); 2],
 ) -> Result<(), forge::Error> {
+    use rustc_middle::mir::BinOp;
+    audit_original_tracked_quad(tcx, &[
+        (pairs[0].0, pairs[0].1, BinOp::Add, "__addtf3", "add-12.o"),
+        (pairs[1].0, pairs[1].1, BinOp::Sub, "__subtf3", "sub-12.o"),
+    ], "QRI_ARITH_NATIVE", crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH_OBJECTS").then_some("rint-arithmetic-witness"))
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_original_tracked_quad<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    routes: &[(rustc_middle::ty::Instance<'tcx>, rustc_middle::ty::Instance<'tcx>, rustc_middle::mir::BinOp, &str, &str)],
+    receipt: &str,
+    output: Option<&str>,
+) -> Result<(), forge::Error> {
     use forge_ir::{InstData, Linkage, Type};
     use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget};
-    use rustc_middle::mir::BinOp;
-    let fail = |why: &str| forge::Error(format!("original rint arithmetic: {why}"));
+    let fail = |why: &str| forge::Error(format!("original tracked quad arithmetic: {why}"));
     let mut objects = Vec::new();
     let mut opts = compile_options(tcx);
     opts.verify = true;
-    for ((caller, root), (op, symbol, filename)) in pairs.into_iter().zip([
-        (BinOp::Add, "__addtf3", "add-12.o"), (BinOp::Sub, "__subtf3", "sub-12.o"),
-    ]) {
+    for &(caller, root, op, symbol, filename) in routes {
         let stock = ModuleCx::new(tcx);
         let abi = stock.fn_abi(caller);
         let old = crate::abi::sig_from_fn_abi(tcx, abi);
@@ -1917,13 +1928,13 @@ pub(crate) fn audit_original_rint_arithmetic<'tcx>(
         if defs != [actual] || imports != [symbol] || relocs != 1 {
             return Err(fail(&format!("changed ELF owner or edge: {defs:?}, {imports:?}, {relocs}")));
         }
-        eprintln!("QRI_ARITH_NATIVE\t{op:?}\t{actual}\t{symbol}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+        eprintln!("{receipt}\t{op:?}\t{actual}\t{symbol}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
         objects.push((filename, bytes));
     }
-    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH_OBJECTS") {
+    if let Some(output) = output {
         use std::io::Write;
         let dir = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("no admitted output directory"))?
-            .join("rint-arithmetic-witness");
+            .join(output);
         std::fs::create_dir(&dir).map_err(|e| fail(&e.to_string()))?;
         for (file, bytes) in objects {
             std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(file))

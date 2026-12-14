@@ -511,6 +511,17 @@ impl CodegenBackend for ForgeCodegenBackend {
             tcx.dcx().fatal("rint arithmetic requires the original owner census and its staged Div proof");
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS")
+            && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS")
+                || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_POW_ORIGINAL")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_MUL")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS"))
+        {
+            tcx.dcx().fatal("fmod census requires the selected Div primitive without another slice or object export");
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_OWNERS")
             && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE")
                 || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_DIV_TEST_OBJECTS")
