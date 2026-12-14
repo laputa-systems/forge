@@ -440,6 +440,16 @@ fn strip_comments(text: &str, semicolon: bool) -> String {
     out
 }
 
+/// Keep comments intact until the Linux x86 GNU adapter has tokenized the
+/// whole source. A block comment can separate macro operands in LLVM syntax.
+fn prepare_emitted_template<'a>(triple: &str, text: &'a str) -> std::borrow::Cow<'a, str> {
+    if crate::driver::preserves_llvm_asm_comments(triple) {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        std::borrow::Cow::Owned(strip_comments(text, false))
+    }
+}
+
 /// The length of the string literal `text` starts with: to the quote no
 /// backslash escapes, or to the end of the line.
 fn string_literal_len(text: &str) -> usize {
@@ -1720,7 +1730,7 @@ pub(crate) fn codegen_global_asm<'tcx>(mcx: &mut crate::base::ModuleCx<'tcx>, it
             },
         }
     }
-    text.push_str(&strip_comments(&template, false));
+    text.push_str(&prepare_emitted_template(tcx.sess.target.llvm_target.as_ref(), &template));
     text.push('\n');
     if x86_64 { text.push_str("\t.att_syntax prefix\n"); }
     mcx.asm.push((String::new(), text));
@@ -1919,7 +1929,7 @@ pub(crate) fn codegen_naked_fn<'tcx>(
             },
         }
     }
-    text.push_str(&strip_comments(&body, false));
+    text.push_str(&prepare_emitted_template(tcx.sess.target.llvm_target.as_ref(), &body));
     text.push('\n');
     if x86_64 { text.push_str("\t.att_syntax prefix\n"); }
     text.push_str(&naked_section_epilogue(format, &sym));
