@@ -78,7 +78,12 @@ let script = process.script_path()?.resolve()?
 let root = script.parent().parent()
 let rustc = f"{env.get("HOME")?}/.cargo/bin/rustc"
 let toolchain = toml.read(fp"{root}/rust-toolchain.toml")?.require(ToolchainFile)?.toolchain.channel
-let version = measure.measured([rustc, f"+{toolchain}", "-vV"])?.stdout.utf8()?
+let reported = measure.measured([rustc, f"+{toolchain}", "-vV"])?
+if reported.code != 0 {
+  eprint (f"rustc +{toolchain} -vV failed:\n{reported.stderr.utf8()?}")
+  exit 1
+}
+let version = reported.stdout.utf8()?
 let plugin_file = if "apple-darwin" in version { "librustc_codegen_forge.dylib" } else { "librustc_codegen_forge.so" }
 let parsed = options.parse(
   args,

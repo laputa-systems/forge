@@ -409,8 +409,6 @@ dependencies = [
 name = "forge-tool"
 version = "0.2.0"
 dependencies = [
- "aws-lc-rs",
- "base64",
  "blake3",
  "bytes",
  "forge",

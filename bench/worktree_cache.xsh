@@ -13,6 +13,7 @@
 use measure
 use options
 
+const COMMAND_HELP = "The words after -- are the Cargo command to measure, for example: -- build --release"
 const PLACED = ["--target-dir", "--artifact-dir", "--out-dir", "--manifest-path"]
 
 type Options = {
@@ -120,7 +121,7 @@ proc measure_variant(plan: Plan, variant: Forge, round: Int) -> Result[Map[Map[S
           eprint $line
         }
       }
-      exit 1
+      exit done.code
     }
     let archives = [file for file in files_below(fp"{cargo}/registry/cache")? if file.name().ends_with(".crate")]
     let summaries = rx"(?m)^forge: \d+ units? from the store[^\r\n]*".find(log)
@@ -187,16 +188,19 @@ for index in range(args.len()) {
     break
   }
 }
+if "--help" in args[..split] or "-h" in args[..split] {
+  print $COMMAND_HELP
+}
 let parsed = options.parse(
   args[..split],
   {
-    before: {form: "--before DIR", required: true},
-    after: {form: "--after DIR", required: true},
-    first: {form: "--first DIR", required: true},
-    second: {form: "--second DIR", required: true},
-    work: {form: "--work DIR", required: true},
+    before: {form: "--before DIR", required: true, help: "required: the baseline forge and its plugin"},
+    after: {form: "--after DIR", required: true, help: "required: the changed forge and its plugin"},
+    first: {form: "--first DIR", required: true, help: "required: the first checkout"},
+    second: {form: "--second DIR", required: true, help: "required: a second checkout of the same package"},
+    work: {form: "--work DIR", required: true, help: "required: where the temporary stores and targets go"},
     clone: {form: "--clone DIR", default: "", help: "independent third checkout for a fresh-target build"},
-    runs: {form: "--runs RUNS", default: 3},
+    runs: {form: "--runs RUNS", default: 3, help: "rounds of both variants (default 3)"},
     verify: {form: "--verify", default: false, help: "require matching executable hashes per checkout and phase"},
     network: {form: "--network", default: false, help: "count HTTP GETs and reported response content lengths"},
     precreate_seed_target: {form: "--precreate-seed-target", default: false, help: "create the empty first-checkout target before starting Cargo"},

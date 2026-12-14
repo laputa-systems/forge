@@ -4,7 +4,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # The plugin links against the pinned nightly's rustc (rust-toolchain.toml), not whatever `nightly` is today.
 TOOLCHAIN=${FORGE_TOOLCHAIN:-$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")}
-PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.dylib}
+PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.so}
 OUT=${OUT:-$ROOT/target-tests/inline-asm}
 TARGET=${TARGET:-x86_64-unknown-linux-musl}
 OPTS=${OPTS:-0 1 2 3}

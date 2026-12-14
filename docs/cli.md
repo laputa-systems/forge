@@ -102,20 +102,18 @@ Pin the toolchain when the Rust version matters (CI, release binaries) instead o
 Forge runs 100% offline on pre-installed `rustc` + `cargo` toolchains without `rustup` (for example, in air-gapped CI or cloud build containers):
 
 - **No `rustup` required:** When `rustup` is absent, `forge build`, `forge test`, `forge setup`, and `forge doctor` resolve `rustc` and `cargo` directly from `FORGE_CARGO` / `FORGE_RUSTC`, `RUSTC` / `CARGO`, or `PATH`, and match the backend plugin against `rustc -vV` and `librustc_driver-<hash>` without invoking `rustup`.
-- **Direct plugin selection:** Unpack a release archive into a root- or user-owned directory (for example `/opt/forge`), and either set `FORGE_HOME=/opt/forge`, point `FORGE_BACKEND` directly at `/opt/forge/backend/librustc_codegen_forge.so` (or `backend/<toolchain>/librustc_codegen_forge.so`), or put `/opt/forge/bin` on `PATH` (Forge discovers the sibling `../backend/` directory automatically when `FORGE_HOME` is unset).
+- **Direct plugin selection:** unpack a release archive into a root- or user-owned directory (for example `/opt/forge`), put `/opt/forge/bin` on `PATH` and point `FORGE_BACKEND` at `/opt/forge/lib/librustc_codegen_forge.so`. A directory `forge setup` filled needs no `FORGE_BACKEND`: set `FORGE_HOME` to it, or put its `bin` on `PATH`, and Forge finds the sibling `backend` directory.
 - **Zero network access (`FORGE_OFFLINE=1`):** Setting `FORGE_OFFLINE=1` disables network fetches in `forge audit` and `forge outdated`, and sets `CARGO_NET_OFFLINE=true` for Cargo invocations unless already set.
 
 ```sh
 # Example: offline build in a container with pre-installed rustc 1.100.1 or 1.99.1 (no rustup)
 export PATH="/opt/forge/bin:/opt/rust/bin:$PATH"
-export FORGE_HOME=/opt/forge
+export FORGE_BACKEND=/opt/forge/lib/librustc_codegen_forge.so
 export FORGE_OFFLINE=1
 
 forge build --offline --locked
 forge test --offline --locked
 ```
-
-For release signature and checksum verification before provisioning build images, see [`SECURITY.md`](../SECURITY.md#release-signing-and-verification).
 
 ---
 
@@ -421,7 +419,7 @@ steps:
       key: ${{ steps.forge-store.outputs.cache-primary-key }}
 ```
 
-Restore and save are separate steps on purpose. A single `actions/cache` step saves from every run that uses it, pull requests included, and a later run would then restore a store that untrusted code wrote. `actions/cache/restore` runs everywhere, and `actions/cache/save` only behind `if: github.ref == 'refs/heads/main'` (use your default branch), as this repository's own CI does. Pull requests still read `main`'s store; they just never write one.
+Restore and save are separate steps on purpose. A single `actions/cache` step saves from every run that uses it, pull requests included, and a later run would then restore a store that untrusted code wrote. `actions/cache/restore` runs everywhere, and `actions/cache/save` only behind `if: github.ref == 'refs/heads/main'` (use your default branch). Pull requests still read `main`'s store; they just never write one.
 
 - **`FORGE_VERSION`** starts a new lineage when you upgrade Forge, as the toolchain does: a store written by another release can hold units the new one never reuses, which would only take space. Pin the release in `FORGE_VERSION`, or the key cannot tell releases apart.
 - **OS and architecture** are in the key because cache archives are not shared across operating systems by default (`enableCrossOsArchive` is off) and a store's units are for one host and target; restoring another OS's store would only waste space.

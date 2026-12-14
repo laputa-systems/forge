@@ -45,7 +45,12 @@ let run_args = options.take_variadic(args, "--run-args")
 let script = process.script_path()?.resolve()?
 let root = script.parent().parent()
 let toolchain = toml.read(fp"{root}/rust-toolchain.toml")?.require(ToolchainFile)?.toolchain.channel
-let target = measure.measured([f"{env.get("HOME")?}/.cargo/bin/rustc", f"+{toolchain}", "--print", "host-tuple"])?.stdout.utf8()?.trim()
+let host = measure.measured([f"{env.get("HOME")?}/.cargo/bin/rustc", f"+{toolchain}", "--print", "host-tuple"])?
+if host.code != 0 {
+  eprint (f"rustc +{toolchain} --print host-tuple failed:\n{host.stderr.utf8()?}")
+  exit 1
+}
+let target = host.stdout.utf8()?.trim()
 let plugin_file = if "apple-darwin" in target { "librustc_codegen_forge.dylib" } else { "librustc_codegen_forge.so" }
 let parsed = options.parse(
   run_args.rest,
