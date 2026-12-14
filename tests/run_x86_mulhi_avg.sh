@@ -7,11 +7,6 @@
 # `chain_*` functions that compute one, without calls (-Copt-level=3), and
 # the `core::arch` functions themselves (-Copt-level=0, where they still
 # call `core::arch`'s small helpers).
-#
-# rustc 1.99 and 1.100 build these intrinsics from generic SIMD operations
-# on lanes twice as wide, later releases from LLVM intrinsics: CI runs this
-# with the nightly backend and with each stable one
-# (FORGE_TOOLCHAIN=1.100.1 PLUGIN=.../librustc_codegen_forge.so).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # The plugin links against the pinned nightly's rustc (rust-toolchain.toml), not whatever `nightly` is today.
@@ -21,8 +16,6 @@ RUSTC=${RUSTC:-$(command -v rustc || printf '%s/.cargo/bin/rustc' "$HOME")}
 SRC=$ROOT/tests/rust/x86_mulhi_avg.rs
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/forge-x86-mulhi-avg.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT HUP INT TERM
-# Stable toolchains take `-Zcodegen-backend` and the test's features this way.
-export RUSTC_BOOTSTRAP=1
 
 # `llvm-objdump`: $LLVM_OBJDUMP, on PATH, or the toolchain's llvm-tools.
 OBJDUMP=${LLVM_OBJDUMP:-}

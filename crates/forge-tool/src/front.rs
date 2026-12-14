@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use crate::install::Json;
 use crate::power::{self, Budget, Host, JobSettings, Jobs, Machine, Mode};
@@ -938,17 +938,13 @@ impl Toolchain {
     }
 
     /// The name that will still mean this rustc after a `rustup update`:
-    /// `nightly` is named by the date of its channel manifest, `stable` by
-    /// its release version.
+    /// `nightly` is named by the date of its channel manifest.
     fn pinned_name(&self) -> Option<String> {
         let name = self.name()?;
         if name == "nightly" {
             let manifest = fs::read_to_string(self.sysroot().join("lib/rustlib/multirust-channel-manifest.toml")).unwrap_or_default();
             let date = manifest.lines().take(10).find_map(|l| l.strip_prefix("date = \"")?.strip_suffix('"'));
             return Some(date.map_or(name, |date| format!("nightly-{date}")));
-        }
-        if name == "stable" {
-            return Some(self.release().map_or(name, str::to_owned));
         }
         Some(name)
     }
@@ -1350,8 +1346,8 @@ fn find_rustup_toolchain(rustup_home: &Path, selected: Option<(&str, Source)>, p
     }
     let matching_plugin = |tc: &Toolchain| plugins.iter().find(|p| plugin_mismatch(p, tc).is_none());
     // Project `rust-toolchain.toml` / `rust-toolchain` when one of our plugins
-    // matches it (e.g. a nightly-2026-11-13 project when both stable and
-    // nightly plugins are installed).
+    // matches it (e.g. a nightly-2026-11-09 project when plugins for two
+    // nightlies are installed).
     if let Some(channel) = project_channel
         && let Some(tc) = direct(channel, Source::Project)
         && matching_plugin(&tc).is_some()
@@ -1359,19 +1355,18 @@ fn find_rustup_toolchain(rustup_home: &Path, selected: Option<(&str, Source)>, p
         return Ok(tc);
     }
     // Rustup's default toolchain when one of our plugins matches it. If the
-    // default is floating (`stable`/`nightly`) and the matching plugin's
+    // default is the floating `nightly` and the matching plugin's
     // pinned toolchain is also installed, prefer the pinned one so a
     // concurrent `rustup update` cannot shift it.
     if let Some(default) = rustup_default_toolchain(rustup_home)
         && let Some(tc) = direct(&default, Source::Default)
         && let Some(plugin) = matching_plugin(&tc)
     {
-        let floating = matches!(tc.name().as_deref(), Some("stable" | "nightly" | "beta"));
-        if floating
+        if tc.name().as_deref() == Some("nightly")
             && let Some(marker) = Marker::read(plugin)
             && marker.built_for(&tc)
             && let Some(pinned) = marker.toolchain.as_deref()
-            && !matches!(pinned, "stable" | "nightly" | "beta")
+            && pinned != "nightly"
             && let Some(pinned_tc) = direct(pinned, Source::Marker)
         {
             return Ok(pinned_tc);
@@ -1379,7 +1374,7 @@ fn find_rustup_toolchain(rustup_home: &Path, selected: Option<(&str, Source)>, p
         return Ok(tc);
     }
     // Only if it is installed (no rustup, which would install it): the
-    // plugin's rustc stays there when `rustup update` replaces `nightly`/`stable`.
+    // plugin's rustc stays there when `rustup update` replaces `nightly`.
     // Not a plugin for another machine: its toolchain cannot load it either.
     for plugin in plugins {
         let pinned = Marker::read(plugin).filter(|m| !m.foreign()).and_then(|m| m.toolchain);
@@ -1407,12 +1402,7 @@ fn toolchain_with_driver(rustup_home: &Path, driver: &str) -> Option<Toolchain> 
     dirs.retain(|dir| has_driver(dir, driver));
     dirs.sort_by_key(|dir| {
         let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let short = name.strip_suffix(HOST_TARGET).and_then(|n| n.strip_suffix('-')).unwrap_or(&name);
-        let pinned = short.starts_with("nightly-2")
-            || (short.as_bytes().first().is_some_and(u8::is_ascii_digit)
-                && short.bytes().filter(|&b| b == b'.').count() >= 2);
-        let minor = short.as_bytes().first().is_some_and(u8::is_ascii_digit);
-        (!pinned, !minor, name)
+        (!name.starts_with("nightly-2"), name)
     });
     dirs.iter().find_map(|dir| Toolchain::in_dir(dir, Source::Plugin))
 }
@@ -1609,6 +1599,9 @@ pub(crate) fn plugin_mismatch(plugin: &Path, tc: &Toolchain) -> Option<String> {
             return Some(format!("the Forge plugin was built for `{built}` on {a}, not on {b}"));
         }
         return Some(format!("the Forge plugin was built for `{built}`, not `{this}`"));
+    }
+    if !tc.nightly() {
+        return Some(format!("the Forge plugin needs a nightly rustc, not `{}`", line(&tc.version)));
     }
     let driver = plugin_driver(plugin).filter(|driver| !tc.has_driver(driver))?;
     Some(match marker {
@@ -2361,117 +2354,10 @@ fn frontend_threads(threads: usize, asked: bool, broken: bool) -> Option<usize> 
     if broken && !asked { Some(1) } else { (threads > 1).then_some(threads) }
 }
 
-/// Which units of a build may get `-Zthreads`, an option rustc takes on a
-/// nightly toolchain, or on a stable one with `RUSTC_BOOTSTRAP=1`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ThreadsScope {
-    /// A nightly rustc: every unit.
-    Every,
-    /// A stable rustc with the Forge backend: the units Forge compiles, which
-    /// get `RUSTC_BOOTSTRAP=1` for the backend anyway
-    /// (`wrapper::Ctx::can_use_frontend_threads`), if the rustc runs the
-    /// parallel frontend ([`stable_parallel_frontend`]). LLVM's units, build
-    /// scripts and checks keep one thread: Forge never sets
-    /// `RUSTC_BOOTSTRAP=1` on them.
-    Forge,
-    /// `RUSTC_BOOTSTRAP=-1`, or a stable rustc without the Forge backend.
-    None,
-}
-
-fn frontend_threads_scope(nightly: bool, stable_bootstrap: bool, bootstrap_disabled: bool) -> ThreadsScope {
-    if bootstrap_disabled {
-        ThreadsScope::None
-    } else if nightly {
-        ThreadsScope::Every
-    } else if stable_bootstrap {
-        ThreadsScope::Forge
-    } else {
-        ThreadsScope::None
-    }
-}
-
-/// Does the stable `rustc` run the parallel frontend? It compiles an empty
-/// library with `-Zthreads=2` and `RUSTC_BOOTSTRAP=1`, and must succeed
-/// without a word on stderr ([`probe_parallel_frontend`]). The releases
-/// Forge has plugins for do; a rustc that refuses the option or warns about
-/// it keeps one thread instead of failing the build. Asked once per binary
-/// (`$FORGE_HOME/cache`, as for `rustc -vV`).
-fn stable_parallel_frontend(rustc: &Path) -> bool {
-    tool_cache(rustc, "rustc-threads").is_some_and(|cache| remembered_answer(&cache, || probe_parallel_frontend(rustc, THREADS_PROBE_TIMEOUT)))
-}
-
-/// The yes or no kept in `cache`, or else `ask`'s, kept there for next
-/// time. No answer from `ask` is a no, and is asked again next time.
-fn remembered_answer(cache: &Path, ask: impl FnOnce() -> Option<bool>) -> bool {
-    match fs::read_to_string(cache).as_deref() {
-        Ok("1") => return true,
-        Ok("0") => return false,
-        _ => {}
-    }
-    let Some(answer) = ask() else {
-        return false;
-    };
-    let _ = store::with_private_parent(cache, || fs::write(cache, if answer { "1" } else { "0" }));
-    answer
-}
-
-/// How long [`probe_parallel_frontend`] waits for rustc, which takes well
-/// under a second: past that, a machine too busy to say, or a hang.
-const THREADS_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// `Some(true)` if `rustc` compiles an empty library with `-Zthreads=2`
-/// (and `RUSTC_BOOTSTRAP=1`) without a word on stderr, `Some(false)` if it
-/// rejects or warns about `-Zthreads` / `-Z` on stable, `None` if it could
-/// not be run, was killed by a signal, timed out, or failed/warned for an
-/// unrelated reason (so transient failures never poison the cache).
-fn probe_parallel_frontend(rustc: &Path, timeout: Duration) -> Option<bool> {
-    let out = crate::private_tmp::PrivateDir::new("threads-probe").ok()?;
-    let child = Command::new(rustc)
-        .args(["-Zthreads=2", "--crate-type=lib", "--crate-name=forge_threads_probe", "--emit=metadata", "--out-dir"])
-        .arg(out.path())
-        .arg("-")
-        .env("RUSTC_BOOTSTRAP", "1")
-        .env_remove("MAKEFLAGS")
-        .env_remove("MFLAGS")
-        .env_remove("CARGO_MAKEFLAGS")
-        .env_remove("RUSTC_LOG")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = child.ok()?;
-    let stderr = child.stderr.take();
-    let said = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        if let Some(mut stderr) = stderr {
-            let _ = stderr.read_to_end(&mut text);
-        }
-        text
-    });
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(5)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Err(_) => return None,
-        }
-    };
-    status.code()?;
-    let said = said.join().unwrap_or_default();
-    if status.success() && said.iter().all(u8::is_ascii_whitespace) {
-        return Some(true);
-    }
-    let text = String::from_utf8_lossy(&said);
-    if text.contains("threads") || text.contains("only accepted on the nightly compiler") || text.contains("unknown unstable option") {
-        Some(false)
-    } else {
-        None
-    }
+/// May the units of a build get `-Zthreads`, an option rustc takes only on a
+/// nightly toolchain?
+fn frontend_threads_allowed(nightly: bool, bootstrap_disabled: bool) -> bool {
+    nightly && !bootstrap_disabled
 }
 
 /// The line that says a crate is compiled with LLVM because the Forge
@@ -3502,11 +3388,7 @@ fn publishes_rlib(parsed: &CargoArgs, toolchain: &Toolchain, dir: &Path, manifes
     if let Some(publishes) = local_rlib_selection(args, dir, manifest, |all, names, roots| workspace_rlib_selection(toolchain, dir, &parsed.config_args.overrides, all, names, roots)) {
         return publishes;
     }
-    let mut query = Command::new(&toolchain.cargo);
-    if !toolchain.nightly() {
-        query.env("RUSTC_BOOTSTRAP", "1");
-    }
-    let graph = query.env("RUSTC", &toolchain.rustc).args(args).args(["-Zunstable-options", "--unit-graph"]).output();
+    let graph = Command::new(&toolchain.cargo).env("RUSTC", &toolchain.rustc).args(args).args(["-Zunstable-options", "--unit-graph"]).output();
     let roots_publish = || -> Option<bool> {
         let output = graph.ok()?;
         if !output.status.success() {
@@ -4954,8 +4836,6 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
     // to LLVM during the build (`wrapper::host_generation`).
     let mut host_state = None;
     let mut broken = false;
-    // A stable toolchain whose units Forge compiles with `RUSTC_BOOTSTRAP=1`.
-    let mut stable_bootstrap = false;
     let mut refresh_after_build = Vec::new();
     let mut backend_targets = None;
     match choose_backend(parsed, kind, &tc) {
@@ -5083,12 +4963,6 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
             let hash = backend_digest(&plugin).unwrap_or_default();
             let backend_id = format!("forge:{hash}");
             cmd.env("__FORGE_BACKEND", &plugin).env("__FORGE_BACKEND_ID", &backend_id);
-            if !tc.nightly() {
-                cmd.env("__FORGE_RUSTC_BOOTSTRAP", "1");
-                stable_bootstrap = true;
-            } else {
-                cmd.env_remove("__FORGE_RUSTC_BOOTSTRAP");
-            }
             // Host code is compiled for the machine that builds: the one
             // the plugin runs on (`choose_backend` checked the toolchain's).
             if host_macros && HOST_MACRO_HOST {
@@ -5156,7 +5030,7 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
                     broken = true;
                 }
             }
-            cmd.env_remove("__FORGE_BACKEND").env_remove("__FORGE_BACKEND_ID").env_remove("__FORGE_RUSTC_BOOTSTRAP");
+            cmd.env_remove("__FORGE_BACKEND").env_remove("__FORGE_BACKEND_ID");
         }
     }
     if jobs.forward {
@@ -5210,11 +5084,10 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
     let asked = std::env::var("FORGE_THREADS").is_ok_and(|v| !v.is_empty());
     let threads = frontend_threads(budget.threads, asked, broken);
     let llvm_threads = frontend_threads(budget.llvm_threads, asked, broken);
-    let (threads, llvm_threads) = match frontend_threads_scope(tc.nightly(), stable_bootstrap, crate::wrapper::rustc_bootstrap_disabled()) {
-        ThreadsScope::Every => (threads, llvm_threads),
-        // Asked of the rustc only when it would get more than one thread.
-        ThreadsScope::Forge => (threads.filter(|&n| n == 1 || stable_parallel_frontend(&tc.rustc)), None),
-        ThreadsScope::None => (None, None),
+    let (threads, llvm_threads) = if frontend_threads_allowed(tc.nightly(), crate::wrapper::rustc_bootstrap_disabled()) {
+        (threads, llvm_threads)
+    } else {
+        (None, None)
     };
     for (name, threads) in [("__FORGE_THREADS", threads), ("__FORGE_LLVM_THREADS", llvm_threads)] {
         match threads {
@@ -6463,11 +6336,11 @@ pub fn setup_cmd(args: &[String]) -> i32 {
         // What the plugin links against decides: the marker must not name the
         // toolchain of another rustc, whatever is selected here. When a
         // rustc_driver hash is present, prefer a pinned rustup toolchain over
-        // a floating `stable`/`nightly` alias with the same driver.
+        // the floating `nightly` alias with the same driver.
         let mut tc = find_toolchain_for(None, std::slice::from_ref(&plugin), None);
         if let Some(driver) = plugin_driver(&plugin) {
             let matches_driver = tc.as_ref().is_ok_and(|tc| tc.has_driver(&driver));
-            let floating = tc.as_ref().ok().and_then(Toolchain::name).is_some_and(|n| matches!(n.as_str(), "stable" | "nightly" | "beta"));
+            let floating = tc.as_ref().ok().and_then(Toolchain::name).is_some_and(|n| n == "nightly");
             if !matches_driver || floating {
                 match toolchain_with_driver(&rustup_home(), &driver) {
                     Some(found) => tc = Ok(found),
@@ -6569,7 +6442,7 @@ pub fn setup_cmd(args: &[String]) -> i32 {
         println!("backend    {}\n           for {}", dest.display(), tc.version.lines().next().unwrap_or(""));
         match &marker.toolchain {
             Some(name) if tc.name().as_ref() == Some(name) => println!("toolchain  {name}"),
-            // Floating `nightly` or `stable`, for now.
+            // Floating `nightly`, for now.
             Some(name) => println!("toolchain  {name}, not installed under that name: `rustup update` would replace it\n           {}", crate::doctor::install_hint(name)),
             None => println!("toolchain  {} (not rustup's)", tc.rustc.display()),
         }
@@ -6985,30 +6858,6 @@ mod tests {
     }
 
     #[test]
-    fn toolchain_with_driver_prefers_patch_pin_over_minor_channel() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = store::test_dir("driver-patch-pin");
-        let driver = "rustc_driver-fedcba9876543210";
-        for dir_name in [format!("1.99-{HOST_TARGET}"), format!("1.99.1-{HOST_TARGET}"), format!("stable-{HOST_TARGET}")] {
-            let dir = home.join("toolchains").join(dir_name);
-            let bin = dir.join("bin");
-            let lib = dir.join("lib");
-            fs::create_dir_all(&bin).unwrap();
-            fs::create_dir_all(&lib).unwrap();
-            let rustc = bin.join("rustc");
-            fs::write(&rustc, format!("#!/bin/sh\nprintf 'rustc 1.99.1 (58cf8f9c3)\\nhost: {HOST_TARGET}\\nrelease: 1.99.1\\n'\n")).unwrap();
-            fs::set_permissions(&rustc, fs::Permissions::from_mode(0o755)).unwrap();
-            let cargo = bin.join("cargo");
-            fs::write(&cargo, "#!/bin/sh\necho cargo 1.99.1\n").unwrap();
-            fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
-            fs::write(lib.join(format!("lib{driver}.dylib")), "").unwrap();
-        }
-        let chosen = toolchain_with_driver(&home, driver).unwrap();
-        assert_eq!(chosen.name().as_deref(), Some("1.99.1"));
-        fs::remove_dir_all(home).unwrap();
-    }
-
-    #[test]
     fn a_floating_nightly_is_recorded_under_its_date() {
         let home = store::test_dir("nightly-date");
         let dir = home.join("toolchains").join(format!("nightly-{HOST_TARGET}"));
@@ -7035,67 +6884,11 @@ mod tests {
     }
 
     #[test]
-    fn stable_frontend_threads_are_for_the_units_forge_compiles() {
-        // nightly, stable_bootstrap, RUSTC_BOOTSTRAP=-1
-        assert_eq!(frontend_threads_scope(true, false, false), ThreadsScope::Every);
-        // A stable rustc with the Forge backend: its units, which have
-        // `RUSTC_BOOTSTRAP=1` for `-Zcodegen-backend` already.
-        assert_eq!(frontend_threads_scope(false, true, false), ThreadsScope::Forge);
-        // A stable rustc without it (`--llvm`, a check with no plugin, the
-        // run after a broken installation): nothing sets `RUSTC_BOOTSTRAP=1`.
-        assert_eq!(frontend_threads_scope(false, false, false), ThreadsScope::None);
-        for nightly in [false, true] {
-            for stable_bootstrap in [false, true] {
-                assert_eq!(frontend_threads_scope(nightly, stable_bootstrap, true), ThreadsScope::None, "{nightly} {stable_bootstrap}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_rustc_without_the_parallel_frontend_keeps_one_thread() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = store::test_dir("threads-probe");
-        let rustc = |name: &str, body: &str| {
-            let path = dir.join(name);
-            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
-        // What the probe runs: an empty library, `-Zthreads=2`, `RUSTC_BOOTSTRAP=1`.
-        let quiet = rustc(
-            "quiet",
-            r#"[ "$RUSTC_BOOTSTRAP" = 1 ] && [ "$1" = -Zthreads=2 ] && [ "$(cat)" = "" ] && [ -z "${MAKEFLAGS:-}${MFLAGS:-}${CARGO_MAKEFLAGS:-}${RUSTC_LOG:-}" ] || { echo "unexpected: $RUSTC_BOOTSTRAP $*" >&2; exit 1; }"#,
-        );
-        let refuses = rustc("refuses", "echo 'error: the option `Z` is only accepted on the nightly compiler' >&2; exit 1");
-        let warns = rustc("warns", "echo 'warning: -Zthreads has no effect: this rustc has no parallel frontend' >&2");
-        let transient = rustc("transient", "echo 'warning: failed to connect to jobserver: bad file descriptor' >&2");
-        let killed = rustc("killed", "kill -9 $$");
-        let hangs = rustc("hangs", "exec sleep 30");
-        let second = Duration::from_secs(10);
-        assert_eq!(probe_parallel_frontend(&quiet, second), Some(true));
-        assert_eq!(probe_parallel_frontend(&refuses, second), Some(false));
-        assert_eq!(probe_parallel_frontend(&warns, second), Some(false));
-        assert_eq!(probe_parallel_frontend(&transient, second), None);
-        assert_eq!(probe_parallel_frontend(&killed, second), None);
-        assert_eq!(probe_parallel_frontend(&dir.join("missing"), second), None);
-        let started = Instant::now();
-        assert_eq!(probe_parallel_frontend(&hangs, Duration::from_millis(200)), None);
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-
-        // The answer is kept; no answer is not, and is asked for again.
-        let cache = dir.join("cache/rustc-threads-x");
-        assert!(!remembered_answer(&cache, || None));
-        assert!(!cache.exists());
-        assert!(remembered_answer(&cache, || Some(true)));
-        assert_eq!(fs::read_to_string(&cache).unwrap(), "1");
-        assert!(remembered_answer(&cache, || panic!("asked again")));
-        fs::write(&cache, "0").unwrap();
-        assert!(!remembered_answer(&cache, || panic!("asked again")));
-        // Anything else in the file: asked again.
-        fs::write(&cache, "").unwrap();
-        assert!(!remembered_answer(&cache, || Some(false)));
-        assert_eq!(fs::read_to_string(&cache).unwrap(), "0");
-        fs::remove_dir_all(&dir).unwrap();
+    fn frontend_threads_need_a_nightly_rustc() {
+        assert!(frontend_threads_allowed(true, false));
+        assert!(!frontend_threads_allowed(false, false));
+        assert!(!frontend_threads_allowed(true, true));
+        assert!(!frontend_threads_allowed(false, true));
     }
 
     #[test]
@@ -8195,6 +7988,10 @@ mod tests {
         assert_eq!(plugin_mismatch(&plugin, &tc("x86_64-unknown-linux-gnu")), None);
         let why = plugin_mismatch(&plugin, &tc("aarch64-apple-darwin")).unwrap();
         assert!(why.ends_with("on x86_64-unknown-linux-gnu, not on aarch64-apple-darwin"), "{why}");
+        let release = "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.1\n";
+        fs::write(version_marker(&plugin), Marker { version: release.into(), toolchain: None }.to_text()).unwrap();
+        let why = plugin_mismatch(&plugin, &Toolchain { version: release.into(), ..tc("x86_64-unknown-linux-gnu") }).unwrap();
+        assert!(why.contains("needs a nightly rustc"), "{why}");
         fs::remove_dir_all(dir).unwrap();
     }
 

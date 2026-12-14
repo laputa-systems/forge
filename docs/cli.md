@@ -61,11 +61,11 @@ With `--no-llvm-fallback`, every case above except build scripts and proc-macros
 | `auto` on battery, or `eco` | half the performance cores, at least 1 | 1 | utility |
 | `max`, or `auto` in CI (`CI=true`, `GITHUB_ACTIONS`, …) / headless Linux (incl. containers) on AC | every core | 4 | default |
 
-Headless Linux means Linux (including containers) without `DISPLAY` or `WAYLAND_DISPLAY`, outside WSL (`WSL_DISTRO_NAME` / `WSL_INTEROP`), while on AC power. In laptop-hosted containers (such as Docker Desktop or headless devcontainers) where the host desktop and battery are hidden from the VM, pass `FORGE_POWER=eco` (or `--power eco`) to stay quiet. The jobs count comes from the first of these that is set: `-j` / `--jobs`, `FORGE_JOBS`, `CARGO_BUILD_JOBS`, then `build.jobs`. Build scripts and crates with less than 150 kB of `.rs` source get one frontend thread in every mode: the parallel frontend costs them CPU without making the build faster. `FORGE_THREADS=<n>` sets `-Zthreads` for every unit, small crates included, and `1` turns the parallel frontend off. On a stable toolchain, `-Zthreads` goes only to the units the Forge backend compiles, which run with `RUSTC_BOOTSTRAP=1` already (see [Toolchain selection](#toolchain-selection)): units LLVM compiles and the metadata-only units of `check` keep one thread. Before the first build with a stable `rustc`, `forge` checks that it compiles an empty library with `-Zthreads=2` without a word on stderr, and keeps the answer in `$FORGE_HOME/cache`: a `rustc` without the parallel frontend builds with one thread. All `forge` builds on one machine share a single CPU budget: each rustc holds a slot in `$FORGE_HOME/scheduler/slots`. `FORGE_SCHEDULER=0` turns the shared budget off. `FORGE_VERBOSE=1` prints what was chosen.
+Headless Linux means Linux (including containers) without `DISPLAY` or `WAYLAND_DISPLAY`, outside WSL (`WSL_DISTRO_NAME` / `WSL_INTEROP`), while on AC power. In laptop-hosted containers (such as Docker Desktop or headless devcontainers) where the host desktop and battery are hidden from the VM, pass `FORGE_POWER=eco` (or `--power eco`) to stay quiet. The jobs count comes from the first of these that is set: `-j` / `--jobs`, `FORGE_JOBS`, `CARGO_BUILD_JOBS`, then `build.jobs`. Build scripts and crates with less than 150 kB of `.rs` source get one frontend thread in every mode: the parallel frontend costs them CPU without making the build faster. `FORGE_THREADS=<n>` sets `-Zthreads` for every unit, small crates included, and `1` turns the parallel frontend off. A stable toolchain keeps one thread: `-Zthreads` is a nightly option. All `forge` builds on one machine share a single CPU budget: each rustc holds a slot in `$FORGE_HOME/scheduler/slots`. `FORGE_SCHEDULER=0` turns the shared budget off. `FORGE_VERBOSE=1` prints what was chosen.
 
 ## Toolchain selection
 
-Each backend plugin links against a specific `rustc` build. Plugins build for **stable `1.100.1`**, **stable `1.99.1`**, and **`nightly-2026-11-13`**, under `~/.forge/backend/`. `forge setup` records each plugin's toolchain in a `.rustc-version` marker beside it. Commands that compile use the first of:
+Each backend plugin links against a specific `rustc` build. Plugins build for **`nightly-2026-11-13`** and **`nightly-2026-11-09`**, under `~/.forge/backend/`. `forge setup` records each plugin's toolchain in a `.rustc-version` marker beside it. Commands that compile use the first of:
 
 1. `FORGE_CARGO` / `FORGE_RUSTC`
 2. `forge +toolchain ...`
@@ -77,23 +77,21 @@ Each backend plugin links against a specific `rustc` build. Plugins build for **
 8. Whatever rustup picks in the current directory
 9. Pre-installed `rustc` and `cargo` from `RUSTC` / `CARGO` / `PATH` (when `rustup` is not installed)
 
-When `rustup`'s default toolchain is `stable` (`1.100.1`) and there is no `rust-toolchain.toml`, `forge` selects `1.100.1` and its stable plugin. Projects pinned to `1.99.1` (via `rust-toolchain.toml`, `RUSTUP_TOOLCHAIN=1.99.1`, `forge +1.99.1`, or a pre-installed `rustc 1.99.1` on `PATH`) automatically load the bundled `1.99.1` plugin with no LLVM fallback. Projects that rely on nightly `#![feature(...)]` without a `rust-toolchain.toml` can run `forge +nightly-2026-11-13 ...` or add a `rust-toolchain.toml`.
+The Forge backend loads only into a nightly `rustc`. A stable or beta toolchain builds with LLVM. If you explicitly set `RUSTC_BOOTSTRAP=-1`, `forge` disables `-Zcodegen-backend` and `-Zthreads` and falls back cleanly to LLVM.
 
-When the selected toolchain is stable (`1.100.1` or `1.99.1`), `forge` sets `RUSTC_BOOTSTRAP=1` only on the wrapped `rustc`/`rustdoc` invocations that pass `-Zcodegen-backend=...` (and, when Cargo must resolve `--config`/includes or a complex unit graph, on Cargo's internal read-only `-Zunstable-options` config/`--unit-graph` queries, and on the one-time `-Zthreads=2` probe of an empty library described in [Power and CPU use](#power-and-cpu-use)), never on the main Cargo build, `build.rs`, user proc-macros, LLVM-fallback crates, or `rustc --print`/`-vV` probes. Stable builds are intended for stable Rust code: because `RUSTC_BOOTSTRAP=1` allows `#![feature(...)]` on Forge-compiled units while build scripts and LLVM-fallback crates still reject `#![feature(...)]` (`E0554`), use `forge +nightly-2026-11-13` (or `rust-toolchain.toml`) for nightly crates. When the selected toolchain is `nightly-2026-11-13`, `forge` selects the nightly plugin without setting `RUSTC_BOOTSTRAP`. If you explicitly set `RUSTC_BOOTSTRAP=-1`, `forge` disables `-Zcodegen-backend` and `-Zthreads` and falls back cleanly to LLVM.
-
-Install cross-compilation targets into the toolchain you build with, e.g. `rustup target add --toolchain 1.100.1 <triple>`, `rustup target add --toolchain 1.99.1 <triple>`, or `rustup target add --toolchain nightly-2026-11-13 <triple>`.
+Install cross-compilation targets into the toolchain you build with, e.g. `rustup target add --toolchain nightly-2026-11-13 <triple>`.
 
 ### Pinning the toolchain
 
-A plugin matches an exact `rustc` build, not a version range, so a new Rust release has no Forge plugin until a Forge release ships one: the plugins are the ones listed above, and `forge --version` prints the stable versions a binary was released with. Forge installs plugins from its releases; nothing builds one for a new toolchain by itself.
+A plugin matches an exact `rustc` build, not a version range, so a new Rust release has no Forge plugin until a Forge release ships one: the plugins are the ones listed above, and `forge --forge-version` prints the nightly a binary was built with. Forge installs plugins from its releases; nothing builds one for a new toolchain by itself.
 
 When the toolchain `rustup` or the project asks for has no matching plugin, Forge does not load it anyway: `RUSTUP_TOOLCHAIN` is ignored unless it names a nightly or a plugin's rustc, and a project or default toolchain is used only when a plugin matches it. Selection then falls through the list above, where a plugin's recorded toolchain (which can be older than `rustup default`) comes before `nightly` or rustup's choice. `forge +toolchain` and `FORGE_CARGO` / `FORGE_RUSTC` are used as given. If no plugin can be loaded, the build is LLVM's and prints the reason. Pass `--no-llvm-fallback` (or set `FORGE_NO_LLVM_FALLBACK=1`) in CI to fail instead of silently falling back to LLVM.
 
-Pin the toolchain when the Rust version matters (CI, release binaries) instead of following a floating `stable`:
+Pin the toolchain when the Rust version matters (CI, release binaries) instead of following a floating `nightly`:
 
-- a `rust-toolchain.toml` with `channel = "1.100.1"` (or `1.99.1`, or `nightly-2026-11-13`) is read by `rustup` and by Forge; this repository pins the nightly Forge is developed with that way;
-- `RUSTUP_TOOLCHAIN=1.100.1` (when a plugin matches it) or `forge +1.100.1 build` selects one for a single command;
-- `dtolnay/rust-toolchain@stable` and every other floating `stable` follow rustup's current stable, which can be newer than the installed plugins.
+- a `rust-toolchain.toml` with `channel = "nightly-2026-11-13"` (or `nightly-2026-11-09`) is read by `rustup` and by Forge; this repository pins the nightly Forge is developed with that way;
+- `RUSTUP_TOOLCHAIN=nightly-2026-11-09` or `forge +nightly-2026-11-09 build` selects one for a single command;
+- `dtolnay/rust-toolchain@nightly` and every other floating `nightly` follow rustup's current nightly, which can be newer than the installed plugins.
 
 `forge doctor` reports the toolchain a build here would use, whether the plugin matches it, and whether the project's `rust-toolchain.toml` asks for another one.
 
@@ -106,7 +104,7 @@ Forge runs 100% offline on pre-installed `rustc` + `cargo` toolchains without `r
 - **Zero network access (`FORGE_OFFLINE=1`):** Setting `FORGE_OFFLINE=1` disables network fetches in `forge audit` and `forge outdated`, and sets `CARGO_NET_OFFLINE=true` for Cargo invocations unless already set.
 
 ```sh
-# Example: offline build in a container with pre-installed rustc 1.100.1 or 1.99.1 (no rustup)
+# Example: offline build in a container with a pre-installed nightly rustc (no rustup)
 export PATH="/opt/forge/bin:/opt/rust/bin:$PATH"
 export FORGE_BACKEND=/opt/forge/lib/librustc_codegen_forge.so
 export FORGE_OFFLINE=1
@@ -506,7 +504,7 @@ Without `--big`, `forge gen` writes `N` functions. With `--big`, it instead writ
 | `FORGE_OFFLINE=1` | Disable Forge's own network access (`audit`/`outdated` fetches) and default `CARGO_NET_OFFLINE=true` (does not sandbox build scripts or proc-macros) |
 | `FORGE_POWER` | `auto`, `eco` or `max` |
 | `FORGE_JOBS` | Cargo's `-j` |
-| `FORGE_THREADS` | rustc `-Zthreads` for every unit (on a stable toolchain, every unit the Forge backend compiles; `1` turns the parallel frontend off) |
+| `FORGE_THREADS` | rustc `-Zthreads` for every unit of a nightly build; `1` turns the parallel frontend off |
 | `FORGE_CODEGEN_THREADS` | Most threads one rustc's optimizer and code generator use |
 | `FORGE_SCHEDULER=0` | Do not share the CPU budget with other builds on the machine |
 | `FORGE_SCHEDULER_MEM=0` | Disable memory-aware concurrency gating (fewer rustc at once while memory is low; a build that it held back ends with a note) and per-crate RSS weight tracking |
@@ -521,7 +519,7 @@ Without `--big`, `forge gen` writes `N` functions. With `--big`, it instead writ
 | `FORGE_STORE_VERIFY=1` | Quarantine and report store entries that fail verification during builds |
 | `FORGE_STORE_LINK_MODE` | `auto` (default), `hardlink`, or `copy`. On Unix filesystems without reflinks (such as Linux `ext4`), `auto` falls back for non-root users to read-only `0444` hardlinks for `.rlib` archives and `.forge-lto` sidecars (safe with plain `cargo` and `rust-analyzer`, while build scripts, proc-macros, binaries, and `.rmeta` stay writable copies). Explicit `FORGE_STORE_LINK_MODE=hardlink` additionally opts into `0555` hardlinks for build-script executables (`build_script_*`) and proc-macro shared libraries (`.so`/`.dylib`) on initial ingest and fresh-profile restores whose dependencies are no newer than the cached blob (intended for pure-`forge` worktrees/CI; falls back to `0755` copies when a transitive dependency ran a `build.rs` in the current worktree or during incremental/partial rebuilds; final user binaries, test binaries, `cdylib`/`dylib`, and `.rmeta` files are always copied). Switching back from `hardlink` to `auto` leaves existing `0555` links in the worktree, so plain `cargo` may still hit permission errors on them until `forge` recompiles those outputs or `cargo clean` is run |
 | `FORGE_STORE_S3_*` | Configure or override the S3-compatible remote L2 build cache (`BUCKET`, `REGION`, `ENDPOINT`, `PREFIX`, `PATH_STYLE`, `READ_ONLY`, `ALLOW_HTTP`, `TIMEOUT_SECS`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`, `SESSION_TOKEN`); excluded from cache keys and stripped from child `rustc` / `rustdoc` environments |
-| `FORGE_STORE_INCREMENTAL=1` | Opt-in portable cross-worktree incremental session caching (`1`/`true`/`yes`/`on`; off by default). Stores finalized sessions in `v2/incr/` on cold misses and stages lazy `.forge-pending/` pointers on store hits for warm first edits (nightly or Forge plugin builds; respects `RUSTC_BOOTSTRAP=-1`, never enables `RUSTC_BOOTSTRAP=1` on stable `--llvm`) |
+| `FORGE_STORE_INCREMENTAL=1` | Opt-in portable cross-worktree incremental session caching (`1`/`true`/`yes`/`on`; off by default). Stores finalized sessions in `v2/incr/` on cold misses and stages lazy `.forge-pending/` pointers on store hits for warm first edits (nightly builds only; respects `RUSTC_BOOTSTRAP=-1`) |
 | `FORGE_ALLOW_UNTRUSTED_BACKEND=1` | Load a plugin that other users could have replaced (with a warning) |
 | `FORGE_RELOCATE_WORKSPACE=0` | Keep workspace crates tied to their checkout (no sharing across worktrees) |
 | `FORGE_NO_LLD=1` | Do not default native Linux GNU links to rustup's bundled `rust-lld` (on `x86_64-unknown-linux-gnu` with Rust 1.90+, also passes `-Clinker-features=-lld` to disable `rustc`'s own default; `-Clinker-features=-lld` is unstable on other Linux GNU targets). GCC <= 8 (e.g. RHEL/Rocky/Alma 8) does not accept `-fuse-ld=lld`, so users there should set `FORGE_NO_LLD=1` |

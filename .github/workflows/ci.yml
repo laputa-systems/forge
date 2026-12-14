@@ -273,6 +273,34 @@ jobs:
           PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
         run: tests/run_x86_mulhi_avg.sh
 
+      # XSH pins nightly-2026-11-09, which predates two rustc API changes in
+      # Forge's own pin (build.rs: forge_rustc_2026_11_09).
+      - name: Build and unit-test the nightly-2026-11-09 backend
+        env:
+          FORGE_TOOLCHAIN: "nightly-2026-11-09"
+          FORGE_BACKEND: ${{ github.workspace }}/target-plugin-1109/release/${{ matrix.plugin }}
+        run: |
+          rustup toolchain install nightly-2026-11-09 --profile minimal --component rustc-dev,llvm-tools,rust-src
+          cargo +nightly-2026-11-09 build --release --locked -p rustc_codegen_forge --target-dir target-plugin-1109
+          cargo +nightly-2026-11-09 test --locked -p rustc_codegen_forge --lib --target-dir target-plugin-1109
+
+      - name: Smoke test forge build --release on both nightlies
+        run: |
+          set -eu
+          cargo build --release --locked -p forge-tool --target-dir target-plugin
+          FORGE_HOME=$(mktemp -d)
+          export FORGE_HOME
+          export FORGE_STORE="$FORGE_HOME/store"
+          trap 'rm -rf "$FORGE_HOME"' EXIT
+          target-plugin/release/forge setup \
+            --backend "target-plugin/release/${{ matrix.plugin }}" \
+            --backend "target-plugin-1109/release/${{ matrix.plugin }}"
+          (cd "$FORGE_HOME" && PATH="$FORGE_HOME/bin:$PATH" "$FORGE_HOME/bin/forge" doctor)
+          (cd bench/realworld && "$FORGE_HOME/bin/forge" +"$FORGE_TOOLCHAIN" build --release --no-store)
+          bench/realworld/target/release/realworld >/dev/null
+          (cd bench/realworld && "$FORGE_HOME/bin/forge" +nightly-2026-11-09 build --release --no-store)
+          bench/realworld/target/release/realworld >/dev/null
+
       # Not the build `cargo test` left: for one package, cargo resolves fewer
       # features of cc, syn, object and five more dependencies than for the
       # workspace, so they and what depends on them are compiled again (two
@@ -298,114 +326,6 @@ jobs:
           sh tests/run_forge_lazy_libs.sh \
             "${{ github.workspace }}/target-plugin/release/forge" \
             "${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}"
-
-  # The backends for the stable toolchains, next to `test` instead of after
-  # it: they share nothing with the nightly build but the sources.
-  test-stable:
-    name: test-stable (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            target: aarch64-apple-darwin
-            plugin: librustc_codegen_forge.dylib
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            plugin: librustc_codegen_forge.so
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            plugin: librustc_codegen_forge.so
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-toolchain
-      # `test` saves this cache: the same Cargo.lock, the same crates.
-      - uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-registry-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-registry-${{ matrix.target }}-
-
-      - name: Install stable toolchains (1.100.1, 1.99.1)
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal --component rustc-dev,llvm-tools,rust-src
-          rustup toolchain install 1.99.1 --profile minimal --component rustc-dev,llvm-tools,rust-src
-
-      - name: Build the stable (1.100.1) backend
-        env:
-          RUSTC_BOOTSTRAP: "1"
-        run: cargo +1.100.1 build --release --locked -p rustc_codegen_forge --target-dir target-plugin-stable
-
-      - name: Build the stable (1.99.1) backend
-        env:
-          RUSTC_BOOTSTRAP: "1"
-        run: cargo +1.99.1 build --release --locked -p rustc_codegen_forge --target-dir target-plugin-1.99.1
-
-      - name: Unit-test the stable (1.99.1) backend
-        env:
-          RUSTC_BOOTSTRAP: "1"
-          FORGE_TOOLCHAIN: "1.99.1"
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin-1.99.1/release/${{ matrix.plugin }}
-        run: cargo +1.99.1 test --locked -p rustc_codegen_forge --lib --target-dir target-plugin-1.99.1
-
-      # XSH pins nightly-2026-11-09, which predates two rustc API changes in
-      # Forge's own pin (build.rs: forge_rustc_2026_11_09).
-      - name: Build and unit-test the nightly-2026-11-09 backend
-        env:
-          FORGE_TOOLCHAIN: "nightly-2026-11-09"
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin-1109/release/${{ matrix.plugin }}
-        run: |
-          rustup toolchain install nightly-2026-11-09 --profile minimal --component rustc-dev,llvm-tools,rust-src
-          cargo +nightly-2026-11-09 build --release --locked -p rustc_codegen_forge --target-dir target-plugin-1109
-          cargo +nightly-2026-11-09 test --locked -p rustc_codegen_forge --lib --target-dir target-plugin-1109
-
-      - name: Smoke test forge build --release on stable 1.100.1 and 1.99.1
-        run: |
-          set -eu
-          cargo build --release --locked -p forge-tool --target-dir target-plugin
-          FORGE_HOME=$(mktemp -d)
-          export FORGE_HOME
-          export FORGE_STORE="$FORGE_HOME/store"
-          trap 'rm -rf "$FORGE_HOME"' EXIT
-          target-plugin/release/forge setup \
-            --backend "target-plugin-stable/release/${{ matrix.plugin }}" \
-            --backend "target-plugin-1.99.1/release/${{ matrix.plugin }}"
-          (cd "$FORGE_HOME" && PATH="$FORGE_HOME/bin:$PATH" "$FORGE_HOME/bin/forge" doctor)
-          (cd bench/realworld && "$FORGE_HOME/bin/forge" +1.100.1 build --release --no-store)
-          bench/realworld/target/release/realworld >/dev/null
-          (cd bench/realworld && "$FORGE_HOME/bin/forge" +1.99.1 build --release --no-store)
-          bench/realworld/target/release/realworld >/dev/null
-
-      # `-Zthreads` on stable: only the units Forge compiles (they have
-      # RUSTC_BOOTSTRAP=1 for the backend already), never `--llvm`'s.
-      - name: Stable frontend threads (1.100.1)
-        env:
-          FORGE_STABLE_TOOLCHAIN: "1.100.1"
-          FORGE_STABLE_BACKEND: ${{ github.workspace }}/target-plugin-stable/release/${{ matrix.plugin }}
-        run: cargo test --release --locked -p forge-tool --test stable_frontend_threads --target-dir target-plugin
-
-      # The `core::arch` of rustc 1.99 and 1.100 builds `_mm*_mulhi_ep*16`
-      # and `_mm*_avg_ep*` from generic SIMD operations on lanes twice as
-      # wide, where the nightly's calls LLVM intrinsics (#1249).
-      - name: Test x86-64 high multiplies and unsigned averages on stable 1.100.1 and 1.99.1
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: |
-          set -eu
-          FORGE_TOOLCHAIN=1.100.1 PLUGIN="$PWD/target-plugin-stable/release/${{ matrix.plugin }}" tests/run_x86_mulhi_avg.sh
-          FORGE_TOOLCHAIN=1.99.1 PLUGIN="$PWD/target-plugin-1.99.1/release/${{ matrix.plugin }}" tests/run_x86_mulhi_avg.sh
-
-      # `#[no_mangle]` and other attributes reach the backend differently in
-      # rustc 1.100, so the whole-program step needs its own stable run.
-      - name: Whole-program checks on stable 1.100.1
-        env:
-          RUSTC_BOOTSTRAP: "1"
-          FORGE_TOOLCHAIN: "1.100.1"
-        run: tests/run_forge_lto_cli.sh "$PWD/target-plugin-stable/release/${{ matrix.plugin }}"
 
   # A musl Linux host (Alpine): the plugin on that host's dynamically linked
   # rustc, a static forge, and a program built with no LLVM fallback.

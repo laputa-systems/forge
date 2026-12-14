@@ -40,7 +40,6 @@ extern crate rustc_metadata;
 extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
-#[cfg(forge_rustc_1_100)]
 extern crate rustc_structures;
 extern crate rustc_symbol_mangling;
 extern crate rustc_target;
@@ -73,28 +72,13 @@ use rustc_data_structures::unord::UnordSet;
 use rustc_middle::dep_graph::WorkProductMap;
 use rustc_middle::ty::TyCtxt;
 use rustc_session::config::OutputFilenames;
-#[cfg(forge_rustc_1_100)]
 use rustc_session::{CodegenBackendInit, EarlySession, IncrCompSession, Session};
-#[cfg(not(forge_rustc_1_100))]
-use rustc_session::{IncrCompSession, Session};
 use rustc_span::{Symbol, sym};
 use rustc_target::spec::{Arch, Os};
 
-#[cfg(forge_rustc_1_100)]
 pub(crate) use rustc_structures::{CrateType, NativeLibKind};
-#[cfg(not(forge_rustc_1_100))]
-pub(crate) use rustc_session::config::CrateType;
-#[cfg(not(forge_rustc_1_100))]
-pub(crate) use rustc_attr_ir::NativeLibKind;
-
-#[cfg(forge_rustc_1_100)]
-pub(crate) type InitSession = EarlySession;
-#[cfg(not(forge_rustc_1_100))]
-pub(crate) type InitSession = Session;
 
 pub struct ForgeCodegenBackend {
-    #[cfg(not(forge_rustc_1_100))]
-    thin_lto: std::sync::atomic::AtomicBool,
     /// `__FORGE_LLVM_CODEGEN`: LLVM generates this crate's code, and Forge
     /// still answers what decides the crate rustc compiles (the
     /// `cfg(target_feature)` set, the intrinsics whose fallback bodies MIR
@@ -109,31 +93,14 @@ pub struct ForgeCodegenBackend {
 impl ForgeCodegenBackend {
     fn new() -> Self {
         ForgeCodegenBackend {
-            #[cfg(not(forge_rustc_1_100))]
-            thin_lto: std::sync::atomic::AtomicBool::new(driver::crate_wide_opt(false)),
             llvm: None,
         }
     }
 }
 
-#[inline]
-pub(crate) fn layout_align(layout: rustc_middle::ty::layout::TyAndLayout<'_>) -> rustc_abi::Align {
-    #[cfg(forge_rustc_1_102)]
-    {
-        layout.align
-    }
-    #[cfg(not(forge_rustc_1_102))]
-    {
-        *layout.align
-    }
-}
-
-fn init_common(sess: &InitSession) {
+fn init_common(sess: &EarlySession) {
     use rustc_session::config::LtoCli;
-    #[cfg(forge_rustc_1_100)]
     let lto = sess.early_lto();
-    #[cfg(not(forge_rustc_1_100))]
-    let lto = sess.opts.cg.lto;
     // `-C lto` (cargo's `lto = true`, "fat", "thin") is Forge's
     // whole-program mode (see `lto`): the crate that links reads the
     // Forge IR its dependencies wrote next to their rlibs (cargo builds
@@ -173,7 +140,6 @@ impl CodegenBackend for ForgeCodegenBackend {
         "forge"
     }
 
-    #[cfg(forge_rustc_1_100)]
     fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {
         // LLVM's target machine features; the rest is what Forge says, so
         // that the MIR rustc writes in the metadata is the same.
@@ -192,26 +158,7 @@ impl CodegenBackend for ForgeCodegenBackend {
         }
     }
 
-    #[cfg(not(forge_rustc_1_100))]
-    fn init(&self, sess: &Session) {
-        match &self.llvm {
-            Some(llvm) => llvm.init(sess),
-            None => init_common(sess),
-        }
-        self.thin_lto.store(driver::crate_wide_opt(sess.opts.incremental.is_some()), std::sync::atomic::Ordering::Relaxed);
-    }
-
-    #[cfg(not(forge_rustc_1_100))]
-    fn fallback_intrinsics(&self) -> Vec<Symbol> {
-        vec![sym::type_id_eq]
-    }
-
-    #[cfg(not(forge_rustc_1_100))]
-    fn thin_lto_supported(&self) -> bool {
-        self.thin_lto.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    fn target_config(&self, sess: &InitSession) -> TargetConfig {
+    fn target_config(&self, sess: &EarlySession) -> TargetConfig {
         // rustc's checks of `-Ctarget-feature` (a name without `+` or `-`,
         // unknown, unstable and forbidden names, features that go
         // together) come with the function its backends compute the
@@ -244,7 +191,6 @@ impl CodegenBackend for ForgeCodegenBackend {
             internal_target_features: UnordSet::from_iter(target_features),
             has_reliable_f16: false,
             has_reliable_f16_math: false,
-            #[cfg(forge_rustc_1_100)]
             has_reliable_f16b: false,
             has_reliable_f128: false,
             has_reliable_f128_math: false,
@@ -1187,15 +1133,6 @@ fn main() {{
         TempDirGuard(dir)
     }
 
-    #[cfg(forge_rustc_1_102)]
-    fn rustc_is_nightly(rustc: &std::ffi::OsStr) -> bool {
-        std::process::Command::new(rustc)
-            .arg("--version")
-            .output()
-            .ok()
-            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("nightly"))
-    }
-
     /// rustc's `tests/ui/limits/vtable.rs`: the type is too big where no
     /// place in the source names it, and the error says so without one.
     #[test]
@@ -1559,16 +1496,12 @@ fn main() {
         assert!(run.status.success(), "run failed:\n{}", String::from_utf8_lossy(&run.stderr));
     }
 
-    #[cfg(forge_rustc_1_102)]
     #[test]
     fn nightly_ui_fixes_end_to_end() {
         let Some(plugin) = find_plugin_for_tests() else {
             return;
         };
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        if !rustc_is_nightly(&rustc) {
-            return;
-        }
         let dir = test_temp_dir("nightly-ui-fixes");
 
         // 1. Invalid SIMD and integer intrinsic monomorphizations emit E0511 without ICE.
@@ -1860,16 +1793,12 @@ fn main() {
         }
     }
 
-    #[cfg(forge_rustc_1_102)]
     #[test]
     fn nightly_simd_and_atomic_e0511_and_ops() {
         let Some(plugin) = find_plugin_for_tests() else {
             return;
         };
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        if !rustc_is_nightly(&rustc) {
-            return;
-        }
         let dir = test_temp_dir("simd-atomic-e0511");
 
         // 1. Invalid SIMD reductions, saturating ops, gather/scatter, masked load/store,
@@ -1993,16 +1922,12 @@ fn main() {
         }
     }
 
-    #[cfg(forge_rustc_1_102)]
     #[test]
     fn eii_functions_statics_and_used_compiler_strip_end_to_end() {
         let Some(plugin) = find_plugin_for_tests() else {
             return;
         };
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        if !rustc_is_nightly(&rustc) {
-            return;
-        }
         let dir = test_temp_dir("eii-and-used-compiler");
 
         // 1. EII: default fn, explicit override, #[track_caller], and static same-address.
@@ -2158,16 +2083,12 @@ fn main() {}
         assert!(run.status.success(), "strip run failed:\n{}", String::from_utf8_lossy(&run.stderr));
     }
 
-    #[cfg(forge_rustc_1_102)]
     #[test]
     fn nightly_sub_8byte_simd_gather_and_e0511_parity() {
         let Some(plugin) = find_plugin_for_tests() else {
             return;
         };
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        if !rustc_is_nightly(&rustc) {
-            return;
-        }
         let dir = test_temp_dir("simd-sub8-e0511");
 
         // 1. Sub-8-byte SIMD vectors (1-, 2-, and 4-byte, including 3-lane padded
@@ -2432,16 +2353,12 @@ fn main() {
         assert!(stderr.contains("zero_simd.rs:7:9"), "expected local span in error:\n{stderr}");
     }
 
-    #[cfg(forge_rustc_1_102)]
     #[test]
     fn nightly_sub_8byte_simd_cross_backend_abi() {
         let Some(plugin) = find_plugin_for_tests() else {
             return;
         };
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        if !rustc_is_nightly(&rustc) {
-            return;
-        }
         let dir = test_temp_dir("simd-sub8-cross-abi");
         let lib_rs = dir.0.join("simd_abi_lib.rs");
         let bin_rs = dir.0.join("simd_abi_bin.rs");
@@ -2853,16 +2770,12 @@ fn main() {
     /// `tests/rust/explicit_tail_calls.rs` is a million calls deep. Upstream
     /// `tests/ui/explicit-tail-calls/recursion-etc.rs` overflowed the stack
     /// at opt-level 0, where the call and its return sat in two blocks.
-    #[cfg(forge_rustc_1_102)]
     #[test]
     fn explicit_tail_calls_run_in_constant_stack() {
         let Some(plugin) = find_plugin_for_tests() else {
             return;
         };
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        if !rustc_is_nightly(&rustc) {
-            return;
-        }
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/rust/explicit_tail_calls.rs");
         let dir = test_temp_dir("explicit-tail-calls");
         for opt in ["0", "1", "2", "3"] {

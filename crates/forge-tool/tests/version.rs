@@ -116,7 +116,7 @@ fn version_puts_forges_line_before_the_wrapped_cargos() {
     let lines = dir.forge_lines();
     let cargo = fake(&dir, "cargo", r#"printf 'cargo 9.9.9 (fake)\nargs: %s\n' "$*""#);
     let env = [("FORGE_CARGO", cargo.as_path())];
-    for args in [&["--version"][..], &["-V"], &["+nightly", "--version"], &["+1.100.1", "-V"]] {
+    for args in [&["--version"][..], &["-V"], &["+nightly", "--version"], &["+nightly-2026-11-09", "-V"]] {
         let expected = format!("{}cargo 9.9.9 (fake)\nargs: {}\n", first_line(&lines), args.join(" "));
         assert_eq!(stdout(&dir.forge(args, &env)), expected, "{args:?}");
     }

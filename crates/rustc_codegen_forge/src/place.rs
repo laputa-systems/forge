@@ -138,7 +138,7 @@ impl<'tcx> CValue<'tcx> {
     }
     pub fn zst(layout: TyAndLayout<'tcx>) -> Self {
         debug_assert!(layout.is_zst());
-        CValue::by_ref(Pointer::dangling(crate::layout_align(layout)), layout)
+        CValue::by_ref(Pointer::dangling(layout.align), layout)
     }
     #[inline]
     pub fn layout(&self) -> TyAndLayout<'tcx> {
@@ -296,7 +296,7 @@ impl<'tcx> CPlace<'tcx> {
     pub fn new_stack_slot(fx: &mut FunctionCx<'_, '_, 'tcx>, layout: TyAndLayout<'tcx>) -> Self {
         assert!(layout.is_sized());
         if layout.size.bytes() == 0 {
-            return CPlace { inner: CPlaceInner::Addr(Pointer::dangling(crate::layout_align(layout)), None), layout };
+            return CPlace { inner: CPlaceInner::Addr(Pointer::dangling(layout.align), None), layout };
         }
         if layout.size.bytes() > u32::MAX as u64 {
             fx.tcx.dcx().fatal(format!("values of type {} are too big to store on the stack", layout.ty));
@@ -496,7 +496,7 @@ impl<'tcx> CPlace<'tcx> {
             CPlaceInner::Var(var) => {
                 let fl = layout.field(fx, field.index());
                 if fl.is_zst() {
-                    return CPlace::for_ptr(Pointer::dangling(crate::layout_align(fl)), fl);
+                    return CPlace::for_ptr(Pointer::dangling(fl.align), fl);
                 }
                 match fx.scalar_projection(layout, fl, layout.fields.offset(field.index())) {
                     Some(0) => CPlace { inner: CPlaceInner::Var(var), layout: fl },
@@ -506,7 +506,7 @@ impl<'tcx> CPlace<'tcx> {
             CPlaceInner::VarPair(a, b) => {
                 let fl = layout.field(fx, field.index());
                 if fl.is_zst() {
-                    return CPlace::for_ptr(Pointer::dangling(crate::layout_align(fl)), fl);
+                    return CPlace::for_ptr(Pointer::dangling(fl.align), fl);
                 }
                 match fx.scalar_projection(layout, fl, layout.fields.offset(field.index())) {
                     Some(0) => CPlace { inner: CPlaceInner::Var(a), layout: fl },

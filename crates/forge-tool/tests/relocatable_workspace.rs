@@ -1137,41 +1137,6 @@ fn no_llvm_fallback_refused_build_stages_no_pending_incremental() {
 }
 
 #[test]
-fn stable_llvm_with_store_incremental_never_enables_rustc_bootstrap() {
-    let stable_cargo = Command::new("rustup")
-        .args(["which", "--toolchain", "1.100.1", "cargo"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let Some(cargo) = stable_cargo else {
-        return;
-    };
-    let sandbox = Sandbox::new("stable-llvm-no-bootstrap");
-    let ws = sandbox.0.join("ws");
-    fs::create_dir_all(ws.join("src")).unwrap();
-    fs::write(ws.join("Cargo.toml"), "[package]\nname = \"unstable_check\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
-    fs::write(ws.join("src/lib.rs"), "#![feature(specialization)]\npub trait Foo { fn f(&self) -> i32; }\nimpl<T> Foo for T { default fn f(&self) -> i32 { 1 } }\n").unwrap();
-
-    let out = sandbox.forge(
-        &ws,
-        &["build", "--llvm"],
-        &[("FORGE_CARGO", &cargo), ("FORGE_STORE_INCREMENTAL", "1")],
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "stable --llvm with FORGE_STORE_INCREMENTAL=1 must NEVER enable RUSTC_BOOTSTRAP=1:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("E0554") || stderr.contains("may not be used on the stable release channel"),
-        "expected stable feature error E0554, got:\n{stderr}"
-    );
-}
-
-#[test]
 fn forge_store_incremental_default_off_and_opt_in_interoperate() {
     let sandbox = Sandbox::new("store-incr-default-off");
     let wt1 = sandbox.0.join("wt1");

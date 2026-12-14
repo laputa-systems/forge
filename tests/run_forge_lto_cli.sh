@@ -155,8 +155,7 @@ done
 # A dependency's `#[no_mangle]` function that no Rust code calls (an
 # interposer such as crash-handler's `pthread_create`) keeps its export: made
 # local, it took its crate's object out of the rlib next to the module's
-# copies of its statics, and the link failed (rustc 1.100 marks `#[no_mangle]`
-# with a flag, not a symbol name).
+# copies of its statics, and the link failed.
 cat > hook.rs <<'RS'
 use std::sync::atomic::{AtomicU64, Ordering};
 static CALLS: AtomicU64 = AtomicU64::new(0);

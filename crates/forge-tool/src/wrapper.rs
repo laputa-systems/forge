@@ -202,9 +202,7 @@ pub struct Ctx {
     /// `front::host_macros`): proc-macros and host libraries go through
     /// Forge too (see the module doc).
     pub host_macros: bool,
-    /// Value for `-Zthreads`, if the front-end wants the parallel frontend
-    /// (on a stable toolchain, for the units Forge compiles only:
-    /// [`Ctx::can_use_frontend_threads`]).
+    /// Value for `-Zthreads`, if the front-end wants the parallel frontend.
     pub threads: Option<String>,
     /// The same for a unit LLVM generates code for.
     pub llvm_threads: Option<String>,
@@ -226,12 +224,8 @@ pub struct Ctx {
     /// rebuilds, or unresolvable target/build dirs) forces fresh (`>= now`)
     /// output mtimes so downstream fingerprints are never left stale.
     pub fresh_profile: bool,
-    /// Set `RUSTC_BOOTSTRAP=1` ONLY on the wrapped `rustc` invocation that
-    /// passes `-Zcodegen-backend=...` (when compiling with a stable toolchain
-    /// that matches a Forge plugin).
-    pub rustc_bootstrap: bool,
     /// Active toolchain is a nightly / dev `rustc` (`__FORGE_RUSTC_NIGHTLY`),
-    /// which accepts `-Zremap-cwd-prefix` without `RUSTC_BOOTSTRAP=1`.
+    /// which accepts `-Zremap-cwd-prefix` and `-Zthreads`.
     pub rustc_nightly: bool,
     /// Front-end allows `-Zremap-cwd-prefix` for portable workspace incremental
     /// sessions (unset when `RUSTC_BOOTSTRAP=-1` or in unit-test fixtures).
@@ -286,22 +280,12 @@ pub(crate) fn store_incremental_enabled() -> bool {
 }
 
 impl Ctx {
-    /// Only allow `-Zremap-cwd-prefix` when `rustc` is nightly OR when Forge is
-    /// already enabling `RUSTC_BOOTSTRAP=1` for its own codegen backend.
-    /// Ordinary stable `--llvm` builds must never inject `RUSTC_BOOTSTRAP=1`.
-    fn can_use_remap_cwd_prefix(&self, uses_forge: bool) -> bool {
-        if rustc_bootstrap_disabled() || !self.allow_unstable_remap {
-            return false;
-        }
-        self.rustc_nightly || (uses_forge && self.rustc_bootstrap)
+    fn can_use_remap_cwd_prefix(&self) -> bool {
+        !rustc_bootstrap_disabled() && self.allow_unstable_remap && self.rustc_nightly
     }
 
-    /// May a unit get `-Zthreads`? On a nightly `rustc`, yes. On a stable
-    /// one only where Forge sets `RUSTC_BOOTSTRAP=1` anyway: the units its
-    /// backend compiles. LLVM's units and checks on stable never get it, and
-    /// `RUSTC_BOOTSTRAP=-1` turns it off everywhere.
-    fn can_use_frontend_threads(&self, uses_forge: bool) -> bool {
-        !rustc_bootstrap_disabled() && (self.rustc_nightly || (uses_forge && self.rustc_bootstrap))
+    fn can_use_frontend_threads(&self) -> bool {
+        !rustc_bootstrap_disabled() && self.rustc_nightly
     }
 
     pub fn from_env() -> Option<Ctx> {
@@ -324,7 +308,6 @@ impl Ctx {
             workspace_root: var("__FORGE_WORKSPACE_ROOT").map(PathBuf::from),
             cold: var("__FORGE_COLD_TARGET").is_some(),
             fresh_profile: var("__FORGE_FRESH_PROFILE").is_some(),
-            rustc_bootstrap: !bootstrap_disabled && var("__FORGE_RUSTC_BOOTSTRAP").is_some(),
             rustc_nightly: var("__FORGE_RUSTC_NIGHTLY").is_some(),
             allow_unstable_remap: !bootstrap_disabled && var("__FORGE_ALLOW_UNSTABLE_REMAP").is_some(),
             sysroot: var("__FORGE_SYSROOT").map(PathBuf::from),
@@ -3095,7 +3078,7 @@ fn clippy_key(driver: Option<&Path>, inv: &Invocation, cwd: &Path, env: impl Fn(
 /// Why a unit that can run the `clippy::cargo` lints is not stored.
 const CARGO_LINTS: &str = "clippy::cargo lints read the whole workspace";
 
-fn command(compiler: &[String], args: &[String], extra: &[String], sdkroot: Option<&str>, bootstrap: bool) -> Command {
+fn command(compiler: &[String], args: &[String], extra: &[String], sdkroot: Option<&str>) -> Command {
     let mut cmd = Command::new(&compiler[0]);
     cmd.args(&compiler[1..]);
     // After `--` rustc reads only file names: what we add goes before it.
@@ -3103,10 +3086,6 @@ fn command(compiler: &[String], args: &[String], extra: &[String], sdkroot: Opti
         cmd.args(&args[..end]).args(extra).args(&args[end..]);
     } else {
         cmd.args(args).args(extra);
-    }
-    if bootstrap {
-        debug_assert!(extra.iter().any(|a| a.starts_with("-Zcodegen-backend=")));
-        cmd.env("RUSTC_BOOTSTRAP", "1");
     }
     if let Some(sdk) = sdkroot {
         cmd.env("SDKROOT", sdk);
@@ -3408,9 +3387,6 @@ pub fn run_rustdoc(rustdoc: &OsStr, mut args: Vec<OsString>) -> i32 {
     // Forge only drops arguments.
     let edited = read.len() != count;
     let extra = rustdoc_linker_flags(&host, read.iter().map(|arg| arg.to_str().unwrap_or_default()));
-    let needs_bootstrap = !bootstrap_disabled
-        && std::env::var_os("__FORGE_RUSTC_BOOTSTRAP").is_some()
-        && read.iter().any(|a| a.to_str().is_some_and(|s| s.starts_with("-Zcodegen-backend=")));
     // The command line stays short: Cargo's argfile goes on as it is, after
     // the flags Forge adds, and edited arguments go in a file of their own.
     let argfile = match expanded {
@@ -3430,11 +3406,7 @@ pub fn run_rustdoc(rustdoc: &OsStr, mut args: Vec<OsString>) -> i32 {
         None => cmd.args(args),
     };
     cmd.env_remove("__FORGE_RUSTDOC")
-        .env_remove("__FORGE_RUSTDOC_BACKEND_FLAG")
-        .env_remove("__FORGE_RUSTC_BOOTSTRAP");
-    if needs_bootstrap {
-        cmd.env("RUSTC_BOOTSTRAP", "1");
-    }
+        .env_remove("__FORGE_RUSTDOC_BACKEND_FLAG");
     crate::s3::strip_child_env(&mut cmd);
     match cmd.status() {
         Ok(status) => status.code().unwrap_or(1),
@@ -3495,8 +3467,8 @@ pub fn link_tools_file(session: &Path) -> PathBuf {
     session.with_extension("link")
 }
 
-fn exec_plain(compiler: &[String], args: &[String], extra: &[String], sdkroot: Option<&str>, bootstrap: bool) -> i32 {
-    exec_plain_with_job(compiler, args, extra, sdkroot, bootstrap, None)
+fn exec_plain(compiler: &[String], args: &[String], extra: &[String], sdkroot: Option<&str>) -> i32 {
+    exec_plain_with_job(compiler, args, extra, sdkroot, None)
 }
 
 fn exec_plain_with_job(
@@ -3504,11 +3476,10 @@ fn exec_plain_with_job(
     args: &[String],
     extra: &[String],
     sdkroot: Option<&str>,
-    bootstrap: bool,
     job: Option<crate::scheduler::JobProfile>,
 ) -> i32 {
     let mut lease = crate::scheduler::Lease::acquire_for(job);
-    let spawned = lease.spawn(&mut command(compiler, args, extra, sdkroot, bootstrap));
+    let spawned = lease.spawn(&mut command(compiler, args, extra, sdkroot));
     match spawned.and_then(|child| lease.wait_and_record(child)) {
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
@@ -3617,7 +3588,6 @@ fn run_rustc<T>(
     args: &[String],
     extra: &[String],
     sdkroot: Option<&str>,
-    bootstrap: bool,
     paths: Option<&Paths>,
     job: Option<crate::scheduler::JobProfile>,
     rel_out_dir: Option<(&str, &str)>,
@@ -3626,7 +3596,7 @@ fn run_rustc<T>(
     mut after_line: impl FnMut(T),
 ) -> io::Result<(Exit, Vec<u8>, Vec<u8>)> {
     let mut lease = crate::scheduler::Lease::acquire_for(job);
-    let mut cmd = command(compiler, args, extra, sdkroot, bootstrap);
+    let mut cmd = command(compiler, args, extra, sdkroot);
     if forward.llvm_codegen {
         cmd.env(LLVM_CODEGEN_ENV, "1");
     }
@@ -4281,7 +4251,6 @@ struct Rerun<'a> {
     args: &'a [String],
     extra: &'a [String],
     sdkroot: Option<&'a str>,
-    bootstrap: bool,
     paths: Option<&'a Paths>,
     job: Option<crate::scheduler::JobProfile>,
     rel_out_dir: Option<(&'a str, &'a str)>,
@@ -4422,7 +4391,6 @@ fn retry_with_llvm(inv: &Invocation, rerun: &Rerun<'_>, first: &[u8], held: &Hel
         rerun.args,
         &extra,
         rerun.sdkroot,
-        rerun.bootstrap,
         rerun.paths,
         rerun.job.clone(),
         rerun.rel_out_dir,
@@ -5334,7 +5302,6 @@ impl Unit<'_> {
         } else {
             extra
         };
-        let bootstrap = self.uses_forge && self.ctx.rustc_bootstrap;
         let job = self.inv.job_profile();
         let mut forward = Forward { hold_failure: self.inline_retry, ..Forward::default() };
         let mut run = run_rustc(
@@ -5342,7 +5309,6 @@ impl Unit<'_> {
             args,
             compile_extra,
             self.sdkroot,
-            bootstrap,
             Some(self.paths),
             Some(job.clone()),
             self.incr.rel_out_dir,
@@ -5363,7 +5329,6 @@ impl Unit<'_> {
                 args,
                 compile_extra,
                 self.sdkroot,
-                bootstrap,
                 Some(self.paths),
                 Some(job),
                 self.incr.rel_out_dir,
@@ -5391,7 +5356,6 @@ impl Unit<'_> {
                 args,
                 extra: compile_extra,
                 sdkroot: self.sdkroot,
-                bootstrap,
                 paths: Some(self.paths),
                 job: Some(self.inv.job_profile()),
                 rel_out_dir: self.incr.rel_out_dir,
@@ -6227,7 +6191,7 @@ fn probe(ctx: &Ctx, rustc: &str, args: &[String]) -> Option<i32> {
 /// `RUSTC_WRAPPER`. Returns the exit code.
 pub fn run(args: &[String]) -> i32 {
     let Some((compiler, rargs)) = split_compiler(args) else { return 2 };
-    let Some(ctx) = Ctx::from_env() else { return exec_plain(compiler, rargs, &[], None, false) };
+    let Some(ctx) = Ctx::from_env() else { return exec_plain(compiler, rargs, &[], None) };
     // What clippy-driver answers also depends on the driver.
     if !is_clippy_driver(&compiler[0])
         && let Some(code) = probe(&ctx, &compiler[0], rargs)
@@ -6240,7 +6204,7 @@ pub fn run(args: &[String]) -> i32 {
     // In particular, bypassing the wrapper here leaves LLVM linking stubs.
     let file_args;
     let expanded = if let [arg] = rargs && let Some(path) = arg.strip_prefix('@') {
-        let Ok(text) = fs::read_to_string(path) else { return exec_plain(compiler, rargs, &[], None, false) };
+        let Ok(text) = fs::read_to_string(path) else { return exec_plain(compiler, rargs, &[], None) };
         file_args = text.lines().map(str::to_owned).collect::<Vec<_>>();
         &file_args
     } else {
@@ -6249,10 +6213,10 @@ pub fn run(args: &[String]) -> i32 {
     // A terminator inside a response file: what we add would land after it,
     // where rustc reads only file names. Run rustc as it is.
     if !std::ptr::eq(expanded, rargs) && expanded.iter().any(|a| a == "--") {
-        return exec_plain(compiler, rargs, &[], None, false);
+        return exec_plain(compiler, rargs, &[], None);
     }
     let Some(mut inv) = Invocation::parse(expanded.iter().map(String::as_str)) else {
-        return exec_plain(compiler, rargs, &[], None, false);
+        return exec_plain(compiler, rargs, &[], None);
     };
     // The flag goes, not cargo's setting (`CARGO_INCREMENTAL=0`): that one is
     // in cargo's fingerprints, and the next build would compile every
@@ -6680,7 +6644,7 @@ fn run_unit(
     let codegen = inv.emit.iter().any(|e| !matches!(*e, "dep-info" | "metadata"));
     let clippy = is_clippy_driver(&compiler[0]);
     let base_threads = if uses_forge || !codegen { &ctx.threads } else { &ctx.llvm_threads };
-    let threads = if !ctx.can_use_frontend_threads(uses_forge)
+    let threads = if !ctx.can_use_frontend_threads()
         || (!clippy
             && base_threads.is_some()
             && ctx.adaptive_threads
@@ -6741,7 +6705,7 @@ fn run_unit(
         && inv.input_is_relative()
         && !inv.deferred_library(uses_forge)
         && !inv.has_explicit_lto()
-        && ctx.can_use_remap_cwd_prefix(uses_forge);
+        && ctx.can_use_remap_cwd_prefix();
     let cold_portable_incr = can_portable_incr && !warm_cargo_incr && cargo_incr_dir.is_some() && workspace.is_some();
     let warm_portable_incr = can_portable_incr && warm_cargo_incr && cargo_incr_dir.is_some() && warm_workspace.is_some();
     let candidate_cwd_remap = if cold_portable_incr {
@@ -6857,22 +6821,21 @@ fn run_unit(
     }
     let sdkroot = link_step(ctx, inv, expanded, &mut extra);
     let sdkroot = sdkroot.as_deref();
-    let bootstrap = uses_forge && ctx.rustc_bootstrap;
     if ctx.no_store {
         unlink_readonly_or_shared_outputs(inv.out_dir, &inv.output_stem());
         let job = inv.job_profile();
         // Nothing of Forge's is in this rustc: its failures are its own.
         if marker.is_none() && !ctx.host_macros {
-            return exec_plain_with_job(compiler, rargs, &extra, sdkroot, bootstrap, Some(job));
+            return exec_plain_with_job(compiler, rargs, &extra, sdkroot, Some(job));
         }
         let started = SystemTime::now();
         let mut forward = Forward { hold_failure: inline_retry, ..Forward::default() };
-        let mut run = run_rustc(compiler, rargs, &extra, sdkroot, bootstrap, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
+        let mut run = run_rustc(compiler, rargs, &extra, sdkroot, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
         if let Ok((exit, stderr, _)) = &run
             && crash_to_confirm(ctx, inv, *exit, stderr, started)
         {
             let first = *exit;
-            run = run_rustc(compiler, rargs, &extra, sdkroot, bootstrap, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
+            run = run_rustc(compiler, rargs, &extra, sdkroot, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
             if run.as_ref().is_ok_and(|r| r.0.code == Some(0)) {
                 session_log(ctx, "hostretry", inv, 0, 0, &how_it_died(first));
             }
@@ -6883,11 +6846,11 @@ fn run_unit(
                 0
             }
             Ok((exit, stderr, _)) => {
-                let rerun = Rerun { compiler, args: rargs, extra: &extra, sdkroot, bootstrap, paths: None, job: Some(job), rel_out_dir: None };
+                let rerun = Rerun { compiler, args: rargs, extra: &extra, sdkroot, paths: None, job: Some(job), rel_out_dir: None };
                 let retry = inline_retry.then_some(&rerun);
                 if after_failure(ctx, inv, marker, exit, &stderr, forward.held.as_ref(), started, retry) { 0 } else { exit.code.unwrap_or(1) }
             }
-            Err(_) => exec_plain_with_job(compiler, rargs, &extra, sdkroot, bootstrap, Some(job)),
+            Err(_) => exec_plain_with_job(compiler, rargs, &extra, sdkroot, Some(job)),
         };
     }
 
@@ -7334,7 +7297,6 @@ mod tests {
                     workspace_root: None,
                     cold: false,
                     fresh_profile: false,
-                    rustc_bootstrap: false,
                     rustc_nightly: false,
                     allow_unstable_remap: false,
                     sysroot: None,
@@ -7859,7 +7821,7 @@ mod tests {
         let warning = r#"{"$message_type":"diagnostic","message":"w","code":null,"level":"warning"}"#;
         let script = format!("printf '%s\\n' '{artifact}' '{warning}' '' \"thread 'rustc' (7) panicked at a.rs:1:2:\" boom >&2; exit 101");
         let (compiler, args) = sh(&script);
-        let run = |forward: &mut Forward| run_rustc(&compiler, &args, &[], None, false, None, None, None, forward, |_| {}, |_| {}).unwrap();
+        let run = |forward: &mut Forward| run_rustc(&compiler, &args, &[], None, None, None, None, forward, |_| {}, |_| {}).unwrap();
         // From the empty line before the panic on.
         let mut forward = Forward { hold_failure: true, ..Forward::default() };
         let (exit, stderr, _) = run(&mut forward);
@@ -7875,7 +7837,7 @@ mod tests {
         // An empty line not followed by a failure goes on.
         let (compiler, args) = sh("printf '%s\\n' a '' b >&2");
         let mut forward = Forward { hold_failure: true, ..Forward::default() };
-        let (exit, stderr, _) = run_rustc(&compiler, &args, &[], None, false, None, None, None, &mut forward, |_| {}, |_| {}).unwrap();
+        let (exit, stderr, _) = run_rustc(&compiler, &args, &[], None, None, None, None, &mut forward, |_| {}, |_| {}).unwrap();
         assert_eq!((exit.code, forward.held.clone(), stderr.as_slice()), (Some(0), None, b"a\n\nb\n".as_slice()));
         // Held back or not, the metadata goes on as it comes: a proc-macro
         // that prints `error` does not keep cargo from starting the
@@ -7884,7 +7846,7 @@ mod tests {
         let (compiler, args) = sh(&format!("printf '%s\\n' '{noisy}' '{artifact}' '{warning}' >&2"));
         let mut forward = Forward { hold_failure: true, ..Forward::default() };
         let mut passed = Vec::new();
-        let (exit, stderr, _) = run_rustc(&compiler, &args, &[], None, false, None, None, None, &mut forward, |line| passed.push(line.to_vec()), |_| {}).unwrap();
+        let (exit, stderr, _) = run_rustc(&compiler, &args, &[], None, None, None, None, &mut forward, |line| passed.push(line.to_vec()), |_| {}).unwrap();
         assert_eq!(exit.code, Some(0));
         assert_eq!(passed, [format!("{artifact}\n").into_bytes()]);
         let held = forward.held.clone().unwrap();
@@ -7901,7 +7863,7 @@ mod tests {
         let (compiler, args) = sh(&format!("printf '%s\\n' '{own_d}' '{own}' '{rlib}' >&2"));
         let mut forward = Forward { hidden: Some(Path::new("/own")), ..Forward::default() };
         let mut passed = Vec::new();
-        let (_, stderr, _) = run_rustc(&compiler, &args, &[], None, false, None, None, None, &mut forward, |line| passed.push(line.to_vec()), |_| {}).unwrap();
+        let (_, stderr, _) = run_rustc(&compiler, &args, &[], None, None, None, None, &mut forward, |line| passed.push(line.to_vec()), |_| {}).unwrap();
         assert_eq!(passed, [format!("{rlib}\n").into_bytes()]);
         assert_eq!(stderr, format!("{own_d}\n{own}\n{rlib}\n").into_bytes());
         // A retry's: the lines cargo has are counted off, once each.
@@ -7911,7 +7873,7 @@ mod tests {
             *forward.seen.entry(line).or_default() += 1;
         }
         let (compiler, args) = sh(&format!("printf '%s\\n' '{artifact}' '{warning}' new >&2"));
-        run_rustc(&compiler, &args, &[], None, false, None, None, None, &mut forward, |_| {}, |_| {}).unwrap();
+        run_rustc(&compiler, &args, &[], None, None, None, None, &mut forward, |_| {}, |_| {}).unwrap();
         let left = format!("{warning}\n");
         assert_eq!(forward.seen, HashMap::from([(left.as_bytes(), 1)]));
     }
@@ -8129,7 +8091,7 @@ mod tests {
     fn only_a_retry_gives_the_plugin_its_llvm_switch() {
         // Not passed on from the environment: LLVM's code would be stored
         // under the keys of Forge's.
-        let cmd = command(&["rustc".into()], &[], &[], None, false);
+        let cmd = command(&["rustc".into()], &[], &[], None);
         assert!(cmd.get_envs().any(|(name, value)| name == LLVM_CODEGEN_ENV && value.is_none()));
     }
 
@@ -8304,7 +8266,7 @@ mod tests {
         let inv = Invocation::parse(rest.iter().map(String::as_str)).unwrap();
         assert_eq!(inv.crate_name, "foo");
         // Both programs run on a miss, in cargo's order.
-        let cmd = command(compiler, rest, &["--extra".into()], None, false);
+        let cmd = command(compiler, rest, &["--extra".into()], None);
         assert_eq!(cmd.get_program(), driver.as_str());
         let ran: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(ran[0], rustc);
@@ -11431,7 +11393,7 @@ mod tests {
         let compiler = [String::from("rustc")];
         let extra = ["-Zcodegen-backend=/plugin.dylib".to_string()];
         let ran = |args: &[String]| -> Vec<String> {
-            command(&compiler, args, &extra, None, false).get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+            command(&compiler, args, &extra, None).get_args().map(|a| a.to_string_lossy().into_owned()).collect()
         };
         assert_eq!(ran(&args("a.rs")), ["a.rs", "-Zcodegen-backend=/plugin.dylib"]);
         assert_eq!(ran(&args("a.rs -- b.rs")), ["a.rs", "-Zcodegen-backend=/plugin.dylib", "--", "b.rs"]);
@@ -11815,51 +11777,28 @@ mod tests {
     }
 
     #[test]
-    fn stable_llvm_never_enables_remap_cwd_prefix_or_rustc_bootstrap() {
-        let f = Fixture::new("stable-llvm-no-bootstrap");
-        let stable_ctx = Ctx {
-            rustc_bootstrap: true,
-            rustc_nightly: false,
-            allow_unstable_remap: true,
-            ..f.ctx.clone()
-        };
-        let nightly_ctx = Ctx {
-            rustc_bootstrap: false,
-            rustc_nightly: true,
-            allow_unstable_remap: true,
-            ..f.ctx.clone()
-        };
-        // Stable + `--llvm` (`uses_forge == false`): NEVER enables `-Zremap-cwd-prefix`.
-        assert!(!stable_ctx.can_use_remap_cwd_prefix(false));
-        // Stable + Forge plugin (`uses_forge == true` and `rustc_bootstrap == true`): allowed.
-        assert!(stable_ctx.can_use_remap_cwd_prefix(true));
-        // Stable + Forge plugin when bootstrap is off: disallowed.
-        let stable_no_boot = Ctx { rustc_bootstrap: false, ..stable_ctx.clone() };
-        assert!(!stable_no_boot.can_use_remap_cwd_prefix(true));
-        // Nightly: allowed for both Forge and `--llvm` without RUSTC_BOOTSTRAP.
-        assert!(nightly_ctx.can_use_remap_cwd_prefix(false));
-        assert!(nightly_ctx.can_use_remap_cwd_prefix(true));
-        // Disallowed when front-end did not grant unstable remap.
-        let disallowed = Ctx { allow_unstable_remap: false, ..nightly_ctx.clone() };
-        assert!(!disallowed.can_use_remap_cwd_prefix(true));
-        // `-Zthreads` follows `RUSTC_BOOTSTRAP` the same way: on stable, only
-        // the units Forge compiles, which have it for the backend already.
-        assert!(!stable_ctx.can_use_frontend_threads(false));
-        assert!(stable_ctx.can_use_frontend_threads(true));
-        assert!(!stable_no_boot.can_use_frontend_threads(true));
-        assert!(nightly_ctx.can_use_frontend_threads(false));
-        assert!(nightly_ctx.can_use_frontend_threads(true));
+    fn only_a_nightly_rustc_gets_remap_cwd_prefix_and_frontend_threads() {
+        let f = Fixture::new("nightly-only-flags");
+        let nightly = Ctx { rustc_nightly: true, allow_unstable_remap: true, ..f.ctx.clone() };
+        assert!(nightly.can_use_remap_cwd_prefix());
+        assert!(nightly.can_use_frontend_threads());
+        let release = Ctx { rustc_nightly: false, ..nightly.clone() };
+        assert!(!release.can_use_remap_cwd_prefix());
+        assert!(!release.can_use_frontend_threads());
+        let disallowed = Ctx { allow_unstable_remap: false, ..nightly };
+        assert!(!disallowed.can_use_remap_cwd_prefix());
     }
 
     /// The `-Zthreads` and `RUSTC_BOOTSTRAP` each unit's rustc gets.
     #[test]
-    fn stable_frontend_threads_only_where_forge_sets_rustc_bootstrap() {
-        let mut f = Fixture::new("stable-frontend-threads");
+    fn frontend_threads_go_to_every_large_unit_of_a_nightly_rustc() {
+        let mut f = Fixture::new("frontend-threads");
         f.ctx.no_store = true;
         f.ctx.threads = Some("4".into());
         f.ctx.llvm_threads = Some("4".into());
         f.ctx.adaptive_threads = true;
-        let stable = Ctx { rustc_nightly: false, rustc_bootstrap: true, ..f.ctx.clone() };
+        let release = Ctx { rustc_nightly: false, ..f.ctx.clone() };
+        let nightly = Ctx { rustc_nightly: true, ..f.ctx.clone() };
         let seen = f.dir.join("seen.txt");
         let compiler = vec!["/bin/sh".to_string()];
         let script = format!("printf '%s\\n' \"RUSTC_BOOTSTRAP=${{RUSTC_BOOTSTRAP-}}\" \"$@\" > '{}'", seen.display());
@@ -11880,26 +11819,14 @@ mod tests {
         let boot = |v: &str| format!("RUSTC_BOOTSTRAP={v}");
         // Forge adds nothing to what the tests were started with.
         let inherited = std::env::var("RUSTC_BOOTSTRAP").unwrap_or_default();
-        // A unit Forge compiles on stable: `RUSTC_BOOTSTRAP=1` for the
-        // backend, and the build's threads with it.
-        assert_eq!(run(&stable, &big, true), (boot("1"), vec!["-Zthreads=4".to_string()]));
-        // A unit LLVM compiles on stable: neither, whatever the front-end said.
-        assert_eq!(run(&stable, &big, false), (boot(&inherited), vec![]));
-        // A check (metadata only) on stable: neither.
-        let check = big.replace("--emit=dep-info,metadata,link", "--emit=dep-info,metadata");
-        assert_eq!(run(&stable, &check, false), (boot(&inherited), vec![]));
+        assert_eq!(run(&release, &big, false), (boot(&inherited), vec![]));
+        assert_eq!(run(&release, &big, true), (boot(&inherited), vec![]));
         // A crate with less than 150 kB of source keeps one thread (#1235).
         let small = f.dir.join("small/src/lib.rs");
         fs::create_dir_all(small.parent().unwrap()).unwrap();
         fs::write(&small, "pub fn f() {}\n").unwrap();
         let small_cmd = big.replace("/reg/foo-1.2.3/src/lib.rs", small.to_str().unwrap());
-        assert_eq!(run(&stable, &small_cmd, true), (boot("1"), vec![]));
-        // Without `__FORGE_RUSTC_BOOTSTRAP` (`RUSTC_BOOTSTRAP=-1` clears it,
-        // and the threads, in `Ctx::from_env`): no `-Zthreads` either.
-        let no_bootstrap = Ctx { rustc_bootstrap: false, ..stable.clone() };
-        assert_eq!(run(&no_bootstrap, &big, true).1, Vec::<String>::new());
-        // Nightly: every unit, without `RUSTC_BOOTSTRAP`.
-        let nightly = Ctx { rustc_nightly: true, rustc_bootstrap: false, ..f.ctx.clone() };
+        assert_eq!(run(&nightly, &small_cmd, true), (boot(&inherited), vec![]));
         assert_eq!(run(&nightly, &big, false), (boot(&inherited), vec!["-Zthreads=4".to_string()]));
         assert_eq!(run(&nightly, &big, true), (boot(&inherited), vec!["-Zthreads=4".to_string()]));
     }

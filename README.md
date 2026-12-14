@@ -19,7 +19,7 @@ The fleet installs Forge from the archives this repository publishes for [`laput
 
 ### From source
 
-`rust-toolchain.toml` pins `nightly-2026-11-13` for developing Forge itself. The backend also builds for stable Rust `1.100.1` and `1.99.1` (build either with `RUSTC_BOOTSTRAP=1 cargo +<version> build --release -p rustc_codegen_forge --target-dir target-stable` and register it with `forge setup --backend target-stable/release/librustc_codegen_forge.{dylib,so}`).
+`rust-toolchain.toml` pins `nightly-2026-11-13` for developing Forge itself. The published releases ship the backend for `nightly-2026-11-09`, the other nightly the backend builds for.
 
 ```sh
 git clone https://github.com/laputa-systems/forge.git && cd forge
@@ -99,7 +99,7 @@ Per-crate notes: [`forge-opt`](crates/forge-opt/README.md) (optimizer passes) an
 
 ## Status
 
-Forge ships prebuilt backends for **stable Rust (`1.100.1` and `1.99.1`)** and **nightly (`nightly-2026-11-13`)** and picks the matching plugin automatically for the active toolchain (selecting `1.100.1` when `rustup`'s default is `stable` and there is no `rust-toolchain.toml`; projects pinned to `1.99.1` or `nightly-2026-11-13` via `rust-toolchain.toml`, `RUSTUP_TOOLCHAIN`, or `forge +<toolchain>` automatically load their matching plugin). On stable toolchains (`1.100.1`, `1.99.1`), `RUSTC_BOOTSTRAP=1` is scoped strictly to the wrapped `rustc`/`rustdoc` invocations that load `-Zcodegen-backend=...` (plus Cargo's internal read-only `-Zunstable-options` config/`--unit-graph` queries when needed) — it is never exposed to the main Cargo build, `build.rs`, user proc-macros, LLVM-fallback crates, or `rustc` probes. Stable builds are for stable Rust code: because `RUSTC_BOOTSTRAP=1` is set on Forge-compiled crates (and not on build scripts or LLVM-fallback crates), use `forge +nightly-2026-11-13` or a `rust-toolchain.toml` for crates that use `#![feature(...)]`. Anything Forge cannot compile yet falls back to LLVM, one crate at a time, with one `forge: warning:` line naming the crate and the reason. That fallback covers build scripts, proc-macros by default, and a few crates such as `portable-atomic`'s 128-bit atomics. `forge build --llvm` compiles everything with LLVM.
+The Forge backend builds for two nightlies: **`nightly-2026-11-13`**, which Forge is developed with, and **`nightly-2026-11-09`**, which the releases ship. Forge picks the installed plugin that matches the active toolchain, chosen by `rust-toolchain.toml`, `RUSTUP_TOOLCHAIN`, `forge +<toolchain>` or `rustup`'s default. A build with any other toolchain is LLVM's. Anything Forge cannot compile yet falls back to LLVM, one crate at a time, with one `forge: warning:` line naming the crate and the reason. That fallback covers build scripts, proc-macros by default, and a few crates such as `portable-atomic`'s 128-bit atomics. `forge build --llvm` compiles everything with LLVM.
 
 ## License
 

@@ -1,9 +1,7 @@
 // High halves of 16-bit products and unsigned rounded averages on x86-64
 // (tests/run_x86_mulhi_avg.sh, #1249):
 // * `_mm{,256,512}_mulhi_ep{i,u}16` and `_mm{,256,512}_avg_ep{u8,u16}`,
-//   which rustc 1.99 and 1.100 build from `simd_cast`, `simd_mul`,
-//   `simd_add` and `simd_shr` on lanes twice as wide, and later releases
-//   from `llvm.x86.*` intrinsics;
+//   which rustc builds from `llvm.x86.*` intrinsics;
 // * the same chains written with the generic intrinsics, and chains that
 //   look alike but compute something else (shift by 15, mixed or signed
 //   operands, a product read twice), which must keep their own results.

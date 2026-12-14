@@ -115,7 +115,7 @@ fn toolchain(tc: &Result<Toolchain, String>, marker: Option<&Marker>) -> Check {
     const WHAT: &str = "toolchain";
     let install = format!(
         "rustup toolchain install {}, then build the plugin and run `forge setup`",
-        crate::build_info::STABLE_TOOLCHAIN
+        crate::build_info::BuildInfo::current().toolchain.as_deref().unwrap_or("nightly")
     );
     // Whatever a build gets instead: the plugin's toolchain is broken.
     if let Some(pinned) = marker.and_then(|m| m.toolchain.as_deref())
@@ -146,7 +146,7 @@ fn toolchain(tc: &Result<Toolchain, String>, marker: Option<&Marker>) -> Check {
     if let Some(why) = front::host_mismatch(tc.host()) {
         return Check::new(Level::Fail, WHAT, format!("{found}: {why}")).fix(install);
     }
-    let floating = matches!(name.as_str(), "nightly" | "stable" | "beta");
+    let floating = name == "nightly";
     if (matches!(tc.source, Source::Marker | Source::Project) && !floating) || tc.source.chosen() {
         return Check::new(Level::Pass, WHAT, found);
     }

@@ -34,7 +34,6 @@ use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
 use rustc_middle::mono::{MonoItem, Visibility};
 use rustc_middle::ty::TyCtxt;
 use rustc_session::config::{OptLevel, OutputType};
-#[cfg(forge_rustc_1_102)]
 use rustc_session::BorrowedIncrCompSession;
 use rustc_session::Session;
 use rustc_span::Symbol;
@@ -126,27 +125,10 @@ static LOWERED: std::sync::Mutex<Option<FxHashMap<Symbol, ForgeModule>>> = std::
 /// lowered); `FORGE_NO_LOWER_AHEAD=1` turns it off.
 pub(crate) fn lower_ahead(tcx: TyCtxt<'_>) {
     use rustc_data_structures::sync::{IntoDynSyncSend, par_map};
-    #[cfg(forge_rustc_1_102)]
     let threads = {
         use rustc_session::config::JobsMode;
         let JobsMode::Parallel(threads) = tcx.sess.opts.jobs.frontend else { return };
         threads.get()
-    };
-    #[cfg(not(forge_rustc_1_102))]
-    let threads = {
-        if !rustc_data_structures::sync::is_dyn_thread_safe() {
-            return;
-        }
-        let parsed = tcx.sess.opts.unstable_opts.threads.as_deref().and_then(|s| s.parse::<usize>().ok());
-        let threads = match parsed {
-            Some(0) => std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
-            Some(n) => n,
-            None => 1,
-        };
-        if threads <= 1 {
-            return;
-        }
-        threads
     };
     if crate::env_flag("FORGE_NO_LOWER_AHEAD")
         || tcx.sess.opts.optimize == OptLevel::No
@@ -203,8 +185,6 @@ fn crate_private<'tcx>(tcx: TyCtxt<'tcx>, instance: rustc_middle::ty::Instance<'
         _ => return false,
     };
     let attrs = tcx.codegen_fn_attrs(def_id);
-    // `#[no_mangle]` is a flag in rustc 1.100 and a symbol name in newer
-    // ones: `contains_extern_indicator` sees it, and `#[export_name]`, in both.
     !(attrs.contains_extern_indicator()
         || attrs.flags.intersects(CodegenFnAttrFlags::USED_COMPILER | CodegenFnAttrFlags::USED_LINKER)
         || !attrs.foreign_item_symbol_aliases.is_empty()
@@ -254,10 +234,7 @@ fn opt_size_of(policy: crate::backend::InlinePolicy) -> crate::backend::ir::OptS
 /// Whether identical function bodies may share code: `-Z merge-functions`
 /// (the target's setting when not given), off only when it is `disabled`.
 fn merge_functions_enabled(tcx: TyCtxt<'_>) -> bool {
-    #[cfg(forge_rustc_1_100)]
     let merge = tcx.sess.merge_functions();
-    #[cfg(not(forge_rustc_1_100))]
-    let merge = tcx.sess.opts.unstable_opts.merge_functions.unwrap_or(tcx.sess.target.merge_functions);
     merge != rustc_target::spec::MergeFunctions::Disabled
 }
 
@@ -627,8 +604,6 @@ pub(crate) fn lto_assembly_objects(outputs: &rustc_session::config::OutputFilena
             bytecode: None,
             assembly: None,
             llvm_ir: None,
-            #[cfg(not(forge_rustc_1_100))]
-            links_from_incr_cache: Vec::new(),
         })
     }).collect()
 }
@@ -720,8 +695,6 @@ pub(crate) fn deferred_objects(outputs: &rustc_session::config::OutputFilenames)
             bytecode: None,
             assembly: None,
             llvm_ir: None,
-            #[cfg(not(forge_rustc_1_100))]
-            links_from_incr_cache: Vec::new(),
         })
         .collect())
 }
@@ -1689,8 +1662,6 @@ fn emit_module(
                 bytecode: None,
                 assembly: None,
                 llvm_ir: ir_file,
-                #[cfg(not(forge_rustc_1_100))]
-                links_from_incr_cache: Vec::new(),
             });
         }
         // A failed copy can leave a partial or read-only output behind.
@@ -1828,8 +1799,6 @@ fn emit_module(
         bytecode: None,
         assembly: None,
         llvm_ir: ir_file,
-        #[cfg(not(forge_rustc_1_100))]
-        links_from_incr_cache: Vec::new(),
     })
 }
 
@@ -1845,7 +1814,6 @@ impl ExtraBackendMethods for ForgeDriver {
         ForgeModule::new(mcx.module, compile_options(tcx))
     }
 
-    #[cfg(forge_rustc_1_100)]
     fn compile_codegen_unit(
         &self,
         tcx: TyCtxt<'_>,
@@ -1855,14 +1823,6 @@ impl ExtraBackendMethods for ForgeDriver {
         compile_codegen_unit_impl(tcx, cgu_name)
     }
 
-    #[cfg(not(forge_rustc_1_100))]
-    fn compile_codegen_unit(
-        &self,
-        tcx: TyCtxt<'_>,
-        cgu_name: Symbol,
-    ) -> (ModuleCodegen<ForgeModule>, u64) {
-        compile_codegen_unit_impl(tcx, cgu_name)
-    }
 }
 
 fn compile_codegen_unit_impl(tcx: TyCtxt<'_>, cgu_name: Symbol) -> (ModuleCodegen<ForgeModule>, u64) {
@@ -1915,13 +1875,8 @@ impl WriteBackendMethods for ForgeDriver {
         Arc::new(|_, _| ())
     }
 
-    #[cfg(all(forge_rustc_1_100, not(forge_rustc_2026_11_09)))]
+    #[cfg(not(forge_rustc_2026_11_09))]
     fn target_machine_factory(&self, _sess: &Session, _opt_level: OptLevel) -> TargetMachineFactoryFn<Self> {
-        Arc::new(|_, _| ())
-    }
-
-    #[cfg(not(forge_rustc_1_100))]
-    fn target_machine_factory(&self, _sess: &Session, _opt_level: OptLevel, _target_features: &[String]) -> TargetMachineFactoryFn<Self> {
         Arc::new(|_, _| ())
     }
 
@@ -1950,23 +1905,10 @@ impl WriteBackendMethods for ForgeDriver {
             .unwrap_or_else(|err| dcx.fatal(err))
     }
 
-    #[cfg(forge_rustc_1_102)]
     fn run_thin_lto(
         _cgcx: &CodegenContext,
         prof: &SelfProfilerRef,
         _incr_comp_session: Option<&BorrowedIncrCompSession>,
-        dcx: rustc_errors::DiagCtxtHandle<'_>,
-        _exported_symbols_for_lto: &[String],
-        _each_linked_rlib_for_lto: &[PathBuf],
-        modules: Vec<ThinLtoInput<Self>>,
-    ) -> (Vec<ThinModule<Self>>, Vec<WorkProduct>) {
-        run_thin_lto_impl(prof, dcx, modules)
-    }
-
-    #[cfg(not(forge_rustc_1_102))]
-    fn run_thin_lto(
-        _cgcx: &CodegenContext,
-        prof: &SelfProfilerRef,
         dcx: rustc_errors::DiagCtxtHandle<'_>,
         _exported_symbols_for_lto: &[String],
         _each_linked_rlib_for_lto: &[PathBuf],

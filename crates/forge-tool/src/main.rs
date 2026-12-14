@@ -852,7 +852,7 @@ fn version_request(argv: &[String]) -> Option<bool> {
 #[test]
 fn version_requests_are_cargos_version_flags() {
     let req = |items: &[&str]| version_request(&items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
-    for short in [&["--version"][..], &["-V"], &["+nightly", "-V"], &["+1.100.1", "--version"]] {
+    for short in [&["--version"][..], &["-V"], &["+nightly", "-V"], &["+nightly-2026-11-09", "--version"]] {
         assert_eq!(req(short), Some(false), "{short:?}");
     }
     for long in [&["-vV"][..], &["-Vv"], &["--version", "--verbose"], &["--verbose", "-V"], &["-v", "--version"], &["+nightly", "-vvV"]] {

@@ -105,17 +105,16 @@ fn at(path: &Path) -> String {
 fn rustdoc_gets_cargos_argfile_after_the_flags_forge_adds() {
     let dir = Dir::new("doctest");
     // The options Forge reads are in the file: a musl doc test from
-    // another host links with rust-lld, and the backend flag Forge added
-    // needs RUSTC_BOOTSTRAP on a stable toolchain.
+    // another host links with rust-lld.
     let (argfile, args) = dir.cargo_argfile(&[MUSL_DOCTEST, &[BACKEND]].concat());
-    let env = [("__FORGE_RUSTDOC_BACKEND_FLAG", BACKEND), ("__FORGE_RUSTC_BOOTSTRAP", "1")];
+    let env = [("__FORGE_RUSTDOC_BACKEND_FLAG", BACKEND)];
     succeeded(&dir.forge(&[at(&argfile).as_str()], &env));
     let log = dir.log("rustdoc").expect("rustdoc did not run");
     // Not the 100 KiB of arguments on the command line: the file, as it is.
     assert_eq!(logged(&log, "arg:"), [RUST_LLD[0].to_string(), RUST_LLD[1].to_string(), at(&argfile)]);
     assert_eq!(logged(&log, "file:"), args);
     assert_eq!(fs::read_to_string(&argfile).unwrap(), args.join("\n") + "\n");
-    assert!(log.contains("\nRUSTC_BOOTSTRAP=1\n") && log.contains("\n__FORGE_RUSTDOC=unset\n"), "{log}");
+    assert!(log.contains("\nRUSTC_BOOTSTRAP=unset\n") && log.contains("\n__FORGE_RUSTDOC=unset\n"), "{log}");
     assert!(dir.log("rustc").is_none());
 }
 

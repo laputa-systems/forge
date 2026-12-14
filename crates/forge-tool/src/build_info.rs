@@ -1,11 +1,6 @@
 //! What this `forge` is: `forge --forge-version` and the toolchains its
 //! backend can be built for.
 
-/// The primary stable rustc toolchain Forge builds a backend for.
-pub const STABLE_TOOLCHAIN: &str = STABLE_TOOLCHAINS[0];
-/// All stable rustc toolchains Forge builds a backend for (primary first).
-pub const STABLE_TOOLCHAINS: &[&str] = &["1.100.1", "1.99.1"];
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuildInfo {
     /// `v<crate version>`.
@@ -30,7 +25,7 @@ impl BuildInfo {
     pub fn describe(&self) -> String {
         let mut s = self.headline();
         if let Some(tc) = &self.toolchain {
-            s += &format!("\ntoolchain {} (stable), {tc}", STABLE_TOOLCHAINS.join(", "));
+            s += &format!("\ntoolchain {tc}");
         }
         s += &format!("\nhost {}", crate::wrapper::HOST_TARGET);
         s
@@ -60,6 +55,6 @@ mod tests {
         assert!(info.toolchain.is_some());
         let desc = info.describe();
         assert_eq!(desc.lines().next(), Some(info.headline().as_str()));
-        assert!(desc.contains("1.100.1") && desc.contains("1.99.1"), "{desc}");
+        assert_eq!(desc.lines().nth(1), Some(format!("toolchain {}", info.toolchain.unwrap()).as_str()));
     }
 }

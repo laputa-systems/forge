@@ -190,7 +190,6 @@ fn aarch64_asm_is_assembled_with_its_target_features() {
         assert!(!llvm.is_empty());
         assert_eq!(forge, llvm, "-Copt-level={opt}");
     }
-    // Before 1.100, rustc's LLVM build lacks a naked function's features.
     let naked = r#"
 #![feature(naked_functions_target_feature)]
 
@@ -234,7 +233,7 @@ fn x86_64_level_target_features_match_llvm() {
         if !flags.is_empty() {
             cmd.arg(format!("-Ctarget-feature={flags}"));
         }
-        let out = cmd.env("RUSTC_BOOTSTRAP", "1").output().unwrap();
+        let out = cmd.output().unwrap();
         assert!(out.status.success(), "{cpu} {flags}: {}", String::from_utf8_lossy(&out.stderr));
         let mut features: Vec<String> = String::from_utf8_lossy(&out.stdout)
             .lines()
