@@ -56,7 +56,7 @@ future full archive. Next qualify the original .09 scaling closure,
 retaining its six MulAssign and two Mul routes, then link the quotient.
 This is not the full native quotient or full archive.
 
-Backend SHA-256: `9fc41eb75f64b5056e46dfd16f20108fb40844f02abbdd8452508e2fa4826d42`.
+Current backend SHA-256: `9b132513891505a1f8ae20a73bbac0870c7f2548bbb1a14048d256a3f197e41c`.
 
 ## Scaling oracle
 
@@ -80,3 +80,26 @@ digests. The four remaining imports are the original `from_parts`,
 `MulAssign`, `Mul` and `i32::max`; the optimized object has no panic import.
 The mode does not write or link the witness. The next gate is a native
 closure, paired to the pinned reference above.
+
+### Native scaling link
+
+The `complex-scale-objects` replay builds the same .09 root plus the original
+hidden providers from .00 (construct and reinterpret), .01 (tracked
+`CastFrom<u32> for u128` and its `CastInto` leaf), .03 (signed `i32::max`),
+and .14 (unsigned `BitAnd`, `BitOr`, and `Shl<u32>`). The other
+`CastFrom` monomorphization in the owner ledger is not part of this closure.
+Only private constants may accompany these definitions. The combined objects
+leave precisely the two previously qualified tracked arithmetic imports.
+The emit is for a private link witness, not a compiler-builtins archive.
+
+Replay `mulassign-object`, `fmod-mul`, and the existing
+`asterinas-binary128-mul-oracle/emit-mul.sh` against the same pinned capture.
+Pass the five-object `complex-scale-witness` directory, `mulassign-12.o`,
+`fmod-mul-witness/mul-12.o`, `forge-quad-mul-probe.o`, and pinned `rust-lld`
+to `sh run-scale-native.sh`, followed by a fresh scratch output directory.
+The runner links only native Forge implementations and a freestanding
+integer-only C driver; it rejects a wrong exponent or missing multiply
+provider or the original .01 cast. The reference runner remains separate.
+The native link passed all 262,694 independent scaling checks and matched
+the pinned LLVM receipt bit-for-bit on all 5,600 raw NaN outcomes. This
+qualifies scaling only, not complex division or the full archive.

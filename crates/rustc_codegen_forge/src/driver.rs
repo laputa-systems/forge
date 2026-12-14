@@ -4242,6 +4242,7 @@ pub(crate) fn audit_complex_scale<'tcx>(
     assign: rustc_middle::ty::Instance<'tcx>,
     mul: rustc_middle::ty::Instance<'tcx>,
     parts: rustc_middle::ty::Instance<'tcx>,
+    providers: Option<[(u8, rustc_middle::ty::Instance<'tcx>); 9]>,
 ) -> Result<(), forge::Error> {
     use forge_ir::{InstData, Linkage, Type};
     use object::{Object, ObjectSymbol};
@@ -4283,5 +4284,58 @@ pub(crate) fn audit_complex_scale<'tcx>(
     }
     eprintln!("QCD_SCALE_ARITH\t6\t2");
     eprintln!("QCD_SCALE_NATIVE\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+    let Some(providers) = providers else { return Ok(()); };
+    use std::collections::BTreeSet;
+    use std::io::Write;
+    let mut objects = vec![(9, bytes)];
+    let mut bodies = BTreeSet::new();
+    let mut dependencies = BTreeSet::new();
+    let expected_external = [assign, mul].into_iter()
+        .map(|i| crate::instance_symbol_name(tcx, i)).collect::<BTreeSet<_>>();
+    for group in [0, 1, 3, 14] {
+        let mut cx = ModuleCx::new(tcx);
+        cx.quad_complex_stage.extend(providers.map(|(_, i)| i));
+        let members: Vec<_> = providers.iter().filter_map(|&(g, i)| (g == group).then_some(i)).collect();
+        for &i in &members { cx.declare_instance(i, Linkage::Hidden); }
+        for &i in &members { crate::base::codegen_fn(&mut cx, i); }
+        cx.finalize_constants();
+        if !cx.asm.is_empty() || !cx.asm_syms.is_empty()
+            || cx.module.decls.datas.iter().any(|d| d.linkage != Linkage::Local || d.kind != forge_ir::DataKind::ReadOnly)
+        {
+            return Err(fail(&format!("unexpected .{group:02} provider data or assembly")));
+        }
+        forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+        let bytes = crate::backend::compile_module(cx.module, &options).map_err(|e| fail(&format!(".{group:02}: {e}")))?;
+        let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+        if obj.format() != object::BinaryFormat::Elf || obj.kind() != object::ObjectKind::Relocatable
+            || obj.architecture() != object::Architecture::X86_64
+        { return Err(fail("unexpected provider object type")); }
+        let expected = members.iter().map(|&i| crate::instance_symbol_name(tcx, i)).collect::<BTreeSet<_>>();
+        let actual = obj.symbols().filter(|s| s.is_definition() && s.is_global())
+            .filter_map(|s| s.name().ok()).collect::<BTreeSet<_>>();
+        if actual != expected { return Err(fail("changed provider ownership")); }
+        bodies.extend(expected);
+        for sym in obj.symbols().filter(|s| s.is_undefined()) {
+            if let Ok(name) = sym.name() && !name.is_empty() {
+                dependencies.insert(name.to_owned());
+                eprintln!("QCD_SCALE_PROVIDER_IMPORT\t{group:02}\t{name}");
+            }
+        }
+        eprintln!("QCD_SCALE_PROVIDER\t{group:02}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+        objects.push((group, bytes));
+    }
+    let root = object::File::parse(&*objects[0].1).map_err(|e| fail(&e.to_string()))?;
+    for sym in root.symbols().filter(|s| s.is_undefined()) {
+        if let Ok(name) = sym.name() && !name.is_empty() { dependencies.insert(name.to_owned()); }
+    }
+    let unresolved = dependencies.iter().map(String::as_str).filter(|name| !bodies.contains(name)).collect::<BTreeSet<_>>();
+    if unresolved != expected_external { return Err(fail(&format!("unexpected unresolved scaling providers {unresolved:?}"))); }
+    let out = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing private output directory"))?
+        .join("complex-scale-witness");
+    std::fs::create_dir(&out).map_err(|e| fail(&e.to_string()))?;
+    for (group, bytes) in objects {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(out.join(format!("scale-{group:02}.o")))
+            .and_then(|mut f| f.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+    }
     Ok(())
 }

@@ -555,6 +555,8 @@ impl CodegenBackend for ForgeCodegenBackend {
                     || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP")
                     || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR")
                     || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE_OBJECTS")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE"))
         {
             tcx.dcx().fatal("complex census requires the selected Div primitive alone");
         }

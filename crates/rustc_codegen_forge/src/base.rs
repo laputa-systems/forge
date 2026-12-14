@@ -5075,22 +5075,38 @@ fn audit_original_complex_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -
     if ledger.finalize().to_hex().as_str() != "c8a02acfbc5e1d13c62861723f7d358725e66777b05a0af7aa118756181ef942"
     { refuse("changed exact complex owner ledger"); }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE") {
-        let exact = |hash, group| {
-            let mut matches = seen.iter().copied().filter(|&i| quad_instance_hash(tcx, i) == hash);
+        let exact = |hash, group, args: Option<[Ty<'tcx>; 2]>| {
+            let mut matches = seen.iter().copied().filter(|&i| quad_instance_hash(tcx, i) == hash
+                && args.is_none_or(|types| i.args.len() == types.len()
+                    && types.into_iter().enumerate().all(|(j, t)| i.args.type_at(j) == t)));
             let root = matches.next().unwrap_or_else(|| refuse("missing scaling owner"));
             let name = crate::instance_symbol_name(tcx, root);
             let expected = format!("compiler_builtins.194c668b7234616b-cgu.{group}\tExternal\tHidden\t{name}");
             if matches.next().is_some() || !owners.get(&root).is_some_and(|rows| rows.as_slice() == [expected]) {
-                refuse("changed scaling owner");
+                refuse(&format!("changed scaling owner {hash:?} .{group} {args:?}"));
             }
             root
         };
-        let scale = exact((1822944698280730987, 3863588873522121138), "09");
-        let assign = exact((487512371845802820, 7874044970876521936), "12");
-        let mul = exact((487512371845802820, 3764428897626141790), "12");
-        let parts = exact((1822944698280730987, 1251058491200387584), "00");
-        crate::driver::audit_complex_scale(tcx, scale, assign, mul, parts)
+        let scale = exact((1822944698280730987, 3863588873522121138), "09", None);
+        let assign = exact((487512371845802820, 7874044970876521936), "12", None);
+        let mul = exact((487512371845802820, 3764428897626141790), "12", None);
+        let parts = exact((1822944698280730987, 1251058491200387584), "00", None);
+        let providers = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE_OBJECTS").then(|| [
+            (0, parts),
+            (0, exact((1822944698280730987, 17590633265264641392), "00", None)),
+            (0, exact((487512371845802820, 18169631924350735896), "00", None)),
+            (1, exact((1822944698280730987, 16966195933744972982), "01", Some([tcx.types.u128, tcx.types.u32]))),
+            (1, exact((1822944698280730987, 619638542258826904), "01", None)),
+            (3, exact((487512371845802820, 18376136668546734296), "03", None)),
+            (14, exact((487512371845802820, 15978961745695964364), "14", None)),
+            (14, exact((487512371845802820, 632973982115571027), "14", None)),
+            (14, exact((487512371845802820, 12317277108416977915), "14", None)),
+        ]);
+        crate::driver::audit_complex_scale(tcx, scale, assign, mul, parts, providers)
             .unwrap_or_else(|e| refuse(&e.to_string()));
+        if providers.is_some() {
+            tcx.dcx().fatal("QCD_SCALE_OBJECTS_END: private scaling witnesses only; no archive");
+        }
         tcx.dcx().fatal("QCD_SCALE_END: original scale root compiled in memory; no archive");
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP") {
