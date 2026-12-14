@@ -29,15 +29,19 @@
 
 use measure
 
-type Entry = {kind: Str, name: Str, deps: Str, source: Str}
+enum Kind: Str { Case = "case", Sweep = "sweep" }
+
+enum Verdict: Str { Passed = "ok", Skipped = "skip", CannotCompile = "COMPILE", Mismatched = "MISMATCH" }
+
+type Entry = {kind: Kind, name: Str, deps: Str, source: Str}
 
 type Settings = {here: Path, out: Path, plugin: Str, cargo: Str, host: Str, host_llvm: Bool, jobs: Int}
 
-type Outcome = {kind: Str, name: Str, result: Str, detail: Str}
+type Outcome = {kind: Kind, name: Str, result: Verdict, detail: Str}
 
 type Build = {code: Int, log: Str}
 
-type Ran = {code: Str, stdout: Bytes}
+type Ran = {code: Int?, stdout: Bytes}
 
 pure manifest(package: Str, deps: Str) -> Str {
   f"[package]\nname = \"{package}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\n{deps}\n\n[profile.release]\npanic = \"abort\"\ndebug = false\n"
@@ -51,7 +55,7 @@ proc entries(here: Path, want_cases: Bool, want_sweep: Bool, names: List[Str]) -
       let source = file.read_text()?
       let deps = [line.byte_slice(10) for line in source.split("\n") if line.starts_with("//! deps: ") and line.byte_len() > 10]
       let name = file.name()
-      found += [Entry(kind: "case", name: name.byte_slice(0, length: name.byte_len() - 3), deps: deps.join("\n"), source: source)]
+      found += [Entry(kind: Case, name: name.byte_slice(0, length: name.byte_len() - 3), deps: deps.join("\n"), source: source)]
     }
   }
   if want_sweep {
@@ -64,7 +68,7 @@ proc entries(here: Path, want_cases: Bool, want_sweep: Bool, names: List[Str]) -
       let parts = line.split("=", maxsplit: 1)
       let name = parts[0].trim()
       let spec = if parts.len() > 1 and parts[1].trim() != "" { parts[1].trim() } else { "\"*\"" }
-      found += [Entry(kind: "sweep", name: name, deps: f"{name} = {spec}", source: "fn main() {\n    println!(\"ok\");\n}\n")]
+      found += [Entry(kind: Sweep, name: name, deps: f"{name} = {spec}", source: "fn main() {\n    println!(\"ok\");\n}\n")]
     }
   }
   if !names.is_empty() {
@@ -129,15 +133,15 @@ proc first_error(log: Str) -> Result[Str] {
   clip(if lines.is_empty() { "?" } else { lines[lines.len() - 1] })
 }
 
+pure exit_text(code: Int?) -> Str {
+  if code == null { "timeout" } else { f"{code}" }
+}
+
 proc run_binary(binary: Path, cwd: Path) -> Result[Ran] {
   match measure.measured([binary.display()], cwd: cwd, timeout: 120s) {
-    Ok(done) => Ran(code: f"{done.code}", stdout: done.stdout)
-    Err(error) => {
-      if error.message != "process timed out" {
-        return Err(error)
-      }
-      Ran(code: "timeout", stdout: b"")
-    }
+    Ok(done) => Ran(code: done.code, stdout: done.stdout)
+    Err(is Timeout) => Ran(code: null, stdout: b"")
+    Err(error) => return Err(error)
   }
 }
 
@@ -154,12 +158,12 @@ proc check_entry(settings: Settings, entry: Entry) -> Result[Outcome] {
   let reference = build(settings, package_dir, "llvm")?
   fp"{out}/logs/{name}.llvm.log".write(reference.log)?
   if reference.code != 0 {
-    return Ok(Outcome(kind: kind, name: name, result: "skip", detail: first_error(reference.log)?))
+    return Ok(Outcome(kind: kind, name: name, result: Skipped, detail: first_error(reference.log)?))
   }
   let ours = build(settings, package_dir, "forge")?
   fp"{out}/logs/{name}.forge.log".write(ours.log)?
   if ours.code != 0 {
-    return Ok(Outcome(kind: kind, name: name, result: "COMPILE", detail: first_error(ours.log)?))
+    return Ok(Outcome(kind: kind, name: name, result: CannotCompile, detail: first_error(ours.log)?))
   }
   let sub = if settings.host_llvm { f"{settings.host}/release" } else { "release" }
   let left = run_binary(fp"{out}/llvm/{sub}/{package}", out)?
@@ -167,11 +171,11 @@ proc check_entry(settings: Settings, entry: Entry) -> Result[Outcome] {
   if left.code != right.code or left.stdout != right.stdout {
     fp"{out}/logs/{name}.llvm.out".write(left.stdout)?
     fp"{out}/logs/{name}.forge.out".write(right.stdout)?
-    let detail = f"exit {left.code} vs {right.code}, stdout {left.stdout.len()} vs {right.stdout.len()} bytes (logs/{name}.*.out)"
-    return Ok(Outcome(kind: kind, name: name, result: "MISMATCH", detail: detail))
+    let detail = f"exit {exit_text(left.code)} vs {exit_text(right.code)}, stdout {left.stdout.len()} vs {right.stdout.len()} bytes (logs/{name}.*.out)"
+    return Ok(Outcome(kind: kind, name: name, result: Mismatched, detail: detail))
   }
-  let detail = if kind == "case" { f"{left.stdout.len()} bytes of output, exit {left.code}" } else { "" }
-  Outcome(kind: kind, name: name, result: "ok", detail: detail)
+  let detail = if kind == Case { f"{left.stdout.len()} bytes of output, exit {exit_text(left.code)}" } else { "" }
+  Outcome(kind: kind, name: name, result: Passed, detail: detail)
 }
 
 var words = args
@@ -223,10 +227,10 @@ while next < todo.len() {
   next = end
 }
 
-let ok = [r for r in results if r.result == "ok"].len()
-let compile = [r for r in results if r.result == "COMPILE"].len()
-let mismatch = [r for r in results if r.result == "MISMATCH"].len()
-let skipped = [r for r in results if r.result == "skip"].len()
+let ok = [r for r in results if r.result == Passed].len()
+let compile = [r for r in results if r.result == CannotCompile].len()
+let mismatch = [r for r in results if r.result == Mismatched].len()
+let skipped = [r for r in results if r.result == Skipped].len()
 let summary = f"{ok}/{results.len() - skipped} ok, {compile} cannot compile, {mismatch} output mismatch ({skipped} skipped: LLVM cannot build them here)"
 var report = [f"# Forge crate corpus\n\n{summary}\n\n| kind | entry | result | detail |\n|---|---|---|---|\n"]
 for r in results {

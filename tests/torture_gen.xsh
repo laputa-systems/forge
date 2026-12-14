@@ -648,11 +648,8 @@ proc run_exe(settings: Settings, exe: Path) -> Result[Exe?] {
     Ok(done) => {
       ran = Exe(code: done.code, stdout: done.stdout, stderr: done.stderr)
     }
-    Err(error) => {
-      if error.message != "process timed out" {
-        return Err(error)
-      }
-    }
+    Err(is Timeout) => {}
+    Err(error) => return Err(error)
   }
   Ok(ran)
 }

@@ -16,7 +16,14 @@ type Compiled = {binary: Path?, seconds: Float, error: Str}
 
 type Ran = {seconds: Float?, output: Str}
 
-type Row = {name: Str, status: Str, error: Str, llvm_compile: Float, llvm_run: Float?, forge_compile: Float, forge_run: Float?, ran_forge: Bool}
+enum RowStatus: Str {
+  Passed = "ok",
+  CompileFailed = "forge compile failed",
+  Crashed = "forge binary crashed",
+  Mismatched = "OUTPUT MISMATCH",
+}
+
+type Row = {name: Str, status: RowStatus, error: Str, llvm_compile: Float, llvm_run: Float?, forge_compile: Float, forge_run: Float?, ran_forge: Bool}
 
 proc compile_one(rustc: Str, src: Path, out: Path, opt: Str, plugin: Str, sysroot: Str) -> Result[Compiled] {
   var argv = [rustc, "+nightly"]
@@ -96,12 +103,12 @@ for src in fp"{parsed.dir}".glob("*.rs")? {
   }
   let forge = compile_one(rustc, src, fp"{out_dir}/{name}.forge", parsed.opt, parsed.plugin, parsed.sysroot)?
   let reference = best_run(llvm_bin, parsed.runs)?
-  var status = "ok"
+  var status: RowStatus = Passed
   var error = ""
   var forge_run: Float? = null
   var ran_forge = false
   if forge.binary == null {
-    status = "forge compile failed"
+    status = CompileFailed
     error = measure.last_line(forge.error)
     eprint f"--- {name}: forge compile failed:\n{forge.error}"
   } else {
@@ -109,10 +116,10 @@ for src in fp"{parsed.dir}".glob("*.rs")? {
     forge_run = ours.seconds
     ran_forge = true
     if ours.seconds == null {
-      status = "forge binary crashed"
+      status = Crashed
       error = ours.output
     } else if ours.output != reference.output {
-      status = "OUTPUT MISMATCH"
+      status = Mismatched
       error = f"llvm={json.encode(head(reference.output, 200))?} forge={json.encode(head(ours.output, 200))?}"
     }
   }
@@ -147,7 +154,7 @@ for row in rows {
       ratio = f"{(ours / llvm_run).format(2)}x"
     }
   }
-  let speedup = if row.status == "ok" { f"{(row.llvm_compile / row.forge_compile).format(2)}x" } else { "-" }
+  let speedup = if row.status == Passed { f"{(row.llvm_compile / row.forge_compile).format(2)}x" } else { "-" }
   print f"| {row.name} | {row.status} | {row.llvm_compile.format(2)}s | {row.forge_compile.format(2)}s | {speedup} | {llvm_run.format(3)}s | {shown} | {ratio} |"
 }
 if parsed.json != "" {
