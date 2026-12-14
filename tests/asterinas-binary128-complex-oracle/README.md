@@ -57,3 +57,17 @@ retaining its six MulAssign and two Mul routes, then link the quotient.
 This is not the full native quotient or full archive.
 
 Backend SHA-256: `9a86d56834e7b2054dd1f0d9c15af7e271b2d9fda9a501994cdf9d16aaaf3078`.
+
+## Scaling oracle
+
+Run `sh run-scale-reference.sh PINNED_ARCHIVE RUST_LLD NEW_OUTPUT`
+on Linux x86-64. The exact LLVM-built original generic
+`scalbn::<f128>` is defined in reference CGU .01 (the Forge owner
+ledger records .09). A separate integer-significand oracle checks
+262,694 finite, zero and infinite inputs with exact ties-to-even,
+including gradual underflow, rounding back to normal, overflow,
+both signed zeros, and extreme signed i32 exponents. Another 5,600
+one-hot NaN payloads are captured raw for differential testing,
+not claimed by the independent oracle. The exponent off-by-one
+control is rejected and omitting the original provider fails to link.
+Nothing here qualifies native Forge scaling.
