@@ -9,7 +9,7 @@ out=$root/$mode
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "30d44b76654195140e0dcdadd23638217b34d055736c41878339e11d2701228f" "$plugin" | sha256sum -c -
+  "abf586ef8977a9aeab246637255c05d78f3e86cdc7618b13502c3db170cc6c14" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -27,6 +27,9 @@ case $mode in
  complex-cmp) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP=1 FORGE_VERIFY=1); receipt='QCD_CMP_END:';;
  complex-scale) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE=1 FORGE_VERIFY=1); receipt='QCD_SCALE_END:';;
  complex-scale-objects) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE_OBJECTS=1 FORGE_VERIFY=1); receipt='QCD_SCALE_OBJECTS_END:';;
+ complex-finite) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE=1 FORGE_VERIFY=1); receipt='QCD_FINITE_END:';;
+ complex-finite-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE=1); receipt='complex census requires the selected Div primitive alone';;
+ complex-finite-mixed) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_SIGN=1 FORGE_VERIFY=1); receipt='complex census requires the selected Div primitive alone';;
  complex-sign) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_SIGN=1 FORGE_VERIFY=1); receipt='QCD_SIGN_END:';;
  complex-sign-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_SIGN=1); receipt='complex census requires the selected Div primitive alone';;
  complex-stage-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE=1); receipt='complex census requires the selected Div primitive alone';;
@@ -111,7 +114,12 @@ env -i PATH=/work/tc09/bin:/usr/bin:/bin LD_LIBRARY_PATH=/work/tc09/lib \
     "${argv[@]}" "-Zcodegen-backend=$plugin" -Clto=off "${extra[@]}" >"$out/stdout" 2>"$out/stderr" || rc=$?
 test "$rc" -eq 1
 grep -F "$receipt" "$out/stderr"
-if [[ $mode == complex-sign ]]; then
+if [[ $mode == complex-finite ]]; then
+    test -f "$out/complex-finite-00.o"
+    grep -Fx $'QCD_FINITE_NATIVE\t7248\t287b7a57eece300e9741637da5dd327f00e85c715e3c1fb253a1b8265abb79d5' "$out/stderr"
+    printf '%s  %s\n' 47807843220b263db7944c5bda63f9f2ebd383f8ac9599573b713cc58ff45c41 "$out/complex-finite-00.o" | sha256sum -c -
+    test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name complex-finite-00.o -print)"
+elif [[ $mode == complex-sign ]]; then
     test -f "$out/complex-sign-00.o"
     grep -Fx $'QCD_SIGN_NATIVE\t4936\t68be8edfa5c84c2fda3d1e415ca14443d255b7468ac1318492d989c013df20ef' "$out/stderr"
     printf '%s  %s\n' 00db1bd02966b794872e6a356e168bfb1e626b08b0a1ca1ad26b8bb3d1b16928 "$out/complex-sign-00.o" | sha256sum -c -
@@ -168,9 +176,9 @@ elif [[ $mode == div-objects || $mode == primitive-objects ]]; then
 else
 test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout -print)"
 fi
-if [[ $mode == complex-sign-naked || $mode == complex-owners-naked || $mode == complex-constructor-naked || $mode == complex-stage-naked || $mode == complex-cmp-naked || $mode == complex-scale-naked || $mode == complex-scale-objects-naked || $mode == complex-cmp-mixed ]]; then
+if [[ $mode == complex-finite-naked || $mode == complex-finite-mixed || $mode == complex-sign-naked || $mode == complex-owners-naked || $mode == complex-constructor-naked || $mode == complex-stage-naked || $mode == complex-cmp-naked || $mode == complex-scale-naked || $mode == complex-scale-objects-naked || $mode == complex-cmp-mixed ]]; then
     ! grep -q '^QCD_' "$out/stderr"
-elif [[ $mode == complex-sign || $mode == complex-owners || $mode == complex-constructor || $mode == complex-stage || $mode == complex-cmp || $mode == complex-scale || $mode == complex-scale-objects ]]; then
+elif [[ $mode == complex-finite || $mode == complex-sign || $mode == complex-owners || $mode == complex-constructor || $mode == complex-stage || $mode == complex-cmp || $mode == complex-scale || $mode == complex-scale-objects ]]; then
     grep -E '^QCD_(SRET|ROW)' "$out/stderr" | sha256sum | grep -Fx '8585f906fb1c2b095a4f42f03582dacf6d5139d366bef337de2d8f315487d0a9  -'
     if [[ $mode == complex-scale || $mode == complex-scale-objects ]]; then
         grep -Fx $'QCD_SCALE_ARITH\t6\t2' "$out/stderr"

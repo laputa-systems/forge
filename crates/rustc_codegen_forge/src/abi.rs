@@ -1844,7 +1844,11 @@ fn codegen_call<'tcx>(
                 && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 3863588873522121138)
                 && target == (487512371845802820, 3764428897626141790)
                 && matches!(site, Some(22 | 59));
-            if !fmod_mul && !complex_arith && !scale_mul && (!fx.mcx.quad_rint_stage.contains(&fx.instance)
+            let canonicalize_mul = fx.mcx.quad_complex_stage.contains(&fx.instance)
+                && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 16503911257891525226)
+                && target == (487512371845802820, 3764428897626141790)
+                && site == Some(0);
+            if !fmod_mul && !complex_arith && !scale_mul && !canonicalize_mul && (!fx.mcx.quad_rint_stage.contains(&fx.instance)
                 || crate::base::quad_instance_hash(fx.tcx, fx.instance) != (1822944698280730987, 15494859977412619701)
                 || !matches!((target, site),
                     ((487512371845802820, 13232184085885024236), Some(8 | 14))

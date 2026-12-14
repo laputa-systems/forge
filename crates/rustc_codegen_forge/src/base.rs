@@ -94,7 +94,7 @@ pub(crate) struct ModuleCx<'tcx> {
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_rint_eq: Option<(Instance<'tcx>, Instance<'tcx>)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-    pub(crate) quad_complex_cmp: Option<(Instance<'tcx>, Instance<'tcx>, BinOp)>,
+    pub(crate) quad_complex_cmp: FxHashMap<Instance<'tcx>, (Instance<'tcx>, BinOp)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_complex_scale_assign: Option<Instance<'tcx>>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
@@ -252,7 +252,7 @@ impl<'tcx> ModuleCx<'tcx> {
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_rint_eq: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-            quad_complex_cmp: None,
+            quad_complex_cmp: FxHashMap::default(),
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_complex_scale_assign: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
@@ -314,7 +314,7 @@ impl<'tcx> ModuleCx<'tcx> {
             wire = self.tcx.arena.alloc(crate::abi::pinned_rint_arithmetic_abi(self.tcx, abi));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-        if self.quad_complex_cmp.is_some_and(|(caller, _, _)| caller == instance)
+        if self.quad_complex_cmp.contains_key(&instance)
             || self.quad_complex_constructor == Some(instance)
             || self.quad_rint_stage.contains(&instance) || ((self.quad_fmod_stage.contains(&instance) || self.quad_complex_stage.contains(&instance))
             && crate::abi::has_direct_fmod_quad(self.tcx, abi)) {
@@ -416,7 +416,7 @@ impl<'tcx> ModuleCx<'tcx> {
                     && (self.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)
                         || self.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance)
                         || self.quad_rint_eq.is_some_and(|(caller, _)| caller == instance)
-                        || self.quad_complex_cmp.is_some_and(|(caller, _, _)| caller == instance)
+                        || self.quad_complex_cmp.contains_key(&instance)
                         || self.quad_complex_constructor == Some(instance))))
                 && tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
                 && tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
@@ -1136,7 +1136,7 @@ pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx
         Scope(QUAD_WIRE_BODY.replace(mcx.quad_cmp_stage.contains(&instance) || mcx.quad_div_stage.contains(&instance)
             || mcx.quad_complex_stage.contains(&instance)
             || mcx.quad_complex_constructor == Some(instance)
-            || mcx.quad_complex_cmp.is_some_and(|(caller, _, _)| caller == instance)
+            || mcx.quad_complex_cmp.contains_key(&instance)
             || mcx.quad_fmod_stage.contains(&instance)
             || mcx.quad_rint_stage.contains(&instance)
             || mcx.quad_pow_stage.contains(&instance)
@@ -5092,6 +5092,47 @@ fn audit_original_complex_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -
         });
         crate::driver::audit_complex_sign(tcx, items).unwrap_or_else(|e| refuse(&e.to_string()));
         tcx.dcx().fatal("QCD_SIGN_END: private original sign witness only; no archive");
+    }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE") {
+        let exact = |hash, group, rust_linkage, visibility, generic: bool| {
+            let mut matches = seen.iter().copied().filter(|&i| quad_instance_hash(tcx, i) == hash
+                && if generic { i.args.len() == 1 && i.args.type_at(0) == tcx.types.f128 } else { i.args.is_empty() });
+            let item = matches.next().unwrap_or_else(|| refuse("missing finite/max owner"));
+            let name = crate::instance_symbol_name(tcx, item);
+            let row = format!("compiler_builtins.194c668b7234616b-cgu.{group}\t{rust_linkage}\t{visibility}\t{name}");
+            if matches.next().is_some()
+                || !owners.get(&item).is_some_and(|rows| rows.as_slice() == std::slice::from_ref(&row))
+            { refuse(&format!("changed finite/max owner: {row}")); }
+            item
+        };
+        let hidden = |id, generic| exact((1822944698280730987, id), "00", "External", "Hidden", generic);
+        let local = |id| exact((487512371845802820, id), "00", "Internal", "Default", false);
+        let weak = |name, group| {
+            let mut found = owners.iter().filter_map(|(&i, rows)|
+                (crate::instance_symbol_name(tcx, i) == name).then_some((i, rows)));
+            let (item, rows) = found.next().unwrap_or_else(|| refuse("missing finite/max comparison provider"));
+            let row = format!("compiler_builtins.194c668b7234616b-cgu.{group}\tWeakAny\tDefault\t{name}");
+            if found.next().is_some() || !item.args.is_empty() || rows.as_slice() != [row] {
+                refuse("changed finite/max comparison provider");
+            }
+            item
+        };
+        let lt = local(5827455342702129899);
+        let nan = local(12008989746701287641);
+        let mul = exact((487512371845802820, 3764428897626141790), "12", "External", "Hidden", false);
+        let abs = hidden(103867632788568271, false);
+        let items = [
+            (hidden(15448661375758580420, true), Linkage::Hidden),
+            (hidden(2737368899388052745, true), Linkage::Hidden),
+            (hidden(9103003992500631827, false), Linkage::Hidden),
+            (hidden(16503911257891525226, true), Linkage::Hidden),
+            (lt, Linkage::Local),
+            (nan, Linkage::Local),
+        ];
+        let routes = [(lt, weak("__lttf2", "12"), BinOp::Lt), (nan, weak("__netf2", "15"), BinOp::Ne)];
+        crate::driver::audit_complex_finite(tcx, items, routes, abs, mul)
+            .unwrap_or_else(|e| refuse(&e.to_string()));
+        tcx.dcx().fatal("QCD_FINITE_END: private original finite/max witness only; no archive");
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE") {
         let exact = |hash, group, args: Option<[Ty<'tcx>; 2]>| {

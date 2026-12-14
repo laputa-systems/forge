@@ -135,3 +135,24 @@ pairs, including signed zeros, infinities and NaN payloads. Wrong sign
 and missing original owner controls fail; the native link has no
 unresolved symbols, interpreter or FP/SIMD register use. This does
 not yet qualify finite, fmax, ilogb, or the complex quotient.
+
+### Original finite and max, Forge-only
+
+Replay `complex-finite` at the same sealed capture. The private
+`complex-finite-00.o` contains the original hidden `Float::is_finite`,
+`fmax<f128>`, `Float::is_nan`, and `Float::canonicalize` owners, plus the
+original local core `lt` and `is_nan`. The four imports are exact:
+`Float::abs`, the original tracked `Mul`, `__lttf2`, and `__netf2`.
+Canonicalization retains the original multiply and caller location.
+
+Run `run-finite-native.sh` with the private object, the original sign
+witness, the emitted Forge comparator, `fmod-mul-witness/mul-12.o`,
+the emitted Forge multiply provider, the pinned `rust-lld`, and a fresh
+output directory. This links no LLVM objects. The independent oracle checks
+197,380 pairs, and the 129 both-NaN outputs match the pinned LLVM bytes.
+A flipped finite expectation fails, and missing comparison, tracked Mul,
+or multiply providers each fail to link. The static executable has no
+undefined imports, interpreter, or vector/FP registers. Exact executable
+SHA-256: `9ea53e16373e15336f01a1e5726abe904878ad5f0d8de0c3fa46ca96bd9f46a3`.
+Both the naked and mixed finite audit modes refuse before emitting a witness.
+This does not qualify `ilogb`, the complex division root, or any archive.

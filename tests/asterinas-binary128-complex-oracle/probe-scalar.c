@@ -6,7 +6,9 @@ extern bits original_abs(bits) __asm__(ORIGINAL_ABS);
 extern bits original_copysign(bits, bits) __asm__(ORIGINAL_COPYSIGN);
 #ifndef SIGN_ONLY
 extern _Bool original_finite(bits) __asm__(ORIGINAL_FINITE);
+#ifndef SKIP_ILOGB
 extern int32_t original_ilogb(bits) __asm__(ORIGINAL_ILOGB);
+#endif
 extern bits original_fmax(bits, bits) __asm__(ORIGINAL_FMAX);
 extern long emit_result(const void *, unsigned long);
 #endif
@@ -18,6 +20,7 @@ extern long emit_result(const void *, unsigned long);
 #ifndef SIGN_ONLY
 static int nan(bits x) { return (x & ~SIGN) > INF; }
 
+#ifndef SKIP_ILOGB
 static int32_t exponent_oracle(bits x) {
     x &= ~SIGN;
     if (!x || x > INF) return INT32_MIN;
@@ -28,6 +31,8 @@ static int32_t exponent_oracle(bits x) {
     while (x >>= 1) ++rank;
     return (int32_t)rank - 16494;
 }
+
+#endif
 
 static bits order_key(bits x) {
     return x & SIGN ? ~x : x ^ SIGN;
@@ -43,8 +48,14 @@ static int check(bits x, bits y) {
     if (original_abs(x) != want) return 7;
     if (original_copysign(x, y) != ((x & ~SIGN) | (y & SIGN))) return 8;
 #ifndef SIGN_ONLY
-    if (original_finite(x) != ((x & INF) != INF)) return 9;
+    int finite = (x & INF) != INF;
+#ifdef WRONG_FINITE
+    finite = !finite;
+#endif
+    if (original_finite(x) != finite) return 9;
+#ifndef SKIP_ILOGB
     if (original_ilogb(x) != exponent_oracle(x)) return 10;
+#endif
     bits got = original_fmax(x, y);
     if (nan(x) && nan(y)) {
         /* Do not assert a nonstandard payload or quieting preference. */

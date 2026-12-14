@@ -561,6 +561,13 @@ impl CodegenBackend for ForgeCodegenBackend {
                     || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR")
                     || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE")
                     || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE")))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE")
+                && (!crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE")
+                    || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SIGN")))
             || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE_OBJECTS")
                 && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE"))
         {

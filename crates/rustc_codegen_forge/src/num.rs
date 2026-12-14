@@ -249,7 +249,7 @@ pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs
     }
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     if let Some((caller, target, expected)) = fx.mcx.quad_rint_eq.map(|(caller, target)| (caller, target, BinOp::Eq))
-        .or(fx.mcx.quad_complex_cmp)
+        .or_else(|| fx.mcx.quad_complex_cmp.get(&fx.instance).map(|&(target, op)| (fx.instance, target, op)))
         && fx.instance == caller
     {
         let pred = match (op, expected) {

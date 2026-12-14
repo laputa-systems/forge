@@ -4181,7 +4181,7 @@ pub(crate) fn audit_complex_comparisons<'tcx>(
             })
         { return Err(fail("changed original argument or bool return ABI")); }
         cx.quad_cmp_stage.insert(target);
-        cx.quad_complex_cmp = Some((caller, target, op));
+        cx.quad_complex_cmp.insert(caller, (target, op));
         let callee = cx.declare_instance(target, Linkage::Import);
         let id = cx.declare_instance(caller, Linkage::Hidden);
         crate::base::codegen_fn(&mut cx, caller);
@@ -4380,6 +4380,67 @@ pub(crate) fn audit_complex_sign<'tcx>(
     eprintln!("QCD_SIGN_NATIVE\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
     let out = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing private output directory"))?
         .join("complex-sign-00.o");
+    std::fs::OpenOptions::new().write(true).create_new(true).open(out)
+        .and_then(|mut f| f.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_complex_finite<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    items: [(rustc_middle::ty::Instance<'tcx>, forge_ir::Linkage); 6],
+    routes: [(rustc_middle::ty::Instance<'tcx>, rustc_middle::ty::Instance<'tcx>, rustc_middle::mir::BinOp); 2],
+    abs: rustc_middle::ty::Instance<'tcx>,
+    mul: rustc_middle::ty::Instance<'tcx>,
+) -> Result<(), forge::Error> {
+    use forge_ir::{Linkage, Type};
+    use object::{Object, ObjectSymbol};
+    use std::collections::BTreeSet;
+    use std::io::Write;
+    let fail = |s: &str| forge::Error(format!("original complex finite/max: {s}"));
+    let mut cx = ModuleCx::new(tcx);
+    cx.quad_complex_stage.extend(items.map(|(item, _)| item));
+    cx.quad_complex_stage.insert(abs);
+    cx.quad_rint_tracked.insert(mul);
+    for (leaf, target, op) in routes {
+        cx.quad_cmp_stage.insert(target);
+        cx.quad_complex_cmp.insert(leaf, (target, op));
+    }
+    let imports = [abs, mul, routes[0].1, routes[1].1];
+    for item in imports { cx.declare_instance(item, Linkage::Import); }
+    for (i, (item, linkage)) in items.into_iter().enumerate() {
+        let decl = cx.declare_instance(item, linkage);
+        let func = cx.module.decls.func(decl);
+        let returns = if matches!(i, 1 | 3) { &[Type::I64; 2][..] } else { &[Type::I8][..] };
+        if !func.sig.params.iter().map(|p| p.ty).eq(std::iter::repeat_n(Type::I64, if i == 1 { 4 } else { 2 }))
+            || !func.sig.returns.iter().map(|p| p.ty).eq(returns.iter().copied())
+        { return Err(fail(&format!("unexpected finite/max transport in item {i}: {:?}", func.sig))); }
+    }
+    for (item, _) in items { crate::base::codegen_fn(&mut cx, item); }
+    cx.finalize_constants();
+    if cx.module.defined_funcs().count() != items.len() || !cx.asm.is_empty() || !cx.asm_syms.is_empty() {
+        return Err(fail("unexpected original finite/max closure"));
+    }
+    forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+    let mut options = compile_options(tcx);
+    options.verify = true;
+    let bytes = crate::backend::compile_module(cx.module, &options).map_err(|e| fail(&e.to_string()))?;
+    let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+    let expected: BTreeSet<_> = items.into_iter().filter(|(_, link)| *link == Linkage::Hidden)
+        .map(|(i, _)| crate::instance_symbol_name(tcx, i)).collect();
+    let actual: BTreeSet<_> = obj.symbols().filter(|s| s.is_definition() && s.is_global())
+        .filter_map(|s| s.name().ok()).collect();
+    let expected_imports: BTreeSet<_> = imports.map(|i| crate::instance_symbol_name(tcx, i)).into_iter().collect();
+    let actual_imports: BTreeSet<_> = obj.symbols().filter(|s| s.is_undefined())
+        .filter_map(|s| s.name().ok()).filter(|n| !n.is_empty()).collect();
+    if expected != actual || expected_imports != actual_imports
+        || obj.format() != object::BinaryFormat::Elf || obj.kind() != object::ObjectKind::Relocatable
+        || obj.architecture() != object::Architecture::X86_64
+    { return Err(fail(&format!("unexpected ownership, imports or object type: {actual:?} {actual_imports:?}"))); }
+    for name in actual_imports { eprintln!("QCD_FINITE_IMPORT\t{name}"); }
+    eprintln!("QCD_FINITE_NATIVE\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+    let out = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing private output directory"))?
+        .join("complex-finite-00.o");
     std::fs::OpenOptions::new().write(true).create_new(true).open(out)
         .and_then(|mut f| f.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
     Ok(())
