@@ -558,7 +558,7 @@ fn collect_fprof_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String>
         }
         // Recurse into real directories only: following a directory symlink can
         // read one profile file twice (inflating every counter) or never end on a
-        // symlink cycle. `scripts/release/merge-fprof.py` skips them too.
+        // symlink cycle. `scripts/release/merge-fprof.xsh` skips them too.
         let is_dir = path.is_dir();
         if is_dir && !entry.file_type().is_ok_and(|t| t.is_symlink()) {
             collect_fprof_files(&path, out)?;
