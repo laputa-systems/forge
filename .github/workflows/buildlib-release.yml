@@ -4,8 +4,8 @@
 # with `buildlib tools lock forge release-<sha>`. scripts/release/buildlib.sh
 # builds, smoke-tests and packages each archive.
 #
-# This is separate from release.yml, which publishes the upstream project's
-# signed releases.
+# This is the fleet publisher. The upstream stable and nightly publishers
+# are intentionally absent from the fork.
 name: buildlib release
 
 on:

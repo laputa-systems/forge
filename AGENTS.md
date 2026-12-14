@@ -22,7 +22,10 @@ small and upstreamable where practical. Workload evidence beats synthetic wins.
   parked at [the verified review checkpoint](https://github.com/laputa-systems/forge/commit/0feb2d653ea9dd4a120f48ec6eecec519dd8ea10).
   Do not make it a prerequisite for Laputa, XSH or Crabc integration.
 - **Trimmings:** omit the Shopify storefront benchmark, its dispatch job,
-  harness hooks and benchmark-specific fixtures. Keep generic Wasm, ABI and
+  harness hooks and benchmark-specific fixtures, Nix/mise and upstream
+  installers, branding assets, and upstream stable/nightly release automation.
+  Only Buildlib publishes fleet artifacts. Run the broad upstream rustc suite
+  on demand, not on a fork cron. Keep generic Wasm, ABI and
   optimizer correctness tests and fixes, even if an upstream benchmark
   motivated them. Record new trimmings here once justified; don't strip
   upstream product code or tests just because it isn't a current fleet use case.

@@ -1,6 +1,7 @@
 # Official rustc and standard library test suites
 
 Forge is tested directly against the upstream Rust standard library suites (`core`, `alloc`, `std`) and the `rust-lang/rust` compiler UI suite (`tests/ui`, driven by upstream `compiletest`) at the exact pinned nightly commit from [`rust-toolchain.toml`](../rust-toolchain.toml).
+The fork keeps this broad suite as a manual Actions workflow, not a recurring job.
 
 ## Baseline measurements
 

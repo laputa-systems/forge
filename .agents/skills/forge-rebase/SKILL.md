@@ -16,7 +16,9 @@ description: Rebase the Laputa Forge fork onto 0xtlt/forge while preserving flee
 3. Read the trimmings in AGENTS.md and audit their entry points, not just
    directories. For Shopify, check `git ls-files benchmarks/shopify-function`
    is empty and search the workflow, harness and fixture dispatch for active
-   Shopify references. Do not delete generic compiler corrections or tests.
+   Shopify references. Confirm no Nix/mise, upstream installers or publishers,
+   branding, or scheduled rustc suite returned. Keep the Buildlib publisher
+   and manual rustc suite, and do not delete generic compiler tests or fixes.
 4. Run benchmark-harness unit tests and workflow/shell checks for harness
    changes. For compiler changes, build the plugin with the exact fleet
    rustc and run target tests plus the freestanding opt-in/refusal smoke.
