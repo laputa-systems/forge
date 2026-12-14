@@ -121,55 +121,6 @@ values after a range check: `known_width` and `find_range_facts` in
 uses tests the `and`'s result with `cbz` / `cbnz` again instead of the
 bit of its source with `tbz` / `tbnz`).
 
-### Cross-compile for Apple Arm64
-
-On an Apple Silicon Mac, install the target's Xcode SDK and the matching
-Rust standard library for the nightly used to build the plugin. For iOS:
-
-```sh
-rustup target add --toolchain nightly-2026-11-13 aarch64-apple-ios aarch64-apple-ios-sim
-IPHONEOS_DEPLOYMENT_TARGET=17.2 forge build --release --target aarch64-apple-ios
-IPHONEOS_DEPLOYMENT_TARGET=17.2 forge build --release --target aarch64-apple-ios-sim
-```
-
-| Rust device target | Simulator target | Deployment setting |
-|---|---|---|
-| `aarch64-apple-ios` | `aarch64-apple-ios-sim` | `IPHONEOS_DEPLOYMENT_TARGET` |
-| `aarch64-apple-tvos` | `aarch64-apple-tvos-sim` | `TVOS_DEPLOYMENT_TARGET` |
-| `aarch64-apple-visionos` | `aarch64-apple-visionos-sim` | `XROS_DEPLOYMENT_TARGET` |
-| `aarch64-apple-watchos` | `aarch64-apple-watchos-sim` | `WATCHOS_DEPLOYMENT_TARGET` |
-
-For Mac Catalyst, install `aarch64-apple-ios-macabi` with rustup and pass
-`--target aarch64-apple-ios-macabi` to `forge build`. It links against
-the Catalyst libraries in Xcode's macOS SDK. Set `IPHONEOS_DEPLOYMENT_TARGET`
-to select the minimum Catalyst version (default 14.0 on Arm64).
-
-Cargo writes binaries to `target/<triple>/release/`. Device and simulator
-objects use distinct Mach-O platforms. Both use the Apple Arm64 calling
-convention. The watchOS device target uses 64-bit pointers and requires
-watchOS 26 or later. Forge does not implement the `arm64_32` or `arm64e` ABI.
-
-`forge` also accepts Cargo's `build.target` configuration and
-`CARGO_BUILD_TARGET`. During cross-compilation, the host's build scripts and
-their dependencies use LLVM.
-
-With all nine targets installed, `tests/apple-arm64/check.sh` checks the
-object headers, atomics and C linkage against each SDK. It takes the release
-plugin and CLI from `FORGE_BIN_DIR` (default `target/release`). The check
-only compiles and links.
-
-To execute the ABI and generated-program tests, compare threaded Rust and C ABI
-output with LLVM, and run the full `forge-opt` unit suite with both backends:
-
-```sh
-tests/apple-arm64/run.sh aarch64-apple-ios-sim "$UDID"  # booted simulator
-tests/apple-arm64/run.sh aarch64-apple-ios-macabi       # runs directly on the Mac
-```
-
-The same runner takes the tvOS, visionOS and watchOS simulator triples and
-a matching booted simulator UDID. It reads the plugin from `FORGE_BIN_DIR`
-(default `target-plugin/release`).
-
 ## `forge`: cargo, faster, with a shared build store
 
 `forge` takes cargo's command line and runs the real cargo, so workspaces,
@@ -359,7 +310,7 @@ needs, in one command:
 
 ```sh
 forge dist                                  # the host, or the manifest's targets -> ./dist
-forge dist --targets all-desktop,wasi       # five desktop archives and a .wasm
+forge dist --targets all-desktop,wasi       # four desktop archives and a .wasm
 forge dist --targets linux-x64 --dry-run    # the plan (add --json for scripts); nothing is compiled
 forge dist --bin cli --out-dir release --version 1.2.0 --checksums -- --locked --features tls
 ```
@@ -373,11 +324,11 @@ forge dist: demo 1.2.3 (profile release) -> /work/demo/dist
   checksums: /work/demo/dist/SHA256SUMS
 ```
 
-* **Targets** are Rust triples or short names: `macos-arm64`, `macos-x64`,
+* **Targets** are Rust triples or short names: `macos-arm64` (or `macos`),
   `linux-x64` and `linux-arm64` (musl; `-gnu` for glibc), `windows-x64`
   (`windows-msvc`), `windows-gnu`, `wasm` (`wasm32-unknown-unknown`), `wasi`
-  (`wasm32-wasip1`), `wasip2` (`wasm32-wasip2`), `host`, `macos` / `linux` / `linux-musl` / `linux-gnu`
-  (the host's architecture) and `all-desktop` (`macos-arm64`, `macos-x64`,
+  (`wasm32-wasip1`), `wasip2` (`wasm32-wasip2`), `host`, `linux` / `linux-musl` / `linux-gnu`
+  (the host's architecture) and `all-desktop` (`macos-arm64`,
   `linux-x64`, `linux-arm64`, `windows-x64`). A name rustc does not know is
   refused before anything is built.
 * **Each target is a plain `forge build --release --target <TRIPLE>`** of the
@@ -2086,7 +2037,7 @@ not what the whole-program step can see.
 ```sh
 scripts/xsh/run bench/run.xsh --opt 3              # runtime + compile time, 10 programs
 scripts/xsh/run bench/run.xsh --dir tests/rust     # correctness programs
-tests/run_torture.sh              # tests/rust_torture vs LLVM -O2, Forge -O0..-O3 (TARGET=x86_64-apple-darwin: Rosetta 2)
+tests/run_torture.sh              # tests/rust_torture vs LLVM -O2, Forge -O0..-O3
 scripts/xsh/run tests/torture_gen.xsh --seeds 0:200 # random UB-free Rust programs, LLVM vs Forge -O0..-O3
 tests/run_interop.sh              # Forge <-> LLVM ABI interop
 tests/run_wasm.sh                 # wasm32-wasip1 programs and wasm32-unknown-unknown exports in Node, LLVM vs Forge -O0 and -O3
@@ -2096,8 +2047,7 @@ tests/run_wasm_torture.sh         # tests/rust_torture on wasm32-wasip1 in Node 
 tests/run_wasm_threads.sh         # wasm32-wasip1-threads and +atomics on a shared memory in Node Workers, LLVM vs Forge -O0 and -O3
 scripts/xsh/run tests/torture_gen.xsh --seeds 0:250 --target wasm32-wasip1 --opts "0 2 3 s z 3+simd128"  # random programs on wasm32
 tests/run_unwind.sh               # panic=unwind programs + libtest, -Copt-level 0..3
-tests/run_stack_protector.sh      # -Zstack-protector=none/strong/all: canary aborts an overflow (+ x86-64 under Rosetta 2)
-TARGET=x86_64-apple-darwin tests/run_unwind.sh   # the same for x86-64 (runs under Rosetta 2)
+tests/run_stack_protector.sh      # -Zstack-protector=none/strong/all: canary aborts an overflow
 tests/bootstrap.sh                # Forge builds Forge: test suite, same objects, stage 2 = stage 3
 scripts/xsh/run tests/corpus/run.xsh               # 185 registry crates + 13 programs, LLVM vs Forge (offline)
 scripts/xsh/run bench/compile.xsh                  # syn, dev + release, both backends
@@ -2224,10 +2174,7 @@ straddle a 4 KiB page boundary in the linked binary, which Rosetta's
 translator handles badly. Linked 100 bytes further (an extra object in
 front), the same code runs at LLVM's speed (0.09 s), which puts the geomean
 at about 1.02x. `sort` and `spectral_norm` (1.22x) do not move with that
-shift; Forge's code for them is instruction for instruction what it emits
-for x86_64-apple-darwin, where under Rosetta on macOS `spectral_norm` runs
-at LLVM's speed and `sort` at 1.16x, so these numbers need x86-64 hardware
-to be trusted. `regex` + `serde_json` (bench/realworld): same output, 2.0x
+shift, so these numbers need x86-64 hardware to be trusted. `regex` + `serde_json` (bench/realworld): same output, 2.0x
 less compile CPU, 1.18x LLVM's run time. By hand: thread-locals from
 several threads, a `cdylib` with thread-locals loaded by a C program, a
 static executable (`-Ctarget-feature=+crt-static`), a panic backtrace
@@ -2491,15 +2438,14 @@ Differences from `x86_64-pc-windows-gnu`:
 ## Unwinding
 
 `panic=unwind` works on aarch64-apple-darwin,
-aarch64-unknown-linux-gnu, x86_64-apple-darwin, x86_64-unknown-linux-gnu,
+aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu,
 x86_64-pc-windows-gnu and x86_64-pc-windows-msvc: `Drop` runs while a panic unwinds, `catch_unwind` / `resume_unwind` work, a panic in a destructor
 during unwinding aborts like with LLVM, and libtest harnesses
 (`#[should_panic]`, failing tests) behave the same. `tests/run_unwind.sh`
 compares six programs with LLVM at `-Copt-level` 0 to 3 (for Linux with
 `TARGET=aarch64-unknown-linux-gnu`, linked and run in the container, or
 `FORGE_LINUX_ARCH=amd64 TARGET=x86_64-unknown-linux-gnu` in the emulated
-one; for x86-64 Darwin with `TARGET=x86_64-apple-darwin`, run under
-Rosetta 2); `regex-syntax`'s test suite (147 tests) gives the same output
+one); `regex-syntax`'s test suite (147 tests) gives the same output
 with both backends on these targets. On MSVC,
 `scripts/windows/test-x64.ps1 -Suite Unwind` compares the same programs
 with LLVM at O0 and O3. CI runs that suite and
@@ -2559,18 +2505,13 @@ How it is built:
   recorded with the length of its `call` instruction (the personality
   looks up the return address minus one). Every function that calls is an
   `rbp` frame whose callee-saved registers (at most five: `rbx`,
-  `r12`-`r15`) are pushed right below the saved `rbp`, which is exactly
-  what `UNWIND_X86_64_MODE_RBP_FRAME` describes, so no function needs a
-  DWARF FDE on Mach-O; on ELF the same description becomes the FDE, and
-  the LSDA and personality go the ELF way above.
-  `FORGE_TEST_TRIPLE=x86_64-apple-darwin` (or `FORGE_LINUX_ARCH=amd64
-  scripts/linux/test-e2e.sh`) runs the IR
+  `r12`-`r15`) are pushed right below the saved `rbp`; the FDE describes
+  that frame, and the LSDA and personality go the ELF way above.
+  `FORGE_LINUX_ARCH=amd64
+  scripts/linux/test-e2e.sh` runs the IR
   end-to-end test (C++ exceptions through cleanup and catch pads);
   `regex-syntax`'s 147 tests print the same as with LLVM (dev and
-  release). syn with `panic=unwind` for x86_64-apple-darwin (parsing
-  11 MB under Rosetta 2): compiled with 3.6x less CPU than LLVM (4.3 s
-  against 15.6 s; 2.6 s against 4.0 s wall), runs 1.23x faster (8.18G
-  against 10.05G cycles). For x86_64-unknown-linux-gnu (emulated
+  release). For x86_64-unknown-linux-gnu (emulated
   container, so indicative only): `tests/run_unwind.sh` and
   `regex-syntax`'s 147 tests (dev and release) match LLVM, and syn with
   `panic=unwind` (`CARGO_PROFILE_RELEASE_PANIC=unwind scripts/xsh/run scripts/linux/compare.xsh
@@ -2642,7 +2583,7 @@ objects in `.debug_*` sections.
   0 and 2, for DWARF in the objects and in a .dSYM, then the same for a
   two-crate workspace built by `forge build --release` (the whole-program
   step). `crates/forge/tests/debuginfo.rs` decodes the line programs of
-  the four targets' objects (aarch64 and x86-64, Mach-O and ELF).
+  three targets' objects (AArch64 Mach-O and ELF, x86-64 ELF).
 
 ## Stack protector
 
@@ -2782,8 +2723,7 @@ constant without a name, whose data each codegen unit names for itself.
   supported on AArch64 and x86-64 (direct `q`/`xmm` registers on AAPCS64
   and SysV x86-64, indirect/sret on Win64). On x86-64, half SIMD
   shuffles, half-to-f32 casts, and the F16C f32-to-half intrinsics are supported.
-  Apple and Windows AArch64, Windows x64 GNU and System V x86-64 (Linux, macOS) support C-variadic definitions, including passing and copying a `va_list`; on System V x86-64 the definition spills the free argument registers to a register save area and `va_arg` follows the AMD64 ABI for integers, pointers, `f64`, `i128` and `f128`. Other targets (AArch64 Linux) support calls to variadic functions only. `extern "sysv64"` and `extern "win64"` variadic functions can be called on every x86-64 target. `--emit=llvm-ir` writes the Forge IR of each codegen unit. LTO is Forge's own
+  Apple and Windows AArch64, Windows x64 GNU and System V x86-64 (Linux) support C-variadic definitions, including passing and copying a `va_list`; on System V x86-64 the definition spills the free argument registers to a register save area and `va_arg` follows the AMD64 ABI for integers, pointers, `f64`, `i128` and `f128`. Other targets (AArch64 Linux) support calls to variadic functions only. `extern "sysv64"` and `extern "win64"` variadic functions can be called on every x86-64 target. `--emit=llvm-ir` writes the Forge IR of each codegen unit. LTO is Forge's own
   whole-program mode (the default of `forge` for release executables,
   `FORGE_LTO=1` elsewhere).
-* Apple device binaries have SDK link coverage. Simulator and Mac Catalyst
-  binaries also have execution tests. Windows Arm64 MSVC remains experimental.
+* Windows Arm64 MSVC remains experimental.

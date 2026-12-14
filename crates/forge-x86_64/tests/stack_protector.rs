@@ -1,7 +1,6 @@
 //! Stack protector (`stack_protector` function attribute): the shape of
 //! the canary code. Execution tests (normal returns, and an overflow that
-//! must end in `__stack_chk_fail`) are in `crates/forge/tests/e2e_stack_protector.rs`
-//! (x86-64 under Rosetta 2 on Apple silicon).
+//! must end in `__stack_chk_fail`) are in `crates/forge/tests/e2e_stack_protector.rs`.
 
 use forge_codegen::{CodegenContext, CompiledFunction, LibCall, RelocKind, RelocTarget, Triple};
 use forge_ir::parse::parse_module;
@@ -73,14 +72,6 @@ fn linux_reads_the_guard_from_the_thread_control_block() {
     let buffer = cf.code.windows(4).find(|w| w[0] & 0xfb == 0x48 && w[1] == 0x8d && w[2] & 0xc7 == 0x45).expect("lea r64, [rbp + d8]")[3] as i8;
     assert!(canary >= buffer + 32, "canary at rbp{canary} above the buffer at rbp{buffer}");
     assert!(canary < 0);
-}
-
-#[test]
-fn darwin_loads_the_guard_through_the_got() {
-    let cf = compile("x86_64-apple-darwin", &buffer_ir("all"), "buf");
-    assert!(fs_guard_loads(&cf.code).is_empty());
-    assert_eq!(relocs_to(&cf, LibCall::StackChkGuard), [RelocKind::X86GotPcRel32, RelocKind::X86GotPcRel32]);
-    assert_eq!(branch_opcode(&cf, RelocTarget::LibCall(LibCall::StackChkFail)), [0xe8]);
 }
 
 #[test]

@@ -1,14 +1,14 @@
 #!/bin/sh
 # Binary16 SIMD conversions: LLVM differential tests, exhaustive half inputs.
 # RUN_F16C=1 additionally executes the native conversion intrinsics (the CPU
-# or translation environment must implement F16C).
+# must implement F16C).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # The plugin links against the pinned nightly's rustc (rust-toolchain.toml), not whatever `nightly` is today.
 TOOLCHAIN=${FORGE_TOOLCHAIN:-$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")}
 PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.dylib}
 OUT=${OUT:-$ROOT/target-tests/f16}
-TARGET=${TARGET:-x86_64-apple-darwin}
+TARGET=${TARGET:-x86_64-unknown-linux-musl}
 OPTS=${OPTS:-0 1 2 3}
 mkdir -p "$OUT"
 for opt in $OPTS; do

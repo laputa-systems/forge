@@ -13,7 +13,6 @@ rustup target add --toolchain nightly-2026-11-13 <triple>
 | Target | Short name | What else you need |
 |---|---|---|
 | `aarch64-apple-darwin` | `macos-arm64` | Native on Apple Silicon |
-| `x86_64-apple-darwin` | `macos-x64` | Xcode (runs under Rosetta 2 on Apple Silicon) |
 | `aarch64-unknown-linux-musl` | `linux-arm64` | **Nothing**: static binary linked with the bundled `rust-lld` |
 | `x86_64-unknown-linux-musl` | `linux-x64` | **Nothing**: static binary linked with the bundled `rust-lld` |
 | `aarch64-unknown-linux-gnu` | `linux-arm64-gnu` | Native on Linux. From a Mac, a Linux linker (see below) |
@@ -22,13 +21,8 @@ rustup target add --toolchain nightly-2026-11-13 <triple>
 | `wasm32-wasip1` | `wasi`, `wasip1` | `panic = "abort"` |
 | `wasm32-wasip1-threads` | — | `panic = "abort"`. Threads over a shared memory (see [WebAssembly](#webassembly)) |
 | `wasm32-wasip2` | `wasip2` | `panic = "abort"`. The output is a component (see [WASI 0.2 components](#wasi-02-components)) |
-| `aarch64-apple-ios` / `aarch64-apple-ios-sim` | — | Xcode's iOS SDK |
-| `aarch64-apple-ios-macabi` | — | Xcode's macOS SDK (Mac Catalyst) |
-| `aarch64-apple-tvos` / `aarch64-apple-tvos-sim` | — | Xcode's tvOS SDK |
-| `aarch64-apple-watchos` / `aarch64-apple-watchos-sim` | — | Xcode's watchOS SDK. The device target needs watchOS 26 or later |
-| `aarch64-apple-visionos` / `aarch64-apple-visionos-sim` | — | Xcode's visionOS SDK |
 
-That is 20 targets. Two more are **experimental** and need `FORGE_EXPERIMENTAL_WINDOWS=1`:
+That is nine targets. Two more are **experimental** and need `FORGE_EXPERIMENTAL_WINDOWS=1`:
 
 | Target | Short name | What else you need |
 |---|---|---|
@@ -37,7 +31,7 @@ That is 20 targets. Two more are **experimental** and need `FORGE_EXPERIMENTAL_W
 
 The backend can also compile `aarch64-pc-windows-msvc` behind the same flag, through plain Cargo with `-Zcodegen-backend` (`forge` does not route it). Panic unwinding is not supported there yet. Details: [Engineering notes → Windows ARM64 MSVC](engineering-notes.md#windows-arm64-msvc).
 
-Short names without an architecture use the host's: `macos`, `linux` / `linux-musl`, `linux-gnu`, and `host`. `all-desktop` expands to `macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64` and `windows-x64`.
+`macos` is `macos-arm64`. Short names without an architecture use the host's: `linux` / `linux-musl`, `linux-gnu`, and `host`. `all-desktop` expands to `macos-arm64`, `linux-x64`, `linux-arm64` and `windows-x64`.
 
 During cross-compilation, build scripts and proc-macros (and their dependencies) are compiled for the host, because they run inside the compiler: build scripts with LLVM, proc-macros and their dependencies with Forge on macOS and Linux glibc hosts (with LLVM elsewhere, or with `--no-host-macros`).
 
@@ -174,22 +168,6 @@ RUSTFLAGS="-Cpanic=unwind -Ctarget-feature=+exception-handling" \
 - The crate that defines the tag does it in `global_asm!` (std's `unwind`: `.globl`, `.tagtype` and a label). Forge writes the object of such assembly itself: no C compiler that knows wasm32 is needed. Other wasm32 `global_asm!` still goes to the system assembler (`clang`).
 - The module needs an engine with `try_table` and `exnref` (Node 22 or later runs them).
 - `tests/run_wasm_eh.sh` compares Forge builds with LLVM builds in Node: a `no_std` crate (with tail calls, `atomics` and `FORGE_LTO=1` too) and a std program, at every optimization level.
-
-## Apple platforms
-
-```sh
-rustup target add --toolchain nightly-2026-11-13 aarch64-apple-ios aarch64-apple-ios-sim
-IPHONEOS_DEPLOYMENT_TARGET=17.2 forge build --release --target aarch64-apple-ios
-```
-
-| Device target | Simulator target | Deployment variable |
-|---|---|---|
-| `aarch64-apple-ios` | `aarch64-apple-ios-sim` | `IPHONEOS_DEPLOYMENT_TARGET` |
-| `aarch64-apple-tvos` | `aarch64-apple-tvos-sim` | `TVOS_DEPLOYMENT_TARGET` |
-| `aarch64-apple-visionos` | `aarch64-apple-visionos-sim` | `XROS_DEPLOYMENT_TARGET` |
-| `aarch64-apple-watchos` | `aarch64-apple-watchos-sim` | `WATCHOS_DEPLOYMENT_TARGET` |
-
-For Mac Catalyst, use `--target aarch64-apple-ios-macabi`. `IPHONEOS_DEPLOYMENT_TARGET` sets the minimum version (default 14.0). The `arm64_32` and `arm64e` ABIs are not supported. `tests/apple-arm64/check.sh` checks object headers, atomics and C linkage against each SDK.
 
 ## `forge cross`
 

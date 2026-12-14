@@ -267,7 +267,7 @@ Builds one package for several targets and writes release archives plus `SHA256S
 
 ```sh
 forge dist                                    # the host, or the manifest's targets, into ./dist
-forge dist --targets all-desktop,wasi         # five desktop archives and a .wasm
+forge dist --targets all-desktop,wasi         # four desktop archives and a .wasm
 forge dist --targets linux-x64 --dry-run      # print the plan and compile nothing (--json for scripts)
 forge dist --bin cli -o release --version 1.2.0 --checksums -- --locked --features tls
 ```

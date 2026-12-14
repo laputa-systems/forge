@@ -33,11 +33,11 @@ fn darwin_writes_macho() {
 #[test]
 fn deferred_optimization_uses_target_architecture() {
     let module = forge::ir::parse::parse_module(IR).unwrap();
-    let darwin = [("x86_64-apple-darwin", true), ("aarch64-apple-darwin", false)];
+    let unix = [("x86_64-unknown-linux-gnu", true), ("aarch64-apple-darwin", false)];
     let windows = [("x86_64-pc-windows-msvc", true), ("x86_64-pc-windows-gnu", true)];
     let windows_enabled = std::env::var("FORGE_EXPERIMENTAL_WINDOWS").as_deref() == Ok("1");
     let windows = windows.into_iter().filter(|_| windows_enabled);
-    for (triple, x86_64) in darwin.into_iter().chain(windows) {
+    for (triple, x86_64) in unix.into_iter().chain(windows) {
         let opts = forge::CompileOptions { triple: triple.to_owned(), opt_level: forge::OptLevel::O2, verify: true, ..Default::default() };
         let mut check = |optimized: &forge::ir::Module| {
             assert_eq!(optimized.decls.x86_64, x86_64, "{triple}");
@@ -257,7 +257,7 @@ fn wasm32_wasip2_objects_keep_component_type_custom_sections() {
 
 #[test]
 fn unsupported_targets_are_refused() {
-    for t in ["aarch64-unknown-none", "aarch64-unknown-freebsd", "aarch64-unknown-uefi", "riscv64gc-unknown-linux-gnu", "powerpc64-unknown-linux-gnu"] {
+    for t in ["aarch64-unknown-none", "aarch64-unknown-freebsd", "aarch64-unknown-uefi", "x86_64-apple-darwin", "aarch64-apple-ios", "riscv64gc-unknown-linux-gnu", "powerpc64-unknown-linux-gnu"] {
         let err = match forge::lookup_isa(t) {
             Ok(_) => panic!("{t} was accepted"),
             Err(e) => e.to_string(),

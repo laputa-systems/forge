@@ -6,7 +6,7 @@
 use forge_codegen::{CodegenContext, CodegenError, CompiledFunction, Triple};
 use forge_ir::parse::parse_module;
 
-const SYSV: &[&str] = &["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"];
+const SYSV: &[&str] = &["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"];
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
 
 fn targets() -> impl Iterator<Item = &'static str> {

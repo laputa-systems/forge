@@ -17,7 +17,6 @@ use forge_x86_64::X64Isa;
 const VZEROUPPER: [u8; 3] = [0xC5, 0xF8, 0x77];
 
 const SYSV: &str = "x86_64-unknown-linux-gnu";
-const DARWIN: &str = "x86_64-apple-darwin";
 const WIN64: &str = "x86_64-pc-windows-msvc";
 
 /// The foundation alone: byte and word lanes go through 256-bit halves.
@@ -172,7 +171,7 @@ fn v512_needs_avx512f_on_every_abi() {
         "func @m(i64) export {feat} {\nblock0(p: i64):\n  v0 = load.v512 p\n  store v0, p+64\n  return\n}\n",
         "func @c(i64) -> f64 export {feat} {\nblock0(p: i64):\n  a = load.v256 p\n  b = vconcat a, a\n  c = vfadd.f64x8 b, b\n  d = vreduce_fadd.f64x8 c\n  return d\n}\n",
     ];
-    for triple in [SYSV, DARWIN, WIN64] {
+    for triple in [SYSV, WIN64] {
         for tmpl in templates {
             for feat in ["target_features \"avx2\"", "target_features \"avx2,fma,f16c,bmi2\""] {
                 let src = tmpl.replace("{feat}", feat);
@@ -629,7 +628,7 @@ fn variadic_v512_is_an_abi_error_on_sysv() {
     let ir = format!(
         "decl @vf(i64, ... v512) import\nfunc @c(i64) export {F} {{\nblock0(p: i64):\n  v = load.v512 p\n  call @vf(p, v)\n  return\n}}\n"
     );
-    for triple in [SYSV, DARWIN] {
+    for triple in [SYSV] {
         match compile(triple, &ir) {
             Err(CodegenError::Abi(why)) => assert!(why.contains("512"), "{triple}: {why}"),
             other => panic!("{triple}: expected an ABI error, got {other:?}"),

@@ -163,9 +163,6 @@ pub enum RelocKind {
     X86PcRel32,
     /// x86-64 RIP-relative load of the symbol's GOT entry (`mov r, [rip+got]`).
     X86GotPcRel32,
-    /// x86-64 RIP-relative load of a thread-local variable descriptor
-    /// (Mach-O TLV).
-    X86TlvPcRel32,
     /// x86-64 ELF general-dynamic TLS: RIP-relative address of the
     /// variable's `tls_index` GOT entry, on the `lea rdi` of the
     /// `lea` / `call __tls_get_addr` sequence (which linkers relax).
@@ -217,9 +214,7 @@ pub enum UnwindInfo {
     /// starts at `prologue_offset` bytes from function entry (all instructions
     /// in `[0, prologue_offset)` execute with no frame).
     CompactUnwindAt { encoding: u32, prologue_offset: u32 },
-    /// Raw DWARF CFI instructions for a function whose frame cannot be
-    /// represented in Mach-O compact unwind (for example, an off-Windows
-    /// Win64 function saving `rsi`, `rdi`, `xmm6..15`, or more than 5 GPRs).
+    /// Raw DWARF CFI instructions of the function's FDE, after the CIE's.
     DwarfCfi(Vec<u8>),
     /// Win64 UNWIND_INFO followed in the object by optional handler data,
     /// for the code before `code_len`. `ranges` is the code after it that

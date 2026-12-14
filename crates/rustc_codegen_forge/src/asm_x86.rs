@@ -546,13 +546,12 @@ pub(crate) fn codegen<'tcx>(
     if fx.tcx.sess.target.arch != rustc_target::spec::Arch::X86_64 {
         return None;
     }
-    let darwin = fx.tcx.sess.target.is_like_darwin;
     let win64 = crate::is_win64(&fx.tcx.sess.target);
     let elf = fx.tcx.sess.target.binary_format == rustc_target::spec::BinaryFormat::Elf;
-    if !darwin && !win64 && !elf {
+    if !win64 && !elf {
         return None;
     }
-    let mut exits = Exits { labels: 0, local: local_label_prefix(darwin) };
+    let mut exits = Exits { labels: 0, local: local_label_prefix(false) };
     // Why the block cannot go in place, when its operands alone say so.
     let mut out_of_line = None;
     let mut early_used = [0u32; 2];
@@ -622,15 +621,15 @@ pub(crate) fn codegen<'tcx>(
             InlineAsmOperand::Const { value } => match crate::asm::const_operand_text(fx, value)? {
                 ConstText::Int(text) => Op::Text(text),
                 ConstText::Addr { target, offset } => {
-                    let sym = inline::Sym::new(fx.tcx, target, darwin);
-                    let text = symbol_text(&sym.name, offset, darwin);
+                    let sym = inline::Sym::new(fx.tcx, target);
+                    let text = symbol_text(&sym.name, offset, false);
                     syms.push(sym);
                     Op::Text(text)
                 }
             },
             InlineAsmOperand::SymFn { value } => {
-                let sym = inline::Sym::new(fx.tcx, SymTarget::Fn(sym_fn(fx, value)?), darwin);
-                let text = symbol_text(&sym.name, 0, darwin);
+                let sym = inline::Sym::new(fx.tcx, SymTarget::Fn(sym_fn(fx, value)?));
+                let text = symbol_text(&sym.name, 0, false);
                 syms.push(sym);
                 Op::Text(text)
             }
@@ -645,8 +644,8 @@ pub(crate) fn codegen<'tcx>(
                     }
                     out_of_line = Some("a thread-local symbol operand");
                 }
-                let sym = inline::Sym::new(fx.tcx, SymTarget::Static(*def_id), darwin);
-                let text = symbol_text(&sym.name, 0, darwin);
+                let sym = inline::Sym::new(fx.tcx, SymTarget::Static(*def_id));
+                let text = symbol_text(&sym.name, 0, false);
                 syms.push(sym);
                 Op::Text(text)
             }
@@ -747,17 +746,9 @@ pub(crate) fn codegen<'tcx>(
         fx.tcx.stable_crate_id(rustc_hir::def_id::LOCAL_CRATE).as_u64(),
     );
     let w = unique_exit_labels(&w, &name);
-    let sym = if darwin {
-        format!("_{name}")
-    } else {
-        name.clone()
-    };
+    let sym = name.clone();
     let text = if win64 {
         coff_wrapper(&sym, &w, fx.tcx.sess.target.is_like_msvc)
-    } else if darwin {
-        format!(
-            "\t.section __TEXT,__text,regular,pure_instructions\n\t.globl {sym}\n\t.private_extern {sym}\n\t.weak_definition {sym}\n\t.p2align 4\n{sym}:\n{w}"
-        )
     } else {
         format!(
             "\t.section .text.{sym},\"axG\",@progbits,{sym},comdat\n\t.weak {sym}\n\t.hidden {sym}\n\t.type {sym},@function\n\t.p2align 4\n{sym}:\n{w}\t.size {sym}, .-{sym}\n"
@@ -963,8 +954,8 @@ mod tests {
     fn label_wrapper_records_its_exit_in_the_frame_and_returns_it() {
         use super::super::label_tests::{assert_exits_are_local, clang};
         let ops = ["r10", "rax", "r12"].map(|n| Op::Reg(explicit(n).unwrap()));
-        for (triple, darwin, win64) in [("x86_64-unknown-linux-gnu", false, false), ("x86_64-apple-darwin", true, false), ("x86_64-pc-windows-msvc", false, true)] {
-            let local = local_label_prefix(darwin);
+        for (triple, win64) in [("x86_64-unknown-linux-gnu", false), ("x86_64-pc-windows-msvc", true)] {
+            let local = local_label_prefix(false);
             let body = format!("lea rax, [r10 + r10]\nmov r12, rax\ntest r10, r10\njz {}\njs {}", exit_label(local, 1), exit_label(local, 2));
             let w = wrapper(&body, &ops, &[true, false, false], &[false, true, true], false, win64, Exits { labels: 2, local });
             // Saved r12 at -16, staged rax and r12 at -40 and -56: the record is the next slot.
@@ -997,7 +988,7 @@ mod tests {
                 .map(|name| {
                     let w = unique_exit_labels(&w, name);
                     assert!(w.contains(&format!("{local}forge_asm_exit_{}_end:\n", &name[16..])), "{w}");
-                    if win64 { coff_wrapper(name, &w, true) } else { format!("\t.text\n{}:\n{w}", crate::asm_symbol_name(name, darwin)) }
+                    if win64 { coff_wrapper(name, &w, true) } else { format!("\t.text\n{}:\n{w}", crate::asm_symbol_name(name, false)) }
                 })
                 .collect();
             let Some(object) = clang(triple, &text) else { return };
@@ -1113,7 +1104,6 @@ mod tests {
         // Assemble both wrappers with the system assembler when clang is available.
         let targets = [
             ("x86_64-unknown-linux-gnu", format!("\t.text\n\t.globl f\nf:\n{w_sysv}")),
-            ("x86_64-apple-darwin", format!("\t.text\n\t.globl _f\n_f:\n{w_sysv}")),
             ("x86_64-pc-windows-msvc", coff_wrapper("__forge_test_zmm", &w_win, true)),
         ];
         if std::process::Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success()) {
@@ -1456,16 +1446,9 @@ pub(crate) fn sysv_compare_exchange_128(fx: &mut FunctionCx<'_, '_, '_>, ptr: Va
     const NAME: &str = "__forge_sysv_cmpxchg16b";
     if !fx.mcx.asm.iter().any(|(name, _)| name == NAME) {
         let body = "\t.intel_syntax noprefix\n\t.cfi_startproc\n\tpush rbx\n\t.cfi_adjust_cfa_offset 8\n\t.cfi_offset rbx, -16\n\tmov r8, rdx\n\tmov rax, [rsi]\n\tmov rdx, [rsi + 8]\n\tmov rbx, [r8]\n\tmov rcx, [r8 + 8]\n\tlock cmpxchg16b [rdi]\n\tmov [rsi], rax\n\tmov [rsi + 8], rdx\n\tpop rbx\n\t.cfi_adjust_cfa_offset -8\n\t.cfi_restore rbx\n\tret\n\t.cfi_endproc\n\t.att_syntax prefix\n";
-        let text = if fx.tcx.sess.target.is_like_darwin {
-            let sym = format!("_{NAME}");
-            format!(
-                "\t.section __TEXT,__text,regular,pure_instructions\n\t.globl {sym}\n\t.private_extern {sym}\n\t.weak_definition {sym}\n\t.p2align 4\n{sym}:\n{body}"
-            )
-        } else {
-            format!(
-                "\t.section .text.{NAME},\"axG\",@progbits,{NAME},comdat\n\t.weak {NAME}\n\t.hidden {NAME}\n\t.type {NAME},@function\n\t.p2align 4\n{NAME}:\n{body}\t.size {NAME}, .-{NAME}\n"
-            )
-        };
+        let text = format!(
+            "\t.section .text.{NAME},\"axG\",@progbits,{NAME},comdat\n\t.weak {NAME}\n\t.hidden {NAME}\n\t.type {NAME},@function\n\t.p2align 4\n{NAME}:\n{body}\t.size {NAME}, .-{NAME}\n"
+        );
         fx.mcx.asm.push((NAME.into(), text));
     }
     fx.lib_call(NAME, &[Type::PTR; 3], &[], &[ptr, expected, desired]);
@@ -1524,18 +1507,9 @@ pub(crate) fn f16_convert(
     if !fx.mcx.asm.iter().any(|(n, _)| *n == name) {
         let win64 = crate::is_win64(&fx.tcx.sess.target);
         let w = f16_body(from_half, lanes, rounding, win64);
-        let darwin = fx.tcx.sess.target.is_like_darwin;
-        let sym = if darwin {
-            format!("_{name}")
-        } else {
-            name.clone()
-        };
+        let sym = name.clone();
         let text = if win64 {
             coff_wrapper(&sym, &w, fx.tcx.sess.target.is_like_msvc)
-        } else if darwin {
-            format!(
-                "\t.section __TEXT,__text,regular,pure_instructions\n\t.globl {sym}\n\t.private_extern {sym}\n\t.weak_definition {sym}\n\t.p2align 4\n{sym}:\n{w}"
-            )
         } else {
             format!(
                 "\t.section .text.{sym},\"axG\",@progbits,{sym},comdat\n\t.weak {sym}\n\t.hidden {sym}\n\t.type {sym},@function\n\t.p2align 4\n{sym}:\n{w}\t.size {sym}, .-{sym}\n"

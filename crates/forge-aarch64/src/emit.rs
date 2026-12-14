@@ -9268,11 +9268,6 @@ block2(res: i64):
         assert_eq!(linux_12k.iter().filter(|&&w| w == sub_4k).count(), 3);
         assert_eq!(linux_12k.iter().filter(|&&w| w == STR_XZR_SP).count(), 3);
 
-        // Armv8.0 iOS device targets keep 4 KiB probes (A7/A8 have 4 KiB pages).
-        let ios_12k = compile_words(12288, "aarch64-apple-ios");
-        assert_eq!(ios_12k.iter().filter(|&&w| w == sub_4k).count(), 3);
-        assert_eq!(ios_12k.iter().filter(|&&w| w == STR_XZR_SP).count(), 3);
-
         // 12 KiB + 256 B residual on Darwin: split into `sub #3, lsl #12` + `sub #256` + 1 probe.
         let darwin_12k_256 = compile_words(12288 + 256, "aarch64-apple-darwin");
         assert!(darwin_12k_256.contains(&sub_12k), "{darwin_12k_256:08x?}");

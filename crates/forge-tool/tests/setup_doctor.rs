@@ -20,13 +20,8 @@ const PINNED: &str = "nightly-2026-11-13";
 
 /// The host `forge` accepts (`HOST_TARGET` in `wrapper.rs`), whatever runs
 /// the tests: the toolchains are stand-ins.
-#[cfg(not(any(
-    all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "x86_64")),
-    all(target_os = "macos", target_arch = "x86_64"),
-)))]
+#[cfg(not(all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "x86_64"))))]
 const HOST: &str = "aarch64-apple-darwin";
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-const HOST: &str = "x86_64-apple-darwin";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"))]
 const HOST: &str = "aarch64-unknown-linux-gnu";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
@@ -376,8 +371,6 @@ impl Fixture {
             .env("CARGO_HOME", self.0.join("cargo-home"))
             .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("path").display()))
             .env("SHELL", "/bin/zsh")
-            // Whatever machine runs the tests: Rosetta has its own test.
-            .env("__FORGE_ROSETTA", "0")
             .envs(env.iter().copied());
         cmd
     }
@@ -864,7 +857,7 @@ fn a_launcher_outside_of_the_toolchain_is_its_rustc() {
 fn another_host_is_not_one_of_the_plugin_s() {
     let f = Fixture::new("host");
     f.setup();
-    let hosts = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
+    let hosts = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
     for host in hosts.into_iter().filter(|&h| h != HOST) {
         let name = format!("nightly-2026-11-13-{host}");
         f.toolchain_for(host, &f.0.join("rustup/toolchains").join(&name), "8eb778d04", "0011223344556677");
@@ -906,13 +899,6 @@ fn doctor_passes_a_complete_installation() {
     let out = f.doctor(&[]);
     assert!(out.code == 0 && line(&out, "warn", "project").contains(&format!("asks for 1.90; `forge` builds with {PINNED}")));
     assert_eq!(f.forge(&["doctor", "--fix"], &[]).code, 2);
-    // An x64 toolchain on Apple silicon works, translated.
-    if cfg!(target_os = "macos") {
-        let out = f.doctor(&[("__FORGE_ROSETTA", "1")]);
-        assert_eq!(out.code, 0, "{}", out.stdout);
-        assert!(line(&out, "warn", "host").contains(&format!("{HOST} under Rosetta")), "{}", out.stdout);
-        assert!(out.stdout.contains("rustup set default-host aarch64-apple-darwin"), "{}", out.stdout);
-    }
 }
 
 #[test]
@@ -1657,13 +1643,12 @@ fn offline_no_rustup_selects_bundled_1_99_1_plugin_from_path() {
     assert!(line(&doc, "pass", "plugin").contains("built for this rustc"), "{}", doc.stdout);
 }
 
-/// A plugin and toolchain for another machine left behind (an x64 rustup on
-/// Apple silicon before moving to Arm64): this machine's plugin is used,
+/// A plugin and toolchain for another machine left behind: this machine's plugin is used,
 /// doctor says what to remove, and `forge setup` replaces it.
 #[test]
 fn a_plugin_for_another_machine_does_not_pin_its_toolchain() {
     let f = Fixture::new("foreign");
-    let other = if HOST == "x86_64-apple-darwin" { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" };
+    let other = other_host();
     let foreign_name = format!("{PINNED}-{other}");
     f.toolchain_for(other, &f.0.join("rustup/toolchains").join(&foreign_name), "8eb778d04", "ffeeddccbbaa9988");
     // This machine's plugin in a per-toolchain slot, the other's on top.
@@ -1700,7 +1685,7 @@ fn a_plugin_for_another_machine_does_not_pin_its_toolchain() {
 #[test]
 fn foreign_plugin_next_to_forge_suggests_file_removal_not_rm_r() {
     let f = Fixture::new("foreign-sibling");
-    let other = if HOST == "x86_64-apple-darwin" { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" };
+    let other = other_host();
     let foreign_name = format!("{PINNED}-{other}");
     f.setup();
 
@@ -1758,7 +1743,6 @@ fn setup_without_forge_home(f: &Fixture, home: &Path) -> String {
         .env("RUSTUP_HOME", f.0.join("rustup"))
         .env("CARGO_HOME", f.0.join("cargo-home"))
         .env("PATH", format!("{}:/usr/bin:/bin", f.0.join("path").display()))
-        .env("__FORGE_ROSETTA", "0")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -1782,7 +1766,7 @@ fn marker_text(host: &str, toolchain: &str) -> String {
 }
 
 fn other_host() -> &'static str {
-    if HOST == "x86_64-apple-darwin" { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" }
+    if HOST == "x86_64-unknown-linux-gnu" { "aarch64-unknown-linux-gnu" } else { "x86_64-unknown-linux-gnu" }
 }
 
 /// `forge setup` with a new plugin next to `forge`, and in `~/.forge` a

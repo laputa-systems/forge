@@ -77,15 +77,6 @@ def main():
                     forge, backend = tools[mode]
                     env["FORGE_BACKEND"] = str(backend)
                     command = [str(forge)]
-                    if args.target == "x86_64-apple-darwin":
-                        # The front-end omits this target. Keep Cargo's backend
-                        # argument identical across variants for reproducible metadata.
-                        fixed_backend = work / backend.name
-                        shutil.copy2(backend, fixed_backend)
-                        command = cargo
-                        env.update(FORGE_LTO="1", __FORGE_LTO_CACHE=str(store / "lto"),
-                                   __FORGE_LTO_CACHE_ID="carnet-benchmark",
-                                   RUSTFLAGS=(env.get("RUSTFLAGS", "") + f" -Zcodegen-backend={fixed_backend}").strip())
                 else:
                     command = cargo
                     if mode == "best":

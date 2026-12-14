@@ -33,7 +33,7 @@ every layer small and fast.
 | `forge-interp` | Reference interpreter for differential testing of passes. |
 | `forge-codegen` | ISA-independent backend layer: `TargetIsa`, target triple lookup, legalization, register allocation. |
 | `forge-aarch64` | AArch64 backend (Apple / AAPCS64 / Windows ABIs). |
-| `forge-x86_64` | x86-64 backend for Darwin, Linux and Windows GNU. |
+| `forge-x86_64` | x86-64 backend for Linux and Windows GNU. |
 | `forge-wasm` | wasm32 backend: relocatable WebAssembly objects for `wasm32-unknown-unknown`, `wasm32-wasip1`, `wasm32-wasip1-threads` and `wasm32-wasip2`. |
 | `forge-object` | Object file emission behind a format-agnostic interface: native Mach-O, ELF and COFF writers, and Wasm through `forge-wasm`. |
 | `forge` | Facade: verify → optimize → parallel codegen → object bytes. |
@@ -80,7 +80,7 @@ only asks rustc's `FnAbi` how values are passed and maps it onto IR signatures.
 ## Current limitations
 
 * Unwinding (`panic=unwind`) works on AArch64 Darwin/Linux, x86-64
-  Darwin/Linux and x86_64-pc-windows-gnu.
+  Linux and x86_64-pc-windows-gnu.
   The MinGW runtime reads the handler RVA and LSDA from COFF `.xdata`.
 * SIMD: `v128` on every target, plus `v256` (`ymm`, in a function with AVX)
   and `v512` (`zmm`, in a function with AVX512F) on x86-64. Each vector

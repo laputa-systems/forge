@@ -1687,7 +1687,7 @@ mod tests {
         let (_, f) = m.defined_funcs().next().unwrap();
         let wide = f.uses_v256();
         let mut c = LowerCtx { avx: wide, avx2: wide, ymm: wide, ..Default::default() };
-        Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
         c.insts
     }
 
@@ -1907,7 +1907,7 @@ mod tests {
         .unwrap();
         let (_, f) = m.defined_funcs().next().unwrap();
         let mut c = LowerCtx { avx: true, ymm: true, ..Default::default() };
-        Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
         assert_eq!(count(&c.insts, sse::PMULLW), 4, "{:#?}", c.insts);
         assert!(!scalarized(&c.insts), "{:#?}", c.insts);
     }

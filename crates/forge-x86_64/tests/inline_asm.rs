@@ -159,86 +159,80 @@ fn explicit_win64_off_windows_saves_xmm_and_handles_xmm5_scratch() {
     };
     let xorps_xmm5 = [0x0F, 0x57, 0xED];
     let xorps_xmm15 = [0x45, 0x0F, 0x57, 0xFF];
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
-        // Explicit Win64 off Windows calling SysV must save/restore rsi, rdi,
-        // and xmm6..15, and emit DWARF CFI (never overflowing compact unwind).
-        let calls_sysv = compile_triple(
-            triple,
-            "decl @sysv_fn() import\n\
-             decl @__forge_x86_asm_90_kg3_kg12_kg13_kg14_kg15_kg6_kg7() import\n\
-             func @bridge() win64cc export {\n\
-             block0:\n\
-               call @__forge_x86_asm_90_kg3_kg12_kg13_kg14_kg15_kg6_kg7()\n\
-               call @sysv_fn()\n\
-               return\n\
-             }\n",
-        );
-        // Must save & restore xmm15 (`44 0f 11 7c/7d ...` and `44 0f 10 7c/7d ...`).
-        assert!(
-            has(&calls_sysv.code, &[0x44, 0x0F, 0x11, 0x7D]) || has(&calls_sysv.code, &[0x44, 0x0F, 0x11, 0x7C]),
-            "{triple}: explicit win64cc must save xmm15 off Windows: {:02x?}",
-            calls_sysv.code
-        );
-        assert!(
-            has(&calls_sysv.code, &[0x44, 0x0F, 0x10, 0x7D]) || has(&calls_sysv.code, &[0x44, 0x0F, 0x10, 0x7C]),
-            "{triple}: explicit win64cc must restore xmm15 off Windows: {:02x?}",
-            calls_sysv.code
-        );
-        // Must emit DwarfCfi covering all 7 saved GPRs (with 1-byte pushes for rbx/rsi/rdi) and xmm6..15.
-        let forge_codegen::UnwindInfo::DwarfCfi(ref cfi) = calls_sysv.unwind else {
-            panic!("{triple}: expected DwarfCfi, got {:?}", calls_sysv.unwind);
-        };
-        // Check 1-byte push CFI for rsi (DWARF 4 -> 0x41 0x84) and rdi (DWARF 5 -> 0x41 0x85).
-        assert!(has(cfi, &[0x41, 0x84]), "{triple}: expected 1-byte push CFI for rsi: {cfi:02x?}");
-        assert!(has(cfi, &[0x41, 0x85]), "{triple}: expected 1-byte push CFI for rdi: {cfi:02x?}");
-        if triple.contains("linux") {
-            // ELF emits xmm6 (DWARF 23 -> 0x97) through xmm15 (DWARF 32 -> 0xa0).
-            assert!(cfi.contains(&(0x80 | 23)), "{triple}: expected xmm6 CFI: {cfi:02x?}");
-            assert!(cfi.contains(&(0x80 | 32)), "{triple}: expected xmm15 CFI: {cfi:02x?}");
-        } else {
-            // Darwin libunwind rejects DWARF registers > 16 on x86-64.
-            assert!(!cfi.contains(&(0x80 | 23)), "{triple}: unexpected xmm6 CFI on Darwin: {cfi:02x?}");
-        }
+    let triple = "x86_64-unknown-linux-gnu";
+    // Explicit Win64 off Windows calling SysV must save/restore rsi, rdi,
+    // and xmm6..15, and emit DWARF CFI.
+    let calls_sysv = compile_triple(
+        triple,
+        "decl @sysv_fn() import\n\
+         decl @__forge_x86_asm_90_kg3_kg12_kg13_kg14_kg15_kg6_kg7() import\n\
+         func @bridge() win64cc export {\n\
+         block0:\n\
+           call @__forge_x86_asm_90_kg3_kg12_kg13_kg14_kg15_kg6_kg7()\n\
+           call @sysv_fn()\n\
+           return\n\
+         }\n",
+    );
+    // Must save & restore xmm15 (`44 0f 11 7c/7d ...` and `44 0f 10 7c/7d ...`).
+    assert!(
+        has(&calls_sysv.code, &[0x44, 0x0F, 0x11, 0x7D]) || has(&calls_sysv.code, &[0x44, 0x0F, 0x11, 0x7C]),
+        "{triple}: explicit win64cc must save xmm15 off Windows: {:02x?}",
+        calls_sysv.code
+    );
+    assert!(
+        has(&calls_sysv.code, &[0x44, 0x0F, 0x10, 0x7D]) || has(&calls_sysv.code, &[0x44, 0x0F, 0x10, 0x7C]),
+        "{triple}: explicit win64cc must restore xmm15 off Windows: {:02x?}",
+        calls_sysv.code
+    );
+    // Must emit DwarfCfi covering all 7 saved GPRs (with 1-byte pushes for rbx/rsi/rdi) and xmm6..15.
+    let forge_codegen::UnwindInfo::DwarfCfi(ref cfi) = calls_sysv.unwind else {
+        panic!("{triple}: expected DwarfCfi, got {:?}", calls_sysv.unwind);
+    };
+    // Check 1-byte push CFI for rsi (DWARF 4 -> 0x41 0x84) and rdi (DWARF 5 -> 0x41 0x85).
+    assert!(has(cfi, &[0x41, 0x84]), "{triple}: expected 1-byte push CFI for rsi: {cfi:02x?}");
+    assert!(has(cfi, &[0x41, 0x85]), "{triple}: expected 1-byte push CFI for rdi: {cfi:02x?}");
+    // ELF emits xmm6 (DWARF 23 -> 0x97) through xmm15 (DWARF 32 -> 0xa0).
+    assert!(cfi.contains(&(0x80 | 23)), "{triple}: expected xmm6 CFI: {cfi:02x?}");
+    assert!(cfi.contains(&(0x80 | 32)), "{triple}: expected xmm15 CFI: {cfi:02x?}");
 
-        // Explicit Win64 off Windows with inline asm using xmm5 switches float scratch to xmm15.
-        let with_xmm5 = compile_triple(
-            triple,
-            "decl @__forge_x86_asm_f20f58e8_id5_id0_od5(f64, f64) -> f64 import\n\
-             func @f(f64, f64) -> f64 win64cc export {\n\
-             block0(a: f64, b: f64):\n\
-               m = fmin a, b\n\
-               r = call @__forge_x86_asm_f20f58e8_id5_id0_od5(m, b)\n\
-               return r\n\
-             }\n",
-        );
-        assert!(has(&with_xmm5.code, &xorps_xmm15), "{triple}: expected xmm15 scratch: {:02x?}", with_xmm5.code);
-        assert!(!has(&with_xmm5.code, &xorps_xmm5), "{triple}: xmm5 scratch collides with asm operand: {:02x?}", with_xmm5.code);
-        assert!(
-            has(&with_xmm5.code, &[0x44, 0x0F, 0x11, 0x7D]) || has(&with_xmm5.code, &[0x44, 0x0F, 0x11, 0x7C]),
-            "{triple}: must save xmm15: {:02x?}",
-            with_xmm5.code
-        );
-        assert!(
-            has(&with_xmm5.code, &[0x44, 0x0F, 0x10, 0x7D]) || has(&with_xmm5.code, &[0x44, 0x0F, 0x10, 0x7C]),
-            "{triple}: must restore xmm15: {:02x?}",
-            with_xmm5.code
-        );
+    // Explicit Win64 off Windows with inline asm using xmm5 switches float scratch to xmm15.
+    let with_xmm5 = compile_triple(
+        triple,
+        "decl @__forge_x86_asm_f20f58e8_id5_id0_od5(f64, f64) -> f64 import\n\
+         func @f(f64, f64) -> f64 win64cc export {\n\
+         block0(a: f64, b: f64):\n\
+           m = fmin a, b\n\
+           r = call @__forge_x86_asm_f20f58e8_id5_id0_od5(m, b)\n\
+           return r\n\
+         }\n",
+    );
+    assert!(has(&with_xmm5.code, &xorps_xmm15), "{triple}: expected xmm15 scratch: {:02x?}", with_xmm5.code);
+    assert!(!has(&with_xmm5.code, &xorps_xmm5), "{triple}: xmm5 scratch collides with asm operand: {:02x?}", with_xmm5.code);
+    assert!(
+        has(&with_xmm5.code, &[0x44, 0x0F, 0x11, 0x7D]) || has(&with_xmm5.code, &[0x44, 0x0F, 0x11, 0x7C]),
+        "{triple}: must save xmm15: {:02x?}",
+        with_xmm5.code
+    );
+    assert!(
+        has(&with_xmm5.code, &[0x44, 0x0F, 0x10, 0x7D]) || has(&with_xmm5.code, &[0x44, 0x0F, 0x10, 0x7C]),
+        "{triple}: must restore xmm15: {:02x?}",
+        with_xmm5.code
+    );
 
-        // Without xmm5 in inline asm, explicit Win64 off Windows keeps volatile xmm5 scratch
-        // (safe because win64_reg_env reserves xmm5 from allocation).
-        let without_xmm5 = compile_triple(
-            triple,
-            "decl @__forge_x86_asm_90() import\n\
-             func @f(f64, f64) -> f64 win64cc export {\n\
-             block0(a: f64, b: f64):\n\
-               call @__forge_x86_asm_90()\n\
-               m = fmin a, b\n\
-               return m\n\
-             }\n",
-        );
-        assert!(has(&without_xmm5.code, &xorps_xmm5), "{triple}: expected volatile xmm5 scratch: {:02x?}", without_xmm5.code);
-        assert!(!has(&without_xmm5.code, &[0x44, 0x0F, 0x11, 0x7D]), "{triple}: unexpected xmm15 save: {:02x?}", without_xmm5.code);
-    }
+    // Without xmm5 in inline asm, explicit Win64 off Windows keeps volatile xmm5 scratch
+    // (safe because win64_reg_env reserves xmm5 from allocation).
+    let without_xmm5 = compile_triple(
+        triple,
+        "decl @__forge_x86_asm_90() import\n\
+         func @f(f64, f64) -> f64 win64cc export {\n\
+         block0(a: f64, b: f64):\n\
+           call @__forge_x86_asm_90()\n\
+           m = fmin a, b\n\
+           return m\n\
+         }\n",
+    );
+    assert!(has(&without_xmm5.code, &xorps_xmm5), "{triple}: expected volatile xmm5 scratch: {:02x?}", without_xmm5.code);
+    assert!(!has(&without_xmm5.code, &[0x44, 0x0F, 0x11, 0x7D]), "{triple}: unexpected xmm15 save: {:02x?}", without_xmm5.code);
 }
 
 #[test]
@@ -406,33 +400,25 @@ fn branches_across_aligned_blocks_reach_their_targets() {
 }
 
 /// SysV functions in `.byte` form, each aligned as its `CompiledFunction` asks, called by a C
-/// `main` that prints `ok`. Linux x86-64 runs it; macOS runs it under Rosetta when present.
+/// `main` that prints `ok`. Linux x86-64 runs it.
 fn run_x86_64(name: &str, funcs: &[&CompiledFunction], c_main: &str) {
-    let apple = cfg!(target_vendor = "apple");
-    let runs = cfg!(all(target_os = "linux", target_arch = "x86_64"))
-        || (apple && Command::new("arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success()));
-    if !runs {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         eprintln!("x86-64 programs do not run here: only compiled");
         return;
     }
-    let p = if apple { "_" } else { "" };
     let mut asm = String::from(".text\n");
     for (i, f) in funcs.iter().enumerate() {
         assert!(f.relocs.is_empty() && f.align.is_power_of_two());
         let bytes: Vec<_> = f.code.iter().map(|b| b.to_string()).collect();
-        asm += &format!(".globl {p}f{i}\n.p2align {}\n{p}f{i}: .byte {}\n", f.align.trailing_zeros(), bytes.join(","));
+        asm += &format!(".globl f{i}\n.p2align {}\nf{i}: .byte {}\n", f.align.trailing_zeros(), bytes.join(","));
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let [s, c, exe] = ["s", "c", "exe"].map(|e| dir.join(format!("{name}.{e}")));
     std::fs::write(&s, asm).unwrap();
     std::fs::write(&c, c_main).unwrap();
-    let mut cc = Command::new("cc");
-    if apple {
-        cc.args(["-arch", "x86_64"]);
-    }
-    let built = cc.args(["-O1", "-w"]).arg(&s).arg(&c).arg("-o").arg(&exe).output().unwrap();
+    let built = Command::new("cc").args(["-O1", "-w"]).arg(&s).arg(&c).arg("-o").arg(&exe).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let out = if apple { Command::new("arch").arg("-x86_64").arg(&exe).output() } else { Command::new(&exe).output() }.unwrap();
+    let out = Command::new(&exe).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     for f in [s, c, exe] {
         let _ = std::fs::remove_file(f);

@@ -11,13 +11,9 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOOLCHAIN=${FORGE_TOOLCHAIN:-$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")}
-case "$(uname -s)" in
-    Darwin) DEFAULT_TARGET=x86_64-apple-darwin; DYLIB=dylib ;;
-    *) DEFAULT_TARGET=x86_64-unknown-linux-gnu; DYLIB=so ;;
-esac
-PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.$DYLIB}
+PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.so}
 OUT=${OUT:-$ROOT/target-tests/x86-avx512-common}
-TARGET=${TARGET:-$DEFAULT_TARGET}
+TARGET=${TARGET:-x86_64-unknown-linux-gnu}
 RUSTC=${RUSTC:-$(command -v rustc || printf '%s/.cargo/bin/rustc' "$HOME")}
 RUNNER=${RUNNER:-}
 SRC=$ROOT/tests/rust/x86_avx512_common.rs

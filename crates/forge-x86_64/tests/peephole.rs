@@ -1,9 +1,8 @@
 //! Emitter peepholes: adjacent zero stores written as one vector store, and
 //! the `setcc` destination zeroed before its comparison.
 //!
-//! The shape of the code is checked everywhere. The functions also run
-//! (under Rosetta on an Apple host) where that is possible, on a buffer
-//! whose every byte is known: a store that moved past an access it may
+//! The shape of the code is checked everywhere. The functions also run on
+//! x86-64 hosts, on a buffer whose every byte is known: a store that moved past an access it may
 //! not pass shows in the buffer or in the result.
 
 use std::fmt::Write as _;
@@ -74,7 +73,7 @@ fn run(name: &str, funcs: &[(&CompiledFunction, Run)]) {
     let mut c = String::from("#include <stdio.h>\n#include <stdint.h>\n");
     let mut main = String::from("int main(void) {\n int bad = 0;\n");
     for (i, (f, run)) in funcs.iter().enumerate() {
-        let sym = if cfg!(target_os = "macos") { format!("_f{i}") } else { format!("f{i}") };
+        let sym = format!("f{i}");
         let bytes: Vec<_> = f.code.iter().map(|b| b.to_string()).collect();
         writeln!(asm, ".globl {sym}\n.p2align 4\n{sym}: .byte {}", bytes.join(",")).unwrap();
         writeln!(c, "uint64_t f{i}(uint64_t, uint64_t);").unwrap();
@@ -131,14 +130,10 @@ fn run(name: &str, funcs: &[(&CompiledFunction, Run)]) {
     let [s, o, exe] = ["s", "c", "exe"].map(|e| dir.join(format!("x64-peephole-{name}.{e}")));
     std::fs::write(&s, asm).unwrap();
     std::fs::write(&o, c).unwrap();
-    let arch: &[&str] = if cfg!(target_os = "macos") {
-        &["-arch", "x86_64"]
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        &[]
-    } else {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return;
-    };
-    let built = Command::new("cc").args(arch).arg("-w").arg(&s).arg(&o).arg("-o").arg(&exe).output();
+    }
+    let built = Command::new("cc").arg("-w").arg(&s).arg(&o).arg("-o").arg(&exe).output();
     if built.is_ok_and(|b| b.status.success())
         && let Ok(out) = Command::new(&exe).output()
     {

@@ -1,4 +1,4 @@
-//! Machine-level shrink-wrapping for SysV x86-64 (ELF & Mach-O).
+//! Machine-level shrink-wrapping for SysV x86-64 (ELF).
 //!
 //! Mirror of AArch64 shrink-wrapping: sinks pure callee-save moves, spills,
 //! constants, addresses, and incoming-arg loads from an acyclic guard prefix

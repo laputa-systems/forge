@@ -141,7 +141,7 @@ pub fn lookup_isa_with_tls(triple: &str, tls: TlsOptions) -> Result<Box<dyn Targ
     // another platform's conventions.
     match (t.arch, t.os) {
         (Arch::Aarch64, Os::Darwin | Os::Linux) => Ok(forge_aarch64::isa(t)),
-        (Arch::X86_64, Os::Darwin | Os::Linux) => Ok(forge_x86_64::isa_with_tls(t, tls)),
+        (Arch::X86_64, Os::Linux) => Ok(forge_x86_64::isa_with_tls(t, tls)),
         (Arch::Wasm32, Os::Unknown | Os::Wasi) => Ok(forge_wasm::isa(t)),
         (Arch::X86_64, Os::Windows) if matches!(triple, "x86_64-pc-windows-gnu" | "x86_64-pc-windows-msvc") => {
             if std::env::var("FORGE_EXPERIMENTAL_WINDOWS").as_deref() != Ok("1") {
@@ -160,7 +160,7 @@ pub fn lookup_isa_with_tls(triple: &str, tls: TlsOptions) -> Result<Box<dyn Targ
             }
         }
         _ => Err(Error(format!(
-            "target `{triple}` is not supported by Forge yet (supported: aarch64-apple-darwin, aarch64-unknown-linux-gnu, aarch64-unknown-linux-musl, x86_64-apple-darwin, x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl, wasm32-unknown-unknown, wasm32-wasip1, wasm32-wasip1-threads, wasm32-wasip2)"
+            "target `{triple}` is not supported by Forge yet (supported: aarch64-apple-darwin, aarch64-unknown-linux-gnu, aarch64-unknown-linux-musl, x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl, wasm32-unknown-unknown, wasm32-wasip1, wasm32-wasip1-threads, wasm32-wasip2)"
         ))),
     }
 }
@@ -721,7 +721,7 @@ block7:
   return v2
 }
 "#;
-        for triple in ["arm64-apple-macosx11.0.0", "x86_64-apple-darwin"] {
+        for triple in ["arm64-apple-macosx11.0.0", "x86_64-unknown-linux-gnu"] {
             for opt_level in [OptLevel::O1, OptLevel::O2, OptLevel::O3] {
                 let module = ir::parse::parse_module(IR).unwrap();
                 let opts = CompileOptions {

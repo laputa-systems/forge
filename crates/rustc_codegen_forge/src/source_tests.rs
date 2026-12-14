@@ -36,21 +36,9 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// `x86_64-apple-darwin` programs build and run on this Apple silicon Mac.
-fn rosetta_target() -> bool {
-    let has_std = rustc()
-        .args(["--print", "target-libdir", "--target", "x86_64-apple-darwin"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| std::fs::read_dir(String::from_utf8_lossy(&o.stdout).trim()).ok())
-        .is_some_and(|d| d.filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().starts_with("libstd-")));
-    has_std && Command::new("arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success())
-}
-
 /// C-variadic definitions and calls (`tests/interop/c_variadic.rs`) behave
-/// like LLVM's, against C, with a System V x86-64 `va_list` (natively, or
-/// under Rosetta 2) and with the pointer list of Apple arm64.
+/// like LLVM's, against C, with a System V x86-64 `va_list` and with the
+/// pointer list of Apple arm64.
 #[test]
 fn c_variadic_definitions_match_llvm_and_c() {
     let Some(plugin) = plugin() else { return };
@@ -59,9 +47,6 @@ fn c_variadic_definitions_match_llvm_and_c() {
     let mut targets = Vec::new();
     if cfg!(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64"))) {
         targets.push(host);
-    }
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) && rosetta_target() {
-        targets.push("x86_64-apple-darwin".into());
     }
     if targets.is_empty() {
         eprintln!("skipped: no target with C-variadic definitions on this host");
@@ -595,11 +580,10 @@ fn main() {
 
 /// `f32::clamp` / `f64::clamp`, the hand-written selects they become
 /// (`if x < y { x } else { y }` and the like), and the oscillator loop of
-/// #1248 give LLVM's bits at every level, natively and, on an Apple silicon
-/// Mac, as x86-64 under Rosetta 2 (where they are `minss`/`maxss`): NaNs of
-/// either sign with their payloads (a signaling one included) come back
-/// unchanged, `(-0.0).clamp(0.0, 1.0)` is `-0.0`, and bounds out of order or
-/// NaN panic with the same message.
+/// #1248 give LLVM's bits at every level: NaNs of either sign with their
+/// payloads (a signaling one included) come back unchanged,
+/// `(-0.0).clamp(0.0, 1.0)` is `-0.0`, and bounds out of order or NaN panic
+/// with the same message.
 #[test]
 fn float_clamp_and_min_max_selects_match_llvm() {
     let Some(plugin) = plugin() else { return };
@@ -747,38 +731,33 @@ fn main() {
     .unwrap();
     let host = rustc().arg("-vV").output().unwrap();
     let host = String::from_utf8_lossy(&host.stdout).lines().find_map(|l| l.strip_prefix("host: ").map(str::to_owned)).unwrap();
-    let mut targets = vec![host];
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) && rosetta_target() {
-        targets.push("x86_64-apple-darwin".into());
-    }
-    for target in &targets {
-        for opt in ["0", "1", "2", "3"] {
-            let run = |forge: bool| {
-                let exe = dir.join(format!("{}-{target}-{opt}{}", if forge { "forge" } else { "llvm" }, std::env::consts::EXE_SUFFIX));
-                let mut cmd = rustc();
-                if forge {
-                    cmd.arg(format!("-Zcodegen-backend={}", plugin.display()));
-                }
-                let out = cmd
-                    .args(["--edition=2021", &format!("-Copt-level={opt}"), "--target", target])
-                    .arg(&src)
-                    .arg("-o")
-                    .arg(&exe)
-                    .output()
-                    .unwrap();
-                assert!(out.status.success(), "forge: {forge}, {target} -O{opt}:\n{}", String::from_utf8_lossy(&out.stderr));
-                let out = Command::new(&exe).output().unwrap();
-                assert!(out.status.success(), "{}: {}", exe.display(), String::from_utf8_lossy(&out.stderr));
-                String::from_utf8(out.stdout).unwrap()
-            };
-            let (llvm, forge) = (run(false), run(true));
-            assert!(llvm.contains("min > max, or either was NaN"), "{target} -O{opt}: {llvm}");
-            assert!(llvm.contains("voice: "), "{target} -O{opt}: {llvm}");
-            for (l, f) in llvm.lines().zip(forge.lines()) {
-                assert_eq!(f, l, "{target} -O{opt}");
+    let target = host;
+    for opt in ["0", "1", "2", "3"] {
+        let run = |forge: bool| {
+            let exe = dir.join(format!("{}-{target}-{opt}{}", if forge { "forge" } else { "llvm" }, std::env::consts::EXE_SUFFIX));
+            let mut cmd = rustc();
+            if forge {
+                cmd.arg(format!("-Zcodegen-backend={}", plugin.display()));
             }
-            assert_eq!(forge.lines().count(), llvm.lines().count(), "{target} -O{opt}");
+            let out = cmd
+                .args(["--edition=2021", &format!("-Copt-level={opt}"), "--target", &target])
+                .arg(&src)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "forge: {forge}, {target} -O{opt}:\n{}", String::from_utf8_lossy(&out.stderr));
+            let out = Command::new(&exe).output().unwrap();
+            assert!(out.status.success(), "{}: {}", exe.display(), String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let (llvm, forge) = (run(false), run(true));
+        assert!(llvm.contains("min > max, or either was NaN"), "{target} -O{opt}: {llvm}");
+        assert!(llvm.contains("voice: "), "{target} -O{opt}: {llvm}");
+        for (l, f) in llvm.lines().zip(forge.lines()) {
+            assert_eq!(f, l, "{target} -O{opt}");
         }
+        assert_eq!(forge.lines().count(), llvm.lines().count(), "{target} -O{opt}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

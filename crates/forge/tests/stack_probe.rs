@@ -6,8 +6,7 @@
 //! execution tests run 64 KiB / 256 KiB / 64 KiB-aligned frames, and a
 //! 256 KiB frame on a 128 KiB thread stack whose guard page sits right
 //! above writable memory: it must die on the guard page and leave that
-//! memory untouched. `FORGE_TEST_TRIPLE=x86_64-apple-darwin` runs them for
-//! x86-64 (under Rosetta 2).
+//! memory untouched.
 
 mod common;
 
@@ -59,7 +58,7 @@ fn count(code: &[u8], pat: &[u8]) -> usize {
 }
 
 const A64: [&str; 3] = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"];
-const X86: [&str; 2] = ["x86_64-apple-darwin", "x86_64-unknown-linux-gnu"];
+const X86: [&str; 2] = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"];
 
 #[test]
 fn small_frames_take_no_probe() {

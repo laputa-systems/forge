@@ -15,9 +15,9 @@ pub(super) struct Sym<'tcx> {
 }
 
 impl<'tcx> Sym<'tcx> {
-    pub(super) fn new(tcx: rustc_middle::ty::TyCtxt<'tcx>, target: SymTarget<'tcx>, darwin: bool) -> Self {
+    pub(super) fn new(tcx: rustc_middle::ty::TyCtxt<'tcx>, target: SymTarget<'tcx>) -> Self {
         let name = target.symbol_name(tcx);
-        Sym { name: name.to_string(), link: crate::asm_symbol_name(name, darwin), target }
+        Sym { name: name.to_string(), link: crate::asm_symbol_name(name, false), target }
     }
 }
 
@@ -482,11 +482,10 @@ mod tests {
     /// The section alignment covers every directive, `max_skip` included: the padding assumes it.
     #[test]
     fn aligned_templates_record_their_alignment() {
-        let triple = match () {
-            _ if cfg!(all(target_os = "linux", target_arch = "x86_64")) => "x86_64-unknown-linux-gnu",
-            _ if cfg!(target_vendor = "apple") => "x86_64-apple-macosx10.12.0",
-            _ => return,
-        };
+        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            return;
+        }
+        let triple = "x86_64-unknown-linux-gnu";
         // GAS rejects LLVM's spaced `2 b`; joined, it assembles to the same jump.
         let spaced = super::super::gas_directional_labels(".intel_syntax noprefix\n2:\ndec rcx\njnz 2 b\njmp 3 f\n3:\n");
         assert_eq!(assemble(triple, &spaced).unwrap().code, [0x48, 0xff, 0xc9, 0x75, 0xfb, 0xeb, 0x00]);
@@ -580,8 +579,8 @@ mod tests {
                 exit_stubs(local, 2, "jmp", |k| format!("mov r10d, {k}\n"))
             )
         };
-        let native = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
-        for (triple, local) in [("x86_64-unknown-linux-gnu", ".L"), ("x86_64-apple-darwin", "L"), ("x86_64-pc-windows-msvc", ".L")] {
+        let native = std::env::consts::OS;
+        for (triple, local) in [("x86_64-unknown-linux-gnu", ".L"), ("x86_64-pc-windows-msvc", ".L")] {
             let a = match assemble(triple, &text(local)) {
                 Err("no system assembler") => return,
                 // Elsewhere the system assembler may be for the host only.

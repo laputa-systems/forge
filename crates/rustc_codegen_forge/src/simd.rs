@@ -959,7 +959,7 @@ fn saturating_ops_compile_on_x86() {
         }
     }
     for opt_level in [forge::OptLevel::O0, forge::OptLevel::O3] {
-        let triple = "x86_64-apple-darwin".to_owned();
+        let triple = "x86_64-unknown-linux-gnu".to_owned();
         let options = forge::CompileOptions { triple, opt_level, verify: true, ..Default::default() };
         assert!(!forge::compile_module(m.clone(), &options).unwrap().is_empty());
     }
@@ -10587,16 +10587,14 @@ mod x86_cpuid_tests {
     /// Direct end-to-end execution test of x86-64 `codegen_cpuid` masking and
     /// native AES-NI / SHA-NI / CRC32C lowering compiled with Forge.
     ///
-    /// Runs natively on x86-64 Unix and under Rosetta 2 on Apple Silicon when
-    /// the `x86_64-apple-darwin` target stdlib is installed.
+    /// Runs natively on x86-64 Linux.
     #[cfg(unix)]
     #[test]
     fn x86_cpuid_aes_sha_crc32_end_to_end() {
         use std::path::PathBuf;
         use std::process::Command;
 
-        let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
-        let lib_name = format!("librustc_codegen_forge.{ext}");
+        let lib_name = "librustc_codegen_forge.so";
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
         let plugin = std::env::var_os("FORGE_BACKEND")
@@ -10615,44 +10613,17 @@ mod x86_cpuid_tests {
         };
 
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        let target: Option<&str> = if cfg!(target_arch = "x86_64") {
-            None
-        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            let libdir = Command::new(&rustc)
-                .args(["--print", "target-libdir", "--target", "x86_64-apple-darwin"])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
-            let has_std = libdir.is_some_and(|d| {
-                std::fs::read_dir(d)
-                    .ok()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Result::ok)
-                    .any(|e| e.file_name().to_string_lossy().starts_with("libstd-"))
-            });
-            let has_rosetta = Command::new("arch")
-                .args(["-x86_64", "/usr/bin/true"])
-                .status()
-                .is_ok_and(|s| s.success());
-            if has_std && has_rosetta {
-                Some("x86_64-apple-darwin")
-            } else {
-                eprintln!("skipped: x86_64-apple-darwin target or Rosetta 2 unavailable");
-                return;
-            }
-        } else {
+        if !cfg!(target_arch = "x86_64") {
             eprintln!("skipped: not an x86-64 host");
             return;
-        };
+        }
 
         let src = workspace_root.join("tests/rust/x86_cpuid_crypto.rs");
         let dir = std::env::temp_dir().join(format!("forge-x86-cpuid-crypto-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        #[cfg_attr(not(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64"))), allow(unused_mut))]
+        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
         let mut run_args = vec!["--assert-forge-mask"];
         #[cfg(target_arch = "x86_64")]
         {
@@ -10666,12 +10637,6 @@ mod x86_cpuid_tests {
                 run_args.push("--run-crc32c");
             }
         }
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            // Rosetta 2 on Apple Silicon supports AES-NI and SSE4.2 (CRC32C), not SHA-NI.
-            run_args.push("--require-aes");
-            run_args.push("--run-crc32c");
-        }
 
         for opt in ["0", "2"] {
             let bin = dir.join(format!("x86_cpuid_crypto_O{opt}"));
@@ -10679,9 +10644,6 @@ mod x86_cpuid_tests {
             cmd.arg(format!("-Zcodegen-backend={}", plugin.display()))
                 .arg("--edition=2021")
                 .arg(format!("-Copt-level={opt}"));
-            if let Some(t) = target {
-                cmd.args(["--target", t]);
-            }
             let out = cmd.arg(&src).arg("-o").arg(&bin).output().unwrap();
             assert!(
                 out.status.success(),
@@ -10691,8 +10653,6 @@ mod x86_cpuid_tests {
             );
             let mut run_cmd = Command::new(&bin);
             run_cmd.args(&run_args);
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            run_cmd.env("ROSETTA_ADVERTISE_AVX", "1");
             let run = run_cmd.output().unwrap();
             assert!(
                 run.status.success(),

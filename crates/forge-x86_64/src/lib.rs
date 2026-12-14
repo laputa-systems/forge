@@ -1,6 +1,6 @@
 //! # forge-x86_64
 //!
-//! The x86-64 backend of Forge (System V on macOS/Linux, Win64 on Windows GNU/MSVC).
+//! The x86-64 backend of Forge (System V on Linux, Win64 on Windows GNU/MSVC).
 //!
 //! The usual pipeline per function, shared with the AArch64 backend, is (i128
 //! legalization) -> instruction selection ([`lower`]) -> register
@@ -22,21 +22,14 @@
 //! * [`lower`]: instruction selection (`lea` address arithmetic, immediate
 //!   and memory operands, compare/test + `jcc`/`setcc`/`cmov` fusion, SSE
 //!   scalar floats, SSE vectors with a lane-wise fallback).
-//! * [`emit`]: frame layout (rbp frames, described by a compact unwind
-//!   encoding that the ELF writer turns into `.eh_frame`), allocator edits,
+//! * [`emit`]: frame layout (rbp frames, described by DWARF CFI that the
+//!   ELF writer puts into `.eh_frame`), allocator edits,
 //!   encoding ([`encode`]), RIP-relative literal pool, call sites of
-//!   invoking calls for the LSDA (`panic=unwind` on Mach-O, ELF and Windows GNU COFF).
-//!
-//! Darwin and Linux differ in two places: on ELF the address of an exported
-//! symbol is loaded from the GOT (it can be preempted in a shared object),
-//! and a thread-local is reached with the ELF model [`TlsOptions`] picks
-//! (local exec, initial exec, or the general-dynamic `lea rdi, sym@TLSGD` /
-//! `call __tls_get_addr`) instead of a Mach-O TLV descriptor.
+//!   invoking calls for the LSDA (`panic=unwind` on ELF and Windows GNU COFF).
 //!
 //! Baseline: x86-64-v2 (SSSE3, SSE4.1/4.2, POPCNT) for the code the backend
 //! itself selects. Tests: `tests/encoding.rs` (bytes against the system
 //! assembler) and `crates/forge/tests` run with
-//! `FORGE_TEST_TRIPLE=x86_64-apple-darwin` (Rosetta 2) or, for Linux,
 //! `FORGE_LINUX_ARCH=amd64 scripts/linux/test-e2e.sh` (a container).
 
 /// Shared registry of `__forge_x86_*` backend pseudo-op intrinsics and the
@@ -90,7 +83,6 @@ pub struct X64Isa {
     /// The six environments above, in that order, with `xmm16..xmm31`
     /// ([`regs::with_upper`]).
     upper_envs: [RegEnv; 6],
-    darwin: bool,
     tls: TlsOptions,
 }
 
@@ -209,7 +201,6 @@ impl VecRegs {
 
 impl X64Isa {
     pub fn new(triple: Triple) -> Self {
-        let darwin = triple.is_darwin();
         let sysv_env = regs::reg_env();
         let win64_env = regs::win64_reg_env();
         let sysv_avx_env = regs::avx_reg_env();
@@ -227,7 +218,6 @@ impl X64Isa {
             sysv_avx512_env,
             win64_avx512_env,
             upper_envs,
-            darwin,
             tls: TlsOptions::default(),
         }
     }
@@ -316,10 +306,10 @@ impl TargetIsa for X64Isa {
             s.lower.set_features(features, vregs.ymm, vregs.zmm);
             s.lower.canary_slot = canary_slot;
             s.lower.tls = if self.elf() { Some(self.tls) } else { None };
-            let mut l = lower::Lower { f: func, decls, c: &mut s.lower, darwin: self.darwin, cur_block: 0, cur_pos: 0 };
+            let mut l = lower::Lower { f: func, decls, c: &mut s.lower, cur_block: 0, cur_pos: 0 };
             l.run()?;
             let env = self.select_env(abi::uses_win64(&func.sig, s.lower.win64), vregs, upper::enabled(&features));
-            emit::finish(&mut s.lower, &mut s.emit, env, func, decls, self.darwin)
+            emit::finish(&mut s.lower, &mut s.emit, env, func, decls)
         })();
         ctx.put_isa_scratch(s);
         r.map_err(|e| match e {
@@ -396,11 +386,11 @@ impl X64Isa {
             s.lower.funclet = funclet;
             s.lower.landing_of = landing_of;
             s.emit.eh = Some(eh);
-            let mut l = lower::Lower { f, decls, c: &mut s.lower, darwin: self.darwin, cur_block: 0, cur_pos: 0 };
+            let mut l = lower::Lower { f, decls, c: &mut s.lower, cur_block: 0, cur_pos: 0 };
             l.run()?;
             // A funclet shares its parent's frame: both keep to `xmm0..xmm15`.
             let env = self.select_env(abi::uses_win64(&f.sig, true), vregs, false);
-            let cf = emit::finish(&mut s.lower, &mut s.emit, env, f, decls, self.darwin)?;
+            let cf = emit::finish(&mut s.lower, &mut s.emit, env, f, decls)?;
             Ok((cf, std::mem::take(&mut s.emit.eh_out)))
         })();
         s.lower.funclet = false;
@@ -478,7 +468,7 @@ mod wide_vector_tests {
         ];
         let without = ["", " target_features \"avx2\"", " target_features \"avx2,fma,f16c\""];
         let with = [" target_features \"avx512f\"", " target_features \"avx512f,avx512vl,avx512bw,avx512dq\""];
-        for triple_str in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"] {
+        for triple_str in ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"] {
             let isa = X64Isa::new(Triple::parse(triple_str).unwrap());
             let mut ctx = CodegenContext::default();
             for template in templates {

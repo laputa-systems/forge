@@ -98,9 +98,8 @@ pub struct EmitCtx {
     seh_record: Vec<u8>,
     /// End byte offset of the prologue described by `cfi_rows`.
     prologue_end: u32,
-    /// The DWARF CFA rules of a frame, at code offsets: its prologue, and
-    /// on ELF each of its epilogues (Mach-O describes the prologue of the
-    /// frames compact unwind cannot represent). Relaxation and loop
+    /// The DWARF CFA rules of a frame, at code offsets: its prologue and
+    /// each of its epilogues. Relaxation and loop
     /// alignment move these offsets like the others; `finish` encodes them.
     cfi_rows: Vec<(u32, CfiRow)>,
     /// (offset of a call, packed source location): line-table rows.
@@ -374,7 +373,6 @@ struct Emitter<'a> {
     xscratch_mask: Option<(FSz, bool)>,
     rsp_bias: i32,
     num_insts: u32,
-    darwin: bool,
     /// Offset and length of the call instruction emitted last.
     last_call: (u32, u32),
     /// (offset of the call, its length, landing pad label, catch) per
@@ -445,7 +443,7 @@ fn align_up(v: u32, a: u32) -> u32 {
 }
 
 /// Runs register allocation on the lowered function and emits machine code.
-pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, decls: &forge_ir::ModuleDecls, darwin: bool) -> R<CompiledFunction> {
+pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, decls: &forge_ir::ModuleDecls) -> R<CompiledFunction> {
     if dump_enabled() {
         eprintln!("== machine code of {} (before register allocation)", f.name);
         for mb in &lc.mblocks {
@@ -472,7 +470,7 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
     ec.ra_out.edits.retain(|e| e.from != e.to);
     apply_allocations(lc, &ec.ra_out);
     elide_dead_remat_defs(lc, &mut ec.remat_def, &ec.ra_out.dead_remat_defs);
-    let frame = layout_frame(lc, ec, env, f, decls, darwin)?;
+    let frame = layout_frame(lc, ec, env, f, decls)?;
     if lc.win64 && frame.realign > 0 {
         return Err(CodegenError::Unsupported("over-aligned Win64 frame".into()));
     }
@@ -526,21 +524,20 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
     let slot_off = std::mem::take(&mut ec.slot_off);
     let mut short_br = std::mem::take(&mut ec.short_br);
     short_br.clear();
-    let r = emit_relaxed(lc, ec, &frame, &slot_off, &mut short_br, darwin, shrink.as_ref());
+    let r = emit_relaxed(lc, ec, &frame, &slot_off, &mut short_br, shrink.as_ref());
     ec.slot_off = slot_off;
     ec.short_br = short_br;
     let (num_insts, call_sites, loop_align) = r?;
-    let prologue_off = shrink.as_ref().map_or(0, |p| ec.label_off[p.prologue_label as usize]);
     let unwind = if lc.win64 {
         if frame.needs_frame {
             UnwindInfo::WindowsX64 { record: ec.seh_record.clone(), code_len: ec.code.len() as u32, ranges: Vec::new(), cxx: None }
         } else {
             UnwindInfo::None
         }
-    } else if needs_dwarf_cfi(&frame) || (frame.needs_frame && !darwin) {
+    } else if frame.needs_frame {
         UnwindInfo::DwarfCfi(encode_cfi_rows(&ec.cfi_rows, ec.code.len() as u32))
     } else {
-        compact_unwind(&frame, prologue_off)
+        UnwindInfo::DwarfCfi(Vec::new())
     };
     // Also at least the alignment of every `asm!` block (`place_aligned_asm`).
     let mut align = loop_align.max(16);
@@ -724,10 +721,9 @@ fn emit_relaxed(
     frame: &Frame,
     slot_off: &[u64],
     short_br: &mut Vec<bool>,
-    darwin: bool,
     shrink: Option<&shrink_wrap::ShrinkWrapPlan>,
 ) -> R<(u32, EmittedCallSites, u32)> {
-    let (num_insts, mut call_sites, num_branches) = emit_once(lc, ec, frame, slot_off, &[], darwin, shrink)?;
+    let (num_insts, mut call_sites, num_branches) = emit_once(lc, ec, frame, slot_off, &[], shrink)?;
     thread_jumps(ec);
     if !relax_env().0 {
         relax(ec, &mut call_sites);
@@ -746,7 +742,7 @@ fn emit_relaxed(
                 short_br[fx.ord as usize] = true;
             }
         }
-        let again = emit_once(lc, ec, frame, slot_off, short_br, darwin, shrink)?;
+        let again = emit_once(lc, ec, frame, slot_off, short_br, shrink)?;
         thread_jumps(ec);
         resolve(ec)?;
         let same = code == ec.code
@@ -764,7 +760,7 @@ fn emit_relaxed(
     }
     let min_off = if lc.win64 && frame.needs_frame && ec.seh_record.len() >= 2 {
         u32::from(ec.seh_record[1])
-    } else if needs_dwarf_cfi(frame) {
+    } else if has_irregular_saves(frame) {
         ec.prologue_end
     } else if let Some(p) = shrink {
         ec.label_off[lc.mblocks[p.post_blocks[0]].id as usize]
@@ -791,7 +787,6 @@ fn emit_once(
     frame: &Frame,
     slot_off: &[u64],
     short_br: &[bool],
-    darwin: bool,
     shrink: Option<&shrink_wrap::ShrinkWrapPlan>,
 ) -> R<(u32, EmittedCallSites, u32)> {
     let total_labels = shrink.map_or(lc.num_mblock_ids as usize, |p| p.total_labels);
@@ -842,7 +837,6 @@ fn emit_once(
         xscratch_mask: None,
         rsp_bias: 0,
         num_insts: 0,
-        darwin,
         last_call: (NONE, 0),
         call_sites: Vec::new(),
         short_br,
@@ -2421,7 +2415,7 @@ fn slot_of(mi: &MInst) -> Option<u32> {
 /// one below rbp first), the others between them in their order. A frame
 /// without a record (see [`Frame::fp`]) is addressed from rsp alone: its
 /// only short window is the one above rsp.
-fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, decls: &forge_ir::ModuleDecls, darwin: bool) -> R<Frame> {
+fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, decls: &forge_ir::ModuleDecls) -> R<Frame> {
     let win64 = crate::abi::uses_win64(&f.sig, lc.win64);
     // A SysV call may overwrite registers that a Win64 caller expects back,
     // even when this function allocated no value to them.
@@ -2554,15 +2548,13 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
     // A function that calls nothing (tail calls aside) needs no frame
     // record on ELF, where the CFI describes rsp-based frames: it pushes
     // what it saves and addresses its slots from rsp, like LLVM's leaf
-    // functions. Mach-O keeps the record (compact unwind, Apple's frame
-    // pointer convention), Win64 its SEH frames; over-aligned slots and
+    // functions. Win64 keeps its SEH frames; over-aligned slots and
     // the stack protector keep theirs too, and so does a frame of a page
     // or more (see `fp` below) or one whose slots are reached in fewer
     // bytes from rbp (see `rsp_only`).
     let leaf = !(lc.has_calls
         || win64
         || lc.win64
-        || darwin
         || funclet
         || realign > 0
         || lc.canary_slot.is_some()
@@ -2788,10 +2780,9 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
     })
 }
 
-/// True when a non-COFF frame cannot be encoded in Apple's x86-64 RBP compact
-/// unwind format (which only supports up to 5 GPRs from `{rbx, r12..r15}` and
-/// no XMM saves).
-fn needs_dwarf_cfi(fr: &Frame) -> bool {
+/// A frame that saves anything other than up to five of rbx and r12..r15
+/// below rbp.
+fn has_irregular_saves(fr: &Frame) -> bool {
     fr.needs_frame
         && (!fr.fp
             || !fr.saved_xmm.is_empty()
@@ -2930,35 +2921,6 @@ fn cfi_offset(out: &mut Vec<u8>, dwarf_reg: u8, cfa_off: u64) {
 fn env_flag_frame_order() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("FORGE_X86_FRAME_ORDER").is_some_and(|v| v == "1"))
-}
-
-/// Mach-O compact unwind encoding (x86-64).
-fn compact_unwind(fr: &Frame, prologue_offset: u32) -> UnwindInfo {
-    if !fr.needs_frame {
-        // UNWIND_X86_64_MODE_STACK_IMMD, stack size 8 (the return address).
-        return UnwindInfo::CompactUnwind(0x0201_0000);
-    }
-    // UNWIND_X86_64_MODE_RBP_FRAME: up to 5 saved registers from {rbx, r12..r15},
-    // starting at rbp - 8 * offset, lowest address (last pushed) first.
-    debug_assert!(fr.saved.len() <= 5 && fr.saved_xmm.is_empty());
-    let n = fr.saved.len() as u32;
-    let mut enc = 0x0100_0000 | n << 16;
-    for (k, p) in fr.saved.iter().rev().enumerate() {
-        let code = match p.0 {
-            3 => 1,
-            12 => 2,
-            13 => 3,
-            14 => 4,
-            15 => 5,
-            _ => unreachable!("non-compact-unwind register {p:?} must use DwarfCfi"),
-        };
-        enc |= code << (3 * k as u32);
-    }
-    if prologue_offset > 0 {
-        UnwindInfo::CompactUnwindAt { encoding: enc, prologue_offset }
-    } else {
-        UnwindInfo::CompactUnwind(enc)
-    }
 }
 
 /// Resolve jump chains in linear time. For a cycle, keep one block whose
@@ -4488,24 +4450,15 @@ impl Emitter<'_> {
             self.leaf_prologue();
             return;
         }
-        // The DWARF CFI describes the frame on ELF, and on Mach-O the
-        // frames compact unwind cannot represent.
-        let record_cfi = !self.darwin || needs_dwarf_cfi(fr);
         self.push(RBPH);
-        if record_cfi {
-            let at = self.pos();
-            self.cfi_rows.push((at, CfiRow::CfaOffset(16)));
-            self.cfi_rows.push((at, CfiRow::Saved(6, 16))); // rbp = DWARF 6
-        }
+        let at = self.pos();
+        self.cfi_rows.push((at, CfiRow::CfaOffset(16)));
+        self.cfi_rows.push((at, CfiRow::Saved(6, 16))); // rbp = DWARF 6
         self.mov_rr(Sz::Q, RBPH, RSPH);
-        if record_cfi {
-            self.cfi_rows.push((self.pos(), CfiRow::CfaRbp));
-        }
+        self.cfi_rows.push((self.pos(), CfiRow::CfaRbp));
         for (j, &p) in fr.saved.iter().enumerate() {
             self.push(hw(p));
-            if record_cfi {
-                self.cfi_rows.push((self.pos(), CfiRow::Saved(dwarf_gpr(p), 16 + 8 * (j as u64 + 1))));
-            }
+            self.cfi_rows.push((self.pos(), CfiRow::Saved(dwarf_gpr(p), 16 + 8 * (j as u64 + 1))));
         }
         let mut n = fr.locals;
         // Stack-clash protection: rsp never moves more than a page below
@@ -4565,21 +4518,15 @@ impl Emitter<'_> {
         }
         for &(reg, off) in &fr.saved_xmm {
             self.sse_m(sse::MOVUPS_ST, reg, self.sp_mem(i64::from(off)));
-            // Apple's x86-64 libunwind rejects DWARF CFI register numbers > 16
-            // (kMaxRegisterNumber == UNW_X86_64_RIP), so emit XMM CFI on ELF only.
-            if record_cfi && !self.darwin {
-                let dw = 17 + reg; // xmm0..15 = DWARF 17..32
-                let row = if fr.realign == 0 {
-                    CfiRow::Saved(dw, 16 + fr.locals + 8 * fr.saved.len() as u64 - u64::from(off))
-                } else {
-                    CfiRow::SavedAboveRsp(dw, off)
-                };
-                self.cfi_rows.push((self.pos(), row));
-            }
+            let dw = 17 + reg; // xmm0..15 = DWARF 17..32
+            let row = if fr.realign == 0 {
+                CfiRow::Saved(dw, 16 + fr.locals + 8 * fr.saved.len() as u64 - u64::from(off))
+            } else {
+                CfiRow::SavedAboveRsp(dw, off)
+            };
+            self.cfi_rows.push((self.pos(), row));
         }
-        if record_cfi {
-            *self.prologue_end = self.pos();
-        }
+        *self.prologue_end = self.pos();
     }
 
     /// The prologue of a frame without a record (see [`Frame::fp`]): the
@@ -4752,10 +4699,9 @@ impl Emitter<'_> {
         }
     }
 
-    /// The CFI describes the epilogues: a frame on ELF (Win64 has SEH,
-    /// Mach-O compact unwind).
+    /// The CFI describes the epilogues: a frame on ELF (Win64 has SEH).
     fn epilogue_cfi(&self) -> bool {
-        self.frame.needs_frame && !self.frame.win64 && !self.darwin
+        self.frame.needs_frame && !self.frame.win64
     }
 
     /// After the `ret` or the jump that ends an epilogue: the code after it
@@ -6421,7 +6367,7 @@ impl Emitter<'_> {
                     let at = self.code.len();
                     enc::imm32(self.code, 0);
                     self.reloc(at, RelocKind::X86SecRel32, target, 0);
-                } else if !self.darwin {
+                } else {
                     // ELF general dynamic, in the fixed 16-byte form linkers
                     // relax to initial-exec or local-exec in executables:
                     //   data16 lea rdi, [rip + sym@TLSGD]
@@ -6434,11 +6380,6 @@ impl Emitter<'_> {
                     let at = self.code.len();
                     enc::imm32(self.code, 0);
                     self.reloc(at, RelocKind::X86CallPc32, RelocTarget::LibCall(forge_codegen::LibCall::TlsGetAddr), 0);
-                } else {
-                    // mov rdi, [rip + sym@TLVP]; call [rdi]
-                    let at = enc::rm(self.code, 0, true, 0x8B, 7, Mem::rip(), false);
-                    self.reloc(at, RelocKind::X86TlvPcRel32, target, 0);
-                    enc::rm(self.code, 0, false, 0xFF, 2, Mem::base(7, 0), false);
                 }
             }
             MInst::TlsExec { rd, target, initial } => {
@@ -7307,7 +7248,6 @@ fn encode_inst_with(mi: &MInst, flags_live: bool, features: crate::X86Features, 
         xscratch_mask: None,
         rsp_bias: 0,
         num_insts: 0,
-        darwin: true,
         last_call: (NONE, 0),
         call_sites: Vec::new(),
         short_br: &[],
@@ -7973,7 +7913,7 @@ mod tests {
         f.create_stack_slot(32, 8);
         let decls = forge_ir::ModuleDecls::default();
         let mut ec = EmitCtx::default();
-        let compiled = finish(&mut lc, &mut ec, &env, &f, &decls, false).unwrap();
+        let compiled = finish(&mut lc, &mut ec, &env, &f, &decls).unwrap();
         assert_eq!(ec.ra_out.num_spill_slots, 0, "expected 0 spill slots, edits={:?}", ec.ra_out.edits);
         assert!(
             ec.ra_out.edits.iter().any(|e| matches!(e.from, Loc::Remat(_))),
@@ -8081,7 +8021,7 @@ mod tests {
         f.create_stack_slot(32, 8);
         let decls = forge_ir::ModuleDecls::default();
         let mut ec = EmitCtx::default();
-        let _compiled = finish(&mut lc, &mut ec, &env, &f, &decls, false).unwrap();
+        let _compiled = finish(&mut lc, &mut ec, &env, &f, &decls).unwrap();
         let setcc_at = (0..lc.insts.len()).find(|&i| matches!(lc.insts[i], MInst::Setcc { .. })).unwrap();
         let prev = (0..setcc_at).rev().find(|&i| !elided_copy(&lc.insts[i])).unwrap();
         assert!(
@@ -8115,14 +8055,9 @@ mod tests {
         let mut ec = EmitCtx::default();
         let decls = forge_ir::ModuleDecls::default();
         let env = crate::regs::reg_env();
-        let fr = layout_frame(&lc, &mut ec, &env, &f, &decls, true).unwrap();
-        assert_eq!(ec.slot_off[0], ec.slot_off[1]);
-        assert!(fr.fp);
-        assert_eq!(fr.locals, 64);
-        // On ELF this leaf has no frame record: rsp moves past the return
-        // address to a 16-byte boundary.
-        let mut ec = EmitCtx::default();
-        let fr = layout_frame(&lc, &mut ec, &env, &f, &decls, false).unwrap();
+        // This leaf has no frame record: rsp moves past the return address to
+        // a 16-byte boundary.
+        let fr = layout_frame(&lc, &mut ec, &env, &f, &decls).unwrap();
         assert_eq!(ec.slot_off[0], ec.slot_off[1]);
         assert!(!fr.fp);
         assert_eq!(fr.locals, 72);
@@ -8149,7 +8084,7 @@ mod tests {
         let mut ec = EmitCtx::default();
         let decls = forge_ir::ModuleDecls::default();
         let env = crate::regs::reg_env();
-        let fr = layout_frame(&lc, &mut ec, &env, &f, &decls, false).unwrap();
+        let fr = layout_frame(&lc, &mut ec, &env, &f, &decls).unwrap();
         // Past a stack-probe page: a frame record, even in an ELF leaf.
         assert!(fr.fp);
         assert!(fr.locals >= 1u64 << 32);
@@ -8161,6 +8096,6 @@ mod tests {
         f2.create_stack_slot(u32::MAX, 1);
         f2.create_stack_slot(u32::MAX, 1);
         let mut ec2 = EmitCtx::default();
-        assert!(layout_frame(&lc, &mut ec2, &env, &f2, &decls, false).is_err());
+        assert!(layout_frame(&lc, &mut ec2, &env, &f2, &decls).is_err());
     }
 }

@@ -61,7 +61,7 @@ fn elf64_objects() {
 
 #[test]
 fn macho_objects() {
-    for (triple, arch) in [("aarch64-apple-darwin", "arm64"), ("x86_64-apple-darwin", "x86_64")] {
+    for (triple, arch) in [("aarch64-apple-darwin", "arm64")] {
         let bin = parse(&object(triple)).unwrap();
         assert_eq!(bin.format, "Mach-O 64-bit object");
         assert_eq!(bin.arch, arch);
@@ -998,7 +998,6 @@ fn binaries_survive_adversarial_input() {
     let mut seeds = vec![
         object("x86_64-unknown-linux-gnu"),
         object("aarch64-unknown-linux-gnu"),
-        object("x86_64-apple-darwin"),
         fat_of(&macho),
         macho,
         object("wasm32-unknown-unknown"),

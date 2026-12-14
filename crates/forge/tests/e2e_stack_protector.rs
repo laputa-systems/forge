@@ -1,8 +1,7 @@
 //! Stack protector, executed: a protected function returns normally, and a
 //! stack buffer overflow that reaches the canary ends in
 //! `__stack_chk_fail` (SIGABRT) before the function returns through its
-//! smashed frame. Runs for the test target and, on Apple silicon, also for
-//! x86-64 under Rosetta 2.
+//! smashed frame. Runs for the test target.
 
 mod common;
 
@@ -68,20 +67,7 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// Triples to run, with the extra C compiler arguments for each.
-fn targets() -> Vec<(String, Vec<String>)> {
-    let mut out = vec![(common::test_triple(), common::cc_target_args())];
-    let host = forge::Triple::host().text;
-    if common::test_triple_override().is_none()
-        && host.starts_with("aarch64-apple")
-        && Command::new("arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success())
-    {
-        out.push(("x86_64-apple-darwin".into(), vec!["-arch".into(), "x86_64".into()]));
-    }
-    out
-}
-
-fn build(triple: &str, cc_args: &[String], opt: forge::OptLevel) -> PathBuf {
+fn build(triple: &str, opt: forge::OptLevel) -> PathBuf {
     let m = forge::ir::parse::parse_module(IR).unwrap();
     forge::ir::verify::verify_module(&m).unwrap();
     let opts = forge::CompileOptions { opt_level: opt, verify: true, threads: 1, triple: triple.to_string(), ..common::options() };
@@ -93,7 +79,7 @@ fn build(triple: &str, cc_args: &[String], opt: forge::OptLevel) -> PathBuf {
     std::fs::write(&c, C).unwrap();
     let cc = std::env::var("FORGE_TEST_CC").unwrap_or_else(|_| "cc".into());
     let mut words = cc.split_whitespace();
-    let out = Command::new(words.next().unwrap()).args(words).args(cc_args).args(["-O1", "-w", "-o"]).arg(&exe).arg(&c).arg(&o).output().unwrap();
+    let out = Command::new(words.next().unwrap()).args(words).args(["-O1", "-w", "-o"]).arg(&exe).arg(&c).arg(&o).output().unwrap();
     assert!(out.status.success(), "link failed: {}", String::from_utf8_lossy(&out.stderr));
     let _ = std::fs::remove_file(&o);
     let _ = std::fs::remove_file(&c);
@@ -128,25 +114,24 @@ fn canary_overwrite_calls_stack_chk_fail() {
         // Windows has `__security_check_cookie` and its own failure path.
         return;
     }
-    for (triple, cc_args) in targets() {
-        for opt in [forge::OptLevel::O0, forge::OptLevel::O2] {
-            let exe = build(&triple, &cc_args, opt);
-            let what = format!("{triple} {opt:?}");
-            eprintln!("stack protector: running {what}");
-            // In bounds: every protected function returns normally.
-            let ok = run(&exe, &["16"]);
-            assert!(ok.status.success(), "{what}: {:?} {}", ok.status, String::from_utf8_lossy(&ok.stderr));
-            assert_eq!(String::from_utf8_lossy(&ok.stdout), "ok 4141414141414141 1 7\n", "{what}");
-            let ok = run(&exe, &["16", "nested"]);
-            assert!(ok.status.success(), "{what} nested: {:?}", ok.status);
-            assert_eq!(String::from_utf8_lossy(&ok.stdout), format!("nested {:x}\n", 0x4141414141414141u64.wrapping_add(0x4242424242424242)));
-            // Past the 16-byte buffer: the canary right above it is
-            // overwritten (24 bytes), or the whole frame record too (64).
-            for n in ["24", "64"] {
-                assert_aborted(&run(&exe, &[n]), &format!("{what} copy_in({n})"));
-                assert_aborted(&run(&exe, &[n, "nested"]), &format!("{what} nested({n})"));
-            }
-            let _ = std::fs::remove_file(&exe);
+    let triple = common::test_triple();
+    for opt in [forge::OptLevel::O0, forge::OptLevel::O2] {
+        let exe = build(&triple, opt);
+        let what = format!("{triple} {opt:?}");
+        eprintln!("stack protector: running {what}");
+        // In bounds: every protected function returns normally.
+        let ok = run(&exe, &["16"]);
+        assert!(ok.status.success(), "{what}: {:?} {}", ok.status, String::from_utf8_lossy(&ok.stderr));
+        assert_eq!(String::from_utf8_lossy(&ok.stdout), "ok 4141414141414141 1 7\n", "{what}");
+        let ok = run(&exe, &["16", "nested"]);
+        assert!(ok.status.success(), "{what} nested: {:?}", ok.status);
+        assert_eq!(String::from_utf8_lossy(&ok.stdout), format!("nested {:x}\n", 0x4141414141414141u64.wrapping_add(0x4242424242424242)));
+        // Past the 16-byte buffer: the canary right above it is
+        // overwritten (24 bytes), or the whole frame record too (64).
+        for n in ["24", "64"] {
+            assert_aborted(&run(&exe, &[n]), &format!("{what} copy_in({n})"));
+            assert_aborted(&run(&exe, &[n, "nested"]), &format!("{what} nested({n})"));
         }
+        let _ = std::fs::remove_file(&exe);
     }
 }

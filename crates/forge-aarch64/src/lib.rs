@@ -37,16 +37,14 @@ pub struct Aarch64Isa {
     triple: Triple,
     env: RegEnv,
     platform: abi::Platform,
-    /// Targets guaranteed to run on 16 KiB-page Apple Silicon hardware
-    /// (macOS, Catalyst, simulators, visionOS), excluding Armv8.0 iOS/tvOS
-    /// device targets that may have 4 KiB pages.
+    /// Apple Silicon Macs: 16 KiB pages.
     apple_silicon: bool,
     /// LSE atomics (ARMv8.1): enabled by default on Apple Silicon targets;
     /// other targets default to ARMv8.0. `FORGE_AARCH64_LSE=0/1` overrides.
     lse: bool,
     crc: bool,
     /// Dot product instructions (Armv8.2 DotProd, in every Apple Silicon
-    /// core): on by default on Apple Silicon (Macs, simulators, visionOS).
+    /// core): on by default on Apple Silicon.
     /// `FORGE_AARCH64_DOTPROD=0/1` overrides.
     dotprod: bool,
     fp16: bool,
@@ -63,17 +61,14 @@ struct Scratch {
 
 impl Aarch64Isa {
     pub fn new(triple: Triple) -> Self {
-        use forge_codegen::ApplePlatform::*;
         let platform = match triple.os {
             forge_codegen::OperatingSystem::Darwin => abi::Platform::Darwin,
             forge_codegen::OperatingSystem::Windows => abi::Platform::Windows,
             _ => abi::Platform::Linux,
         };
-        let apple_silicon = matches!(triple.apple_platform, Some(MacOS | MacCatalyst | IOSSimulator | TvOSSimulator | WatchOSSimulator | VisionOS | VisionOSSimulator));
+        let apple_silicon = triple.is_darwin();
         let lse = match std::env::var("FORGE_AARCH64_LSE") {
             Ok(v) => v != "0",
-            // iOS, tvOS and watchOS device targets have an Armv8.0 baseline.
-            // Apple Silicon Macs (including simulators) and Vision Pro have LSE.
             Err(_) => apple_silicon,
         };
         let dotprod = match std::env::var("FORGE_AARCH64_DOTPROD") {

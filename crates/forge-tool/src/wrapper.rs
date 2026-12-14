@@ -121,14 +121,8 @@ use crate::explain;
 use crate::hash::{self, Hasher};
 use crate::store::{self, Manifest, Method, Output, Store};
 
-#[cfg(not(any(
-    all(windows, target_arch = "x86_64", any(target_env = "gnu", target_env = "msvc")),
-    all(target_os = "linux", any(target_env = "gnu", target_env = "musl"), any(target_arch = "aarch64", target_arch = "x86_64")),
-    all(target_os = "macos", target_arch = "x86_64"),
-)))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub const HOST_TARGET: &str = "aarch64-apple-darwin";
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-pub const HOST_TARGET: &str = "x86_64-apple-darwin";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"))]
 pub const HOST_TARGET: &str = "aarch64-unknown-linux-gnu";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
@@ -144,13 +138,9 @@ pub const HOST_TARGET: &str = "x86_64-pc-windows-msvc";
 
 /// Rust target names accepted by both the front-end and the per-crate wrapper.
 pub const FORGE_TARGETS: &[&str] = &[
-    "aarch64-apple-darwin", "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
     "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl",
-    "aarch64-apple-ios", "aarch64-apple-ios-sim", "aarch64-apple-ios-macabi",
-    "aarch64-apple-tvos", "aarch64-apple-tvos-sim",
-    "aarch64-apple-watchos", "aarch64-apple-watchos-sim",
-    "aarch64-apple-visionos", "aarch64-apple-visionos-sim",
     "wasm32-unknown-unknown", "wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2",
 ];
 
@@ -233,7 +223,6 @@ pub(super) fn wasm1_feature<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) 
 /// dynamically, so the plugin is a shared library there too.
 pub const NATIVE_HOSTS: &[&str] = &[
     "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
     "aarch64-unknown-linux-gnu",
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-musl",
@@ -1611,8 +1600,7 @@ fn template_safe_path(s: &str) -> bool {
 /// Inputs to Apple's object writer and linker. Cargo can set them via [env]
 /// after the Forge front-end starts.
 pub(super) const APPLE_TOOL_ENV: &[&str] = &[
-    "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "IPHONEOS_DEPLOYMENT_TARGET",
-    "TVOS_DEPLOYMENT_TARGET", "WATCHOS_DEPLOYMENT_TARGET", "XROS_DEPLOYMENT_TARGET",
+    "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET",
 ];
 
 /// Settings the front-end has already acted on before cargo runs the
@@ -9825,7 +9813,7 @@ mod tests {
             let bin = lib.replace("--crate-type lib", "--crate-type bin");
             let cdylib = lib.replace("--crate-type lib", "--crate-type cdylib");
             let test = format!("{lib} --test");
-            for host in ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", WINDOWS_MSVC] {
+            for host in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", WINDOWS_MSVC] {
                 let gcc_ld = sysroot.join("lib").join("rustlib").join(host).join("bin").join("gcc-ld");
                 fs::create_dir_all(&gcc_ld).unwrap();
                 fs::write(gcc_ld.join("ld.lld"), b"fake ld.lld").unwrap();

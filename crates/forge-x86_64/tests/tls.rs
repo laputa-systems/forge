@@ -71,9 +71,9 @@ fn calls_tls_get_addr(cf: &CompiledFunction) -> bool {
     cf.relocs.iter().any(|r| r.target == RelocTarget::LibCall(LibCall::TlsGetAddr))
 }
 
-/// Leaf code without a frame (compact unwind `MODE_STACK_IMMD`, return address only).
+/// Leaf code without a frame (no CFI beyond the CIE's: the return address only).
 fn frameless(cf: &CompiledFunction) -> bool {
-    cf.unwind == forge_codegen::UnwindInfo::CompactUnwind(0x0201_0000)
+    cf.unwind == forge_codegen::UnwindInfo::DwarfCfi(Vec::new())
 }
 
 /// Positions of `mov r64, qword ptr fs:[0]`.
@@ -121,12 +121,6 @@ fn requested_model_and_non_pic_static_code() {
     // Local dynamic is lowered as general dynamic.
     let ld = TlsOptions { model: TlsModel::LocalDynamic, ..TlsOptions::default() };
     assert!(calls_tls_get_addr(&compile(LINUX, ld, "bump")));
-}
-
-#[test]
-fn other_formats_ignore_the_elf_options() {
-    let cf = compile("x86_64-apple-darwin", TlsOptions::executable(), "bump");
-    assert_eq!(kinds(&cf), [RelocKind::X86TlvPcRel32, RelocKind::X86TlvPcRel32]);
 }
 
 #[test]

@@ -357,22 +357,17 @@ impl<'a> Lower<'a> {
     /// relaxes the load to a `lea` when the symbol binds locally).
     fn through_got(&self, l: Linkage) -> bool {
         if self.c.win64 { return false; }
-        matches!(l, Linkage::Import | Linkage::Weak) || (!self.darwin && matches!(l, Linkage::Export | Linkage::WeakImport))
+        matches!(l, Linkage::Import | Linkage::Weak | Linkage::Export | Linkage::WeakImport)
     }
 
     /// The stack-protector guard value (`forge_codegen::stack_protect`):
     /// `%fs:0x28` on Linux (the TCB's `stack_guard`, glibc and musl),
-    /// `___stack_chk_guard` through the GOT on Darwin, `__security_cookie`
-    /// (MSVC) or `__stack_chk_guard` (MinGW) on Windows.
+    /// `__security_cookie` (MSVC) or `__stack_chk_guard` (MinGW) on Windows.
     fn lower_stack_guard(&mut self, inst: Inst) {
         let rd = self.vreg(self.f.first_result(inst));
         if self.c.win64 {
             let target = if self.c.msvc { LibCall::SecurityCookie } else { LibCall::StackChkGuard };
             self.emit(MInst::LoadSymbol { op: LoadOp::Q64, rd, target: RelocTarget::LibCall(target), offset: 0 });
-        } else if self.darwin {
-            let addr = self.new_int();
-            self.emit(MInst::SymbolAddr { rd: addr, target: RelocTarget::LibCall(LibCall::StackChkGuard), offset: 0, got: true });
-            self.emit(MInst::Load { op: LoadOp::Q64, rd, mem: AMode::Base { base: addr, disp: 0 } });
         } else {
             self.emit(MInst::LoadFs { rd, disp: 0x28 });
         }
@@ -2209,7 +2204,7 @@ impl<'a> Lower<'a> {
         }
         let vararg_xmm = sig.variadic_from.filter(|_| !win64).map(|_| abi.num_xmm);
         let nounwind = matches!(target, Ok(RelocTarget::Func(id)) if self.decls.func(id).nounwind);
-        // On ELF/Mach-O, an unwinding `invoke` passes through the SysV unwinder
+        // On ELF, an unwinding `invoke` passes through the SysV unwinder
         // (libgcc / libunwind), which clobbers SysV-volatile registers (`rsi`,
         // `rdi`, `xmm6..15`) even when the invoked callee itself uses Win64.
         let unwinder_is_sysv = !self.c.win64 && self.c.invoke_call == Some(inst);
@@ -3602,7 +3597,7 @@ block0(v0: i8):
         .unwrap();
         let (_, f) = m.defined_funcs().next().unwrap();
         let mut c = super::super::LowerCtx::default();
-        Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
         assert!(!c.insts.iter().any(|i| matches!(i, MInst::Setcc { .. })), "{:?}", c.insts);
         assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::Cmov { .. })).count(), 1, "{:?}", c.insts);
     }
@@ -3615,7 +3610,7 @@ block0(v0: i8):
         forge_ir::verify::verify_module(&m).unwrap();
         let (_, f) = m.defined_funcs().next().unwrap();
         let mut c = super::super::LowerCtx::default();
-        Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
         for mb in &c.mblocks {
             let (start, end) = (mb.start as usize, mb.end as usize);
             let mut def_at = std::collections::HashMap::new();
@@ -3798,7 +3793,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             let hints: Vec<_> = c.insts.iter().filter(|i| matches!(i, MInst::Prefetch { hint, .. } if *hint == expected)).collect();
             assert_eq!(hints.len(), 1);
@@ -3826,7 +3821,7 @@ block1(v6: i64, v7: i64):
                 b.ret(&[r]);
                 b.seal_all_blocks();
                 let mut c = super::super::LowerCtx::default();
-                Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+                Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
                 assert!(!c.has_calls);
                 assert_eq!(c.insts.iter().filter(|i| matches!(i,
                     MInst::VAluImm { op, imm, .. } if *op == expected && *imm == predicate)).count(), 1);
@@ -3852,7 +3847,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             let native = c.insts.iter().filter(|i| match i {
                 MInst::VAlu { op, comm: false, rn, rm, .. } => scalar && *op == expected && rn == rm,
@@ -3881,7 +3876,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VUn { op, .. } if *op == expected)).count(), 1);
         }
@@ -3914,7 +3909,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             assert_eq!(c.insts.iter().filter(|i| matches!(i,
                 MInst::CvtFToSi { truncate: t, isz: iz, fsz: fz, .. }
@@ -3948,7 +3943,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             assert_eq!(c.insts.iter().filter(|i| matches!(i,
                 MInst::VAlu { op, comm: false, .. } if *op == expected)).count(), 1);
@@ -3983,7 +3978,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             assert_eq!(c.insts.iter().filter(|i| matches!(i,
                 MInst::VAlu { op, comm: false, .. } if *op == expected)).count(), 1);
@@ -4008,7 +4003,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r2]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VUn { op: sse::AESIMC, .. })).count(), 1);
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VUnImm { op: sse::AESKEYGENASSIST, imm: 27, .. })).count(), 1);
@@ -4031,7 +4026,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VAluImm { op: sse::SHA1RNDS4, imm: k, .. } if *k == imm)).count(), 1);
         }
@@ -4052,7 +4047,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::Sha256Rnds2 { .. })).count(), 1);
         }
@@ -4079,7 +4074,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             let crcs: Vec<_> = c.insts.iter().filter(|i| matches!(i, MInst::Crc32 { sz, .. } if *sz == expected)).collect();
             assert_eq!(crcs.len(), 1);
@@ -4110,7 +4105,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx { win64: target_win64, ..Default::default() };
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: !target_win64, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             let raw: Vec<_> = c.insts.iter().filter_map(|i| match *i {
                 MInst::RawCall { kind, win64_args, .. } => Some((kind, win64_args)),
                 _ => None,
@@ -4147,7 +4142,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             let bmis: Vec<_> = c.insts.iter().filter(|i| matches!(i, MInst::Bmi { op, sz, .. } if *op == expected_op && *sz == expected_sz)).collect();
             assert_eq!(bmis.len(), 1, "{name}");
@@ -4185,7 +4180,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VAlu { op, comm: false, .. } if *op == expected)).count(), 1, "{name}");
         }
@@ -4210,7 +4205,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             let count = c.insts.iter().filter(|i| match (i, expected_imm) {
                 (MInst::VUn { op, .. }, None) => *op == expected_op,
@@ -4244,7 +4239,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VAluImm { op, imm, .. } if *op == expected_op && *imm == expected_imm)).count(), 1, "{name}");
         }
@@ -4255,7 +4250,7 @@ block1(v6: i64, v7: i64):
         forge_ir::verify::verify_module(&module).unwrap_or_else(|e| panic!("{e}\n{ir}"));
         let (_, f) = module.defined_funcs().next().unwrap();
         let mut c = super::super::LowerCtx::default();
-        Lower { f, decls: &module.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f, decls: &module.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
         c
     }
 
@@ -4470,7 +4465,7 @@ block0(s: f64, v: v128):
 
             // The feature implies AVX and nothing of AVX2.
             let mut c = super::super::LowerCtx { avx: true, vpclmulqdq: true, ymm: true, ..Default::default() };
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             let multiplies: Vec<(u8, bool)> = c
                 .insts
@@ -4485,7 +4480,7 @@ block0(s: f64, v: v128):
             // AVX2 does not provide the instruction, and it needs the AVX state.
             for (avx, avx2) in [(true, true), (true, false), (false, false)] {
                 let mut c = super::super::LowerCtx { avx, avx2, ymm: avx, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
+                let err = Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
                 assert!(matches!(err, CodegenError::Unsupported(_)), "avx={avx} avx2={avx2}: {err:?}");
             }
         }
@@ -4647,7 +4642,7 @@ block0(s: f64, v: v128):
                 ymm: needs_avx && uses_v256,
                 ..Default::default()
             };
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }
                 .run()
                 .unwrap_or_else(|e| panic!("failed to lower `{sym}`: {e}"));
 
@@ -4655,7 +4650,7 @@ block0(s: f64, v: v128):
             // must be rejected when only AVX and AVX2 are enabled.
             if needs_vpclmulqdq {
                 let mut avx2_only = super::super::LowerCtx { avx: true, avx2: true, ymm: uses_v256, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut avx2_only, darwin: true, cur_block: 0, cur_pos: 0 }
+                let err = Lower { f: &f, decls: &decls, c: &mut avx2_only, cur_block: 0, cur_pos: 0 }
                     .run()
                     .expect_err(&format!("`{sym}` must be rejected without vpclmulqdq"));
                 assert!(matches!(err, CodegenError::Unsupported(_)), "`{sym}`: expected Unsupported, got {err:?}");
@@ -4669,7 +4664,7 @@ block0(s: f64, v: v128):
             // Strict AVX2 gating: every AVX2-only intrinsic must be rejected under AVX1-only.
             if needs_avx2 {
                 let mut avx1_only = super::super::LowerCtx { avx: true, avx2: false, ymm: uses_v256, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut avx1_only, darwin: true, cur_block: 0, cur_pos: 0 }
+                let err = Lower { f: &f, decls: &decls, c: &mut avx1_only, cur_block: 0, cur_pos: 0 }
                     .run()
                     .expect_err(&format!("AVX2 intrinsic `{sym}` must be rejected without avx2"));
                 assert!(matches!(err, CodegenError::Unsupported(_)), "`{sym}`: expected Unsupported, got {err:?}");
@@ -4707,11 +4702,11 @@ block0(s: f64, v: v128):
             // Verify FMA intrinsics strictly fail without `+fma`, and AVX-only intrinsics fail without `+avx`.
             if needs_fma {
                 let mut no_fma = super::super::LowerCtx { avx: true, avx2: true, fma: false, ymm: uses_v256, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut no_fma, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
+                let err = Lower { f: &f, decls: &decls, c: &mut no_fma, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
                 assert!(matches!(err, CodegenError::Unsupported(_)), "`{sym}` must fail without +fma, got {err:?}");
             } else if needs_avx {
                 let mut no_avx = super::super::LowerCtx { avx: false, avx2: false, fma: false, ymm: false, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut no_avx, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
+                let err = Lower { f: &f, decls: &decls, c: &mut no_avx, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
                 assert!(matches!(err, CodegenError::Unsupported(_)), "`{sym}` must fail without +avx, got {err:?}");
             }
         }

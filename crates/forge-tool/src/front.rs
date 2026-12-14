@@ -42,7 +42,7 @@ pub(crate) const PLUGIN: &str = "rustc_codegen_forge.dll";
 /// shared libraries rustc loads into itself. Where it can, it does unless
 /// told not to (see [`host_macros`]).
 const HOST_MACRO_HOST: bool = cfg!(any(
-    all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")),
+    all(target_os = "macos", target_arch = "aarch64"),
     all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "x86_64")),
 ));
 
@@ -51,7 +51,7 @@ const HOST_MACRO_HOST: bool = cfg!(any(
 pub(crate) fn plugin_file_name(os: &str) -> &'static str {
     match os {
         "windows" => "rustc_codegen_forge.dll",
-        "macos" | "ios" => "librustc_codegen_forge.dylib",
+        "macos" => "librustc_codegen_forge.dylib",
         _ => "librustc_codegen_forge.so",
     }
 }
@@ -339,7 +339,7 @@ fn profile_package_name(spec: &str) -> &str {
 }
 
 fn is_deferred_target(t: &str) -> bool {
-    t.contains("-apple-")
+    t == "aarch64-apple-darwin"
         || (t.starts_with("x86_64-") && t.contains("-windows-"))
         || ((t.starts_with("x86_64-") || t.starts_with("aarch64-"))
             && (t.ends_with("-linux-gnu") || t.ends_with("-linux-musl")))
@@ -7167,7 +7167,7 @@ mod tests {
         assert_eq!(host_mismatch(HOST_TARGET), None);
         let other = if HOST_TARGET == "x86_64-unknown-linux-gnu" { "aarch64-unknown-linux-gnu" } else { "x86_64-unknown-linux-gnu" };
         assert!(host_mismatch(other).unwrap().contains(&format!("requires a {HOST_TARGET} host (host is {other})")));
-        for host in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"] {
+        for host in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"] {
             assert!(crate::wrapper::host_supported(host), "{host}");
             assert!(crate::wrapper::supported_target(host), "{host}");
         }
@@ -7177,8 +7177,8 @@ mod tests {
         for host in ["riscv64gc-unknown-linux-gnu", "i686-unknown-linux-gnu", "i686-unknown-linux-musl"] {
             assert!(!crate::wrapper::host_supported(host), "{host}");
         }
-        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        assert_eq!(HOST_TARGET, "x86_64-apple-darwin");
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        assert_eq!(HOST_TARGET, "aarch64-apple-darwin");
         #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"))]
         assert_eq!(HOST_TARGET, "aarch64-unknown-linux-gnu");
         #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
@@ -7822,7 +7822,7 @@ mod tests {
             assert_eq!(linux_gnu_no_lld_env(host, v1_100, false), None, "{host}");
         }
         // Non-Linux-GNU hosts never set `__FORGE_NO_LLD` (keeps `compilation_config` untouched).
-        for host in ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+        for host in ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
             assert_eq!(linux_gnu_no_lld_env(host, v1_100, true), None, "{host}");
         }
         // Linux GNU hosts: only x86_64 on Rust 1.90+ asks wrapper to also pass `-Clinker-features=-lld`.
@@ -8691,12 +8691,12 @@ mod tests {
         let plugin = dir.join(PLUGIN);
         fs::write(&plugin, "plugin").unwrap();
         let version = |host: &str| format!("rustc 1.102.0-nightly (8eb778d04 2026-11-12)\nhost: {host}\nrelease: 1.102.0-nightly\n");
-        let marker = Marker { version: version("x86_64-apple-darwin"), toolchain: None };
+        let marker = Marker { version: version("x86_64-unknown-linux-gnu"), toolchain: None };
         fs::write(version_marker(&plugin), marker.to_text()).unwrap();
         let tc = |host: &str| Toolchain { cargo: "/tc/bin/cargo".into(), rustc: "/tc/bin/rustc".into(), version: version(host), source: Source::Nightly };
-        assert_eq!(plugin_mismatch(&plugin, &tc("x86_64-apple-darwin")), None);
+        assert_eq!(plugin_mismatch(&plugin, &tc("x86_64-unknown-linux-gnu")), None);
         let why = plugin_mismatch(&plugin, &tc("aarch64-apple-darwin")).unwrap();
-        assert!(why.ends_with("on x86_64-apple-darwin, not on aarch64-apple-darwin"), "{why}");
+        assert!(why.ends_with("on x86_64-unknown-linux-gnu, not on aarch64-apple-darwin"), "{why}");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -8719,7 +8719,7 @@ mod tests {
             let parsed = parse(s);
             build_std_args(&parsed, &tc, &parsed.targets, false).map(|a| a.join(" "))
         };
-        let configured = build_std_args(&parse("build --release"), &tc, &["aarch64-apple-ios-sim".into()], false).unwrap();
+        let configured = build_std_args(&parse("build --release"), &tc, &["aarch64-unknown-linux-musl".into()], false).unwrap();
         assert!(!configured.iter().any(|a| a.starts_with("--target")));
         assert_eq!(args("build --release").unwrap(), "build --release -Zbuild-std=std,panic_unwind,panic_abort --target=aarch64-apple-darwin");
         assert_eq!(
@@ -9021,8 +9021,6 @@ mod tests {
     fn deferred_targets_match_backend_support() {
         for yes in [
             "aarch64-apple-darwin",
-            "x86_64-apple-darwin",
-            "aarch64-apple-ios",
             "x86_64-unknown-linux-gnu",
             "x86_64-unknown-linux-musl",
             "aarch64-unknown-linux-gnu",

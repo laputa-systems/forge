@@ -538,8 +538,7 @@ fn rustdocflags_of_a_cargo_config_do_not_set_test_apart_from_build() {
 /// has, for a cross build from this host: `None` without one.
 fn installed_cross_target() -> Option<&'static str> {
     let target = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "x86_64-apple-darwin",
-        ("macos", "x86_64") => "aarch64-apple-darwin",
+        ("macos", "aarch64") => "x86_64-unknown-linux-gnu",
         ("linux", "x86_64") => "aarch64-unknown-linux-gnu",
         ("linux", "aarch64") => "x86_64-unknown-linux-gnu",
         _ => return None,

@@ -5,7 +5,7 @@
 //! rustc passes 1-, 2-, 4- and 8-byte C aggregates as integers, and larger
 //! or odd-sized aggregates and C i128 arguments by reference.
 //!
-//! System V (Linux, macOS, BSDs):
+//! System V (Linux):
 //!
 //! * Integer/pointer arguments in rdi, rsi, rdx, rcx, r8, r9; floats and
 //!   vectors in xmm0-xmm7 (`ymm` for a `v256`, `zmm` for a `v512`); the

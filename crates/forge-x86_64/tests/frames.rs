@@ -132,13 +132,6 @@ fn elf_leaf_saves_registers_without_a_frame_record() {
 }
 
 #[test]
-fn darwin_leaf_keeps_its_frame_record() {
-    let cf = compile(&leaf_loop(7, None), "x86_64-apple-darwin");
-    assert_eq!(cf.code[0], 0x55, "push rbp: {:02x?}", cf.code);
-    assert!(matches!(cf.unwind, UnwindInfo::CompactUnwind(_) | UnwindInfo::CompactUnwindAt { .. }), "{:?}", cf.unwind);
-}
-
-#[test]
 fn elf_function_with_a_call_keeps_its_frame_record() {
     let ir = r#"
 decl @g(i64) -> i64 import

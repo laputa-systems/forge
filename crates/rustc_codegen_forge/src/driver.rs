@@ -1050,7 +1050,7 @@ fn is_cross(triple: &str) -> bool {
         "arm64" => "aarch64",
         a => a,
     };
-    let os = ["windows", "linux", "macos", "freebsd", "netbsd", "openbsd"]
+    let os = ["windows", "linux", "macos"]
         .into_iter()
         .find(|os| triple.contains(os))
         .or(triple.contains("darwin").then_some("macos"));

@@ -35,10 +35,10 @@ trap 'rm -rf "$T"' EXIT
 [ -x "$FORGE" ] || { echo "no forge binary at $FORGE"; exit 2; }
 [ -f "$FORGE_BACKEND" ] || { echo "no plugin at $FORGE_BACKEND"; exit 2; }
 case "$(uname -s) $(uname -m)" in
-  "Darwin arm64" | "Darwin x86_64") ;;
+  "Darwin arm64") ;;
   "Linux aarch64" | "Linux x86_64")
     getconf GNU_LIBC_VERSION >/dev/null 2>&1 || { echo "note  --host-macros is for glibc Linux hosts: nothing to test here"; exit 0; } ;;
-  *) echo "note  --host-macros is for macOS and glibc Linux (Arm64, x64) hosts: nothing to test here"; exit 0 ;;
+  *) echo "note  --host-macros is for Arm64 macOS and glibc Linux (Arm64, x64) hosts: nothing to test here"; exit 0 ;;
 esac
 
 fails=0
@@ -58,7 +58,7 @@ md5of() { if command -v md5sum >/dev/null; then md5sum | cut -d' ' -f1; else md5
 # The machine a Mach-O or ELF file is code for: arm64, x86_64.
 machine() { # machine <file>
   case "$(od -An -v -tx1 -N20 "$1" | tr -d ' \n')" in
-    cffaedfe0c000001*) echo arm64 ;; cffaedfe07000001*) echo x86_64 ;;
+    cffaedfe0c000001*) echo arm64 ;;
     7f454c46*) case "$(od -An -v -tx1 -j18 -N2 "$1" | tr -d ' \n')" in b700) echo arm64 ;; 3e00) echo x86_64 ;; *) echo elf ;; esac ;;
     *) echo unknown ;;
   esac
@@ -567,7 +567,6 @@ if $HOME/.cargo/bin/rustup target list --installed --toolchain $TOOLCHAIN 2>/dev
       case "$hex" in *7f454c4602010100000000000000000001003e00*) echo elf-x86_64 ;; esac
       case "$hex" in *7f454c460201010000000000000000000100b700*) echo elf-arm64 ;; esac
       case "$hex" in *cffaedfe0c000001*) echo macho-arm64 ;; esac
-      case "$hex" in *cffaedfe07000001*) echo macho-x86_64 ;; esac
     done | sort -u | tr '\n' ' ' | sed 's/ $//'
   }
   check "cross: the target's objects are the target's" "$X_FORMAT" "$(objects $W/target/$X/release util)"

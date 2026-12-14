@@ -2001,7 +2001,7 @@ pub(crate) mod label_tests {
         assert_eq!(symbol_text("", 0, false), "\"\"");
 
         use object::{Object, ObjectSymbol};
-        for (triple, darwin) in [("x86_64-unknown-linux-gnu", false), ("x86_64-apple-darwin", true), ("aarch64-unknown-linux-gnu", false)] {
+        for (triple, darwin) in [("x86_64-unknown-linux-gnu", false), ("aarch64-apple-darwin", true), ("aarch64-unknown-linux-gnu", false)] {
             let names = ["forge-asm goto: quoted fn", "exit@GLIBC_2.2.5"];
             let text = format!("\t.data\n\t.quad {}\n\t.quad {}\n", symbol_text(names[0], 0, darwin), symbol_text(names[1], 8, darwin));
             let Some(bytes) = clang(triple, &text) else { return };

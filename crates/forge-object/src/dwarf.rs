@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn functions_that_follow_each_other_share_a_sequence() {
-        let mut obj = Object::new(BinaryFormat::MachO, object::Architecture::X86_64, object::Endianness::Little);
+        let mut obj = Object::new(BinaryFormat::MachO, object::Architecture::Aarch64, object::Endianness::Little);
         let text = obj.add_section(Vec::new(), b"__text".to_vec(), SectionKind::Text);
         let sym = obj.section_symbol(text);
         let func = |line| DebugFunc { func: forge_ir::FuncId::new(0), name: String::new(), linkage_name: String::new(), file: 0, line };

@@ -97,7 +97,7 @@ block0(ip: i64, sp: i64, acc: i64):
 "#;
     // The target is the one use of a load: the jump reads it, `jmp [rdi+8]`
     // (`FF 67 08`) after `add rdi, 8`, or through the copy of `ip`.
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
+    for triple in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
         let cf = compile(triple, ir, "dispatch");
         assert!(has_jmp_mem(&cf.code), "{triple}: expected jmp [mem]: {:02x?}", cf.code);
         assert!(!has_jmp_reg(&cf.code), "{triple}: the load should fold into the jump: {:02x?}", cf.code);

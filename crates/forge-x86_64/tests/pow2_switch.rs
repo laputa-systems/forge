@@ -2,7 +2,7 @@
 //! or a bitmap, not a tree of compares. On `1 << n`, on `n` modulo the
 //! width; on another value with six keys or more, on its trailing zeros
 //! (`bsf`, baseline x86-64) when it has a single bit set. What it emits,
-//! and what the code computes: run (under Rosetta on an Apple host) against
+//! and what the code computes: run (on x86-64 hosts) against
 //! a model, with counts past the width, values of no or several bits and
 //! garbage above narrow selectors.
 
@@ -57,7 +57,7 @@ fn run(name: &str, funcs: &Runs) {
     let mut c = String::from("#include <stdio.h>\n#include <stdint.h>\n");
     let mut main = String::from("int main(void) {\n int bad = 0;\n");
     for (i, (f, cases)) in funcs.iter().enumerate() {
-        let sym = if cfg!(target_os = "macos") { format!("_f{i}") } else { format!("f{i}") };
+        let sym = format!("f{i}");
         let bytes: Vec<_> = f.code.iter().map(|b| b.to_string()).collect();
         writeln!(asm, ".globl {sym}\n.p2align 4\n{sym}: .byte {}", bytes.join(",")).unwrap();
         writeln!(c, "uint64_t f{i}(uint64_t, uint64_t);\nstatic const uint64_t t{i}[][2] = {{").unwrap();
@@ -79,14 +79,10 @@ fn run(name: &str, funcs: &Runs) {
     let [s, o, exe] = ["s", "c", "exe"].map(|e| dir.join(format!("x64-pow2-{name}.{e}")));
     std::fs::write(&s, asm).unwrap();
     std::fs::write(&o, c).unwrap();
-    let arch: &[&str] = if cfg!(target_os = "macos") {
-        &["-arch", "x86_64"]
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        &[]
-    } else {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return;
-    };
-    let built = Command::new("cc").args(arch).arg("-w").arg(&s).arg(&o).arg("-o").arg(&exe).output();
+    }
+    let built = Command::new("cc").arg("-w").arg(&s).arg(&o).arg("-o").arg(&exe).output();
     if built.is_ok_and(|b| b.status.success())
         && let Ok(out) = Command::new(&exe).output()
     {

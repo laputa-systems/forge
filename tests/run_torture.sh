@@ -6,7 +6,6 @@
 #
 #   tests/run_torture.sh                       # all programs, Forge -Copt-level 0 1 2 3
 #   OPTS="3" tests/run_torture.sh int switch
-#   TARGET=x86_64-apple-darwin tests/run_torture.sh   # x86-64 backend under Rosetta 2
 #   FORGE_VERIFY_EACH_PASS=1 tests/run_torture.sh
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

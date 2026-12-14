@@ -1,7 +1,7 @@
 #!/bin/sh
 # C-variadic definitions and calls: Rust <-> C, LLVM and Forge must agree.
-# The default target reads a System V x86-64 `va_list` (under Rosetta 2 on
-# Apple silicon); TARGET=aarch64-apple-darwin covers pointer lists.
+# The default target reads a System V x86-64 `va_list`;
+# TARGET=aarch64-apple-darwin covers pointer lists.
 # CC compiles the C side and RUNNER runs the programs of a cross target.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -9,7 +9,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOOLCHAIN=${FORGE_TOOLCHAIN:-$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")}
 PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.dylib}
 OUT=${OUT:-$ROOT/target-tests/c-variadic}
-TARGET=${TARGET:-x86_64-apple-darwin}
+TARGET=${TARGET:-x86_64-unknown-linux-musl}
 OPTS=${OPTS:-0 1 2 3}
 RUSTC_BIN=${RUSTC_BIN:-$([ -x "$HOME/.cargo/bin/rustc" ] && echo "$HOME/.cargo/bin/rustc" || command -v rustc)}
 mkdir -p "$OUT"

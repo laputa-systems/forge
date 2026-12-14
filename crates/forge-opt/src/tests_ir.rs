@@ -12861,7 +12861,6 @@ block2:
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
         "x86_64-unknown-linux-gnu",
-        "x86_64-apple-darwin",
     ] {
         let mut m = parse(void_guard);
         optimize_module_hooked_for_target(&mut m, OptLevel::O2, None, unix_triple, crate::InlinePolicy::Default);

@@ -1,5 +1,5 @@
 //! Compares the x86-64 emitter against the system assembler
-//! (`clang --target=x86_64-apple-darwin -c -x assembler`, i.e. LLVM's integrated assembler).
+//! (`clang --target=x86_64-unknown-linux-musl -c -x assembler`, i.e. LLVM's integrated assembler).
 //!
 //! Every case is one `MInst` with physical-register operands, encoded with
 //! `emit::encode_inst`, and the Intel-syntax text of the instruction
@@ -142,7 +142,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn clang(src: &Path, obj: &Path) -> Option<std::process::Output> {
-    Command::new("clang").args(["--target=x86_64-apple-darwin", "-c", "-x", "assembler"]).arg(src).arg("-o").arg(obj).output().ok()
+    Command::new("clang").args(["--target=x86_64-unknown-linux-musl", "-c", "-x", "assembler"]).arg(src).arg("-o").arg(obj).output().ok()
 }
 
 /// Assembles every case in one clang run; `None` when clang cannot
@@ -181,7 +181,7 @@ fn assemble(tag: &str, cases: &[Case]) -> Option<Vec<Vec<u8>>> {
     }
     let data = std::fs::read(&o).unwrap();
     let file = object::File::parse(&*data).unwrap();
-    let text = file.section_by_name("__text").unwrap();
+    let text = file.section_by_name(".text").unwrap();
     let bytes = text.data().unwrap();
     let mut start = vec![usize::MAX; cases.len() + 1];
     for sym in file.symbols() {
@@ -2103,7 +2103,6 @@ block0(a: f16, b: f16, d: f64, n: i32, p: ptr):
 "#;
     for triple in [
         "x86_64-unknown-linux-gnu",
-        "x86_64-apple-darwin",
         WIN64,
         WIN64_MSVC,
     ] {
@@ -2201,7 +2200,7 @@ block0(c0: i32, b: i8, w: i16, d: i32, q: i64):
   return c5
 }
 "#;
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin", WIN64, WIN64_MSVC] {
+    for triple in ["x86_64-unknown-linux-gnu", WIN64, WIN64_MSVC] {
         let cf = compile(ir, triple);
         assert!(cf.relocs.is_empty(), "{triple}: unexpected relocs: {:?}", cf.relocs);
         for op in [
@@ -2353,7 +2352,7 @@ block0(a: v128, b: v128):
   return r14
 }
 "#;
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin", WIN64, WIN64_MSVC] {
+    for triple in ["x86_64-unknown-linux-gnu", WIN64, WIN64_MSVC] {
         let bmi_cf = compile(bmi_ir, triple);
         assert!(bmi_cf.relocs.is_empty(), "{triple}: unexpected bmi relocs: {:?}", bmi_cf.relocs);
         assert!(bmi_cf.code.iter().filter(|&&b| b == 0xc4).count() >= 8, "{triple}: expected 8 VEX instructions in {:02x?}", bmi_cf.code);

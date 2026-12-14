@@ -343,42 +343,11 @@ fn store_check(resolved: &ResolvedStore, target: Option<&Path>) -> Check {
     }
 }
 
-/// Is this process an x64 one that Rosetta runs on Apple silicon?
-/// `__FORGE_ROSETTA=0|1` decides instead, for the tests.
-fn under_rosetta() -> bool {
-    match std::env::var("__FORGE_ROSETTA").as_deref() {
-        Ok("0") => false,
-        Ok("1") => true,
-        _ => translated(),
-    }
-}
-
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-fn translated() -> bool {
-    let mut translated: libc::c_int = 0;
-    let mut len = std::mem::size_of::<libc::c_int>();
-    // SAFETY: the name is NUL-terminated and `translated` is `len` bytes.
-    let ok = unsafe {
-        libc::sysctlbyname(c"sysctl.proc_translated".as_ptr(), (&raw mut translated).cast(), &mut len, std::ptr::null_mut(), 0)
-    };
-    ok == 0 && translated == 1
-}
-
-#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
-fn translated() -> bool {
-    false
-}
-
 /// The machine `forge` runs on, and what loads the plugin there.
-fn host(host: &str, plugin: &str, rosetta: bool) -> Check {
+fn host(host: &str, plugin: &str) -> Check {
     const WHAT: &str = "host";
     if wrapper::is_linux_host(host) {
         Check::new(Level::Pass, WHAT, format!("{host}: native Linux host, rustc loads {plugin}"))
-    } else if rosetta {
-        // rustup's default host is x64 on Apple silicon: its toolchains, and
-        // the `forge` they build, work but run translated.
-        Check::new(Level::Warn, WHAT, format!("{host} under Rosetta: rustc loads {plugin}, translated and slower than native"))
-            .fix("rustup set default-host aarch64-apple-darwin, reinstall the toolchains, then rebuild Forge and run `forge setup`")
     } else if wrapper::host_supported(host) {
         Check::new(Level::Pass, WHAT, format!("{host}: rustc loads {plugin}"))
     } else {
@@ -478,7 +447,7 @@ pub fn run(args: &[String]) -> i32 {
     let others: Vec<PathBuf> = plugins.into_iter().filter(|p| found.as_ref() != Some(p)).collect();
     let marker = found.as_deref().and_then(Marker::read);
     let mut checks: Vec<Check> = forge_on_path().into_iter().collect();
-    checks.push(host(HOST_TARGET, front::plugin_file_name(std::env::consts::OS), under_rosetta()));
+    checks.push(host(HOST_TARGET, front::plugin_file_name(std::env::consts::OS)));
     checks.push(toolchain(&tc, marker.as_ref()));
     if let (Ok(tc), Ok(dir)) = (&tc, std::env::current_dir()) {
         checks.extend(project(tc, &dir));
@@ -560,7 +529,7 @@ mod tests {
     #[test]
     fn linux_hosts_are_native_and_need_a_linker() {
         for linux in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
-            let check = host(linux, "librustc_codegen_forge.so", false);
+            let check = host(linux, "librustc_codegen_forge.so");
             assert_eq!(check.level, Level::Pass);
             assert!(check.to_string().contains("native Linux host") && check.to_string().contains(".so"), "{check}");
             assert_eq!(linux_linker(linux, Some(Path::new("/usr/bin/cc"))).unwrap().level, Level::Pass);
@@ -570,21 +539,16 @@ mod tests {
             // Not opt-in, unlike Windows.
             assert!(windows(linux, false).is_none());
         }
-        for mac in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
-            assert_eq!(host(mac, "librustc_codegen_forge.dylib", false).level, Level::Pass, "{mac}");
-        }
-        let translated = host("x86_64-apple-darwin", "librustc_codegen_forge.dylib", true);
-        assert_eq!(translated.level, Level::Warn);
-        assert!(translated.to_string().contains("rustup set default-host aarch64-apple-darwin"), "{translated}");
+        assert_eq!(host("aarch64-apple-darwin", "librustc_codegen_forge.dylib").level, Level::Pass);
         assert!(linux_linker("aarch64-apple-darwin", None).is_none());
         for musl in ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"] {
-            let check = host(musl, "librustc_codegen_forge.so", false);
+            let check = host(musl, "librustc_codegen_forge.so");
             assert_eq!(check.level, Level::Pass, "{musl}");
             assert!(check.to_string().contains("native Linux host"), "{check}");
             assert!(linux_linker(musl, None).unwrap().to_string().contains("apk add"));
         }
         for other in ["riscv64gc-unknown-linux-gnu", "i686-unknown-linux-musl"] {
-            let check = host(other, "p", false);
+            let check = host(other, "p");
             assert_eq!(check.level, Level::Fail, "{other}");
             assert!(check.to_string().contains("aarch64-unknown-linux-gnu"), "{check}");
             assert!(linux_linker(other, None).is_none());

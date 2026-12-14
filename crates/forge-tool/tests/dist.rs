@@ -158,7 +158,7 @@ fn dry_run_plans_every_target_and_builds_nothing() {
     let targets = plan["targets"].as_array().unwrap();
     let triples: Vec<&str> = targets.iter().map(|t| t["target"].as_str().unwrap()).collect();
     assert_eq!(triples, [
-        "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-msvc", "wasm32-unknown-unknown",
+        "aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-msvc", "wasm32-unknown-unknown",
     ]);
     for target in targets {
         let triple = target["target"].as_str().unwrap();
@@ -169,8 +169,8 @@ fn dry_run_plans_every_target_and_builds_nothing() {
         assert_eq!(build[..5], ["forge", "build", "--release", "--target", triple]);
         assert_eq!(build.last(), Some(&"--locked"));
     }
-    assert_eq!(targets[4]["requested"], "all-desktop");
-    assert_eq!(targets[5]["requested"], "wasm");
+    assert_eq!(targets[3]["requested"], "all-desktop");
+    assert_eq!(targets[4]["requested"], "wasm");
 
     // Nothing was compiled or written.
     assert_eq!(names(&project), ["Cargo.toml", "LICENSE", "README.md", "notes.txt", "src"]);

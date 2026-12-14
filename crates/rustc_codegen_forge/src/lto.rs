@@ -3104,8 +3104,8 @@ fn prefetch_stays_within_the_threads_of_this_rustc() {
 fn header_keys_and_ir_scans_accept_the_same_deferred_identity() {
     let id = "123456789abcdef0123456789abcdef0";
     for fields in [
-        format!("0 0 3 1 target=x86_64-apple-darwin id={id}"),
-        format!("0 0 3 1 id={id} id={id} target=x86_64-apple-darwin"),
+        format!("0 0 3 1 target=x86_64-unknown-linux-gnu id={id}"),
+        format!("0 0 3 1 id={id} id={id} target=x86_64-unknown-linux-gnu"),
         "0 0 259".into(),
         "0 0 3 1 id= target=broken".into(),
     ] {
@@ -5961,8 +5961,6 @@ fn deferred_library_mode_and_targets_match_frontend() {
     use rustc_target::spec::{Target, TargetTuple};
     for yes in [
         "aarch64-apple-darwin",
-        "x86_64-apple-darwin",
-        "aarch64-apple-ios",
         "x86_64-unknown-linux-gnu",
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-gnu",

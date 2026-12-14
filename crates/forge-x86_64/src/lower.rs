@@ -240,7 +240,6 @@ pub struct Lower<'a> {
     pub f: &'a Function,
     pub decls: &'a ModuleDecls,
     pub c: &'a mut LowerCtx,
-    pub darwin: bool,
     /// IR block being lowered (index).
     pub cur_block: u32,
     /// Position in that block of the instruction being lowered.

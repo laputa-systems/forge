@@ -14,16 +14,11 @@ fn compile(ir: &str, triple: &str) -> (forge_ir::Module, forge_ir::FuncId, Compi
 const PUSH_RBP: u8 = 0x55;
 const RET: u8 = 0xC3;
 
-/// Where the frame record's prologue starts: from the compact unwind
-/// encoding (Mach-O), or from the DWARF CFI (ELF), whose first row follows
-/// the prologue's `push rbp`.
+/// Where the frame record's prologue starts: from the DWARF CFI, whose first
+/// row follows the prologue's `push rbp`.
 fn prologue_offset(triple: &str, cf: &CompiledFunction) -> u32 {
     match cf.unwind {
-        UnwindInfo::CompactUnwindAt { encoding, prologue_offset } => {
-            assert_eq!(encoding & 0x0f00_0000, 0x0100_0000, "{triple}: RBP_FRAME mode expected");
-            prologue_offset
-        }
-        UnwindInfo::DwarfCfi(ref cfi) if !triple.contains("apple") => match cfi[..] {
+        UnwindInfo::DwarfCfi(ref cfi) => match cfi[..] {
             [op, ..] if op & 0xc0 == 0x40 => u32::from(op & 0x3f) - 1, // DW_CFA_advance_loc
             [0x02, delta, ..] => u32::from(delta) - 1,                 // DW_CFA_advance_loc1
             _ => panic!("{triple}: CFI starts with no advance: {cfi:02x?}"),
@@ -50,7 +45,7 @@ block_body:
 
 #[test]
 fn early_return_emits_before_push_rbp() {
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
+    for triple in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
         let (_, _, cf) = compile(EARLY_RET_IR, triple);
         let prologue_offset = prologue_offset(triple, &cf);
         assert!(prologue_offset > 0, "{triple}: prologue_offset must be > 0");
@@ -107,7 +102,7 @@ block_slow:
   return s
 }
 "#;
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
+    for triple in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
         let (_, _, cf) = compile(ir, triple);
         assert!(matches!(cf.unwind, UnwindInfo::DwarfCfi(_)), "{triple}: expected DwarfCfi, got {:?}", cf.unwind);
         assert_eq!(cf.code[0], PUSH_RBP, "{triple}: explicit win64cc must keep push rbp at offset 0");
@@ -167,7 +162,7 @@ block_slow:
   return p
 }
 "#;
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
+    for triple in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
         let (_, _, cf) = compile(ir, triple);
         let prologue_offset = prologue_offset(triple, &cf);
         assert_eq!(cf.code[prologue_offset as usize], PUSH_RBP, "{triple}: expected push rbp at prologue_offset");

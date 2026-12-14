@@ -11,7 +11,7 @@
 ##! the outputs must be identical.
 ##!
 ##!   scripts/xsh/run tests/torture_gen.xsh --seeds 0:200                  # Forge O0..O3 on aarch64
-##!   scripts/xsh/run tests/torture_gen.xsh --seeds 0:50 --target x86_64-apple-darwin
+##!   scripts/xsh/run tests/torture_gen.xsh --seeds 0:50 --target x86_64-unknown-linux-musl
 ##!   scripts/xsh/run tests/torture_gen.xsh --seed 17 --print              # the program of one seed
 ##!   scripts/xsh/run tests/torture_gen.xsh --seeds 0:250 --target wasm32-wasip1 --opts "0 2 3 s z 3+simd128"
 ##! An opt is a level with optional `+simd128` (-Ctarget-feature=+simd128) and

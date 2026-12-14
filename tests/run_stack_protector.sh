@@ -2,8 +2,7 @@
 # `-Z stack-protector` through rustc_codegen_forge: the protected binary
 # runs normally, an overflow of a stack buffer aborts in __stack_chk_fail
 # (SIGABRT, exit status 134), and the canary code really is there (`strong`
-# and `all` reference __stack_chk_fail, `none` does not). TARGETS defaults to the host and, on Apple silicon with
-# Rosetta 2, x86_64-apple-darwin.
+# and `all` reference __stack_chk_fail, `none` does not). TARGETS defaults to the host.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PLUGIN=${PLUGIN:-$ROOT/target/debug/librustc_codegen_forge.dylib}
@@ -11,9 +10,6 @@ OUT=${OUT:-$ROOT/target-tests/stack-protector}
 RUSTC=${RUSTC:-$HOME/.cargo/bin/rustc}
 if [ -z "${TARGETS:-}" ]; then
     TARGETS=$("$RUSTC" -vV | sed -n 's/^host: //p')
-    if [ "$TARGETS" = aarch64-apple-darwin ] && arch -x86_64 /usr/bin/true 2>/dev/null; then
-        TARGETS="$TARGETS x86_64-apple-darwin"
-    fi
 fi
 mkdir -p "$OUT"
 for target in $TARGETS; do

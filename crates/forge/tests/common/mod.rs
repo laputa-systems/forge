@@ -53,8 +53,7 @@ pub fn tmpdir() -> PathBuf {
     d
 }
 
-/// `FORGE_TEST_TRIPLE=x86_64-apple-darwin` runs the end-to-end tests for
-/// another target of this machine (x86-64 binaries run under Rosetta 2).
+/// `FORGE_TEST_TRIPLE` runs the end-to-end tests for another target.
 pub fn test_triple_override() -> Option<String> {
     std::env::var("FORGE_TEST_TRIPLE").ok().filter(|s| !s.is_empty())
 }
@@ -77,14 +76,6 @@ pub fn native() -> bool {
 pub fn aarch64() -> bool {
     let t = test_triple();
     t.starts_with("aarch64") || t.starts_with("arm64")
-}
-
-/// Extra C compiler arguments selecting the test target.
-pub fn cc_target_args() -> Vec<String> {
-    match test_triple_override() {
-        Some(t) if t.starts_with("x86_64") && t.contains("apple") => vec!["-arch".into(), "x86_64".into()],
-        _ => vec![],
-    }
 }
 
 /// The NEON subset the C drivers use, on SSE (so the same drivers test the
@@ -206,7 +197,6 @@ pub fn link_objects(name: &str, objects: Vec<Vec<u8>>, c_src: &str, ext: &str) -
     }
     cc.arg("-I")
         .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common"))
-        .args(cc_target_args())
         .args(["-O1", "-w", "-o"])
         .arg(&exe)
         .arg(&csrc)

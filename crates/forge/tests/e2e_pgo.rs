@@ -12,18 +12,6 @@ use std::process::Command;
 
 use forge::ir::pgo::PgoProfile;
 
-fn targets() -> Vec<(String, Vec<String>)> {
-    let mut out = vec![(common::test_triple(), common::cc_target_args())];
-    let host = forge::Triple::host().text;
-    if common::test_triple_override().is_none()
-        && host.starts_with("aarch64-apple")
-        && Command::new("arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success())
-    {
-        out.push(("x86_64-apple-darwin".into(), vec!["-arch".into(), "x86_64".into()]));
-    }
-    out
-}
-
 /// Builds a Forge IR module containing `n_funcs` single-block functions
 /// (`f0`..`f{n_funcs-1}`), each producing exactly 1 MST counter.
 fn make_n_counter_ir(n_funcs: usize) -> String {
@@ -40,7 +28,6 @@ fn make_n_counter_ir(n_funcs: usize) -> String {
 
 fn compile_and_link(
     triple: &str,
-    cc_args: &[String],
     extra_cc_args: &[&str],
     ir: &str,
     c_src: &str,
@@ -71,7 +58,6 @@ fn compile_and_link(
     let mut words = cc.split_whitespace();
     let out = Command::new(words.next().unwrap())
         .args(words)
-        .args(cc_args)
         .args(extra_cc_args)
         .args(["-O1", "-w", "-o"])
         .arg(&exe)
@@ -113,80 +99,79 @@ fn pgo_flush_chunk_boundaries_exact() {
         return;
     }
     let pid = std::process::id();
-    for (triple, cc_args) in targets() {
-        for &n_counters in &[1usize, 512, 513, 1050] {
-            let prof_dir = common::tmpdir().join(format!("pgo-chunks-{triple}-{n_counters}-{pid}"));
-            let _ = std::fs::remove_dir_all(&prof_dir);
-            std::fs::create_dir_all(&prof_dir).unwrap();
+    let triple = common::test_triple();
+    for &n_counters in &[1usize, 512, 513, 1050] {
+        let prof_dir = common::tmpdir().join(format!("pgo-chunks-{triple}-{n_counters}-{pid}"));
+        let _ = std::fs::remove_dir_all(&prof_dir);
+        std::fs::create_dir_all(&prof_dir).unwrap();
 
-            let ir = make_n_counter_ir(n_counters);
-            let last = n_counters - 1;
-            let mid = n_counters / 2;
-            let c_src = if n_counters == 1 {
-                r#"
+        let ir = make_n_counter_ir(n_counters);
+        let last = n_counters - 1;
+        let mid = n_counters / 2;
+        let c_src = if n_counters == 1 {
+            r#"
 #include <stdint.h>
 int64_t pgo_fn_0(int64_t);
 int main(void) {
-    int64_t s = 0;
-    for (int i = 0; i < 5; i++) s += pgo_fn_0(i);
-    return s == 15 ? 0 : 1;
+int64_t s = 0;
+for (int i = 0; i < 5; i++) s += pgo_fn_0(i);
+return s == 15 ? 0 : 1;
 }
 "#
-                .to_string()
-            } else {
-                format!(
-                    r#"
+            .to_string()
+        } else {
+            format!(
+                r#"
 #include <stdint.h>
 int64_t pgo_fn_0(int64_t);
 int64_t pgo_fn_{mid}(int64_t);
 int64_t pgo_fn_{last}(int64_t);
 int main(void) {{
-    int64_t s = 0;
-    for (int i = 0; i < 3; i++) s += pgo_fn_0(i);
-    for (int i = 0; i < 5; i++) s += pgo_fn_{mid}(i);
-    for (int i = 0; i < 7; i++) s += pgo_fn_{last}(i);
-    return s == (6 + 15 + 28) ? 0 : 1;
+int64_t s = 0;
+for (int i = 0; i < 3; i++) s += pgo_fn_0(i);
+for (int i = 0; i < 5; i++) s += pgo_fn_{mid}(i);
+for (int i = 0; i < 7; i++) s += pgo_fn_{last}(i);
+return s == (6 + 15 + 28) ? 0 : 1;
 }}
 "#
-                )
-            };
+            )
+        };
 
-            let tag = format!("pgo-chunk-{triple}-{n_counters}-{pid}");
-            let exe = compile_and_link(&triple, &cc_args, &[], &ir, &c_src, &prof_dir, &tag);
-            let out = run_exe(&exe, &prof_dir);
-            let _ = std::fs::remove_file(&exe);
-            assert!(
-                out.status.success(),
-                "{tag}: binary failed: {:?}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+        let tag = format!("pgo-chunk-{triple}-{n_counters}-{pid}");
+        let exe = compile_and_link(&triple, &[], &ir, &c_src, &prof_dir, &tag);
+        let out = run_exe(&exe, &prof_dir);
+        let _ = std::fs::remove_file(&exe);
+        assert!(
+            out.status.success(),
+            "{tag}: binary failed: {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
 
-            let files = collect_fprof_files(&prof_dir);
-            assert_eq!(files.len(), 1, "{tag}: expected 1 .fprof file, got {files:?}");
-            let bytes = std::fs::read(&files[0]).unwrap();
-            let profile = PgoProfile::read_bytes(&bytes)
-                .unwrap_or_else(|e| panic!("{tag}: invalid .fprof: {e}"));
-            assert_eq!(profile.len(), n_counters, "{tag}: function count mismatch");
+        let files = collect_fprof_files(&prof_dir);
+        assert_eq!(files.len(), 1, "{tag}: expected 1 .fprof file, got {files:?}");
+        let bytes = std::fs::read(&files[0]).unwrap();
+        let profile = PgoProfile::read_bytes(&bytes)
+            .unwrap_or_else(|e| panic!("{tag}: invalid .fprof: {e}"));
+        assert_eq!(profile.len(), n_counters, "{tag}: function count mismatch");
 
-            let count_of = |name: &str| -> u64 {
-                profile
-                    .iter()
-                    .find(|f| f.name == name)
-                    .unwrap_or_else(|| panic!("{tag}: missing {name}"))
-                    .counters[0]
-            };
-            if n_counters == 1 {
-                assert_eq!(count_of("pgo_fn_0"), 5, "{tag}: pgo_fn_0 count");
-            } else {
-                assert_eq!(count_of("pgo_fn_0"), 3, "{tag}: pgo_fn_0 count");
-                assert_eq!(count_of(&format!("pgo_fn_{mid}")), 5, "{tag}: mid count");
-                assert_eq!(count_of(&format!("pgo_fn_{last}")), 7, "{tag}: last count");
-                if n_counters > 3 {
-                    assert_eq!(count_of("pgo_fn_1"), 0, "{tag}: untouched function must be 0");
-                }
+        let count_of = |name: &str| -> u64 {
+            profile
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("{tag}: missing {name}"))
+                .counters[0]
+        };
+        if n_counters == 1 {
+            assert_eq!(count_of("pgo_fn_0"), 5, "{tag}: pgo_fn_0 count");
+        } else {
+            assert_eq!(count_of("pgo_fn_0"), 3, "{tag}: pgo_fn_0 count");
+            assert_eq!(count_of(&format!("pgo_fn_{mid}")), 5, "{tag}: mid count");
+            assert_eq!(count_of(&format!("pgo_fn_{last}")), 7, "{tag}: last count");
+            if n_counters > 3 {
+                assert_eq!(count_of("pgo_fn_1"), 0, "{tag}: untouched function must be 0");
             }
-            let _ = std::fs::remove_dir_all(&prof_dir);
         }
+        let _ = std::fs::remove_dir_all(&prof_dir);
     }
 }
 
@@ -275,39 +260,38 @@ int main(void) {
 }
 "#;
 
-    for (triple, cc_args) in targets() {
-        let prof_dir = common::tmpdir().join(format!("pgo-race-{triple}-{pid}"));
-        let _ = std::fs::remove_dir_all(&prof_dir);
-        std::fs::create_dir_all(&prof_dir).unwrap();
+    let triple = common::test_triple();
+    let prof_dir = common::tmpdir().join(format!("pgo-race-{triple}-{pid}"));
+    let _ = std::fs::remove_dir_all(&prof_dir);
+    std::fs::create_dir_all(&prof_dir).unwrap();
 
-        let tag = format!("pgo-race-{triple}-{pid}");
-        let exe = compile_and_link(&triple, &cc_args, &["-pthread"], &ir, c_src, &prof_dir, &tag);
+    let tag = format!("pgo-race-{triple}-{pid}");
+    let exe = compile_and_link(&triple, &["-pthread"], &ir, c_src, &prof_dir, &tag);
 
-        let runs = 15usize;
-        for run_idx in 0..runs {
-            let out = run_exe(&exe, &prof_dir);
-            assert!(
-                out.status.success(),
-                "{tag} run {run_idx}: failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-        let _ = std::fs::remove_file(&exe);
-
-        let files = collect_fprof_files(&prof_dir);
-        assert_eq!(files.len(), runs, "{tag}: expected {runs} .fprof files, got {}", files.len());
-        for path in &files {
-            let bytes = std::fs::read(path).unwrap();
-            let profile = PgoProfile::read_bytes(&bytes)
-                .unwrap_or_else(|e| panic!("{tag}: {} failed validation: {e}", path.display()));
-            assert_eq!(profile.len(), n_funcs + 1);
-            let spin = profile.iter().find(|f| f.name == "spin_work").unwrap();
-            assert!(
-                spin.counters.iter().any(|&c| c > 0),
-                "{tag}: expected non-zero spin_work counters in {}",
-                path.display()
-            );
-        }
-        let _ = std::fs::remove_dir_all(&prof_dir);
+    let runs = 15usize;
+    for run_idx in 0..runs {
+        let out = run_exe(&exe, &prof_dir);
+        assert!(
+            out.status.success(),
+            "{tag} run {run_idx}: failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
+    let _ = std::fs::remove_file(&exe);
+
+    let files = collect_fprof_files(&prof_dir);
+    assert_eq!(files.len(), runs, "{tag}: expected {runs} .fprof files, got {}", files.len());
+    for path in &files {
+        let bytes = std::fs::read(path).unwrap();
+        let profile = PgoProfile::read_bytes(&bytes)
+            .unwrap_or_else(|e| panic!("{tag}: {} failed validation: {e}", path.display()));
+        assert_eq!(profile.len(), n_funcs + 1);
+        let spin = profile.iter().find(|f| f.name == "spin_work").unwrap();
+        assert!(
+            spin.counters.iter().any(|&c| c > 0),
+            "{tag}: expected non-zero spin_work counters in {}",
+            path.display()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&prof_dir);
 }

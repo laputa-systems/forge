@@ -3,7 +3,7 @@
 //! short way.
 //!
 //! ```text
-//! forge dist --targets all-desktop        # five archives + SHA256SUMS in ./dist
+//! forge dist --targets all-desktop        # four archives + SHA256SUMS in ./dist
 //! forge dist --dry-run --json             # the plan, nothing is compiled
 //! forge cross linux-x64 test              # forge test --target x86_64-unknown-linux-musl
 //! ```
@@ -80,13 +80,13 @@ A value is never an option: `--out-dir --dry-run` is refused. `--flag=<value>`
 passes a value that starts with `-`.
 
 targets:
-  macos-arm64, macos-x64, linux-x64 / linux-x64-musl (musl), linux-arm64 / linux-arm64-musl (musl),
+  macos / macos-arm64, linux-x64 / linux-x64-musl (musl), linux-arm64 / linux-arm64-musl (musl),
   linux-x64-gnu, linux-arm64-gnu,
   windows / windows-x64 / windows-msvc (msvc), windows-gnu,
   wasm / wasm32 (wasm32-unknown-unknown), wasi / wasip1 (wasm32-wasip1),
   wasip2 (wasm32-wasip2, a component),
-  macos / linux / linux-musl / linux-gnu (the host's architecture), host,
-  all-desktop (macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64)
+  linux / linux-musl / linux-gnu (the host's architecture), host,
+  all-desktop (macos-arm64, linux-x64, linux-arm64, windows-x64)
 
 [package.metadata.forge.dist] (or [workspace.metadata.forge.dist]) in Cargo.toml:
   targets = [\"all-desktop\", \"wasi\"]   format = \"auto\"   out-dir = \"dist\"
@@ -99,7 +99,6 @@ targets:
 const DEFAULT_MTIME: u64 = 1_153_704_088;
 
 const MACOS_ARM64: &str = "aarch64-apple-darwin";
-const MACOS_X64: &str = "x86_64-apple-darwin";
 const LINUX_ARM64_MUSL: &str = "aarch64-unknown-linux-musl";
 const LINUX_X64_MUSL: &str = "x86_64-unknown-linux-musl";
 const LINUX_ARM64_GNU: &str = "aarch64-unknown-linux-gnu";
@@ -112,8 +111,8 @@ const WASIP2: &str = "wasm32-wasip2";
 
 /// Short names of targets.
 const ALIASES: &[(&str, &[&str])] = &[
+    ("macos", &[MACOS_ARM64]),
     ("macos-arm64", &[MACOS_ARM64]),
-    ("macos-x64", &[MACOS_X64]),
     ("linux-arm64", &[LINUX_ARM64_MUSL]),
     ("linux-arm64-musl", &[LINUX_ARM64_MUSL]),
     ("linux-x64", &[LINUX_X64_MUSL]),
@@ -129,12 +128,11 @@ const ALIASES: &[(&str, &[&str])] = &[
     ("wasi", &[WASI]),
     ("wasip1", &[WASI]),
     ("wasip2", &[WASIP2]),
-    ("all-desktop", &[MACOS_ARM64, MACOS_X64, LINUX_X64_MUSL, LINUX_ARM64_MUSL, wrapper::WINDOWS_MSVC]),
+    ("all-desktop", &[MACOS_ARM64, LINUX_X64_MUSL, LINUX_ARM64_MUSL, wrapper::WINDOWS_MSVC]),
 ];
 
 /// Short names without an architecture: the host's.
 const HOST_ARCH_ALIASES: &[(&str, &str)] = &[
-    ("macos", "apple-darwin"),
     ("linux", "unknown-linux-musl"),
     ("linux-musl", "unknown-linux-musl"),
     ("linux-gnu", "unknown-linux-gnu"),
@@ -262,8 +260,6 @@ fn exe_suffix(triple: &str) -> &'static str {
         ".exe"
     } else if is_wasm(triple) {
         ".wasm"
-    } else if triple.ends_with("-uefi") {
-        ".efi"
     } else {
         ""
     }
@@ -1441,7 +1437,7 @@ impl Stripper {
         let mut tools: Vec<PathBuf> = self.bundled.iter().cloned().collect();
         tools.push("llvm-strip".into());
         // The system's strip only knows the system's own binaries.
-        if triple == self.host || (triple.ends_with("-apple-darwin") && self.host.ends_with("-apple-darwin")) {
+        if triple == self.host {
             tools.push("strip".into());
         }
         let out = self.tmp.path().join("stripped");
@@ -1907,8 +1903,8 @@ mod tests {
     #[test]
     fn every_alias_resolves() {
         let expected: &[(&str, &[&str])] = &[
+            ("macos", &["aarch64-apple-darwin"]),
             ("macos-arm64", &["aarch64-apple-darwin"]),
-            ("macos-x64", &["x86_64-apple-darwin"]),
             ("linux-arm64", &["aarch64-unknown-linux-musl"]),
             ("linux-arm64-musl", &["aarch64-unknown-linux-musl"]),
             ("linux-x64", &["x86_64-unknown-linux-musl"]),
@@ -1926,7 +1922,7 @@ mod tests {
             ("wasip2", &["wasm32-wasip2"]),
             (
                 "all-desktop",
-                &["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-msvc"],
+                &["aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-msvc"],
             ),
         ];
         for (alias, triples) in expected {
@@ -1957,13 +1953,12 @@ mod tests {
         assert_eq!(on(ARM_MAC, &["linux-gnu"]).unwrap(), ["aarch64-unknown-linux-gnu"]);
         assert_eq!(on(ARM_MAC, &["macos"]).unwrap(), [ARM_MAC]);
         assert_eq!(on("x86_64-unknown-linux-gnu", &["linux-musl"]).unwrap(), ["x86_64-unknown-linux-musl"]);
-        assert_eq!(on("x86_64-pc-windows-msvc", &["macos"]).unwrap(), ["x86_64-apple-darwin"]);
+        assert_eq!(on("x86_64-pc-windows-msvc", &["macos"]).unwrap(), ["aarch64-apple-darwin"]);
         // The host's architecture, whichever it is: not only the two with a
         // Forge backend.
         for host in ["i686-unknown-linux-gnu", "armv7-unknown-linux-gnueabihf", "powerpc64le-unknown-linux-gnu"] {
             let arch = host.split('-').next().unwrap();
             assert_eq!(on(host, &["linux"]).unwrap(), [format!("{arch}-unknown-linux-musl")], "{host}");
-            assert_eq!(on(host, &["macos"]).unwrap(), [format!("{arch}-apple-darwin")], "{host}");
         }
     }
 
@@ -1985,7 +1980,7 @@ mod tests {
     #[test]
     fn lists_keep_their_order_and_each_target_once() {
         let got = on(ARM_MAC, &["wasi, linux-x64", "all-desktop,x86_64-unknown-linux-musl", "macos-arm64"]).unwrap();
-        assert_eq!(got, [WASI, LINUX_X64_MUSL, MACOS_ARM64, MACOS_X64, LINUX_ARM64_MUSL, wrapper::WINDOWS_MSVC]);
+        assert_eq!(got, [WASI, LINUX_X64_MUSL, MACOS_ARM64, LINUX_ARM64_MUSL, wrapper::WINDOWS_MSVC]);
         let resolver = Resolver { host: &|| ARM_MAC.to_string(), known: &known };
         let targets = resolve_targets(&strings(&["macos-arm64", "aarch64-apple-darwin", "wasm"]), &resolver).unwrap();
         assert_eq!(targets, [
@@ -2133,7 +2128,6 @@ mod tests {
         assert!(parse_format("7z").unwrap_err().contains("unknown format `7z`"));
         assert_eq!([exe_suffix(MACOS_ARM64), exe_suffix(wrapper::WINDOWS_MSVC), exe_suffix(WASI)], ["", ".exe", ".wasm"]);
         assert_eq!(exe_suffix(WASIP2), ".wasm");
-        assert_eq!(exe_suffix("x86_64-unknown-uefi"), ".efi");
     }
 
     #[test]
@@ -2287,16 +2281,16 @@ mod tests {
         project.config = Config { targets: strings(&["all-desktop", "wasi"]), out_dir: Some("release".into()), include: strings(&["CHANGELOG.md"]), strip: Some(false), format: None };
         let configured = plan(&[], &project).unwrap();
         let triples: Vec<&str> = configured.targets.iter().map(|t| t.triple.as_str()).collect();
-        assert_eq!(triples, [MACOS_ARM64, MACOS_X64, LINUX_X64_MUSL, LINUX_ARM64_MUSL, wrapper::WINDOWS_MSVC, WASI]);
+        assert_eq!(triples, [MACOS_ARM64, LINUX_X64_MUSL, LINUX_ARM64_MUSL, wrapper::WINDOWS_MSVC, WASI]);
         assert_eq!(configured.targets[0].requested, "all-desktop");
-        assert_eq!(configured.targets[4].outputs, ["demo-0.3.1-x86_64-pc-windows-msvc.zip"]);
-        assert_eq!(configured.targets[5].outputs, ["demo-0.3.1-wasm32-wasip1.wasm", "demo-admin-0.3.1-wasm32-wasip1.wasm"]);
-        assert!(configured.targets[5].std_missing && !configured.targets[0].std_missing);
-        assert!(configured.targets[0].native && configured.targets[5].native);
+        assert_eq!(configured.targets[3].outputs, ["demo-0.3.1-x86_64-pc-windows-msvc.zip"]);
+        assert_eq!(configured.targets[4].outputs, ["demo-0.3.1-wasm32-wasip1.wasm", "demo-admin-0.3.1-wasm32-wasip1.wasm"]);
+        assert!(configured.targets[4].std_missing && !configured.targets[0].std_missing);
+        assert!(configured.targets[0].native && configured.targets[4].native);
         assert_eq!(configured.out_dir, dir.join("release"));
         assert!(!configured.strip);
         assert_eq!(configured.docs.last().unwrap().name, "CHANGELOG.md");
-        assert_eq!(configured.targets[5].products, [Product { name: "demo".into(), kind: Kind::Bin, optional: false }, Product { name: "demo-admin".into(), kind: Kind::Bin, optional: false }]);
+        assert_eq!(configured.targets[4].products, [Product { name: "demo".into(), kind: Kind::Bin, optional: false }, Product { name: "demo-admin".into(), kind: Kind::Bin, optional: false }]);
 
         let asked = plan(
             &["+nightly", "--targets", "linux-x64,windows-gnu", "--bin", "demo", "--out-dir", "out", "--profile", "dist", "--version", "9.9", "--format", "none", "--checksums", "--", "--locked"],
@@ -3154,7 +3148,7 @@ mod tests {
         assert_eq!(run(&["--target", "wasi", "check", "-p", "app"]), "check --target wasm32-wasip1 -p app");
         assert_eq!(run(&["--target=windows-x64"]), "build --target x86_64-pc-windows-msvc");
         assert_eq!(run(&["check", "--target", "x86_64-unknown-linux-gnu"]).as_str(), "check --target x86_64-unknown-linux-gnu");
-        assert_eq!(run(&["+nightly", "macos-x64", "run"]), "+nightly run --target x86_64-apple-darwin");
+        assert_eq!(run(&["+nightly", "macos", "run"]), "+nightly run --target aarch64-apple-darwin");
         assert_eq!(run(&["macos-arm64,linux-x64", "build"]), "build --target aarch64-apple-darwin --target x86_64-unknown-linux-musl");
         // A target after `--` is the program's.
         assert_eq!(run(&["wasi", "run", "--", "--target", "x"]), "run --target wasm32-wasip1 -- --target x");
