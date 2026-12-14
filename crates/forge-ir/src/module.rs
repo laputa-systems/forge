@@ -7,7 +7,6 @@ use smallvec::SmallVec;
 use crate::entity::*;
 use crate::function::Function;
 use crate::types::*;
-use crate::wasm_features::WasmFeatures;
 
 /// Compact open-addressed string -> index map backed by the names already
 /// stored in `ModuleDecls::{funcs, datas}`, avoiding duplicate `String` clones.
@@ -252,9 +251,6 @@ pub struct FuncDecl {
     /// argument (populated by `forge-opt::fnattr` alongside ABI `nocapture`).
     #[serde(skip)]
     pub nocapture: u32,
-    /// Explicit host import, independent of the linker symbol name.
-    #[serde(skip)]
-    pub wasm_import: Option<Box<WasmImport>>,
     /// Per-function target features enabled beyond the compilation baseline
     /// (`#[target_feature(enable = "...")]`), sorted and deduplicated.
     /// A callee may be inlined into a caller only when every feature required
@@ -341,12 +337,6 @@ impl TargetFeatures {
         }
         true
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WasmImport {
-    pub module: String,
-    pub name: String,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -548,15 +538,6 @@ pub struct ModuleDecls {
     /// duplicates); `u32::MAX` without a body. Empty otherwise. See
     /// [`ModuleDecls::from_another_module`].
     pub home: Vec<u32>,
-    /// Whether pointers in this module are 32-bit (`Type::I32`) instead of 64-bit (`Type::I64`).
-    #[serde(skip)]
-    pub ptr_32: bool,
-    /// wasm32: the optional WebAssembly features the module may use, the
-    /// enabled target features among [`WasmFeatures::ALL`]. They agree with
-    /// `cfg(target_feature)`. See [`ModuleDecls::wasm_simd`] for
-    /// [`WasmFeatures::SIMD128`].
-    #[serde(skip)]
-    pub wasm_features: WasmFeatures,
     /// Enables x86-64-specific cost decisions in the optimizer.
     #[serde(skip)]
     pub x86_64: bool,
@@ -572,26 +553,6 @@ pub struct ModuleDecls {
 pub const HOME_SHARED: u32 = u32::MAX - 1;
 
 impl ModuleDecls {
-    #[inline]
-    pub fn ptr_ty(&self) -> Type {
-        if self.ptr_32 { Type::I32 } else { Type::I64 }
-    }
-
-    /// wasm32: the module may use SIMD128 beyond what its source asked for
-    /// (the vectorizers run). True when `simd128` is an enabled target
-    /// feature ([`WasmFeatures::SIMD128`] of
-    /// [`wasm_features`](Self::wasm_features)), so it agrees with
-    /// `cfg(target_feature = "simd128")`.
-    #[inline]
-    pub fn wasm_simd(&self) -> bool {
-        self.wasm_features.contains(WasmFeatures::SIMD128)
-    }
-
-    #[inline]
-    pub fn ptr_bytes(&self) -> u32 {
-        if self.ptr_32 { 4 } else { 8 }
-    }
-
     /// In a merged module: the module that defined `caller` only had a
     /// declaration of `callee`, whose body another module brought. Nothing
     /// could inline that call before the merge.
@@ -626,7 +587,6 @@ impl ModuleDecls {
             nounwind: false,
             drop_glue: false,
             nocapture: 0,
-            wasm_import: None,
             target_features: None,
             align: 0,
         });
@@ -933,21 +893,9 @@ pub fn merge_modules(mods: Vec<Module>) -> Module {
 /// Like [`merge_modules`], reporting incompatible inputs as an error.
 pub fn try_merge_modules(mods: Vec<Module>) -> Result<Module, String> {
     let mut out = Module::new();
-    out.decls.ptr_32 = mods.first().is_some_and(|m| m.decls.ptr_32);
-    // The union: code that needs a feature keeps it wherever it ends up.
-    // An `atomics` module in particular reaches its thread-locals through
-    // `__tls_base` and its atomic operations must stay atomic, so the
-    // merged module must not lose the feature to the order of its inputs.
-    out.decls.wasm_features = mods.iter().fold(WasmFeatures::empty(), |all, m| all | m.decls.wasm_features);
     // Conservative AND: only allow commuting NaN payloads when every input
     // module opts in, so a strict module cannot lose NaN operand ordering.
     out.decls.commute_float_nans = !mods.is_empty() && mods.iter().all(|m| m.decls.commute_float_nans);
-    if mods.iter().any(|m| {
-        m.decls.ptr_32 != out.decls.ptr_32
-            || m.bodies.iter().flatten().any(|body| body.ptr_32 != out.decls.ptr_32)
-    }) {
-        return Err("cannot merge Forge modules with different pointer widths".into());
-    }
     let mut files: FxHashMap<String, u32> = FxHashMap::default();
     let mut home: Vec<u32> = Vec::new();
     let mut func_suffix = FxHashMap::default();
@@ -1048,12 +996,6 @@ pub fn try_merge_modules(mods: Vec<Module>) -> Result<Module, String> {
                         if !ed.linkage.is_definition() {
                             if ed.target_features.is_none() {
                                 ed.target_features = d.target_features;
-                            }
-                            if let Some(import) = d.wasm_import {
-                                if ed.wasm_import.as_ref().is_some_and(|old| *old != import) {
-                                    return Err(format!("conflicting Wasm host imports for `{}`", ed.name));
-                                }
-                                ed.wasm_import = Some(import);
                             }
                         }
                         e

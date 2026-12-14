@@ -34,7 +34,7 @@ pub fn verify_module(m: &Module) -> Result<(), VerifyError> {
 /// The text parser enforces the same; the binary decoders call this.
 pub fn check_decls(d: &ModuleDecls) -> Result<(), String> {
     let (nf, nd) = (d.funcs.len(), d.datas.len());
-    let ptr = d.ptr_bytes() as usize;
+    let ptr = 8;
     if d.personality.is_some_and(|p| p.index() >= nf) {
         return Err("personality out of range".into());
     }
@@ -282,12 +282,7 @@ pub fn verify_function(f: &Function, decls: Option<&ModuleDecls>) -> Result<(), 
     if let Err(msg) = check_indices(f, decls) {
         return err(msg);
     }
-    let ptr_ty = f.ptr_ty();
-    if let Some(d) = decls
-        && d.ptr_32 != f.ptr_32
-    {
-        return err(format!("function pointer width ({}) != module pointer width ({})", ptr_ty, d.ptr_ty()));
-    }
+    let ptr_ty = Type::I64;
     let Some(entry) = f.entry_block() else { return err("no entry block".into()) };
 
     // Entry params match the signature.

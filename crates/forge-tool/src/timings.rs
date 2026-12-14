@@ -1048,12 +1048,12 @@ mod tests {
         let path = dir.join("log");
         note_backend_state(true);
         note_state("miss", "stored");
-        record_unit_to(&path, "mycrate", "wasm32-unknown-unknown", "lib", now_us() - 10_000, "4242");
+        record_unit_to(&path, "mycrate", "aarch64-unknown-linux-gnu", "lib", now_us() - 10_000, "4242");
         record_native_to(&path, "x\tc", now_us(), true);
         let t = parse_log(&std::fs::read_to_string(&path).unwrap());
         assert_eq!(t.units.len(), 1);
         let u = &t.units[0];
-        assert_eq!((u.name.as_str(), u.target.as_str(), u.status.as_str(), u.backend.as_str(), u.detail.as_str()), ("mycrate", "wasm32-unknown-unknown", "miss", "forge", "stored"));
+        assert_eq!((u.name.as_str(), u.target.as_str(), u.status.as_str(), u.backend.as_str(), u.detail.as_str()), ("mycrate", "aarch64-unknown-linux-gnu", "miss", "forge", "stored"));
         assert!(u.duration() >= 10_000);
         assert_eq!(u.inv, "4242");
         assert_eq!(t.natives[0].name, "x c");
@@ -1067,7 +1067,7 @@ mod tests {
     fn overlapping_units_of_one_crate() {
         let lines = [
             "unit\tfoo\thost\tlib\t1000\t9000\tmiss\tforge\t\t11",
-            "unit\tfoo\twasm32-unknown-unknown\tlib\t2000\t5000\tmiss\tforge\t\t22",
+            "unit\tfoo\taarch64-unknown-linux-gnu\tlib\t2000\t5000\tmiss\tforge\t\t22",
             // The long (host) unit's backend runs while the short one does.
             "phase\tfoo\tbackend\t3000\t8000\t11",
             "work\tfoo\topt\t700\t8000\t11",
@@ -1076,16 +1076,16 @@ mod tests {
         ];
         let t = parse_log(&lines.join("\n"));
         let host = t.units.iter().find(|u| u.target == "host").unwrap();
-        let wasm = t.units.iter().find(|u| u.target != "host").unwrap();
-        assert_eq!((host.inv.as_str(), wasm.inv.as_str()), ("11", "22"));
+        let cross = t.units.iter().find(|u| u.target != "host").unwrap();
+        assert_eq!((host.inv.as_str(), cross.inv.as_str()), ("11", "22"));
         assert_eq!(host.phase("backend"), Some(5000));
         assert_eq!(host.phase("frontend"), Some(2000));
         assert_eq!(host.phase("opt"), Some(700));
         assert_eq!(host.phase("codegen"), None);
-        assert_eq!(wasm.phase("backend"), Some(500));
-        assert_eq!(wasm.phase("frontend"), Some(2000));
-        assert_eq!(wasm.phase("codegen"), Some(300));
-        assert_eq!(wasm.phase("opt"), None);
+        assert_eq!(cross.phase("backend"), Some(500));
+        assert_eq!(cross.phase("frontend"), Some(2000));
+        assert_eq!(cross.phase("codegen"), Some(300));
+        assert_eq!(cross.phase("opt"), None);
         // An unknown invocation goes nowhere; without one (an older log),
         // to the shortest unit of the crate running then.
         let t = parse_log(&[lines[0], lines[1], "phase\tfoo\tlink\t4000\t4100\t99", "phase\tfoo\tlink\t4000\t4200"].join("\n"));

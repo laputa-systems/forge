@@ -1,4 +1,4 @@
-//! Identical code folding, shared by the Mach-O, ELF and WebAssembly
+//! Identical code folding, shared by the Mach-O and ELF
 //! writers.
 
 use forge_codegen::{CompiledFunction, RelocTarget, UnwindInfo};
@@ -63,8 +63,7 @@ pub(crate) fn fold_identical(decls: &ModuleDecls, funcs: &[(FuncId, CompiledFunc
 }
 
 /// [`fold_identical`] where functions also fold only when their `tags`
-/// are equal (the WebAssembly function type, which the code does not
-/// encode). An empty `tags` tags every function 0.
+/// are equal. An empty `tags` tags every function 0.
 pub(crate) fn fold_identical_tagged(
     decls: &ModuleDecls,
     funcs: &[(FuncId, CompiledFunction)],

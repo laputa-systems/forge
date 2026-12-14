@@ -216,7 +216,7 @@ fn forward(f: &mut Function, cx: &PassCtx, alias: &AliasInfo, ana: &Analyses) ->
                                 let ns = if k == 0 {
                                     fa.src
                                 } else {
-                                    let ptr_ty = f.ptr_ty();
+                                    let ptr_ty = Type::I64;
                                     let (ci, c) = make_const(f, ptr_ty, k as u64 as u128).unwrap();
                                     let (ai, a) = make1(f, InstData::Binary { op: BinaryOp::Iadd, args: [fa.src, c] }, ptr_ty);
                                     f.blocks[b.index()].insts.insert(idx, ai);
@@ -483,7 +483,7 @@ fn build_in_place(f: &mut Function, cx: &PassCtx, alias: &AliasInfo, ana: &Analy
                     let before = if ob == b { k < mpos } else { dt.is_reachable(ob) && dt.dominates(ob, b) };
                     if before && sl.covers(&l) {
                         stores.push((dt.rpo_index[ob.index()], k, i, ob));
-                    } else if matches!(sl.base, Base::Slot(_)) && l.base == sl.base && !l.overlaps(&sl, f.ptr_32) {
+                    } else if matches!(sl.base, Base::Slot(_)) && l.base == sl.base && !l.overlaps(&sl) {
                         unread.push((i, ob));
                     } else {
                         ok = false;
@@ -570,7 +570,7 @@ fn build_in_place(f: &mut Function, cx: &PassCtx, alias: &AliasInfo, ana: &Analy
                     let to = if rel == 0 {
                         d
                     } else {
-                        let ptr_ty = f.ptr_ty();
+                        let ptr_ty = Type::I64;
                         let (ci, c) = make_const(f, ptr_ty, rel as u64 as u128).unwrap();
                         let (ai, a) = make1(f, InstData::Binary { op: BinaryOp::Iadd, args: [d, c] }, ptr_ty);
                         order.extend([ci, ai]);
@@ -695,7 +695,7 @@ fn narrow_copies(f: &mut Function, escaped: &BitSet, slots: &[StackSlot]) -> boo
         if calls > 1 && len - kept < NARROW_CALL * (calls - 1) {
             continue;
         }
-        let ptr_ty = f.ptr_ty();
+        let ptr_ty = Type::I64;
         let mut new: Vec<Inst> = Vec::new();
         for &(a, e) in &merged {
             let (dp, sp) = if a == 0 {
@@ -741,7 +741,7 @@ fn merge_slots(f: &mut Function) -> bool {
 /// than this function's own accesses may hold the slot's address by then.
 fn touches_slot(f: &Function, i: Inst, ds: StackSlot, dl: &Loc, d_escaped: bool) -> bool {
     let hit = |l: Loc| match l.base {
-        Base::Slot(x) => x == ds && l.overlaps(dl, f.ptr_32),
+        Base::Slot(x) => x == ds && l.overlaps(dl),
         Base::Sym(_) | Base::Tls(_) => false,
         Base::Val(_) | Base::Unknown => d_escaped,
     };
@@ -956,7 +956,7 @@ fn merge_scan(f: &mut Function, untouched: bool) -> bool {
         let rel = |l: &Loc| i32::try_from(i128::from(dl.off) + (i128::from(l.off) - i128::from(sl.off))).ok();
         // The other operand of a copy into or out of the source.
         let other_ok = |l: Loc| match l.base {
-            Base::Slot(x) => x != ss && !(x == ds && l.overlaps(&dl, f.ptr_32)),
+            Base::Slot(x) => x != ss && !(x == ds && l.overlaps(&dl)),
             Base::Sym(_) | Base::Tls(_) => true,
             Base::Val(_) | Base::Unknown => !d_escaped,
         };
@@ -1071,7 +1071,7 @@ fn merge_scan(f: &mut Function, untouched: bool) -> bool {
         // Merge: the accesses go to the destination, the copy disappears.
         for &(ai, operand, r) in &plan {
             let mut addr_at = |f: &mut Function, offset: i32| {
-                let ptr_ty = f.ptr_ty();
+                let ptr_ty = Type::I64;
                 let (ni, nv) = make1(f, InstData::StackAddr { slot: ds, offset }, ptr_ty);
                 placed.entry(ai).or_default().push(ni);
                 nv

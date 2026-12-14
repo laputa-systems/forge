@@ -172,8 +172,8 @@ reads the sources, not a build: silence a false positive with
 crates.io sparse index, cached in `$FORGE_HOME/index-cache` (`--offline`
 also reads Cargo's own index cache). Each takes `--json`.
 
-**`forge size`** (alias `forge bloat`) reads ELF (32/64-bit), Mach-O and
-WebAssembly files itself and demangles Rust symbols (legacy and v0):
+**`forge size`** (alias `forge bloat`) reads ELF (32/64-bit) and Mach-O
+files itself and demangles Rust symbols (legacy and v0):
 sections, the largest functions (`-n 20`), or code by crate (`--crates`).
 Without a path it builds the project's binary first (`--release`, `--bin`,
 `--target`). `--save-baseline base.json` keeps every section, crate and
@@ -310,7 +310,7 @@ needs, in one command:
 
 ```sh
 forge dist                                  # the host, or the manifest's targets -> ./dist
-forge dist --targets all-desktop,wasi       # four desktop archives and a .wasm
+forge dist --targets all-desktop            # three desktop archives
 forge dist --targets linux-x64 --dry-run    # the plan (add --json for scripts); nothing is compiled
 forge dist --bin cli --out-dir release --version 1.2.0 --checksums -- --locked --features tls
 ```
@@ -320,13 +320,11 @@ forge dist: demo 1.2.3 (profile release) -> /work/demo/dist
   target                      artifact                                          size  sha256        time  status
   aarch64-apple-darwin        demo-1.2.3-aarch64-apple-darwin.tar.gz        146.7 kB  17c001ef67b3  0.4s  ok
   x86_64-unknown-linux-musl   demo-1.2.3-x86_64-unknown-linux-musl.tar.gz   214.5 kB  8418c8e46794  0.4s  ok
-  wasm32-wasip1               demo-1.2.3-wasm32-wasip1.wasm                  52.0 kB  3deba5d65209  0.3s  ok
   checksums: /work/demo/dist/SHA256SUMS
 ```
 
 * **Targets** are Rust triples or short names: `macos-arm64` (or `macos`),
-  `linux-x64` and `linux-arm64` (musl; `-gnu` for glibc), `wasm` (`wasm32-unknown-unknown`), `wasi`
-  (`wasm32-wasip1`), `wasip2` (`wasm32-wasip2`), `host`, `linux` / `linux-musl` / `linux-gnu`
+  `linux-x64` and `linux-arm64` (musl; `-gnu` for glibc), `host`, `linux` / `linux-musl` / `linux-gnu`
   (the host's architecture) and `all-desktop` (`macos-arm64`,
   `linux-x64`, `linux-arm64`). A name rustc does not know is
   refused before anything is built.
@@ -339,8 +337,7 @@ forge dist: demo 1.2.3 (profile release) -> /work/demo/dist
   its `README*` / `LICENSE*` / `COPYING*` files (the workspace's when it has
   none, and the `readme` / `license-file` the manifest names) are found with
   `cargo metadata`.
-* **Artifacts**: `<name>-<version>-<triple>.tar.gz`, and
-  the bare `<bin>-<version>-<triple>.wasm` for WebAssembly (`--format
+* **Artifacts**: `<name>-<version>-<triple>.tar.gz` (`--format
   tar.gz|zip|none` decides otherwise). The binaries are copies stripped with
   the toolchain's `llvm-strip` (`--no-strip` keeps the symbols); the target
   directory keeps the originals. For a target specification
@@ -348,8 +345,7 @@ forge dist: demo 1.2.3 (profile release) -> /work/demo/dist
   version, a package or a target whose name would lead out of the output
   directory (`/`, `\`, `..`) is refused.
 * **Only what was planned is packed**: the package's own binaries by their
-  names (or, for WebAssembly without a binary, the `.wasm` of its `cdylib`),
-  one build per target. A `--target` after `--` that names another target than
+  names, one build per target. A `--target` after `--` that names another target than
   the plan's is refused.
 * **`SHA256SUMS`** (read by `sha256sum -c` and `shasum -a 256 -c`) lists the
   artifacts of the run and keeps the lines of earlier runs whose files are
@@ -371,7 +367,7 @@ too):
 
 ```toml
 [package.metadata.forge.dist]
-targets = ["all-desktop", "wasi"]
+targets = ["all-desktop"]
 format = "auto"                # auto | tar.gz | zip | none
 out-dir = "dist"               # from the package's directory
 include = ["CHANGELOG.md"]     # more files for the archives
@@ -388,7 +384,7 @@ The toolchain needs the standard library of each target (`rustup target add
 
 `forge cross <TARGET> [build|check|test|run|...]` is that cargo command with
 `--target <TRIPLE>`, by the same short names: `forge cross linux-musl`,
-`forge cross wasm32 check`, `forge cross --target linux-x64 build
+`forge cross linux-arm64 check`, `forge cross --target linux-x64 build
 --release`. Without a target, `forge cross` is `forge dist`.
 
 ### Power and CPU use
@@ -618,18 +614,11 @@ LLVM's, more than the unwind tables a `panic = "abort"` std saves) and take
 about 3% more cycles (`__rdl_alloc` gets a frame, `memchr`, `fmt::write`).
 The sysroot crates are compiled at -O2: Forge's -O3 made them larger still
 (binaries +5-6%) and no faster.
-On `wasm32-*` the crates are `std,panic_abort` (WebAssembly only aborts).
 The target's `proc_macro`, which cargo builds with std, stays on LLVM there
 (its `Literal::f16_suffixed` takes an `f16`, which Forge only has on
 AArch64; nothing links it into the program). The sources are remapped to
 `/rustc/<commit>`, as in the prebuilt std: no home directory in panic
-locations, and the store shares the crates between users. On the Shopify
-Function benchmark (`benchmarks/shopify-function`), `Oz` with the
-whole-program step goes from 131.0 KB to 127.4 KB with std in the program
-(LLVM's fat LTO: 119.0 KB), 3.75M instructions on the 200-line cart (LLVM
-4.19M); at `O3` it is 4 KB larger than without (std at -O2 inlined into the
-program). What is left is the size of Forge's code, not dead std code: the
-two binaries hold the same std functions (the default panic hook included).
+locations, and the store shares the crates between users.
 **Whole-program mode** (Forge's fat LTO) is what `forge` does for the
 executables of a release profile (`release`, `bench`, and the profiles that
 inherit from them) on Darwin and on Linux (aarch64 and x86_64, glibc);
@@ -653,9 +642,7 @@ identical-code folding cross crates. A static only Rust code names and
 that nothing the program can run writes (its address is only ever loaded
 from, or copied from) becomes read-only data before optimizing, as LLVM's
 `globalopt` does: its loads fold to its contents, and the paths they
-guarded go (std's alloc-error hook, `Backtrace`'s cache, `std_detect`'s;
-6 statics in the Shopify Function with std built by Forge for
-wasm32-wasip1, 16 for wasm32-unknown-unknown).
+guarded go (std's alloc-error hook, `Backtrace`'s cache, `std_detect`'s).
 `FORGE_NO_FREEZE_STATICS=1` turns that off. `FORGE_LTO_RAW=1` makes the
 libraries write their unoptimized modules instead, and the executable
 optimizes everything from scratch (more cross-crate inlining, larger
@@ -1999,12 +1986,6 @@ scripts/xsh/run bench/run.xsh --dir tests/rust     # correctness programs
 tests/run_torture.sh              # tests/rust_torture vs LLVM -O2, Forge -O0..-O3
 scripts/xsh/run tests/torture_gen.xsh --seeds 0:200 # random UB-free Rust programs, LLVM vs Forge -O0..-O3
 tests/run_interop.sh              # Forge <-> LLVM ABI interop
-tests/run_wasm.sh                 # wasm32-wasip1 programs and wasm32-unknown-unknown exports in Node, LLVM vs Forge -O0 and -O3
-tests/run_wasip2.sh               # the same programs as wasm32-wasip2 components in wasmtime, LLVM vs Forge -O0 and -O3 (skips without wasmtime or the std)
-tests/run_wasm_relaxed_simd.sh    # the 20 relaxed SIMD instructions on wasm32-wasip1 in Node, LLVM vs Forge -O0 and -O3
-tests/run_wasm_torture.sh         # tests/rust_torture on wasm32-wasip1 in Node vs LLVM -O2, Forge O0 O2 O3 Os Oz, +lto, +simd128
-tests/run_wasm_threads.sh         # wasm32-wasip1-threads and +atomics on a shared memory in Node Workers, LLVM vs Forge -O0 and -O3
-scripts/xsh/run tests/torture_gen.xsh --seeds 0:250 --target wasm32-wasip1 --opts "0 2 3 s z 3+simd128"  # random programs on wasm32
 tests/run_unwind.sh               # panic=unwind programs + libtest, -Copt-level 0..3
 tests/run_stack_protector.sh      # -Zstack-protector=none/strong/all: canary aborts an overflow
 tests/bootstrap.sh                # Forge builds Forge: test suite, same objects, stage 2 = stage 3

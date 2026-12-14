@@ -109,8 +109,7 @@ fn usage_text() -> &'static str {
          usage:\n  forge build | run | test | check | install | doc | clippy ... [cargo args]\n\
          \x20     --llvm       compile with LLVM instead of the Forge backend\n\
          \x20     --unwind     compile the units without panic=abort with Forge too (the default\n\
-         \x20                  unless the profile says panic = \"abort\"; wasm32 units that unwind\n\
-         \x20                  stay on LLVM)\n\
+         \x20                  unless the profile says panic = \"abort\")\n\
          \x20     --no-store   do not read or write the shared store\n\
          \x20     --explain-misses  record what went into the key of each unit stored or reused, and end\n\
          \x20                  with why units were compiled instead of taken from the store (also\n\
@@ -142,9 +141,9 @@ fn usage_text() -> &'static str {
          \x20 forge worktree seed [FROM] [--force]   clone another worktree's dependencies into target (Unix)\n\
          \x20 forge dist [--targets LIST] [--out-dir DIR] [--format auto|tar.gz|zip|none] [--dry-run] [--json]\n\
          \x20                                    build the package for each target (macos-arm64, linux-x64,\n\
-         \x20                                    wasi, all-desktop, a triple...) and pack the\n\
+         \x20                                    all-desktop, a triple...) and pack the\n\
          \x20                                    release archives with SHA256SUMS (forge dist --help)\n\
-         \x20 forge cross TARGET [build|check|test|...]   that cargo command for the target (linux-x64, wasm32...)\n\
+         \x20 forge cross TARGET [build|check|test|...]   that cargo command for the target (linux-x64...)\n\
          \x20 forge setup [--backend PATH]       install the plugin and forge under ~/.forge\n\
          \x20 forge doctor                       check the installation (exits with 1 if it is broken)\n\
          \x20 forge --version | -V               Forge's version, then the version of the cargo it wraps\n\

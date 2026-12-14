@@ -64,9 +64,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-toolchain
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - uses: actions/cache@v4
         with:
           path: |
@@ -87,7 +84,7 @@ jobs:
       - name: cargo clippy
         run: scripts/ci/forge.sh clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Build the release backend for the wasm end-to-end tests
+      - name: Build the release backend
         run: scripts/ci/forge.sh build --release --locked -p rustc_codegen_forge --target-dir target-plugin
 
       - name: Test SSE2 conversions on Linux x86-64
@@ -290,61 +287,6 @@ jobs:
         env:
           PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
         run: tests/run_x86_mulhi_avg.sh
-
-      - name: tests/run_wasm_tail.sh
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: tests/run_wasm_tail.sh
-
-      - name: tests/run_wasm_eh.sh
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: tests/run_wasm_eh.sh
-
-      - name: tests/run_wasm.sh
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: tests/run_wasm.sh
-
-      - name: tests/run_wasm_threads.sh
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: tests/run_wasm_threads.sh
-
-      - name: tests/run_wasm_relaxed_simd.sh
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: tests/run_wasm_relaxed_simd.sh
-
-      - name: Cache Binaryen 129 wasm-opt
-        id: cache-binaryen
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/binaryen-version_129
-          key: binaryen-version_129-x86_64-linux-50b9fa62b9ab
-
-      - name: Install Binaryen 129 wasm-opt
-        if: matrix.target == 'x86_64-unknown-linux-gnu' && steps.cache-binaryen.outputs.cache-hit != 'true'
-        run: |
-          set -eu
-          tmp=$(mktemp -d)
-          trap 'rm -rf "$tmp"' EXIT
-          url="https://github.com/WebAssembly/binaryen/releases/download/version_129/binaryen-version_129-x86_64-linux.tar.gz"
-          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 "$url" -o "$tmp/binaryen.tar.gz"
-          echo "50b9fa62b9abea752da92ec57e0c555fee578760cd237c40107957715d2976ba  $tmp/binaryen.tar.gz" | sha256sum -c -
-          mkdir -p "$HOME/.cache/binaryen-version_129"
-          tar -xzf "$tmp/binaryen.tar.gz" -C "$HOME/.cache/binaryen-version_129" --strip-components=2 binaryen-version_129/bin/wasm-opt
-          chmod +x "$HOME/.cache/binaryen-version_129/wasm-opt"
-
-      - name: Test wasm32 wasm-opt --debuginfo smoke (Binaryen 129)
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: |
-          set -eu
-          echo "3836c83e2b8999d48013334f7e97bf5078f3fa81c9beb9df5cdcef8df8202fdf  $HOME/.cache/binaryen-version_129/wasm-opt" | sha256sum -c -
-          WASM_OPT="$HOME/.cache/binaryen-version_129/wasm-opt" tests/run_wasm_opt_debuginfo.sh
 
       # Not the build `cargo test` left: for one package, cargo resolves fewer
       # features of cc, syn, object and five more dependencies than for the
@@ -554,7 +496,5 @@ jobs:
         run: shellcheck -s sh scripts/release/build-stage2-pgo.sh scripts/ci/forge.sh scripts/release/buildlib.sh
       - name: YAML parses
         run: python3 -c 'import sys, yaml; [yaml.safe_load(open(p)) for p in sys.argv[1:]]' .github/workflows/*.yml .github/actions/*/action.yml
-      - name: bench.py unit tests
-        run: python3 -m unittest -v bench/test_bench.py
       - name: release script unit tests
         run: scripts/xsh/run scripts/release/test-merge-fprof.xsh

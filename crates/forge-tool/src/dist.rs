@@ -17,7 +17,6 @@
 //! * `<name>-<version>-<triple>.tar.gz` (`.zip` with `--format zip`): the binaries,
 //!   and the package's `README*` and license files (and the readme and
 //!   license file the manifest names), in a directory of the archive's name;
-//! * for WebAssembly, the bare `<bin>-<version>-<triple>.wasm`;
 //! * `SHA256SUMS`, in the format `sha256sum -c` and `shasum -a 256 -c` read.
 //!
 //! What the manifest and the command line name is checked before anything is
@@ -65,8 +64,7 @@ options:
   -o, --out-dir <DIR>  where the archives go (default: dist)
   --profile <PROF>     the profile to build (default: release)
   --version <VER>      the version in the archive names (default: the package's)
-  --format <FMT>       auto: the bare .wasm for WebAssembly, else .tar.gz;
-                       none: the bare binaries
+  --format <FMT>       auto: .tar.gz; none: the bare binaries
   --no-strip           keep the symbols and debug info of the binaries
   --checksums          also write <artifact>.sha256 next to each artifact
                        (SHA256SUMS is always written; a .sha256 that is there
@@ -82,13 +80,11 @@ passes a value that starts with `-`.
 targets:
   macos / macos-arm64, linux-x64 / linux-x64-musl (musl), linux-arm64 / linux-arm64-musl (musl),
   linux-x64-gnu, linux-arm64-gnu,
-  wasm / wasm32 (wasm32-unknown-unknown), wasi / wasip1 (wasm32-wasip1),
-  wasip2 (wasm32-wasip2, a component),
   linux / linux-musl / linux-gnu (the host's architecture), host,
   all-desktop (macos-arm64, linux-x64, linux-arm64)
 
 [package.metadata.forge.dist] (or [workspace.metadata.forge.dist]) in Cargo.toml:
-  targets = [\"all-desktop\", \"wasi\"]   format = \"auto\"   out-dir = \"dist\"
+  targets = [\"all-desktop\"]   format = \"auto\"   out-dir = \"dist\"
   include = [\"CHANGELOG.md\"]          strip = true
   (include: files inside the package, each under its own name in the archives)
 ";
@@ -102,12 +98,6 @@ const LINUX_ARM64_MUSL: &str = "aarch64-unknown-linux-musl";
 const LINUX_X64_MUSL: &str = "x86_64-unknown-linux-musl";
 const LINUX_ARM64_GNU: &str = "aarch64-unknown-linux-gnu";
 const LINUX_X64_GNU: &str = "x86_64-unknown-linux-gnu";
-const WASM: &str = "wasm32-unknown-unknown";
-const WASI: &str = "wasm32-wasip1";
-/// WASI 0.2: the output is a component, not a core module. `wasi` stays
-/// the name of WASI 0.1, as in rustc's `wasm32-wasi` before it.
-const WASIP2: &str = "wasm32-wasip2";
-
 /// Short names of targets.
 const ALIASES: &[(&str, &[&str])] = &[
     ("macos", &[MACOS_ARM64]),
@@ -118,11 +108,6 @@ const ALIASES: &[(&str, &[&str])] = &[
     ("linux-x64-musl", &[LINUX_X64_MUSL]),
     ("linux-arm64-gnu", &[LINUX_ARM64_GNU]),
     ("linux-x64-gnu", &[LINUX_X64_GNU]),
-    ("wasm", &[WASM]),
-    ("wasm32", &[WASM]),
-    ("wasi", &[WASI]),
-    ("wasip1", &[WASI]),
-    ("wasip2", &[WASIP2]),
     ("all-desktop", &[MACOS_ARM64, LINUX_X64_MUSL, LINUX_ARM64_MUSL]),
 ];
 
@@ -178,14 +163,6 @@ struct Target {
     requested: String,
 }
 
-impl Target {
-    /// The target for what the archive depends on (its format, the suffix of
-    /// its binaries): what the target is, not what its file is called.
-    fn kind(&self) -> String {
-        target_kind(&self.triple, &self.label)
-    }
-}
-
 /// The name of a target in file names. `specs/board.json` is `board`: a
 /// path never goes into the name of an artifact.
 fn target_label(triple: &str) -> String {
@@ -193,25 +170,6 @@ fn target_label(triple: &str) -> String {
         return triple.to_string();
     }
     Path::new(triple).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-/// The target for what the archive depends on: the triple itself, or for a
-/// target specification what its file says (`llvm-target`, or `arch` and
-/// `os`), since the name of the file says nothing. A specification that does
-/// not say falls back to its label.
-fn target_kind(triple: &str, label: &str) -> String {
-    if !triple.ends_with(".json") {
-        return triple.to_string();
-    }
-    let spec = fs::read_to_string(triple).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    spec.and_then(|spec| {
-        spec.get("llvm-target").and_then(Value::as_str).map(str::to_string).or_else(|| {
-            let arch = spec.get("arch").and_then(Value::as_str)?;
-            let os = spec.get("os").and_then(Value::as_str)?;
-            Some(format!("{arch}-unknown-{os}"))
-        })
-    })
-    .unwrap_or_else(|| label.to_string())
 }
 
 /// The targets of lists like `macos-arm64,linux-x64`, each once, in the
@@ -236,22 +194,6 @@ fn resolve_targets(specs: &[String], resolver: &Resolver) -> Result<Vec<Target>,
         return Err("no target: --targets needs a list like macos-arm64,linux-x64".into());
     }
     Ok(targets)
-}
-
-// What follows reads the target itself: a triple, or for a specification
-// what its file says. The name of the file says nothing.
-
-fn is_wasm(triple: &str) -> bool {
-    triple.starts_with("wasm32") || triple.starts_with("wasm64")
-}
-
-/// What the target adds to the name of a binary.
-fn exe_suffix(triple: &str) -> &'static str {
-    if is_wasm(triple) {
-        ".wasm"
-    } else {
-        ""
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,10 +225,9 @@ impl Format {
         }
     }
 
-    /// What `auto` means for a target.
-    fn for_target(self, triple: &str) -> Format {
+    /// What `auto` means.
+    fn resolved(self) -> Format {
         match self {
-            Format::Auto if is_wasm(triple) => Format::Raw,
             Format::Auto => Format::TarGz,
             format => format,
         }
@@ -444,8 +385,6 @@ struct Project {
     /// Binary targets that declare non-empty `required-features` (skipped by
     /// cargo's default build when those features are not enabled).
     gated_bins: BTreeSet<String>,
-    /// The file names of its `cdylib`s: what a WebAssembly library ships.
-    cdylibs: Vec<String>,
     /// The readme and license file the manifest names (from cargo metadata),
     /// checked and resolved: they need not be `README*` or `LICENSE*`, and an
     /// inherited one is in the workspace's directory.
@@ -509,7 +448,6 @@ impl Project {
         let manifest = PathBuf::from(text("manifest_path")?);
         let dir = manifest.parent().unwrap_or(Path::new("")).to_path_buf();
         let targets: Vec<&Value> = package.get("targets").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
-        let cdylibs = targets.iter().copied().filter(|t| strs(t, "kind").any(|k| k == "cdylib")).filter_map(|t| t.get("name")?.as_str()).map(|n| n.replace('-', "_")).collect();
         let gated_bins: BTreeSet<String> = targets
             .iter()
             .copied()
@@ -541,7 +479,6 @@ impl Project {
             build_package,
             bins: bins_of(package),
             gated_bins,
-            cdylibs,
             named_docs,
             manifest,
             dir,
@@ -680,19 +617,10 @@ fn named_doc(dir: &Path, workspace_root: &Path, key: &str, path: &str) -> Result
     Ok(Doc { name, path: real })
 }
 
-/// What a product of the package is to cargo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Bin,
-    /// The `.wasm` of a library.
-    Cdylib,
-}
-
 /// A file a target packs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Product {
     name: String,
-    kind: Kind,
     /// True for feature-gated binaries included implicitly (when `--bin` was
     /// not passed): cargo skips them if their `required-features` are off.
     optional: bool,
@@ -737,14 +665,14 @@ struct Plan {
     targets: Vec<TargetPlan>,
 }
 
-/// What a target has to pack: the binaries, or the `.wasm` of a library.
+/// What a target has to pack: the binaries.
 fn products(project: &Project, bins: &[String], target: &Target) -> Result<Vec<Product>, String> {
-    let of = |names: &[String], kind: Kind, allow_optional: bool| -> Vec<Product> {
+    let of = |names: &[String], allow_optional: bool| -> Vec<Product> {
         let mut products: Vec<Product> = Vec::new();
         for name in names {
             if !products.iter().any(|p| p.name == *name) {
-                let optional = allow_optional && kind == Kind::Bin && project.gated_bins.contains(name);
-                products.push(Product { name: name.clone(), kind, optional });
+                let optional = allow_optional && project.gated_bins.contains(name);
+                products.push(Product { name: name.clone(), optional });
             }
         }
         products
@@ -753,13 +681,10 @@ fn products(project: &Project, bins: &[String], target: &Target) -> Result<Vec<P
         return Err(format!("package `{}` has no binary `{missing}` (binaries: {})", project.name, project.bins.join(", ")));
     }
     if !bins.is_empty() {
-        return Ok(of(bins, Kind::Bin, false));
+        return Ok(of(bins, false));
     }
     if !project.bins.is_empty() {
-        return Ok(of(&project.bins, Kind::Bin, true));
-    }
-    if is_wasm(&target.kind()) && !project.cdylibs.is_empty() {
-        return Ok(of(&project.cdylibs, Kind::Cdylib, false));
+        return Ok(of(&project.bins, true));
     }
     Err(format!("package `{}` has no binary target to pack for {} (--package names another member of the workspace)", project.name, target.triple))
 }
@@ -847,7 +772,6 @@ impl Plan {
         };
         let mut written: BTreeMap<String, String> = BTreeMap::new();
         for target in targets {
-            let kind = target.kind();
             let packed = products(project, &opts.bins, &target)?;
             let Target { triple, label, requested } = target;
             name_component("target", &label)?;
@@ -857,24 +781,23 @@ impl Plan {
                     plan.bins.push(name.clone());
                 }
             }
-            let format = format.for_target(&kind);
+            let format = format.resolved();
             let stem = |name: &str| format!("{name}-{}-{label}", plan.version);
             let outputs: Vec<String> = match format {
-                Format::Raw => packed.iter().map(|p| stem(&p.name) + exe_suffix(&kind)).collect(),
+                Format::Raw => packed.iter().map(|p| stem(&p.name)).collect(),
                 format => vec![format!("{}.{}", stem(&plan.name), format.name())],
             };
             for output in &outputs {
                 entry_name(output)?;
-                // Two targets of one name (two specifications `board.json`),
-                // or a binary and a library: one would replace the other.
+                // Two targets of one name (two specifications `board.json`):
+                // one would replace the other.
                 if let Some(other) = written.insert(output.to_lowercase(), triple.clone()) {
                     return Err(format!("{other} and {triple} would both write `{output}`"));
                 }
             }
             if format != Format::Raw {
                 for product in &packed {
-                    let file = format!("{}{}", product.name, exe_suffix(&kind));
-                    if let Some(doc) = plan.docs.iter().find(|d| d.name.eq_ignore_ascii_case(&file)) {
+                    if let Some(doc) = plan.docs.iter().find(|d| d.name.eq_ignore_ascii_case(&product.name)) {
                         return Err(format!("{}: `{}` is the name of a binary of the archive for {triple}: it cannot be packed next to it", doc.path.display(), doc.name));
                     }
                 }
@@ -1321,12 +1244,11 @@ fn write_checksums(out_dir: &Path, artifacts: &[(String, String)]) -> Result<Pat
 /// The files of `products` among cargo's JSON messages, in their order.
 ///
 /// A message counts when it is the package's (by its manifest: another
-/// member or a dependency can have a target of the same name), of the
-/// product's kind and of its name. A package with a binary and a `cdylib`
-/// of one name leaves two `.wasm`: only the one that was planned is taken.
+/// member or a dependency can have a target of the same name), of a binary
+/// and of the product's name.
 /// A product the build did not leave, or left twice (a build for more than
 /// one target), is an error: nothing is packed by guessing.
-fn built_products(messages: &str, manifest: &Path, products: &[Product], suffix: &str) -> Result<Vec<(usize, PathBuf)>, String> {
+fn built_products(messages: &str, manifest: &Path, products: &[Product]) -> Result<Vec<(usize, PathBuf)>, String> {
     let mut found: Vec<Vec<PathBuf>> = vec![Vec::new(); products.len()];
     for line in messages.lines().filter(|l| l.contains("\"compiler-artifact\"")) {
         let Ok(msg) = serde_json::from_str::<Value>(line) else { continue };
@@ -1335,15 +1257,7 @@ fn built_products(messages: &str, manifest: &Path, products: &[Product], suffix:
         let Some(name) = target.get("name").and_then(Value::as_str) else { continue };
         let kind = |wanted: &str| strs(target, "kind").any(|k| k == wanted);
         for (product, paths) in products.iter().zip(&mut found) {
-            let path = match product.kind {
-                Kind::Bin if kind("bin") && name == product.name => {
-                    let file = format!("{name}{suffix}");
-                    msg.get("executable").and_then(Value::as_str).or_else(|| strs(&msg, "filenames").find(|f| file_name(Path::new(f)) == file))
-                }
-                // cargo names a library with `-` or with `_`, by its version.
-                Kind::Cdylib if kind("cdylib") && name.replace('-', "_") == product.name => strs(&msg, "filenames").find(|f| f.ends_with(".wasm")),
-                _ => None,
-            };
+            let path = (kind("bin") && name == product.name).then(|| msg.get("executable").and_then(Value::as_str)).flatten();
             if let Some(path) = path.map(PathBuf::from).filter(|path| !paths.contains(path)) {
                 paths.push(path);
             }
@@ -1351,19 +1265,18 @@ fn built_products(messages: &str, manifest: &Path, products: &[Product], suffix:
     }
     let mut built = Vec::new();
     for (i, (product, mut paths)) in products.iter().zip(found).enumerate() {
-        let what = if product.kind == Kind::Bin { "binary" } else { "library" };
         match paths.len() {
             1 => built.extend(paths.pop().map(|path| (i, path))),
             0 if product.optional => {}
-            0 => return Err(format!("the build left no {what} `{}` of the package", product.name)),
+            0 => return Err(format!("the build left no binary `{}` of the package", product.name)),
             _ => {
                 let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-                return Err(format!("the build left the {what} `{}` more than once ({})", product.name, paths.join(", ")));
+                return Err(format!("the build left the binary `{}` more than once ({})", product.name, paths.join(", ")));
             }
         }
     }
     if !products.is_empty() && built.is_empty() {
-        return Err("the build left no binary or library of the package".into());
+        return Err("the build left no binary of the package".into());
     }
     Ok(built)
 }
@@ -1520,7 +1433,7 @@ fn dist_target(plan: &Plan, target: &TargetPlan, forge: &Path, stripper: &Stripp
         let hint = if target.std_missing { format!("; the toolchain has no standard library for it: rustup target add {}", target.triple) } else { String::new() };
         return Err(format!("build failed ({code}){hint}"));
     }
-    let built = built_products(&messages, &plan.manifest, &target.products, exe_suffix(&target_kind(&target.triple, &target.label)))?;
+    let built = built_products(&messages, &plan.manifest, &target.products)?;
     let mut files = Vec::new();
     for (i, path) in &built {
         let read = || fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
@@ -1864,11 +1777,6 @@ mod tests {
             ("linux-x64-musl", &["x86_64-unknown-linux-musl"]),
             ("linux-arm64-gnu", &["aarch64-unknown-linux-gnu"]),
             ("linux-x64-gnu", &["x86_64-unknown-linux-gnu"]),
-            ("wasm", &["wasm32-unknown-unknown"]),
-            ("wasm32", &["wasm32-unknown-unknown"]),
-            ("wasi", &["wasm32-wasip1"]),
-            ("wasip1", &["wasm32-wasip1"]),
-            ("wasip2", &["wasm32-wasip2"]),
             (
                 "all-desktop",
                 &["aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"],
@@ -1927,13 +1835,13 @@ mod tests {
 
     #[test]
     fn lists_keep_their_order_and_each_target_once() {
-        let got = on(ARM_MAC, &["wasi, linux-x64", "all-desktop,x86_64-unknown-linux-musl", "macos-arm64"]).unwrap();
-        assert_eq!(got, [WASI, LINUX_X64_MUSL, MACOS_ARM64, LINUX_ARM64_MUSL]);
+        let got = on(ARM_MAC, &["linux-arm64-gnu, linux-x64", "all-desktop,x86_64-unknown-linux-musl", "macos-arm64"]).unwrap();
+        assert_eq!(got, [LINUX_ARM64_GNU, LINUX_X64_MUSL, MACOS_ARM64, LINUX_ARM64_MUSL]);
         let resolver = Resolver { host: &|| ARM_MAC.to_string(), known: &known };
-        let targets = resolve_targets(&strings(&["macos-arm64", "aarch64-apple-darwin", "wasm"]), &resolver).unwrap();
+        let targets = resolve_targets(&strings(&["macos-arm64", "aarch64-apple-darwin", "linux-x64-gnu"]), &resolver).unwrap();
         assert_eq!(targets, [
             Target { triple: MACOS_ARM64.into(), label: MACOS_ARM64.into(), requested: "macos-arm64".into() },
-            Target { triple: WASM.into(), label: WASM.into(), requested: "wasm".into() },
+            Target { triple: LINUX_X64_GNU.into(), label: LINUX_X64_GNU.into(), requested: "linux-x64-gnu".into() },
         ]);
     }
 
@@ -1941,7 +1849,7 @@ mod tests {
     fn a_target_specification_is_a_path_to_cargo_and_a_stem_in_file_names() {
         assert_eq!(target_label(LINUX_X64_MUSL), LINUX_X64_MUSL);
         assert_eq!(target_label("specs/board.json"), "board");
-        assert_eq!(target_label("/abs/../specs/wasm32-board.json"), "wasm32-board");
+        assert_eq!(target_label("/abs/../specs/pi5-board.json"), "pi5-board");
         let dir = crate::store::test_dir("dist-spec");
         fs::create_dir_all(dir.join("a")).unwrap();
         fs::create_dir_all(dir.join("b")).unwrap();
@@ -1949,7 +1857,7 @@ mod tests {
             fs::write(dir.join(name), "{}").unwrap();
             dir.join(name).display().to_string()
         };
-        let (board, other, wasm, dots) = (spec("a/board.json"), spec("b/board.json"), spec("a/wasm32-board.json"), spec("a/...json"));
+        let (board, other, pi, dots) = (spec("a/board.json"), spec("b/board.json"), spec("a/pi5-board.json"), spec("a/...json"));
         let resolver = Resolver { host: &|| ARM_MAC.to_string(), known: &|triple| known(triple) || Path::new(triple).is_file() };
         let plan = |targets: &str| {
             let project = Project { name: "demo".into(), version: "1.0.0".into(), bins: strings(&["demo"]), ..Project::default() };
@@ -1957,10 +1865,10 @@ mod tests {
         };
         // The path is cargo's; the artifacts are named by the stem, in the
         // output directory.
-        let custom = plan(&format!("{board},{wasm}")).unwrap();
+        let custom = plan(&format!("{board},{pi}")).unwrap();
         assert_eq!(custom.targets[0].build[2..4], ["--target".to_string(), board.clone()]);
         assert_eq!(custom.targets[0].outputs, ["demo-1.0.0-board.tar.gz"]);
-        assert_eq!((custom.targets[1].format, custom.targets[1].outputs.clone()), (Format::Raw, strings(&["demo-1.0.0-wasm32-board.wasm"])));
+        assert_eq!((custom.targets[1].format, custom.targets[1].outputs.clone()), (Format::TarGz, strings(&["demo-1.0.0-pi5-board.tar.gz"])));
         for target in &custom.targets {
             for output in &target.outputs {
                 assert_eq!(custom.out_dir.join(output).parent(), Some(Path::new("/work/dist")), "{output}");
@@ -1970,36 +1878,6 @@ mod tests {
         let err = plan(&format!("{board},{other}")).unwrap_err();
         assert!(err.contains("would both write `demo-1.0.0-board.tar.gz`"), "{err}");
         assert!(plan(&dots).unwrap_err().contains("cannot be the target in a file name"));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_target_specification_is_read_for_the_archive_it_gets() {
-        let dir = crate::store::test_dir("dist-spec-kind");
-        fs::create_dir_all(&dir).unwrap();
-        let spec = |name: &str, json: &str| {
-            fs::write(dir.join(name), json).unwrap();
-            dir.join(name).display().to_string()
-        };
-        let linux = spec("wasm32-board.json", "{\"llvm-target\":\"x86_64-unknown-linux-musl\"}");
-        let wasm = spec("wasm.json", "{\"arch\":\"wasm32\",\"os\":\"unknown\"}");
-        // A specification that does not say keeps being read by its name.
-        let quiet = spec("wasm32-quiet.json", "{}");
-        let project = Project { name: "demo".into(), version: "1.0.0".into(), bins: strings(&["demo"]), ..Project::default() };
-        let resolver = Resolver { host: &|| ARM_MAC.to_string(), known: &|triple| known(triple) || Path::new(triple).is_file() };
-        let planned = |targets: &str| {
-            Plan::new(&parse_opts(&strings(&["--targets", targets])).unwrap(), &project, Path::new("/work"), &resolver, &|_| true).unwrap()
-        };
-        // The archive follows the target, not what its file is called.
-        let board = planned(&linux);
-        assert_eq!(board.targets[0].format, Format::TarGz);
-        assert_eq!(board.targets[0].outputs, ["demo-1.0.0-wasm32-board.tar.gz"]);
-        let web = planned(&wasm);
-        assert_eq!(web.targets[0].format, Format::Raw);
-        assert_eq!(web.targets[0].outputs, ["demo-1.0.0-wasm.wasm"]);
-        let silent = planned(&quiet);
-        assert_eq!(silent.targets[0].format, Format::Raw);
-        assert_eq!(silent.targets[0].outputs, ["demo-1.0.0-wasm32-quiet.wasm"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2016,10 +1894,7 @@ mod tests {
         assert_eq!(targets.len(), 1);
         assert_eq!((targets[0].label.as_str(), targets[0].triple.as_str()), ("board,rev2", spec.as_str()));
         // A list without a path is still a list.
-        assert_eq!(on(ARM_MAC, &["wasi,linux-x64"]).unwrap(), [WASI, LINUX_X64_MUSL]);
-        // `wasi` is WASI 0.1; WASI 0.2 has its own name.
-        assert_eq!(on(ARM_MAC, &["wasi,wasip1,wasip2,wasm32-wasip2"]).unwrap(), [WASI, WASIP2]);
-        assert!(wrapper::supported_target(WASIP2));
+        assert_eq!(on(ARM_MAC, &["linux-arm64,linux-x64"]).unwrap(), [LINUX_ARM64_MUSL, LINUX_X64_MUSL]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2056,33 +1931,26 @@ mod tests {
     }
 
     #[test]
-    fn formats_follow_the_target() {
-        assert_eq!(Format::Auto.for_target(MACOS_ARM64), Format::TarGz);
-        assert_eq!(Format::Auto.for_target(LINUX_X64_MUSL), Format::TarGz);
-        assert_eq!(Format::Auto.for_target(WASM), Format::Raw);
-        assert_eq!(Format::Auto.for_target(WASI), Format::Raw);
-        assert_eq!(Format::Auto.for_target(WASIP2), Format::Raw);
-        assert_eq!(Format::TarGz.for_target(WASI), Format::TarGz);
-        assert_eq!(Format::Zip.for_target(MACOS_ARM64), Format::Zip);
+    fn format_names_parse_and_auto_is_tar_gz() {
+        assert_eq!(Format::Auto.resolved(), Format::TarGz);
+        assert_eq!(Format::Zip.resolved(), Format::Zip);
         for name in ["auto", "tar.gz", "zip", "none"] {
             assert_eq!(Format::parse(name).unwrap().name(), name);
         }
         assert_eq!(Format::parse("tgz"), Some(Format::TarGz));
         assert!(parse_format("7z").unwrap_err().contains("unknown format `7z`"));
-        assert_eq!([exe_suffix(MACOS_ARM64), exe_suffix(WASI)], ["", ".wasm"]);
-        assert_eq!(exe_suffix(WASIP2), ".wasm");
     }
 
     #[test]
     fn options_parse() {
         let opts = parse_opts(&strings(&[
-            "+nightly", "--targets", "macos-arm64,linux-x64", "--target=wasi", "--bin", "a", "--bin=b", "-p", "app", "--out-dir", "out",
+            "+nightly", "--targets", "macos-arm64,linux-x64", "--target=linux-arm64", "--bin", "a", "--bin=b", "-p", "app", "--out-dir", "out",
             "--profile", "dist", "--version", "1.2.3", "--format", "zip", "--no-strip", "--checksums", "--dry-run", "--json",
             "--manifest-path", "app/Cargo.toml", "--", "--features", "x", "--llvm",
         ])).unwrap();
         assert_eq!(opts, Opts {
             toolchain: Some("nightly".into()),
-            targets: strings(&["macos-arm64,linux-x64", "wasi"]),
+            targets: strings(&["macos-arm64,linux-x64", "linux-arm64"]),
             bins: strings(&["a", "b"]),
             package: Some("app".into()),
             manifest_path: Some("app/Cargo.toml".into()),
@@ -2120,10 +1988,10 @@ mod tests {
     #[test]
     fn metadata_table_parses() {
         let metadata = json!({ "forge": { "dist": {
-            "targets": ["all-desktop", "wasi"], "format": "tar.gz", "out-dir": "release", "include": ["CHANGELOG.md"], "strip": false,
+            "targets": ["all-desktop", "linux-x64-gnu"], "format": "tar.gz", "out-dir": "release", "include": ["CHANGELOG.md"], "strip": false,
         }}});
         assert_eq!(parse_config(&metadata).unwrap().unwrap(), Config {
-            targets: strings(&["all-desktop", "wasi"]),
+            targets: strings(&["all-desktop", "linux-x64-gnu"]),
             format: Some(Format::TarGz),
             out_dir: Some("release".into()),
             include: strings(&["CHANGELOG.md"]),
@@ -2142,7 +2010,7 @@ mod tests {
             assert_eq!(parse_config(&none).unwrap(), None);
         }
         let err = |metadata: Value| parse_config(&json!({ "forge": { "dist": metadata } })).unwrap_err();
-        assert!(err(json!({ "target": ["wasi"] })).contains("unknown key `target`"));
+        assert!(err(json!({ "target": ["linux-x64"] })).contains("unknown key `target`"));
         assert!(err(json!({ "targets": [1] })).contains("`targets` is not a list of strings"));
         assert!(err(json!({ "targets": true })).contains("`targets` is not a list of strings"));
         assert!(err(json!({ "format": "rar" })).contains("unknown format `rar`"));
@@ -2196,7 +2064,7 @@ mod tests {
 
     fn plan(opts: &[&str], project: &Project) -> Result<Plan, String> {
         let resolver = Resolver { host: &|| ARM_MAC.to_string(), known: &known };
-        Plan::new(&parse_opts(&strings(opts)).unwrap(), project, Path::new("/work"), &resolver, &|triple| triple != WASI)
+        Plan::new(&parse_opts(&strings(opts)).unwrap(), project, Path::new("/work"), &resolver, &|triple| triple != LINUX_X64_GNU)
     }
 
     #[test]
@@ -2221,25 +2089,25 @@ mod tests {
         assert!(default.strip && !default.sidecars);
 
         // The manifest's table, then the command line over it.
-        project.config = Config { targets: strings(&["all-desktop", "wasi"]), out_dir: Some("release".into()), include: strings(&["CHANGELOG.md"]), strip: Some(false), format: None };
+        project.config = Config { targets: strings(&["all-desktop", "linux-x64-gnu"]), out_dir: Some("release".into()), include: strings(&["CHANGELOG.md"]), strip: Some(false), format: None };
         let configured = plan(&[], &project).unwrap();
         let triples: Vec<&str> = configured.targets.iter().map(|t| t.triple.as_str()).collect();
-        assert_eq!(triples, [MACOS_ARM64, LINUX_X64_MUSL, LINUX_ARM64_MUSL, WASI]);
+        assert_eq!(triples, [MACOS_ARM64, LINUX_X64_MUSL, LINUX_ARM64_MUSL, LINUX_X64_GNU]);
         assert_eq!(configured.targets[0].requested, "all-desktop");
-        assert_eq!(configured.targets[3].outputs, ["demo-0.3.1-wasm32-wasip1.wasm", "demo-admin-0.3.1-wasm32-wasip1.wasm"]);
+        assert_eq!(configured.targets[3].outputs, ["demo-0.3.1-x86_64-unknown-linux-gnu.tar.gz"]);
         assert!(configured.targets[3].std_missing && !configured.targets[0].std_missing);
         assert!(configured.targets[0].native && configured.targets[3].native);
         assert_eq!(configured.out_dir, dir.join("release"));
         assert!(!configured.strip);
         assert_eq!(configured.docs.last().unwrap().name, "CHANGELOG.md");
-        assert_eq!(configured.targets[3].products, [Product { name: "demo".into(), kind: Kind::Bin, optional: false }, Product { name: "demo-admin".into(), kind: Kind::Bin, optional: false }]);
+        assert_eq!(configured.targets[3].products, [Product { name: "demo".into(), optional: false }, Product { name: "demo-admin".into(), optional: false }]);
 
         let asked = plan(
-            &["+nightly", "--targets", "linux-x64,wasi", "--bin", "demo", "--out-dir", "out", "--profile", "dist", "--version", "9.9", "--format", "none", "--checksums", "--", "--locked"],
+            &["+nightly", "--targets", "linux-x64,linux-x64-gnu", "--bin", "demo", "--out-dir", "out", "--profile", "dist", "--version", "9.9", "--format", "none", "--checksums", "--", "--locked"],
             &project,
         ).unwrap();
         assert_eq!(asked.targets[0].outputs, ["demo-9.9-x86_64-unknown-linux-musl"]);
-        assert_eq!(asked.targets[1].outputs, ["demo-9.9-wasm32-wasip1.wasm"]);
+        assert_eq!(asked.targets[1].outputs, ["demo-9.9-x86_64-unknown-linux-gnu"]);
         assert_eq!(asked.targets[0].build, strings(&[
             "+nightly", "build", "--profile", "dist", "--target", LINUX_X64_MUSL, "--manifest-path", &manifest, "--bin", "demo",
             "--message-format=json-render-diagnostics", "--locked",
@@ -2258,14 +2126,14 @@ mod tests {
         assert_eq!(json["targets"][0]["requested"], "linux-x64");
         assert_eq!(json["targets"][0]["format"], "none");
         assert_eq!(json["targets"][0]["build"][0], "forge");
-        assert_eq!(json["targets"][1]["artifacts"][0]["name"], "demo-9.9-wasm32-wasip1.wasm");
+        assert_eq!(json["targets"][1]["artifacts"][0]["name"], "demo-9.9-x86_64-unknown-linux-gnu");
         let out = |name: &str| asked.out_dir.join(name).display().to_string();
-        assert_eq!(json["targets"][1]["artifacts"][0]["path"], out("demo-9.9-wasm32-wasip1.wasm"));
+        assert_eq!(json["targets"][1]["artifacts"][0]["path"], out("demo-9.9-x86_64-unknown-linux-gnu"));
         assert_eq!(json["checksums"], out("SHA256SUMS"));
         let text = configured.text();
         assert!(text.contains("plan for demo 0.3.1 (profile release); nothing is compiled"), "{text}");
         assert!(text.contains("1. aarch64-apple-darwin (all-desktop): Forge backend"), "{text}");
-        assert!(text.contains("rustup target add wasm32-wasip1"), "{text}");
+        assert!(text.contains("rustup target add x86_64-unknown-linux-gnu"), "{text}");
 
         assert!(plan(&["--bin", "nope"], &project).unwrap_err().contains("has no binary `nope` (binaries: demo, demo-admin)"));
         assert!(plan(&["--version", "1/2"], &project).unwrap_err().contains("cannot be the version"));
@@ -2386,11 +2254,8 @@ mod tests {
         assert!(err.contains("`demo` is the name of a binary of the archive for aarch64-apple-darwin"), "{err}");
         let err = with(&["docs/Demo-Admin"], &["--targets", "linux-x64"]).unwrap_err();
         assert!(err.contains("`Demo-Admin` is the name of a binary of the archive for x86_64-unknown-linux-musl"), "{err}");
-        // Not the name of a binary there: `demo.wasm`, or no archive at all.
-        with(&["docs/deep/demo"], &["--targets", "wasi", "--format", "tar.gz"]).unwrap();
+        // Not the name of a binary there: no archive at all.
         with(&["docs/deep/demo"], &["--format", "none"]).unwrap();
-        fs::write(pkg.join("docs/demo.WASM"), "").unwrap();
-        assert!(with(&["docs/demo.WASM"], &["--targets", "linux-x64,wasi", "--format", "tar.gz"]).unwrap_err().contains("archive for wasm32-wasip1"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2447,7 +2312,7 @@ mod tests {
     #[test]
     fn a_forwarded_target_is_the_plan_s_or_refused() {
         let project = Project { name: "demo".into(), version: "1.0.0".into(), bins: strings(&["demo"]), ..Project::default() };
-        for forwarded in [&["--target", "wasi"][..], &["--target=wasm32-wasip1"], &["--locked", "--target", "x86_64-unknown-linux-gnu", "--features", "x"], &["--target", "linux-x64,wasi"]] {
+        for forwarded in [&["--target", "linux-arm64"][..], &["--target=aarch64-unknown-linux-musl"], &["--locked", "--target", "x86_64-unknown-linux-gnu", "--features", "x"], &["--target", "linux-x64,linux-arm64"]] {
             let mut args = vec!["--targets", "linux-x64", "--"];
             args.extend(forwarded);
             let err = plan(&args, &project).unwrap_err();
@@ -2455,9 +2320,9 @@ mod tests {
         }
         // One of several targets is not all of them; nor is the host's
         // default the target that was forwarded.
-        let err = plan(&["--targets", "linux-x64,wasi", "--", "--target=wasi"], &project).unwrap_err();
-        assert!(err.contains("`--target wasi` after `--` conflicts with the targets to build (x86_64-unknown-linux-musl, wasm32-wasip1)"), "{err}");
-        assert!(plan(&["--", "--target", "wasi"], &project).unwrap_err().contains("conflicts with the targets to build (aarch64-apple-darwin)"));
+        let err = plan(&["--targets", "linux-x64,linux-arm64", "--", "--target=linux-arm64"], &project).unwrap_err();
+        assert!(err.contains("`--target linux-arm64` after `--` conflicts with the targets to build (x86_64-unknown-linux-musl, aarch64-unknown-linux-musl)"), "{err}");
+        assert!(plan(&["--", "--target", "linux-arm64"], &project).unwrap_err().contains("conflicts with the targets to build (aarch64-apple-darwin)"));
         assert!(plan(&["--", "--target", "plan9"], &project).unwrap_err().contains("--target after `--`: unknown target `plan9`"));
         assert!(plan(&["--", "--target"], &project).unwrap_err().contains("missing value for --target after `--`"));
         assert!(plan(&["--", "--target", "--locked"], &project).unwrap_err().contains("missing value for --target after `--`"));
@@ -2471,22 +2336,14 @@ mod tests {
             assert_eq!(build.iter().filter(|a| a.starts_with("--target") && !a.starts_with("--target-dir")).count(), 1, "{build:?}");
             assert_eq!(build[build.len() - 4..], ["--locked", "--target-dir", "t", "--features=target"]);
         }
-        let both = plan(&["--targets", "linux-x64,wasi", "--", "--target", "wasi,linux-x64"], &project).unwrap();
+        let both = plan(&["--targets", "linux-x64,linux-arm64", "--", "--target", "linux-arm64,linux-x64"], &project).unwrap();
         assert!(both.targets.iter().all(|t| t.build.iter().filter(|a| *a == "--target").count() == 1));
     }
 
     #[test]
-    fn a_library_ships_its_wasm_and_nothing_else() {
-        let lib = Project { name: "engine".into(), version: "1.0.0".into(), cdylibs: strings(&["engine_core"]), ..Project::default() };
-        let wasm = plan(&["--targets", "wasm"], &lib).unwrap();
-        assert_eq!(wasm.targets[0].outputs, ["engine_core-1.0.0-wasm32-unknown-unknown.wasm"]);
-        assert_eq!(wasm.targets[0].products, [Product { name: "engine_core".into(), kind: Kind::Cdylib, optional: false }]);
-        // With a binary, the binary is what ships: one planned file.
-        let both = Project { bins: strings(&["engine"]), ..Project { name: "engine".into(), version: "1.0.0".into(), cdylibs: strings(&["engine"]), ..Project::default() } };
-        let wasm = plan(&["--targets", "wasm"], &both).unwrap();
-        assert_eq!(wasm.targets[0].products, [Product { name: "engine".into(), kind: Kind::Bin, optional: false }]);
-        assert_eq!(wasm.targets[0].outputs, ["engine-1.0.0-wasm32-unknown-unknown.wasm"]);
-        let err = plan(&["--targets", "wasm,linux-x64"], &lib).unwrap_err();
+    fn a_library_has_nothing_to_pack() {
+        let lib = Project { name: "engine".into(), version: "1.0.0".into(), ..Project::default() };
+        let err = plan(&["--targets", "linux-x64"], &lib).unwrap_err();
         assert!(err.contains("has no binary target to pack for x86_64-unknown-linux-musl"), "{err}");
     }
 
@@ -2820,10 +2677,10 @@ mod tests {
         // Another run: its artifacts are added or replaced, lines of files
         // that are gone are dropped.
         fs::remove_file(dir.join("b.tar.gz")).unwrap();
-        let (a2, c) = (write("a.zip", b"first again"), write("c.wasm", b"third"));
+        let (a2, c) = (write("a.zip", b"first again"), write("c.zip", b"third"));
         write_checksums(&dir, &sums(&[&c])).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert_eq!(text, format!("{}  a.zip\n{}  c.wasm\n", sha256::hex_of(b"first"), sha256::hex_of(b"third")));
+        assert_eq!(text, format!("{}  a.zip\n{}  c.zip\n", sha256::hex_of(b"first"), sha256::hex_of(b"third")));
         write_checksums(&dir, &sums(&[&a2])).unwrap();
         assert!(fs::read_to_string(&path).unwrap().starts_with(&format!("{}  a.zip\n", sha256::hex_of(b"first again"))));
         // Nothing half-written is left.
@@ -2964,68 +2821,57 @@ mod tests {
             json!({ "reason": "compiler-artifact", "manifest_path": manifest, "target": { "kind": [kind], "crate_types": [if kind == "example" { "cdylib" } else { kind }], "name": name }, "filenames": files, "executable": exe }).to_string()
         };
         let dep = dir.join("dep/Cargo.toml");
-        let bin = |name: &str| Product { name: name.to_string(), kind: Kind::Bin, optional: false };
-        let lib = |name: &str| Product { name: name.to_string(), kind: Kind::Cdylib, optional: false };
+        let bin = |name: &str| Product { name: name.to_string(), optional: false };
         let messages = [
             // Another member with a binary of the same name.
             artifact(&dep, "bin", "alpha", &["/t/dep/alpha"], Some("/t/dep/alpha")),
-            artifact(&dep, "cdylib", "demo-core", &["/t/dep/demo_core.wasm"], None),
+            artifact(&dep, "cdylib", "demo-core", &["/t/dep/libdemo_core.so"], None),
             artifact(&manifest, "lib", "demo", &["/t/libdemo.rlib"], None),
-            artifact(&manifest, "cdylib", "demo-core", &["/t/demo_core.wasm"], None),
-            artifact(&manifest, "example", "demo_core", &["/t/examples/demo_core.wasm"], None),
+            artifact(&manifest, "cdylib", "demo-core", &["/t/libdemo_core.so"], None),
+            artifact(&manifest, "example", "demo_core", &["/t/examples/libdemo_core.so"], None),
             artifact(&manifest, "test", "alpha", &["/t/deps/alpha-1234"], Some("/t/deps/alpha-1234")),
             artifact(&manifest, "bin", "zeta", &["/t/zeta"], Some("/t/zeta")),
             artifact(&manifest, "bin", "alpha", &["/t/alpha", "/t/alpha.dSYM"], Some("/t/alpha")),
             "{\"reason\":\"build-finished\",\"success\":true}".to_string(),
             "not json \"compiler-artifact\"".to_string(),
         ].join("\n");
-        let built = |products: &[Product]| built_products(&messages, &manifest, products, "").map(|b| b.into_iter().map(|(_, p)| p).collect::<Vec<_>>());
+        let built = |products: &[Product]| built_products(&messages, &manifest, products).map(|b| b.into_iter().map(|(_, p)| p).collect::<Vec<_>>());
         // The planned products, in the plan's order, and nothing else.
         assert_eq!(built(&[bin("zeta"), bin("alpha")]).unwrap(), [Path::new("/t/zeta"), Path::new("/t/alpha")]);
         assert_eq!(built(&[bin("alpha")]).unwrap(), [Path::new("/t/alpha")]);
-        assert_eq!(built(&[lib("demo_core")]).unwrap(), [Path::new("/t/demo_core.wasm")]);
         assert!(built(&[]).unwrap().is_empty());
         // A feature-gated binary cargo skipped keeps its slot: `alpha` is still product 1.
-        let gated = Product { name: "gamma".into(), kind: Kind::Bin, optional: true };
-        assert_eq!(built_products(&messages, &manifest, &[gated, bin("alpha")], "").unwrap(), [(1, PathBuf::from("/t/alpha"))]);
+        let gated = Product { name: "gamma".into(), optional: true };
+        assert_eq!(built_products(&messages, &manifest, &[gated, bin("alpha")]).unwrap(), [(1, PathBuf::from("/t/alpha"))]);
         assert!(built(&[bin("alpha"), bin("beta")]).unwrap_err().contains("the build left no binary `beta` of the package"));
-        assert!(built(&[lib("zeta")]).unwrap_err().contains("the build left no library `zeta` of the package"));
-        assert!(built_products(&messages, &dir.join("nowhere/Cargo.toml"), &[bin("alpha")], "").unwrap_err().contains("no binary `alpha`"));
+        assert!(built_products(&messages, &dir.join("nowhere/Cargo.toml"), &[bin("alpha")]).unwrap_err().contains("no binary `alpha`"));
 
         // A build for two targets leaves two files for one product: neither
         // is packed for the other.
         let twice = [messages.as_str(), &artifact(&manifest, "bin", "alpha", &["/t/other-triple/alpha"], Some("/t/other-triple/alpha"))].join("\n");
-        let err = built_products(&twice, &manifest, &[bin("alpha")], "").unwrap_err();
+        let err = built_products(&twice, &manifest, &[bin("alpha")]).unwrap_err();
         assert!(err.contains("the build left the binary `alpha` more than once (/t/alpha, /t/other-triple/alpha)"), "{err}");
         // The same record twice is one file.
         let again = [messages.as_str(), &artifact(&manifest, "bin", "alpha", &["/t/alpha"], Some("/t/alpha"))].join("\n");
-        assert_eq!(built_products(&again, &manifest, &[bin("alpha")], "").unwrap(), [(0, PathBuf::from("/t/alpha"))]);
+        assert_eq!(built_products(&again, &manifest, &[bin("alpha")]).unwrap(), [(0, PathBuf::from("/t/alpha"))]);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_wasm_binary_and_a_library_of_its_name_are_told_apart() {
-        let dir = crate::store::test_dir("dist-wasm-messages");
+    fn a_binary_and_a_library_of_its_name_are_told_apart() {
+        let dir = crate::store::test_dir("dist-name-messages");
         fs::create_dir_all(&dir).unwrap();
         let manifest = dir.join("Cargo.toml");
         fs::write(&manifest, "").unwrap();
         let record = |kinds: &[&str], files: &[&str], exe: Option<&str>| {
             json!({ "reason": "compiler-artifact", "manifest_path": manifest, "target": { "kind": kinds, "crate_types": kinds, "name": "engine" }, "filenames": files, "executable": exe }).to_string()
         };
-        // `engine.wasm` twice: the library's in deps/, the binary's.
         let messages = [
-            record(&["cdylib", "rlib"], &["/t/wasm32-wasip1/release/deps/engine.wasm", "/t/wasm32-wasip1/release/libengine.rlib"], None),
-            record(&["bin"], &["/t/wasm32-wasip1/release/engine.wasm"], Some("/t/wasm32-wasip1/release/engine.wasm")),
+            record(&["cdylib", "rlib"], &["/t/release/deps/libengine.so", "/t/release/libengine.rlib"], None),
+            record(&["bin"], &["/t/release/engine"], Some("/t/release/engine")),
         ].join("\n");
-        let bin = [Product { name: "engine".into(), kind: Kind::Bin, optional: false }];
-        let lib = [Product { name: "engine".into(), kind: Kind::Cdylib, optional: false }];
-        assert_eq!(built_products(&messages, &manifest, &bin, ".wasm").unwrap(), [(0, PathBuf::from("/t/wasm32-wasip1/release/engine.wasm"))]);
-        assert_eq!(built_products(&messages, &manifest, &lib, ".wasm").unwrap(), [(0, PathBuf::from("/t/wasm32-wasip1/release/deps/engine.wasm"))]);
-        // A cargo that names no `executable` for WebAssembly: the binary's
-        // record still has its file.
-        let unnamed = record(&["bin"], &["/t/release/engine.wasm", "/t/release/engine.d"], None);
-        assert_eq!(built_products(&unnamed, &manifest, &bin, ".wasm").unwrap(), [(0, PathBuf::from("/t/release/engine.wasm"))]);
-        assert!(built_products(&unnamed, &manifest, &lib, ".wasm").unwrap_err().contains("no library `engine`"));
+        let bin = [Product { name: "engine".into(), optional: false }];
+        assert_eq!(built_products(&messages, &manifest, &bin).unwrap(), [(0, PathBuf::from("/t/release/engine"))]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3064,30 +2910,30 @@ mod tests {
     fn cross_is_a_cargo_command_for_a_target() {
         let run = |args: &[&str]| cross(args).unwrap().unwrap();
         assert_eq!(run(&["linux-musl"]), "build --target aarch64-unknown-linux-musl");
-        assert_eq!(run(&["wasm32"]), "build --target wasm32-unknown-unknown");
-        assert_eq!(run(&["wasm32", "--release"]), "build --target wasm32-unknown-unknown --release");
+        assert_eq!(run(&["linux-arm64"]), "build --target aarch64-unknown-linux-musl");
+        assert_eq!(run(&["linux-arm64", "--release"]), "build --target aarch64-unknown-linux-musl --release");
         assert_eq!(run(&["linux-x64", "test", "--release", "--", "--nocapture"]), "test --target x86_64-unknown-linux-musl --release -- --nocapture");
-        assert_eq!(run(&["--target", "wasi", "check", "-p", "app"]), "check --target wasm32-wasip1 -p app");
+        assert_eq!(run(&["--target", "linux-arm64", "check", "-p", "app"]), "check --target aarch64-unknown-linux-musl -p app");
         assert_eq!(run(&["--target=linux-x64-gnu"]), "build --target x86_64-unknown-linux-gnu");
         assert_eq!(run(&["check", "--target", "x86_64-unknown-linux-gnu"]).as_str(), "check --target x86_64-unknown-linux-gnu");
         assert_eq!(run(&["+nightly", "macos", "run"]), "+nightly run --target aarch64-apple-darwin");
         assert_eq!(run(&["macos-arm64,linux-x64", "build"]), "build --target aarch64-apple-darwin --target x86_64-unknown-linux-musl");
         // A target after `--` is the program's.
-        assert_eq!(run(&["wasi", "run", "--", "--target", "x"]), "run --target wasm32-wasip1 -- --target x");
+        assert_eq!(run(&["linux-arm64", "run", "--", "--target", "x"]), "run --target aarch64-unknown-linux-musl -- --target x");
         // No target: the options of `forge dist`.
         assert_eq!(cross(&[]).unwrap(), None);
         assert_eq!(cross(&["--targets", "all-desktop", "--dry-run"]).unwrap(), None);
         assert_eq!(cross(&["--dry-run", "--", "--target", "x"]).unwrap(), None);
         assert!(cross(&["build"]).unwrap_err().contains("unknown target `build`"));
-        assert_eq!(run(&["linux-x64", "--target", "wasi"]), "build --target x86_64-unknown-linux-musl --target wasm32-wasip1");
+        assert_eq!(run(&["linux-x64", "--target", "linux-arm64"]), "build --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl");
         assert!(cross(&["--target", "plan9"]).unwrap_err().contains("unknown target `plan9`"));
         assert!(cross(&["--target"]).unwrap_err().contains("missing value for --target"));
         assert!(cross(&["--target", "--release"]).unwrap_err().contains("missing value for --target"));
         // With a `--target`, the first argument is a target by the rules of
         // `--target` itself: a list too, and a subcommand is not.
-        assert_eq!(run(&["macos-arm64,linux-x64", "--target", "wasi"]), "build --target aarch64-apple-darwin --target x86_64-unknown-linux-musl --target wasm32-wasip1");
-        assert_eq!(run(&["HOST", "--target=wasi", "test"]), "test --target aarch64-apple-darwin --target wasm32-wasip1");
+        assert_eq!(run(&["macos-arm64,linux-x64", "--target", "linux-arm64"]), "build --target aarch64-apple-darwin --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl");
+        assert_eq!(run(&["HOST", "--target=linux-arm64", "test"]), "test --target aarch64-apple-darwin --target aarch64-unknown-linux-musl");
         assert_eq!(run(&["test", "--target", "macos-arm64,linux-x64"]), "test --target aarch64-apple-darwin --target x86_64-unknown-linux-musl");
-        assert_eq!(run(&["macos-arm64,check", "--target", "wasi"]), "macos-arm64,check --target wasm32-wasip1");
+        assert_eq!(run(&["macos-arm64,check", "--target", "linux-arm64"]), "macos-arm64,check --target aarch64-unknown-linux-musl");
     }
 }

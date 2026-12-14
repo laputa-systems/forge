@@ -223,9 +223,6 @@ fn collect_body_refs(f: &Function) -> (Vec<FuncId>, Vec<DataId>) {
 
 /// Encode `module` into the binary `forge-lto 3` payload (`[index_len][BinIndex][bodies]`).
 pub fn encode_binary_module(module: &Module) -> io::Result<Vec<u8>> {
-    if module.decls.ptr_32 || module.defined_funcs().any(|(_, f)| f.ptr_32) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "forge-lto 3 requires 64-bit pointers"));
-    }
     if module.defined_funcs().any(|(_, f)| f.stack_protector != crate::StackProtector::None) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "forge-lto 3 does not support stack_protector"));
     }
@@ -246,15 +243,6 @@ pub fn encode_binary_module(module: &Module) -> io::Result<Vec<u8>> {
     }
     if module.decls.commute_float_nans {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "forge-lto 3 does not support commute_float_nans"));
-    }
-    if module.decls.wasm_simd() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "forge-lto 3 does not support wasm_simd"));
-    }
-    if !module.decls.wasm_features.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "forge-lto 3 does not support wasm_features"));
-    }
-    if module.decls.funcs.iter().any(|f| f.wasm_import.is_some()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "forge-lto 3 does not support wasm imports"));
     }
     if module.decls.funcs.iter().any(|f| f.align != 0) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "forge-lto 3 does not support function alignment"));
@@ -771,9 +759,6 @@ fn decode_wire_func(
     let decl = decls.funcs.get(entry.id.index()).ok_or_else(invalid)?;
     let mut r = crate::wire::Reader::new(slice);
     let (body, _) = crate::wire::read_function(&mut r, Some((decl.name.clone(), decl.sig.clone())))?;
-    if body.ptr_32 != decls.ptr_32 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Forge sidecar function and module pointer widths differ"));
-    }
     if !r.is_empty() || body.layout.is_empty() || body.insts.len() != body.results.len() {
         return Err(invalid());
     }
@@ -1088,7 +1073,6 @@ block0:
             nounwind: false,
             drop_glue: false,
             nocapture: 0,
-            wasm_import: None,
             target_features: None,
             align: 0,
         };

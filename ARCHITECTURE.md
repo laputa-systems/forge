@@ -18,8 +18,7 @@ every layer small and fast.
    │                        i128 legalization, register allocator, parallel moves
    ├─ forge-aarch64         isel, AAPCS64/Darwin ABI, frame layout, encoder
    ├─ forge-x86_64          isel, System V ABI, frames, encoder
-   ├─ forge-wasm            wasm32 isel, ABI, encoding
-   └─ forge-object          object writers (Mach-O, ELF; Wasm through forge-wasm)
+   └─ forge-object          object writers (Mach-O, ELF)
    ▼
  .o files → rustc's normal linker invocation
 ```
@@ -34,8 +33,7 @@ every layer small and fast.
 | `forge-codegen` | ISA-independent backend layer: `TargetIsa`, target triple lookup, legalization, register allocation. |
 | `forge-aarch64` | AArch64 backend (Apple / AAPCS64 ABIs). |
 | `forge-x86_64` | x86-64 backend for Linux. |
-| `forge-wasm` | wasm32 backend: relocatable WebAssembly objects for `wasm32-unknown-unknown`, `wasm32-wasip1`, `wasm32-wasip1-threads` and `wasm32-wasip2`. |
-| `forge-object` | Object file emission behind a format-agnostic interface: native Mach-O and ELF writers, and Wasm through `forge-wasm`. |
+| `forge-object` | Object file emission behind a format-agnostic interface: native Mach-O and ELF writers. |
 | `forge` | Facade: verify → optimize → parallel codegen → object bytes. |
 | `forge-tool` | `forge` CLI: the Cargo front-end and shared store ([docs/cli.md](docs/cli.md)), plus compile/disasm/bench of IR text files (like `llc`). |
 | `rustc_codegen_forge` | The rustc plugin. |
@@ -73,7 +71,7 @@ every layer small and fast.
 
 Adding a target = a new `forge-<isa>` crate implementing `TargetIsa` (isel,
 ABI, encoding) and, if the object format is new, a writer in `forge-object`
-(Mach-O and ELF) or in `forge-wasm` for wasm32. The IR, optimizer,
+(Mach-O and ELF). The IR, optimizer,
 register allocator and the rustc frontend are target-independent; the frontend
 only asks rustc's `FnAbi` how values are passed and maps it onto IR signatures.
 

@@ -491,19 +491,19 @@ impl<'a> FunctionBuilder<'a> {
         self.ins(InstData::Store { flags, value, addr, offset }, &[]);
     }
     pub fn variadic_start(&mut self) -> Value {
-        let ptr = self.func.ptr_ty();
+        let ptr = Type::I64;
         self.ins1(InstData::VariadicStart, ptr)
     }
     pub fn stack_addr(&mut self, slot: StackSlot, offset: i32) -> Value {
-        let ptr = self.func.ptr_ty();
+        let ptr = Type::I64;
         self.ins1(InstData::StackAddr { slot, offset }, ptr)
     }
     pub fn symbol_addr(&mut self, sym: Symbol, offset: i32) -> Value {
-        let ptr = self.func.ptr_ty();
+        let ptr = Type::I64;
         self.ins1(InstData::SymbolAddr { sym, offset }, ptr)
     }
     pub fn tls_addr(&mut self, data: DataId) -> Value {
-        let ptr = self.func.ptr_ty();
+        let ptr = Type::I64;
         self.ins1(InstData::TlsAddr { data }, ptr)
     }
     /// Direct call; `ret_tys` must match the callee's declared returns.
@@ -568,7 +568,7 @@ impl<'a> FunctionBuilder<'a> {
     }
     /// The exception pointer at the start of an unwind destination.
     pub fn landingpad(&mut self) -> Value {
-        let ptr = self.func.ptr_ty();
+        let ptr = Type::I64;
         self.ins1(InstData::LandingPad, ptr)
     }
     pub fn ret(&mut self, args: &[Value]) {

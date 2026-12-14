@@ -1804,8 +1804,8 @@ mod tests {
         assert_eq!(dirs("/t/debug/build/app/1a2b/out/app-1a2b", target, &["/t/debug/build/z/3c4d/out/lib"], None, "host")[..3], paths(&["/t/debug/build/z/3c4d/out/lib", "/t/debug/build/app/1a2b/out", "/t/debug"]));
         // A build for another target: its directory is one deeper, and
         // what the host's build scripts made is in the same target directory.
-        let cross = dirs("/t/wasm32-wasip1/debug/deps/app-1.wasm", target, &["/t/debug/build/z-1/out", "/t/wasm32-wasip1/debug/build/y-1/out", "/opt/lib"], Some(Path::new("/rust")), "wasm32-wasip1");
-        assert_eq!(cross[..5], paths(&["/t/debug/build/z-1/out", "/t/wasm32-wasip1/debug/build/y-1/out", "/t/wasm32-wasip1/debug/deps", "/t/wasm32-wasip1/debug", "/rust/lib/rustlib/wasm32-wasip1/lib"]));
+        let cross = dirs("/t/aarch64-unknown-linux-gnu/debug/deps/app-1", target, &["/t/debug/build/z-1/out", "/t/aarch64-unknown-linux-gnu/debug/build/y-1/out", "/opt/lib"], Some(Path::new("/rust")), "aarch64-unknown-linux-gnu");
+        assert_eq!(cross[..5], paths(&["/t/debug/build/z-1/out", "/t/aarch64-unknown-linux-gnu/debug/build/y-1/out", "/t/aarch64-unknown-linux-gnu/debug/deps", "/t/aarch64-unknown-linux-gnu/debug", "/rust/lib/rustlib/aarch64-unknown-linux-gnu/lib"]));
         // A target specification is named by its stem: its profile directory
         // is below that name, and so is its rustlib.
         let spec = dirs("/t/board/debug/deps/app-1", target, &[], Some(Path::new("/rust")), "board");
@@ -1827,21 +1827,21 @@ mod tests {
 
     #[test]
     fn a_binary_is_of_the_target_in_its_path() {
-        let targets = args(&["wasm32-wasip1", "x86_64-unknown-linux-musl"]);
-        assert_eq!(triple_of(&binary_at("/t/wasm32-wasip1/debug/deps/app-1.wasm"), &targets, "host"), "wasm32-wasip1");
+        let targets = args(&["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]);
+        assert_eq!(triple_of(&binary_at("/t/aarch64-unknown-linux-gnu/debug/deps/app-1"), &targets, "host"), "aarch64-unknown-linux-gnu");
         assert_eq!(triple_of(&binary_at("/t/x86_64-unknown-linux-musl/release/deps/app-1"), &targets, "host"), "x86_64-unknown-linux-musl");
-        assert_eq!(triple_of(&binary_at("/wasm32-wasip1/t/x86_64-unknown-linux-musl/debug/deps/app-1"), &targets, "host"), "x86_64-unknown-linux-musl");
-        assert_eq!(triple_of(&binary_at("/t/x86_64-unknown-linux-musl/wasm32-wasip1/examples/app-1"), &targets, "host"), "x86_64-unknown-linux-musl");
-        assert_eq!(triple_of(&binary_at("/wasm32-wasip1/t/x86_64-unknown-linux-musl/debug/build/probe/abcd/out/probe-abcd"), &targets, "host"), "x86_64-unknown-linux-musl");
-        let proc_macro = Binary { proc_macro: true, ..binary_at("/t/wasm32-wasip1/debug/deps/macros-1") };
+        assert_eq!(triple_of(&binary_at("/aarch64-unknown-linux-gnu/t/x86_64-unknown-linux-musl/debug/deps/app-1"), &targets, "host"), "x86_64-unknown-linux-musl");
+        assert_eq!(triple_of(&binary_at("/t/x86_64-unknown-linux-musl/aarch64-unknown-linux-gnu/examples/app-1"), &targets, "host"), "x86_64-unknown-linux-musl");
+        assert_eq!(triple_of(&binary_at("/aarch64-unknown-linux-gnu/t/x86_64-unknown-linux-musl/debug/build/probe/abcd/out/probe-abcd"), &targets, "host"), "x86_64-unknown-linux-musl");
+        let proc_macro = Binary { proc_macro: true, ..binary_at("/t/aarch64-unknown-linux-gnu/debug/deps/macros-1") };
         assert_eq!(triple_of(&proc_macro, &targets, "host"), "host");
         assert_eq!(triple_of(&binary_at("/t/debug/deps/app-1"), &targets, "host"), "host");
         assert_eq!(triple_of(&binary_at("/t/debug/deps/app-1"), &[], "host"), "host");
         // A target specification is named by its file stem, as Cargo names
         // it for the directory and the configuration tables.
-        let specs = args(&["specs/board.json", "/abs/path/wasm32-wasip1.json"]);
+        let specs = args(&["specs/board.json", "/abs/path/aarch64-unknown-linux-gnu.json"]);
         assert_eq!(triple_of(&binary_at("/t/board/debug/deps/app-1"), &specs, "host"), "board");
-        assert_eq!(triple_of(&binary_at("/t/wasm32-wasip1/debug/build/probe/abcd/out/probe-abcd"), &specs, "host"), "wasm32-wasip1");
+        assert_eq!(triple_of(&binary_at("/t/aarch64-unknown-linux-gnu/debug/build/probe/abcd/out/probe-abcd"), &specs, "host"), "aarch64-unknown-linux-gnu");
         assert_eq!(triple_of(&binary_at("/t/boardish/debug/deps/app-1"), &specs, "host"), "host");
     }
 

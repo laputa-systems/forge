@@ -112,14 +112,7 @@ pub(crate) fn codegen_int_binop<'tcx>(
         _ => bug(format_args!("int binop {bin_op:?}")),
     };
     let b = if matches!(op, BinaryOp::Ishl | BinaryOp::Ushr | BinaryOp::Sshr) { fx.bcx.int_cast(b, ty, false) } else { b };
-    // On wasm32 the IR operation stays: `forge-wasm` calls the helper with
-    // the C ABI's `sret` pointer that compiler_builtins defines it with,
-    // where a call to `__udivti3(i128, i128) -> i128` would not match that
-    // definition (invalid IR in compiler_builtins itself, or once LTO
-    // merges it).
-    let wasm = fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32;
-    if !wasm
-        && ty == Type::I128
+    if ty == Type::I128
         && matches!(op, BinaryOp::Sdiv | BinaryOp::Udiv | BinaryOp::Srem | BinaryOp::Urem)
     {
         let name = match op {
@@ -489,18 +482,13 @@ pub(crate) fn int_or_float_cast(
 /// Saturating float -> i128/u128 conversion via compiler-builtins.
 fn float_to_i128_sat(fx: &mut FunctionCx<'_, '_, '_>, from: Value, signed: bool) -> Value {
     let fty = fx.bcx.ty(from);
-    let wasm = fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32;
-    let raw = if wasm {
-        fx.bcx.unary(if signed { UnaryOp::FToSSat } else { UnaryOp::FToUSat }, Type::I128, from)
-    } else {
-        let name = match (signed, fty) {
-            (true, Type::F32) => "__fixsfti",
-            (true, _) => "__fixdfti",
-            (false, Type::F32) => "__fixunssfti",
-            (false, _) => "__fixunsdfti",
-        };
-        fx.lib_call(name, &[fty], &[Type::I128], &[from])[0]
+    let name = match (signed, fty) {
+        (true, Type::F32) => "__fixsfti",
+        (true, _) => "__fixdfti",
+        (false, Type::F32) => "__fixunssfti",
+        (false, _) => "__fixunsdfti",
     };
+    let raw = fx.lib_call(name, &[fty], &[Type::I128], &[from])[0];
     // Clamp out-of-range and NaN explicitly (builtins are not saturating).
     let (min_f, max_f, min_i, max_i): (f64, f64, u128, u128) = if signed {
         (-(2f64.powi(127)), 2f64.powi(127), 1u128 << 127, (1u128 << 127) - 1)
@@ -518,74 +506,4 @@ fn float_to_i128_sat(fx: &mut FunctionCx<'_, '_, '_>, from: Value, signed: bool)
     let v = fx.bcx.select(below, min_v, raw);
     let v = fx.bcx.select(above, max_v, v);
     fx.bcx.select(nan, zero, v)
-}
-
-#[cfg(test)]
-#[test]
-fn wasm_float_to_i128_matches_builtin_sret_abi() {
-    let lib_name = if cfg!(target_os = "macos") {
-        "librustc_codegen_forge.dylib"
-    } else {
-        "librustc_codegen_forge.so"
-    };
-    let plugin = std::env::var_os("FORGE_BACKEND")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            let exe = std::env::current_exe().ok()?;
-            exe.ancestors().take(6).map(|d| d.join(lib_name)).find(|p| p.is_file())
-        })
-        .or_else(|| {
-            let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target-plugin/release")
-                .join(lib_name);
-            p.is_file().then_some(p)
-        });
-    let Some(plugin) = plugin.filter(|p| p.is_file()) else {
-        eprintln!("skipped: {lib_name} not built yet");
-        return;
-    };
-    let dir = std::env::temp_dir().join(format!("forge-wasm-fixti-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let rs = dir.join("probe.rs");
-    let obj = dir.join("probe.o");
-    std::fs::write(
-        &rs,
-        r#"
-#![feature(no_core, lang_items)]
-#![no_core]
-#![crate_type = "rlib"]
-
-#[lang = "pointee_sized"] trait PointeeSized {}
-#[lang = "meta_sized"] trait MetaSized: PointeeSized {}
-#[lang = "sized"] trait Sized: MetaSized {}
-#[lang = "copy"] trait Copy {}
-impl Copy for f32 {}
-impl Copy for f64 {}
-impl Copy for i128 {}
-impl Copy for u128 {}
-
-#[unsafe(no_mangle)] pub extern "C" fn __fixsfti(_: f32) -> i128 { loop {} }
-#[unsafe(no_mangle)] pub extern "C" fn __fixdfti(_: f64) -> i128 { loop {} }
-#[unsafe(no_mangle)] pub extern "C" fn __fixunssfti(_: f32) -> u128 { loop {} }
-#[unsafe(no_mangle)] pub extern "C" fn __fixunsdfti(_: f64) -> u128 { loop {} }
-
-#[unsafe(no_mangle)]
-pub extern "C" fn conv(a: f32, b: f64) -> (i128, i128, u128, u128) {
-    (a as i128, b as i128, a as u128, b as u128)
-}
-"#,
-    )
-    .unwrap();
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let out = std::process::Command::new(rustc)
-        .args(["--edition=2024", "--target", "wasm32-unknown-unknown", "--emit=obj", "-O", "-o"])
-        .arg(&obj)
-        .arg(format!("-Zcodegen-backend={}", plugin.display()))
-        .arg(&rs)
-        .env("FORGE_VERIFY_EACH_PASS", "1")
-        .output()
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(out.status.success(), "rustc failed:\n{}", String::from_utf8_lossy(&out.stderr));
 }

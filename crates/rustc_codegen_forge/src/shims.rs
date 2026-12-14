@@ -11,7 +11,7 @@ use rustc_session::config::EntryFnType;
 use rustc_span::DUMMY_SP;
 use rustc_symbol_mangling::mangle_internal_symbol;
 
-use crate::base::{ModuleCx, ptr_ty};
+use crate::base::ModuleCx;
 
 pub(crate) fn maybe_create_entry_wrapper(mcx: &mut ModuleCx<'_>, is_primary_cgu: bool) {
     let tcx = mcx.tcx;
@@ -33,7 +33,7 @@ pub(crate) fn maybe_create_entry_wrapper(mcx: &mut ModuleCx<'_>, is_primary_cgu:
         ty::Unnormalized::new_wip(main_ret_ty.no_bound_vars().unwrap()),
     );
 
-    let ptr = ptr_ty(tcx);
+    let ptr = Type::I64;
     let needs_argc_argv = tcx.sess.target.options.main_needs_argc_argv;
     let cmain_sig = if needs_argc_argv {
         Signature::new(&[Type::I32, ptr], &[Type::I32])
@@ -69,7 +69,7 @@ pub(crate) fn maybe_create_entry_wrapper(mcx: &mut ModuleCx<'_>, is_primary_cgu:
     let start_id = mcx.get_func(start_instance);
     let start_rets: Vec<Type> = mcx.module.decls.func(start_id).sig.returns.iter().map(|r| r.ty).collect();
 
-    let mut func = Function::new_with_ptr(entry_name, cmain_sig, mcx.module.decls.ptr_32);
+    let mut func = Function::new(entry_name, cmain_sig);
     let mut ssa = std::mem::take(&mut mcx.ssa);
     {
         let mut b = FunctionBuilder::new(&mut func, &mut ssa);
@@ -99,7 +99,7 @@ pub(crate) fn maybe_create_entry_wrapper(mcx: &mut ModuleCx<'_>, is_primary_cgu:
 
 pub(crate) fn codegen_allocator(mcx: &mut ModuleCx<'_>, methods: &[AllocatorMethod]) {
     let tcx = mcx.tcx;
-    let ptr = ptr_ty(tcx);
+    let ptr = Type::I64;
     for method in methods {
         let mut params = Vec::new();
         for input in method.inputs.iter() {
@@ -134,7 +134,7 @@ pub(crate) fn codegen_allocator(mcx: &mut ModuleCx<'_>, methods: &[AllocatorMeth
     }
     // Marker symbol checked by liballoc.
     let id = mcx.module.declare_func(&mangle_internal_symbol(tcx, NO_ALLOC_SHIM_IS_UNSTABLE), Signature::default(), Linkage::Export);
-    let mut func = Function::new_with_ptr(mcx.module.decls.func(id).name.clone(), Signature::default(), mcx.module.decls.ptr_32);
+    let mut func = Function::new(mcx.module.decls.func(id).name.clone(), Signature::default());
     let mut ssa = std::mem::take(&mut mcx.ssa);
     {
         let mut b = FunctionBuilder::new(&mut func, &mut ssa);
@@ -167,7 +167,7 @@ fn create_fast_wrapper(
     for id in [slow_id, fast_id] {
         mcx.module.decls.funcs[id.index()].nounwind = true;
     }
-    let mut func = Function::new_with_ptr(wrapper, sig.clone(), mcx.module.decls.ptr_32);
+    let mut func = Function::new(wrapper, sig.clone());
     let mut ssa = std::mem::take(&mut mcx.ssa);
     {
         let mut b = FunctionBuilder::new(&mut func, &mut ssa);
@@ -201,7 +201,7 @@ fn create_wrapper_function(mcx: &mut ModuleCx<'_>, sig: Signature, wrapper: &str
     let wrapper_id = mcx.module.declare_func(wrapper, sig.clone(), Linkage::Export);
     let callee_id = mcx.module.declare_func(callee, sig.clone(), Linkage::Import);
     let rets: Vec<Type> = sig.returns.iter().map(|r| r.ty).collect();
-    let mut func = Function::new_with_ptr(wrapper, sig.clone(), mcx.module.decls.ptr_32);
+    let mut func = Function::new(wrapper, sig.clone());
     let mut ssa = std::mem::take(&mut mcx.ssa);
     {
         let mut b = FunctionBuilder::new(&mut func, &mut ssa);
@@ -233,7 +233,7 @@ pub(crate) fn codegen_fn_alias(
     let sig = mcx.module.decls.func(alias_id).sig.clone();
     let alias_name = mcx.module.decls.func(alias_id).name.clone();
     let rets: Vec<Type> = sig.returns.iter().map(|r| r.ty).collect();
-    let mut func = Function::new_with_ptr(alias_name, sig.clone(), mcx.module.decls.ptr_32);
+    let mut func = Function::new(alias_name, sig.clone());
     let mut ssa = std::mem::take(&mut mcx.ssa);
     {
         let mut b = FunctionBuilder::new(&mut func, &mut ssa);

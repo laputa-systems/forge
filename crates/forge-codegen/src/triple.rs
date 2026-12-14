@@ -6,7 +6,6 @@ use std::fmt;
 pub enum Arch {
     Aarch64,
     X86_64,
-    Wasm32,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -14,15 +13,12 @@ pub enum OperatingSystem {
     /// macOS.
     Darwin,
     Linux,
-    Wasi,
-    Unknown,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum BinaryFormat {
     MachO,
     Elf,
-    Wasm,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -43,11 +39,10 @@ impl Triple {
         let arch = match arch_s {
             "aarch64" | "arm64" => Arch::Aarch64,
             "x86_64" | "amd64" => Arch::X86_64,
-            "wasm32" => Arch::Wasm32,
             _ => return Err(format!("unsupported architecture `{arch_s}` in triple `{s}`")),
         };
         let rest: Vec<&str> = parts.collect();
-        let mut os = OperatingSystem::Unknown;
+        let mut os = None;
         let mut os_version = None;
         for (i, p) in rest.iter().enumerate() {
             let end = p.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(p.len());
@@ -65,11 +60,10 @@ impl Triple {
                         }
                         os_version = Some((major, minor, patch));
                     }
-                    os = OperatingSystem::Darwin;
+                    os = Some(OperatingSystem::Darwin);
                     break;
                 }
-                "linux" => os = OperatingSystem::Linux,
-                "wasi" | "wasip" => os = OperatingSystem::Wasi,
+                "linux" => os = Some(OperatingSystem::Linux),
                 _ => continue,
             }
             if !ver.is_empty() {
@@ -77,16 +71,12 @@ impl Triple {
                 os_version = Some((v.next().unwrap_or(0) as u16, v.next().unwrap_or(0) as u8, v.next().unwrap_or(0) as u8));
             }
         }
-        if os == OperatingSystem::Unknown && rest.contains(&"apple") {
-            return Err(format!("unsupported Apple platform in triple `{s}`"));
-        }
-        let format = if arch == Arch::Wasm32 {
-            BinaryFormat::Wasm
-        } else {
-            match os {
-                OperatingSystem::Darwin => BinaryFormat::MachO,
-                _ => BinaryFormat::Elf,
-            }
+        let Some(os) = os else {
+            return Err(format!("unsupported operating system in triple `{s}`"));
+        };
+        let format = match os {
+            OperatingSystem::Darwin => BinaryFormat::MachO,
+            OperatingSystem::Linux => BinaryFormat::Elf,
         };
         Ok(Triple { arch, os, format, os_version, text: s.to_string() })
     }
@@ -126,12 +116,6 @@ mod tests {
         assert_eq!(t.format, BinaryFormat::MachO);
         let t = Triple::parse("x86_64-unknown-linux-gnu").unwrap();
         assert_eq!(t.format, BinaryFormat::Elf);
-        let t = Triple::parse("wasm32-unknown-unknown").unwrap();
-        assert_eq!((t.arch, t.os, t.format), (Arch::Wasm32, OperatingSystem::Unknown, BinaryFormat::Wasm));
-        let t = Triple::parse("wasm32-wasip1").unwrap();
-        assert_eq!((t.arch, t.os, t.format), (Arch::Wasm32, OperatingSystem::Wasi, BinaryFormat::Wasm));
-        let t = Triple::parse("wasm32-unknown-wasip1").unwrap();
-        assert_eq!((t.arch, t.os, t.format), (Arch::Wasm32, OperatingSystem::Wasi, BinaryFormat::Wasm));
         assert!(Triple::parse("riscv64-unknown-linux").is_err());
     }
 }

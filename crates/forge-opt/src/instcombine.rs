@@ -1740,7 +1740,7 @@ fn fold_const_load(c: &mut Cx, ty: Type, addr: Value, offset: i32) -> Option<Val
     let (base, off) = crate::alias::decompose(c.f, addr, offset as i64);
     let crate::alias::Base::Sym(Symbol::Data(d)) = base else { return None };
     if matches!(ty, Type::V256 | Type::V512) {
-        let bytes = crate::devirt::read_plain_bytes(c.decls, c.f.ptr_32, d, off, ty.bytes() as usize)?;
+        let bytes = crate::devirt::read_plain_bytes(c.decls, d, off, ty.bytes() as usize)?;
         let word = match bytes {
             [0, ..] => 0,
             [0xFF, ..] => u128::from(u64::MAX),
@@ -1753,7 +1753,7 @@ fn fold_const_load(c: &mut Cx, ty: Type, addr: Value, offset: i32) -> Option<Val
         let arg = c.konst(Type::I64, word)?;
         return Some(c.ins(InstData::Splat { shape, arg }, ty));
     }
-    match crate::devirt::read_slot(c.decls, c.f.ptr_32, d, off, ty)? {
+    match crate::devirt::read_slot(c.decls, d, off, ty)? {
         crate::devirt::Slot::Addr(sym, offset) => Some(c.ins(InstData::SymbolAddr { sym, offset }, ty)),
         crate::devirt::Slot::Bits(bits) if ty == Type::V128 => (bits == 0 || bits == u128::MAX).then(|| c.vkonst(bits)),
         crate::devirt::Slot::Bits(bits) => c.konst(ty, bits),
@@ -1817,19 +1817,12 @@ fn simplify_switch(c: &mut Cx, arg: Value, table: SwitchRef) -> Act {
 
 /// Folds a constant address addition into a memory access offset where
 /// the target can preserve the effective-address semantics.
-///
-/// Not with 32-bit pointers: the fold would be sound there (the access
-/// offset wraps modulo 2^32 like the `iadd`), but wasm32 already moves a
-/// small offset of a `notrap` access into its memarg and adds any other
-/// one at the access, so each access then recomputes what one shared sum
-/// held (`sort` at `-Oz`: 4% more instructions executed).
 fn fold_addr(c: &Cx, addr: Value, offset: i32) -> Option<(Value, i32)> {
     // Memory accesses don't need the non-null fact: look through it.
     if let Some(InstData::Unary { op: UnaryOp::NonNull, arg, .. }) = c.def(addr) {
         return Some(fold_addr(c, arg, offset).unwrap_or((arg, offset)));
     }
-    if !c.f.ptr_32
-        && let Some(InstData::Binary { op: BinaryOp::Iadd, args: [x, y] }) = c.def(addr)
+    if let Some(InstData::Binary { op: BinaryOp::Iadd, args: [x, y] }) = c.def(addr)
         && let Some(k) = c.ic(y)
     {
         let o = (offset as i64).checked_add(k as u64 as i64)?;
@@ -4031,7 +4024,7 @@ fn vselect_of_compare(c: &mut Cx, m: Value, a: Value, b: Value) -> Option<Act> {
 }
 
 /// `(m & x) | (!m & y)`, in any operand order, is `vselect(m, x, y)` (NEON
-/// `bsl`, as `vbslq_*` is written; wasm `v128.bitselect`) when the ANDs
+/// `bsl`, as `vbslq_*` is written) when the ANDs
 /// have no other use. Returns `(m, x, y)`.
 fn or_as_vselect(c: &Cx, a: Value, b: Value) -> Option<(Value, Value, Value)> {
     let r = |v: Value| c.f.resolve(v);
@@ -4422,19 +4415,17 @@ block0(x: i64):
             [[Val::u64(5)]],
         );
         assert!(!ir.contains("isub") && !ir.contains("symbol_addr"), "{ir}");
-        // The difference wraps at the width of a pointer.
         let ir = check(
-            "ptr32
-func @f(i32) -> i32 export {
+            "func @f(i64) -> i64 export {
   ss0 = slot 16 align 4
-block0(x: i32):
+block0(x: i64):
   a = stack_addr ss0+4
   b = stack_addr ss0+12
   d = isub a, b
   r = imul d, x
   return r
 }",
-            [[Val::i32(7)]],
+            [[Val::i64(7)]],
         );
         assert!(!ir.contains("isub") && !ir.contains("stack_addr"), "{ir}");
         // Two slots, or two symbols, are wherever they were put.
@@ -4518,15 +4509,15 @@ block0(x: i64, w: i8):
         assert!(ir.contains("= icmp ult v0, v2\n"), "{ir}");
         assert!(!ir.contains("band") && !ir.contains("icmp eq") && !ir.contains("icmp ne"), "{ir}");
 
-        // Every integer width, including pointer-width `i32` under `ptr32`.
-        for (header, ty, k, vals) in [
-            ("", Type::I8, -64i64, vec![0, 0x3f, 0xbf, 0xc0, 0xc1, 0xff]),
-            ("", Type::I32, -65536, vec![0, 0xfffe_ffff, 0xffff_0000, 0xffff_0001, 0xffff_ffff]),
-            ("ptr32\n", Type::I32, -2147483648, vec![0, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff]),
-            ("", Type::I128, -1152921504606846976, vec![0, (1 << 124) - 1, u128::MAX << 60, u128::MAX]),
+        // Every integer width.
+        for (ty, k, vals) in [
+            (Type::I8, -64i64, vec![0, 0x3f, 0xbf, 0xc0, 0xc1, 0xff]),
+            (Type::I32, -65536, vec![0, 0xfffe_ffff, 0xffff_0000, 0xffff_0001, 0xffff_ffff]),
+            (Type::I32, -2147483648, vec![0, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff]),
+            (Type::I128, -1152921504606846976, vec![0, (1 << 124) - 1, u128::MAX << 60, u128::MAX]),
         ] {
             let src = format!(
-                "{header}func @f({ty}) -> i8 export {{\nblock0(x: {ty}):\n  m = iconst.{ty} {k}\n  \
+                "func @f({ty}) -> i8 export {{\nblock0(x: {ty}):\n  m = iconst.{ty} {k}\n  \
                  t = band x, m\n  r = icmp eq t, m\n  return r\n}}"
             );
             let ir = check(&src, vals.into_iter().map(|v| [Val::new(ty, v)]));
@@ -4562,40 +4553,6 @@ block0(x: i64, w: i8):
         assert!(!ir.contains("band") && ir.contains("= icmp eq v0, v2\n"), "{ir}");
         let ir = run(0, "m");
         assert!(!ir.contains("band") && !ir.contains("icmp"), "{ir}");
-    }
-
-    #[test]
-    fn ptr32_keeps_wrapping_address_additions_and_invalid_function_relocs() {
-        let mut m = parse_module(r#"
-ptr32
-decl @target() import
-data @ptr local rodata align 4 = "\00\00\00\00" reloc 0 @target+1
-func @f(i32, i32) -> i32 export {
-block0(p: i32, x: i32):
-  k = iconst.i32 8
-  q = iadd p, k
-  store x, q
-  y = load.i32 q
-  a = symbol_addr @ptr
-  b = load.i32 a
-  r = iadd y, b
-  return r
-}
-"#).unwrap();
-        let id = m.decls.func_by_name("f").unwrap();
-        let cx = PassCtx { decls: &m.decls, level: crate::OptLevel::O2, attrs: None };
-        let f = m.bodies[id.index()].as_mut().unwrap();
-        crate::run_pass("instcombine", f, &cx);
-        let mut accesses = 0;
-        for (_, i) in f.layout_insts() {
-            if let InstData::Load { addr, offset, .. } | InstData::Store { addr, offset, .. } = *f.inst(i) {
-                assert_eq!(offset, 0);
-                assert!(matches!(f.value_inst_data(addr), Some(InstData::Binary { op: BinaryOp::Iadd, .. }
-                    | InstData::SymbolAddr { sym: Symbol::Data(_), .. })));
-                accesses += 1;
-            }
-        }
-        assert_eq!(accesses, 3);
     }
 
     #[test]

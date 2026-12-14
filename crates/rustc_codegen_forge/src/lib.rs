@@ -116,20 +116,6 @@ impl ForgeCodegenBackend {
     }
 }
 
-/// Import name for `llvm.wasm.memory.size.i32`. The wasm backend
-/// (`forge_wasm::lower`) emits `memory.size` in place of calls to it.
-pub(crate) const WASM_MEMORY_SIZE: &str = "__forge_wasm_memory_size";
-/// Import name for `llvm.wasm.memory.grow.i32`. The wasm backend
-/// (`forge_wasm::lower`) emits `memory.grow` in place of calls to it.
-pub(crate) const WASM_MEMORY_GROW: &str = "__forge_wasm_memory_grow";
-/// Import names for `llvm.wasm.memory.atomic.{wait32,wait64,notify}`
-/// (`core::arch::wasm32::memory_atomic_*`, std's futex on a threaded
-/// wasm32). The wasm backend emits the instructions in place of calls to
-/// them; they are in `forge_ir::wasm_intrinsic`, not pure.
-pub(crate) const WASM_MEMORY_ATOMIC_WAIT32: &str = "__forge_wasm_memory_atomic_wait32";
-pub(crate) const WASM_MEMORY_ATOMIC_WAIT64: &str = "__forge_wasm_memory_atomic_wait64";
-pub(crate) const WASM_MEMORY_ATOMIC_NOTIFY: &str = "__forge_wasm_memory_atomic_notify";
-
 #[inline]
 pub(crate) fn layout_align(layout: rustc_middle::ty::layout::TyAndLayout<'_>) -> rustc_abi::Align {
     #[cfg(forge_rustc_1_102)]
@@ -164,19 +150,6 @@ fn init_common(sess: &InitSession) {
     // code is generated.
     if let Err(e) = backend::check_target(&sess.target.llvm_target) {
         sess.dcx().fatal(format!("rustc_codegen_forge: {e}"));
-    }
-    if sess.target.arch == Arch::Wasm32 {
-        // Unwinding is WebAssembly exception handling (`try_table`,
-        // `throw`); Forge has no other scheme for wasm32.
-        if sess.opts.cg.panic.unwrap_or(sess.target.panic_strategy).unwinds() && !wasm_exception_handling_enabled(sess) {
-            sess.dcx().fatal(
-                "rustc_codegen_forge: wasm32 panic=unwind needs the `exception-handling` target feature; drop -Ctarget-feature=-exception-handling or use -Cpanic=abort",
-            );
-        }
-        let cli_cpu = sess.opts.cg.target_cpu.as_deref();
-        if let Some(e) = wasm1_error(cli_cpu, sess.target.cpu.as_ref(), &sess.target.features, &sess.opts.cg.target_feature) {
-            sess.dcx().fatal(e);
-        }
     }
     // Exploit mitigations Forge does not implement must not vanish
     // silently: say which ones the code compiled here lacks.
@@ -263,41 +236,6 @@ impl CodegenBackend for ForgeCodegenBackend {
                     .into_iter()
                     .map(Symbol::intern)
                     .collect()
-            }
-            Arch::Wasm32 => {
-                let cpu = sess.opts.cg.target_cpu.as_deref().unwrap_or(sess.target.cpu.as_ref());
-                let mut features: Vec<Symbol> = wasm_cfg_features(cpu, &sess.target.features, &sess.opts.cg.target_feature)
-                    .into_iter()
-                    .map(Symbol::intern)
-                    .collect();
-                // One answer for `cfg(target_feature = "simd128")` and the
-                // vectorizers (`base.rs` reads it back from the session).
-                if wasm_simd_enabled(sess) {
-                    features.push(Symbol::intern("simd128"));
-                }
-                // Likewise `cfg(target_feature = "atomics")` (std's futex
-                // locks and thread-locals) and the code of every module:
-                // atomic instructions, thread-locals through `__tls_base`.
-                if wasm_atomics_enabled(sess) {
-                    features.push(Symbol::intern("atomics"));
-                }
-                // `cfg(target_feature = "tail-call")`, and what lets
-                // `forge-wasm` emit `return_call` (`base.rs` reads it back).
-                if wasm_tail_call_enabled(sess) {
-                    features.push(Symbol::intern("tail-call"));
-                }
-                // `cfg(target_feature = "exception-handling")`, and what
-                // lets `forge-wasm` lower landing pads to `try_table`
-                // (`base.rs` reads it back).
-                if wasm_exception_handling_enabled(sess) {
-                    features.push(Symbol::intern("exception-handling"));
-                }
-                // `cfg(target_feature = "relaxed-simd")`, and the module's
-                // `WasmFeatures::RELAXED_SIMD` (`base.rs`).
-                if wasm_relaxed_simd_enabled(sess) {
-                    features.push(Symbol::intern("relaxed-simd"));
-                }
-                features
             }
             _ => vec![],
         };
@@ -416,7 +354,6 @@ impl CodegenBackend for ForgeCodegenBackend {
         let linked_drop_sidecars = lto::filter_dylib_link_exports(sess, &mut crate_info, &compiled_modules);
         lto::relink_upstream_objects(sess, &mut crate_info);
         let strip_list = strip_local_labels(sess, &mut crate_info, &compiled_modules, outputs);
-        let wasm_outputs = wasm_shrink_targets(sess, &crate_info, outputs);
         rustc_codegen_ssa::back::link::link_binary(
             sess,
             &rustc_codegen_ssa::back::archive::ArArchiveBuilderBuilder,
@@ -434,116 +371,9 @@ impl CodegenBackend for ForgeCodegenBackend {
         if let Some(p) = strip_list {
             let _ = std::fs::remove_file(p);
         }
-        shrink_wasm_outputs(sess, &wasm_outputs);
         if let Some((krate, start)) = link_started {
             timings::linked(&krate, start);
         }
-    }
-}
-
-/// The linked `.wasm` files to shrink after `link_binary`: executables and
-/// cdylibs of an optimized `wasm32` build, unless `FORGE_NO_WASM_SHRINK=1`.
-fn wasm_shrink_targets(sess: &Session, crate_info: &CrateInfo, outputs: &OutputFilenames) -> Vec<std::path::PathBuf> {
-    if !cfg!(feature = "backend")
-        || !sess.target.is_like_wasm
-        || sess.opts.optimize == rustc_session::config::OptLevel::No
-        || env_flag("FORGE_NO_WASM_SHRINK")
-    {
-        return Vec::new();
-    }
-    crate_info
-        .crate_types
-        .iter()
-        .filter(|&&t| matches!(t, CrateType::Executable | CrateType::Cdylib))
-        .filter_map(|&t| {
-            match rustc_session::output::out_filename(sess, t, outputs, crate_info.local_crate_name) {
-                rustc_session::config::OutFileName::Real(p) => Some(p),
-                rustc_session::config::OutFileName::Stdout => None,
-            }
-        })
-        .collect()
-}
-
-/// Is `bytes` a WebAssembly component, the output of a `wasm32-wasip2`
-/// link (`wasm-component-ld`), and not a core module? Both start with
-/// `\0asm`; the four bytes after it are the version, `0x0d`, and the layer,
-/// `1` (a core module: version `1`, layer `0`).
-#[cfg(any(feature = "backend", test))]
-fn is_wasm_component(bytes: &[u8]) -> bool {
-    bytes.len() >= 8 && bytes[..4] == *b"\0asm" && bytes[4..8] == [0x0d, 0x00, 0x01, 0x00]
-}
-
-/// Re-encode the padded LEB128s `wasm-ld` leaves in each linked module
-/// (`forge_wasm::shrink`). A module that fails to parse, or whose shrunk
-/// copy fails the structural check against it
-/// (`forge_wasm::shrink::check_shrunk`), is left as linked. So is a
-/// component, without a warning: the shrinker reads core modules, and the
-/// ones a component embeds are not rewritten.
-fn shrink_wasm_outputs(sess: &Session, paths: &[std::path::PathBuf]) {
-    #[cfg(feature = "backend")]
-    for p in paths {
-        let Ok(bytes) = std::fs::read(p) else { continue };
-        if is_wasm_component(&bytes) {
-            continue;
-        }
-        match forge_wasm::shrink::shrink_wasm(&bytes) {
-            Ok(out) if out.len() < bytes.len() => {
-                if let Err(e) = forge_wasm::shrink::check_shrunk(&bytes, &out) {
-                    sess.dcx().warn(format!("rustc_codegen_forge: not shrinking {}: the result fails its check: {e}", p.display()));
-                    continue;
-                }
-                if let Err(e) = std::fs::write(p, out) {
-                    sess.dcx().fatal(format!("rustc_codegen_forge: writing {}: {e}", p.display()));
-                }
-            }
-            Ok(_) => {}
-            Err(e) => sess.dcx().warn(format!("rustc_codegen_forge: not shrinking {}: {e}", p.display())),
-        }
-    }
-    #[cfg(not(feature = "backend"))]
-    let _ = (sess, paths);
-}
-
-#[cfg(test)]
-mod wasm_component_tests {
-    use super::is_wasm_component;
-
-    #[test]
-    fn a_component_header_is_told_from_a_core_module_s() {
-        // What `wasm-component-ld` writes for `wasm32-wasip2`.
-        assert!(is_wasm_component(b"\0asm\x0d\x00\x01\x00"));
-        assert!(is_wasm_component(b"\0asm\x0d\x00\x01\x00\x00\x04name"));
-        // A core module, which is shrunk.
-        assert!(!is_wasm_component(b"\0asm\x01\x00\x00\x00"));
-        assert!(!is_wasm_component(b"\0asm\x01\x00\x00\x00\x01\x04\x01\x60\x00\x00"));
-        // Another version or layer, another file, a short one: the
-        // shrinker's own check reports those.
-        for other in [
-            &b"\0asm\x0d\x00\x00\x00"[..],
-            b"\0asm\x01\x00\x01\x00",
-            b"\0asm\x0c\x00\x01\x00",
-            b"\0asm\x0d\x00\x01",
-            b"\0asm",
-            b"",
-            b"\x7fELF\x0d\x00\x01\x00",
-            b"\x0d\x00\x01\x00\0asm",
-        ] {
-            assert!(!is_wasm_component(other), "{other:?}");
-        }
-    }
-
-    /// The shrinker refuses a component: the reason `shrink_wasm_outputs`
-    /// skips one first, where it would otherwise warn on every
-    /// `wasm32-wasip2` link.
-    #[test]
-    #[cfg(feature = "backend")]
-    fn the_shrinker_only_reads_core_modules() {
-        let component = b"\0asm\x0d\x00\x01\x00";
-        assert!(is_wasm_component(component));
-        assert_eq!(forge_wasm::shrink::shrink_wasm(component).unwrap_err(), "not a WebAssembly 1.0 module");
-        let module = b"\0asm\x01\x00\x00\x00";
-        assert!(!is_wasm_component(module));
-        assert_eq!(forge_wasm::shrink::shrink_wasm(module).unwrap(), module);
     }
 }
 
@@ -1000,227 +830,6 @@ fn x86_target_config_features(
     X86_CFG_FEATURES.into_iter().zip(on).filter_map(|(feature, on)| on.then_some(feature)).collect()
 }
 
-/// The WebAssembly 2.0 features rustc knows by name (`cfg(target_feature)`)
-/// that Forge's wasm32 code always uses.
-const WASM_CFG_FEATURES: [&str; 6] = ["bulk-memory", "multivalue", "mutable-globals", "nontrapping-fptoint", "reference-types", "sign-ext"];
-
-/// Those of [`WASM_CFG_FEATURES`] that `-Ctarget-cpu=<cpu>`, the target's
-/// own features and `-Ctarget-feature` leave on: all of them in a build
-/// Forge compiles. `init` refuses any other ([`wasm1_error`]), and
-/// `cfg(target_feature)` must not claim a feature the flags turned off
-/// wherever rustc asks before that error stops it.
-fn wasm_cfg_features(cpu: &str, target_features: &str, cli_features: &str) -> Vec<&'static str> {
-    let resolved = backend::wasm_features::resolve(cpu, [target_features, cli_features]);
-    WASM_CFG_FEATURES.into_iter().filter(|feature| resolved.has(feature)).collect()
-}
-
-/// The error for a wasm32 build that asks for less than WebAssembly 2.0:
-/// a CPU without every target feature Forge's code always uses (`mvp`,
-/// `lime1`, a name LLVM does not know), or one of them turned off
-/// (`forge_wasm::features`), the last mention of each winning as with
-/// LLVM. Forge has no WebAssembly 1.0 (MVP) code generation, and compiling
-/// such a build anyway would give a module its engine rejects.
-///
-/// `cli_cpu` is `-Ctarget-cpu`, which replaces `target_cpu`, the target's
-/// own (`mvp` for `wasm32v1-none`): the error only names the flag when the
-/// user passed it.
-fn wasm1_error(cli_cpu: Option<&str>, target_cpu: &str, target_features: &str, cli_features: &str) -> Option<String> {
-    let cpu = cli_cpu.unwrap_or(target_cpu);
-    let missing = backend::wasm_features::resolve(cpu, [target_features, cli_features]).missing()?;
-    let asked = if backend::wasm_features::resolve(cpu, []).has(missing) {
-        format!("-Ctarget-feature=-{missing}")
-    } else if cli_cpu.is_some() {
-        format!("-Ctarget-cpu={cpu}")
-    } else {
-        format!("target cpu {cpu}")
-    };
-    Some(format!(
-        "rustc_codegen_forge: wasm32 without `{missing}` ({asked}) requires LLVM; Forge targets WebAssembly 2.0 and does not support WebAssembly 1.0 (MVP)"
-    ))
-}
-
-/// Whether wasm32 code may use SIMD128: `-Ctarget-feature=+simd128` (or
-/// `+relaxed-simd`, or `-Ctarget-cpu=bleeding-edge`), the last of
-/// `+simd128`/`-simd128` winning, as with LLVM. Off by default, like the
-/// wasm32 targets' base features. `FORGE_WASM_SIMD=1`/`0` overrides it.
-pub(crate) fn wasm_simd_enabled(sess: &InitSession) -> bool {
-    if let Some(v) = std::env::var_os("FORGE_WASM_SIMD") {
-        return !v.is_empty() && v != "0";
-    }
-    let cpu = sess.opts.cg.target_cpu.as_deref().unwrap_or(sess.target.cpu.as_ref());
-    let mut on = cpu == "bleeding-edge";
-    for f in sess.target.features.split(',').chain(sess.opts.cg.target_feature.split(',')) {
-        match f.trim() {
-            "+simd128" | "+relaxed-simd" => on = true,
-            "-simd128" => on = false,
-            _ => {}
-        }
-    }
-    on
-}
-
-/// Whether wasm32 code may share its memory with other threads: the
-/// `atomics` feature, from the target (`wasm32-wasip1-threads`),
-/// `-Ctarget-feature=+atomics` or `-Ctarget-cpu=bleeding-edge`, the last of
-/// `+atomics`/`-atomics` winning, as with LLVM. Atomic operations are then
-/// the threads proposal's and thread-locals are per thread.
-pub(crate) fn wasm_atomics_enabled(sess: &InitSession) -> bool {
-    let cpu = sess.opts.cg.target_cpu.as_deref().unwrap_or(sess.target.cpu.as_ref());
-    wasm_atomics_feature(cpu, sess.target.features.split(',').chain(sess.opts.cg.target_feature.split(',')))
-}
-
-/// [`wasm_atomics_enabled`] of a CPU and the features in order: the
-/// target's, then the command line's.
-fn wasm_atomics_feature<'a>(cpu: &str, features: impl Iterator<Item = &'a str>) -> bool {
-    let mut on = cpu == "bleeding-edge";
-    for f in features {
-        match f.trim() {
-            "+atomics" => on = true,
-            "-atomics" => on = false,
-            _ => {}
-        }
-    }
-    on
-}
-
-#[cfg(test)]
-#[test]
-fn wasm_atomics_follow_the_cpu_and_the_last_feature() {
-    let on = |cpu: &str, features: &str| wasm_atomics_feature(cpu, features.split(','));
-    assert!(!on("generic", ""));
-    assert!(!on("generic", "+simd128,+bulk-memory"));
-    assert!(!on("mvp", ""));
-    assert!(!on("lime1", ""));
-    assert!(on("generic", "+atomics"));
-    assert!(on("generic", "+bulk-memory, +atomics ,+mutable-globals"));
-    assert!(on("bleeding-edge", ""));
-    assert!(!on("bleeding-edge", "-atomics"));
-    // The target's features come first: the command line overrides them
-    // (`wasm32-wasip1-threads` has `+atomics`).
-    assert!(!on("generic", "+atomics,+bulk-memory,-atomics"));
-    assert!(on("generic", "-atomics,+atomics"));
-    // Only the feature itself.
-    assert!(!on("generic", "+atomics-extra,atomics,+shared-mem"));
-}
-
-/// Whether wasm32 code may use `return_call` / `return_call_indirect`:
-/// `-Ctarget-feature=+tail-call` or `-Ctarget-cpu=bleeding-edge`, the last
-/// of `+tail-call`/`-tail-call` winning, as with LLVM. Off by default, like
-/// the wasm32 targets' base features.
-pub(crate) fn wasm_tail_call_enabled(sess: &InitSession) -> bool {
-    let cpu = sess.opts.cg.target_cpu.as_deref().unwrap_or(sess.target.cpu.as_ref());
-    wasm_feature_enabled(cpu, sess.target.features.split(',').chain(sess.opts.cg.target_feature.split(',')), "tail-call")
-}
-
-/// Whether wasm32 code may use WebAssembly exception handling: the
-/// `exception-handling` feature. `-Ctarget-cpu=bleeding-edge` enables it,
-/// and so does a panic strategy that unwinds (rustc implies the feature
-/// there, as unwinding has no other implementation on wasm32); the last of
-/// `+exception-handling`/`-exception-handling` wins, as with LLVM. Landing
-/// pads are then `try_table`s.
-pub(crate) fn wasm_exception_handling_enabled(sess: &InitSession) -> bool {
-    let cpu = sess.opts.cg.target_cpu.as_deref().unwrap_or(sess.target.cpu.as_ref());
-    let unwinds = sess.opts.cg.panic.unwrap_or(sess.target.panic_strategy).unwinds();
-    wasm_exception_handling_feature(cpu, unwinds, sess.target.features.split(',').chain(sess.opts.cg.target_feature.split(',')))
-}
-
-/// [`wasm_exception_handling_enabled`] of a CPU, whether panics unwind, and
-/// the feature flags in order: the target's, then the command line's.
-fn wasm_exception_handling_feature<'a>(cpu: &str, unwinds: bool, flags: impl Iterator<Item = &'a str> + Clone) -> bool {
-    // The flags decide alone when one of them names the feature.
-    let off = wasm_feature_enabled("generic", flags.clone(), "exception-handling");
-    let on = wasm_feature_enabled("bleeding-edge", flags, "exception-handling");
-    if on == off { on } else { unwinds || cpu == "bleeding-edge" }
-}
-
-#[cfg(test)]
-#[test]
-fn wasm_exception_handling_follows_the_cpu_the_panic_strategy_and_the_last_flag() {
-    let on = |cpu: &str, unwinds: bool, flags: &str| wasm_exception_handling_feature(cpu, unwinds, "".split(',').chain(flags.split(',')));
-    for cpu in ["generic", "mvp", "lime1"] {
-        // Off unless asked for, or needed to unwind.
-        assert!(!on(cpu, false, ""));
-        assert!(on(cpu, true, ""));
-        assert!(on(cpu, false, "+exception-handling"));
-        assert!(on(cpu, false, "+simd128, +exception-handling ,-atomics"));
-        // The last flag wins, over the panic strategy too.
-        assert!(!on(cpu, false, "+exception-handling,-exception-handling"));
-        assert!(on(cpu, false, "-exception-handling,+exception-handling"));
-        assert!(!on(cpu, true, "-exception-handling"));
-        assert!(!on(cpu, true, "+exception-handling,-exception-handling"));
-        // Other features do not decide it.
-        assert!(!on(cpu, false, "+tail-call,+exception-handling-x,+xexception-handling"));
-    }
-    assert!(on("bleeding-edge", false, ""));
-    assert!(on("bleeding-edge", true, ""));
-    assert!(!on("bleeding-edge", false, "-exception-handling"));
-    assert!(!on("bleeding-edge", true, "-exception-handling"));
-    assert!(on("bleeding-edge", false, "-exception-handling,+exception-handling"));
-}
-
-/// Whether the optional wasm32 feature `name` is on for `-Ctarget-cpu=cpu`
-/// and the `+feature`/`-feature` flags `flags` (the target's, then the
-/// command line's): `bleeding-edge` enables it, the last flag that names it
-/// wins.
-fn wasm_feature_enabled<'a>(cpu: &str, flags: impl Iterator<Item = &'a str>, name: &str) -> bool {
-    let mut on = cpu == "bleeding-edge";
-    for flag in flags {
-        match flag.trim().split_at_checked(1) {
-            Some(("+", f)) if f == name => on = true,
-            Some(("-", f)) if f == name => on = false,
-            _ => {}
-        }
-    }
-    on
-}
-
-#[cfg(test)]
-#[test]
-fn wasm_tail_call_follows_the_target_cpu_and_the_last_feature_flag() {
-    let on = |cpu: &str, flags: &str| wasm_feature_enabled(cpu, "".split(',').chain(flags.split(',')), "tail-call");
-    // Off unless asked for: the wasm32 targets' `generic` and `mvp`/`lime1`.
-    for cpu in ["generic", "mvp", "lime1"] {
-        assert!(!on(cpu, ""));
-        assert!(on(cpu, "+tail-call"));
-        assert!(on(cpu, "+simd128, +tail-call ,-atomics"));
-        assert!(!on(cpu, "+tail-call,-tail-call"));
-        assert!(on(cpu, "-tail-call,+tail-call"));
-        // Other features, and names that only contain it, are not it.
-        assert!(!on(cpu, "+simd128,+tail-calls,tail-call,++tail-call"));
-    }
-    assert!(on("bleeding-edge", ""));
-    assert!(on("bleeding-edge", "-atomics"));
-    assert!(!on("bleeding-edge", "-tail-call"));
-    assert!(on("bleeding-edge", "-tail-call,+tail-call"));
-}
-
-/// Whether wasm32 code may use relaxed SIMD (the `0xFD 0x100..=0x113`
-/// instructions of `core::arch::wasm32`'s `*_relaxed_*` functions):
-/// `-Ctarget-feature=+relaxed-simd` or `-Ctarget-cpu=bleeding-edge`. Never
-/// without SIMD128 ([`wasm_simd_enabled`]), which it needs: `FORGE_WASM_SIMD=0`
-/// turns it off too.
-pub(crate) fn wasm_relaxed_simd_enabled(sess: &InitSession) -> bool {
-    let cpu = sess.opts.cg.target_cpu.as_deref().unwrap_or(sess.target.cpu.as_ref());
-    wasm_relaxed_simd_requested(cpu, sess.target.features.split(',').chain(sess.opts.cg.target_feature.split(',')))
-        && wasm_simd_enabled(sess)
-}
-
-/// What `-Ctarget-cpu` and the target features (the target's, then
-/// `-Ctarget-feature`'s) say of `relaxed-simd`: on with the `bleeding-edge`
-/// CPU, then the last of `+relaxed-simd`, `-relaxed-simd` and `-simd128`
-/// (turning SIMD128 off turns off what implies it) wins, as with LLVM.
-fn wasm_relaxed_simd_requested<'a>(cpu: &str, features: impl Iterator<Item = &'a str>) -> bool {
-    let mut on = cpu == "bleeding-edge";
-    for f in features {
-        match f.trim() {
-            "+relaxed-simd" => on = true,
-            "-relaxed-simd" | "-simd128" => on = false,
-            _ => {}
-        }
-    }
-    on
-}
-
 pub(crate) fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0")
 }
@@ -1292,7 +901,7 @@ pub(crate) fn sym_name(s: Symbol) -> String {
 /// `#[link_name = "\u{1}__ZN..."]` on Mach-O, `"\u{1}_ZN..."` on ELF) with a leading `\x01` byte so the target's
 /// leading-underscore prefix is not applied.
 ///
-/// * On targets without a leading underscore (ELF, Wasm), `\x01`
+/// * On targets without a leading underscore (ELF), `\x01`
 ///   is stripped directly so `\x01foo` and `foo` unify to one IR symbol.
 /// * On Mach-O (which prepends `_` to normal symbols), `\x01_foo` unifies with
 ///   normal symbol `foo` (both emit `_foo`), while `\x01foo` without a leading
@@ -1358,148 +967,6 @@ fn partition_mono_items(tcx: TyCtxt<'_>, (): ()) -> rustc_middle::mono::MonoItem
     MonoItemPartitions { codegen_units: tcx.arena.alloc_from_iter([one]), all_mono_items: parts.all_mono_items }
 }
 
-#[cfg(all(test, feature = "backend"))]
-mod wasm_feature_tests {
-    use super::{WASM_CFG_FEATURES, wasm_cfg_features, wasm1_error};
-
-    /// The error of a build for `wasm32-unknown-unknown` or `wasm32-wasip1`
-    /// (`generic`, no features of their own) with these flags.
-    fn error(cpu: Option<&str>, cli_features: &str) -> Option<String> {
-        wasm1_error(cpu, "generic", "", cli_features)
-    }
-
-    const TAIL: &str = "requires LLVM; Forge targets WebAssembly 2.0 and does not support WebAssembly 1.0 (MVP)";
-
-    #[test]
-    fn webassembly_2_builds_are_accepted() {
-        for cpu in [None, Some("generic"), Some("bleeding-edge")] {
-            for features in ["", "+simd128", "-simd128", "+simd128,-simd128", "+relaxed-simd,+tail-call", "+bulk-memory,+sign-ext"] {
-                assert_eq!(error(cpu, features), None, "{cpu:?} {features}");
-                assert_eq!(wasm_cfg_features(cpu.unwrap_or("generic"), "", features), WASM_CFG_FEATURES, "{cpu:?} {features}");
-            }
-        }
-    }
-
-    #[test]
-    fn target_cpu_mvp_is_refused() {
-        let e = error(Some("mvp"), "").unwrap();
-        assert_eq!(
-            e,
-            "rustc_codegen_forge: wasm32 without `bulk-memory` (-Ctarget-cpu=mvp) requires LLVM; Forge targets WebAssembly 2.0 and does not support WebAssembly 1.0 (MVP)"
-        );
-        assert!(error(Some("mvp"), "+simd128").is_some());
-        assert!(error(Some("mvp"), "+bulk-memory,+sign-ext,+nontrapping-fptoint").is_some());
-        // `cfg(target_feature)` says what the flags say, not what Forge emits.
-        assert!(wasm_cfg_features("mvp", "", "").is_empty());
-        assert_eq!(wasm_cfg_features("mvp", "", "+sign-ext,+bulk-memory"), ["bulk-memory", "sign-ext"]);
-        // Every feature back on is WebAssembly 2.0 again.
-        let back = "+bulk-memory,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext";
-        assert_eq!(error(Some("mvp"), back), None);
-        assert_eq!(wasm_cfg_features("mvp", "", back), WASM_CFG_FEATURES);
-    }
-
-    /// rustc's `wasm32v1-none` is `mvp` with `+mutable-globals`: the error
-    /// does not name a `-Ctarget-cpu` the user never passed.
-    #[test]
-    fn the_target_cpu_mvp_is_refused_without_naming_a_flag() {
-        assert_eq!(
-            wasm1_error(None, "mvp", "+mutable-globals", "").unwrap(),
-            format!("rustc_codegen_forge: wasm32 without `bulk-memory` (target cpu mvp) {TAIL}")
-        );
-        assert_eq!(wasm_cfg_features("mvp", "+mutable-globals", ""), ["mutable-globals"]);
-        // `-Ctarget-cpu` replaces the target's CPU, and is then the one named.
-        assert_eq!(wasm1_error(Some("generic"), "mvp", "+mutable-globals", ""), None);
-        assert_eq!(
-            wasm1_error(Some("mvp"), "mvp", "+mutable-globals", "").unwrap(),
-            format!("rustc_codegen_forge: wasm32 without `bulk-memory` (-Ctarget-cpu=mvp) {TAIL}")
-        );
-        // A feature the target's CPU has, turned off on the command line.
-        assert_eq!(
-            wasm1_error(None, "generic", "", "-sign-ext").unwrap(),
-            format!("rustc_codegen_forge: wasm32 without `sign-ext` (-Ctarget-feature=-sign-ext) {TAIL}")
-        );
-    }
-
-    /// `lime1` has `bulk-memory-opt` and `call-indirect-overlong`, not
-    /// `bulk-memory` and `reference-types`.
-    #[test]
-    fn target_cpu_lime1_is_refused() {
-        assert_eq!(
-            error(Some("lime1"), "").unwrap(),
-            format!("rustc_codegen_forge: wasm32 without `bulk-memory` (-Ctarget-cpu=lime1) {TAIL}")
-        );
-        assert_eq!(
-            error(Some("lime1"), "+simd128,+bulk-memory").unwrap(),
-            format!("rustc_codegen_forge: wasm32 without `reference-types` (-Ctarget-cpu=lime1) {TAIL}")
-        );
-        assert_eq!(wasm_cfg_features("lime1", "", ""), ["multivalue", "mutable-globals", "nontrapping-fptoint", "sign-ext"]);
-        assert_eq!(error(Some("lime1"), "+bulk-memory,+reference-types"), None);
-        assert_eq!(wasm_cfg_features("lime1", "", "+bulk-memory,+reference-types"), WASM_CFG_FEATURES);
-        // A feature `lime1` has, turned off: the feature flag is the one named.
-        assert_eq!(
-            error(Some("lime1"), "+bulk-memory,+reference-types,-sign-ext").unwrap(),
-            format!("rustc_codegen_forge: wasm32 without `sign-ext` (-Ctarget-feature=-sign-ext) {TAIL}")
-        );
-    }
-
-    /// LLVM ignores a CPU name it does not know for WebAssembly and enables
-    /// no feature for it.
-    #[test]
-    fn an_unknown_target_cpu_is_refused() {
-        for cpu in ["native", "genric"] {
-            assert_eq!(
-                error(Some(cpu), "").unwrap(),
-                format!("rustc_codegen_forge: wasm32 without `bulk-memory` (-Ctarget-cpu={cpu}) {TAIL}")
-            );
-            assert!(error(Some(cpu), "+simd128").is_some(), "{cpu}");
-            assert!(wasm_cfg_features(cpu, "", "").is_empty(), "{cpu}");
-            let back = "+bulk-memory,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext";
-            assert_eq!(error(Some(cpu), back), None, "{cpu}");
-            assert_eq!(wasm_cfg_features(cpu, "", back), WASM_CFG_FEATURES, "{cpu}");
-        }
-    }
-
-    #[test]
-    fn a_required_feature_turned_off_is_refused() {
-        for feature in [
-            "bulk-memory",
-            "bulk-memory-opt",
-            "sign-ext",
-            "nontrapping-fptoint",
-            "mutable-globals",
-            "multivalue",
-            "reference-types",
-            "call-indirect-overlong",
-        ] {
-            for cpu in [None, Some("bleeding-edge")] {
-                let e = error(cpu, &format!("+simd128,-{feature}")).unwrap_or_else(|| panic!("-{feature} is accepted"));
-                assert!(e.contains(&format!("wasm32 without `{feature}` (-Ctarget-feature=-{feature}) requires LLVM")), "{e}");
-                assert!(e.ends_with("Forge targets WebAssembly 2.0 and does not support WebAssembly 1.0 (MVP)"), "{e}");
-            }
-            let cfg = wasm_cfg_features("generic", "", &format!("-{feature}"));
-            assert!(!cfg.contains(&feature), "{feature}: {cfg:?}");
-        }
-        // The flags of the report: both halves of bulk memory.
-        assert!(error(None, "-bulk-memory,-bulk-memory-opt").is_some());
-        assert_eq!(
-            wasm_cfg_features("generic", "", "-bulk-memory,-bulk-memory-opt"),
-            ["multivalue", "mutable-globals", "nontrapping-fptoint", "reference-types", "sign-ext"]
-        );
-    }
-
-    #[test]
-    fn the_last_mention_of_a_feature_wins() {
-        assert_eq!(error(None, "-bulk-memory,+bulk-memory"), None);
-        assert!(error(None, "+bulk-memory,-bulk-memory").is_some());
-        assert_eq!(error(None, "-sign-ext,+simd128,+sign-ext"), None);
-        assert!(error(None, "+sign-ext,+simd128,-sign-ext").is_some());
-        // `-Ctarget-feature` applies after the target's own features.
-        assert_eq!(wasm1_error(None, "generic", "-multivalue", "+multivalue"), None);
-        assert!(wasm1_error(None, "generic", "+multivalue", "-multivalue").is_some());
-        assert_eq!(wasm_cfg_features("generic", "-multivalue", "+multivalue"), WASM_CFG_FEATURES);
-    }
-}
-
 #[cfg(test)]
 mod symbol_name_tests {
     use super::{asm_symbol_name, canonical_symbol_name_for_target};
@@ -1515,7 +982,7 @@ mod symbol_name_tests {
         assert_eq!(canonical_symbol_name_for_target("_plain_with_us", true), "_plain_with_us");
         assert_eq!(canonical_symbol_name_for_target("plain", true), "plain");
 
-        // ELF / Wasm: `\x01` is always stripped.
+        // ELF: `\x01` is always stripped.
         assert_eq!(canonical_symbol_name_for_target("\x01_ZN7SkPaint8setColorEj", false), "_ZN7SkPaint8setColorEj");
         assert_eq!(canonical_symbol_name_for_target("\x01raw", false), "raw");
         assert_eq!(canonical_symbol_name_for_target("plain", false), "plain");
@@ -3490,35 +2957,6 @@ fn main() {
             let run = std::process::Command::new(&bin).output().unwrap();
             assert!(run.status.success(), "binary -O{opt} failed:\n{}", String::from_utf8_lossy(&run.stderr));
         }
-    }
-
-    #[test]
-    fn wasm_relaxed_simd_follows_the_cpu_and_the_last_feature_flag() {
-        let on = |cpu: &str, target: &str, cli: &str| super::wasm_relaxed_simd_requested(cpu, target.split(',').chain(cli.split(',')));
-        // Off by default, and with SIMD128 alone.
-        assert!(!on("generic", "", ""));
-        assert!(!on("generic", "", "+simd128"));
-        assert!(!on("mvp", "", ""));
-        assert!(!on("lime1", "+bulk-memory,+mutable-globals", "+simd128,+tail-call"));
-        // `+relaxed-simd`, in the target's features or on the command line.
-        assert!(on("generic", "", "+relaxed-simd"));
-        assert!(on("generic", "+relaxed-simd", ""));
-        assert!(on("generic", "", " +relaxed-simd "));
-        assert!(on("generic", "", "+simd128,+relaxed-simd"));
-        // The `bleeding-edge` CPU has it unless it is turned off.
-        assert!(on("bleeding-edge", "", ""));
-        assert!(on("bleeding-edge", "", "-atomics"));
-        assert!(!on("bleeding-edge", "", "-relaxed-simd"));
-        assert!(!on("bleeding-edge", "", "-simd128"));
-        // The last flag wins; without SIMD128 there is no relaxed SIMD.
-        assert!(!on("generic", "", "+relaxed-simd,-relaxed-simd"));
-        assert!(on("generic", "", "-relaxed-simd,+relaxed-simd"));
-        assert!(!on("generic", "", "+relaxed-simd,-simd128"));
-        assert!(on("generic", "", "-simd128,+relaxed-simd"));
-        assert!(!on("generic", "+relaxed-simd", "-relaxed-simd"));
-        assert!(on("generic", "+relaxed-simd", "+simd128"));
-        // Other spellings are other features.
-        assert!(!on("generic", "", "+relaxed_simd,+relaxed-simd128,relaxed-simd"));
     }
 
     /// `x86_target_config_features` with rustc's x86-64 feature implications.

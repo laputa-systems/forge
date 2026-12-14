@@ -16,7 +16,6 @@ The design rationale is in [ARCHITECTURE.md](../ARCHITECTURE.md).
 | [`forge-codegen`](../crates/forge-codegen) | Target-independent machine layer: the `TargetIsa` trait, triples, i128 legalization, register allocator, parallel moves, stack protector |
 | [`forge-aarch64`](../crates/forge-aarch64) | AArch64: instruction selection, Apple / AAPCS64 ABIs, frames, encoder. See its [README](../crates/forge-aarch64/README.md) |
 | [`forge-x86_64`](../crates/forge-x86_64) | x86-64: instruction selection, System V ABI, frames, encoder |
-| [`forge-wasm`](../crates/forge-wasm) | wasm32: Forge IR to relocatable WebAssembly objects (Linking Convention v2) for `wasm-ld` / `rust-lld` |
 | [`forge-object`](../crates/forge-object) | Object writers: Mach-O, ELF, plus DWARF line tables and identical-code folding |
 | [`forge-interp`](../crates/forge-interp) | Reference interpreter and random program generator, used for differential testing of passes |
 | [`forge`](../crates/forge) | Facade: verify, optimize, parallel code generation, object bytes. `lookup_isa(triple)` picks the backend |
@@ -36,9 +35,8 @@ The design rationale is in [ARCHITECTURE.md](../ARCHITECTURE.md).
    ├─ forge-opt         early pipeline (inlining, SROA, CSE, ...), late pipeline
    ├─ forge-codegen     legalization, register allocation
    ├─ forge-aarch64  ┐
-   ├─ forge-x86_64   ├─ instruction selection, ABI, frame layout, direct encoding
-   ├─ forge-wasm     ┘
-   └─ forge-object      Mach-O / ELF (wasm objects from forge-wasm)
+   ├─ forge-x86_64   ┘  instruction selection, ABI, frame layout, direct encoding
+   └─ forge-object      Mach-O / ELF
    ▼
  .o files → rustc's normal linker invocation
 ```
@@ -109,7 +107,6 @@ User-facing variables (`FORGE_HOME`, `FORGE_STORE`, `FORGE_POWER`, `FORGE_THREAD
 | Variable | Effect |
 |---|---|
 | `FORGE_VECTORIZE=0` | No loop or SLP vectorizer |
-| `FORGE_WASM_SIMD=1` / `0` | wasm32: `simd128` on / off whatever `-Ctarget-feature` says (`cfg` and vectorizers alike); off also turns `relaxed-simd` off |
 | `FORGE_NO_VECTOR_SIMD=1` | Emulate portable SIMD / NEON intrinsics lane by lane |
 | `FORGE_NO_WIDE_SIMD=1` | Emulate vectors wider than 128 bits lane by lane |
 | `FORGE_X86_EXPOSE=<groups>` | x86-64: expose only these groups of CPU features to run-time detection (`avx`, `avx2`, `fma`, `avx512`, `ext`, or `none`); unset exposes all of them. See [x86-64 CPU features](x86-64-cpu-features.md) |

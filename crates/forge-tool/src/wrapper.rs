@@ -137,7 +137,6 @@ pub const FORGE_TARGETS: &[&str] = &[
     "aarch64-apple-darwin",
     "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl",
-    "wasm32-unknown-unknown", "wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2",
 ];
 
 /// Linux musl targets that ship self-contained CRT/libc/libunwind in rustup
@@ -146,63 +145,6 @@ pub const LINUX_MUSL_TARGETS: &[&str] = &[
     "aarch64-unknown-linux-musl",
     "x86_64-unknown-linux-musl",
 ];
-
-pub(super) fn is_wasm32(target: &str) -> bool {
-    target.starts_with("wasm32-")
-}
-
-/// May Forge compile a unit for `target` that panics this way? wasm32 code
-/// only unwinds with WebAssembly exception handling (`wasm_eh`,
-/// [`wasm_exception_handling`]): without the feature it is LLVM's.
-pub(super) fn allows_forge_unwind(target: &str, panic_abort: bool, wasm_eh: bool) -> bool {
-    panic_abort || !is_wasm32(target) || wasm_eh
-}
-
-/// Do the `-C target-cpu` and `-C target-feature` among `args` turn the
-/// `exception-handling` feature on for wasm32? `-C target-cpu=bleeding-edge`
-/// has it; the last `+exception-handling` or `-exception-handling` wins, as
-/// with LLVM. Forge then compiles the unit's landing pads to `try_table`s.
-pub(super) fn wasm_exception_handling<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
-    let mut cpu = "generic";
-    let mut flag = None;
-    for (key, value) in codegen_options(args) {
-        match key.as_ref() {
-            "target-cpu" => cpu = value.unwrap_or_default(),
-            "target-feature" => {
-                for feature in value.unwrap_or_default().split(',') {
-                    match feature.trim() {
-                        "+exception-handling" => flag = Some(true),
-                        "-exception-handling" => flag = Some(false),
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    flag.unwrap_or(cpu == "bleeding-edge")
-}
-
-/// The WebAssembly 2.0 feature Forge's wasm32 code always uses that the
-/// `-C target-cpu` and `-C target-feature` among `args` turn off, if any
-/// (`forge::wasm_features`): `-C target-cpu=mvp`, `lime1` or a name LLVM
-/// does not know (`native`), or a `-bulk-memory`, `-sign-ext`, ... that no
-/// later `+` brings back. rustc takes the last
-/// `-C target-cpu`, and the `-C target-feature` lists in order. Such a unit
-/// asks for WebAssembly 1.0 (MVP) code, which only LLVM generates. The
-/// wasm32 targets Forge compiles are `generic` with no features of their own.
-pub(super) fn wasm1_feature<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> Option<&'static str> {
-    let mut cpu = "generic";
-    let mut features = Vec::new();
-    for (key, value) in codegen_options(args) {
-        match key.as_ref() {
-            "target-cpu" => cpu = value.unwrap_or_default(),
-            "target-feature" => features.push(value.unwrap_or_default()),
-            _ => {}
-        }
-    }
-    forge::wasm_features::resolve(cpu, features).missing()
-}
 
 /// Hosts the Forge plugin runs on: rustc for that machine loads it.
 /// macOS and glibc or musl Linux (Arm64, x64). A musl host's rustc links
@@ -652,18 +594,6 @@ impl<'a> Invocation<'a> {
         self.target.unwrap_or(HOST_TARGET)
     }
 
-    fn panic_allows_forge(&self) -> bool {
-        let target = self.effective_target();
-        let wasm_eh = is_wasm32(target) && wasm_exception_handling(self.hashed.iter().copied());
-        allows_forge_unwind(target, self.panic_abort, wasm_eh)
-    }
-
-    /// The feature that makes this wasm32 unit WebAssembly 1.0 (MVP) code,
-    /// which is LLVM's ([`wasm1_feature`]). `None` for any other target.
-    fn wasm1_feature(&self) -> Option<&'static str> {
-        is_wasm32(self.effective_target()).then(|| wasm1_feature(self.hashed.iter().copied())).flatten()
-    }
-
     /// Returns `true` when the effective `-C target-cpu` option is `native`.
     /// Such outputs depend on the host CPU model and must never be fetched from
     /// or uploaded to a shared remote S3 cache.
@@ -692,12 +622,9 @@ impl<'a> Invocation<'a> {
     }
 
     /// `--no-llvm-fallback`: why this unit of target code, which Forge would
-    /// compile but for how it panics, the WebAssembly features it turns off
-    /// or the backend its flags select, goes to another backend (completes
-    /// "`crate` ..."). The front-end refuses a build whose profile unwinds
-    /// on wasm32 before cargo runs, unless its flags may turn
-    /// `exception-handling` on; RUSTFLAGS (`-C panic=unwind`,
-    /// `-C target-cpu=mvp`, `-Zcodegen-backend`) only show here.
+    /// compile but for the backend its flags select, goes to another backend
+    /// (completes "`crate` ..."). RUSTFLAGS (`-Zcodegen-backend`) only show
+    /// here.
     /// The standard library's crates that [`Invocation::uses_forge`] leaves
     /// to LLVM under `-Zbuild-std` are not refused: the prebuilt standard
     /// library a build without it links is LLVM's too.
@@ -706,31 +633,8 @@ impl<'a> Invocation<'a> {
             return None;
         }
         let forge = ctx.backend.as_deref()?;
-        // A wasm32 unit whose own link arguments ask for a
-        // position-independent link is LLVM's ([`wasm_pic_link_arg`]).
-        if let (None, Some(arg)) = (self.explicit_codegen_backend(), self.wasm_pic_link_arg()) {
-            return Some(format!(
-                "would be compiled with LLVM, as its link arguments ask for a position-independent link (`{arg}`) and Forge compiles wasm32 code only for a static link"
-            ));
-        }
-        match self.explicit_codegen_backend() {
-            Some(backend) if backend != forge => {
-                Some(format!("would be compiled with the codegen backend its flags select (-Zcodegen-backend={backend})"))
-            }
-            // The user's own `-Zcodegen-backend=<Forge's plugin>`.
-            Some(_) => None,
-            // Only wasm32 code that unwinds without exception handling, or
-            // that is not WebAssembly 2.0, is LLVM's.
-            None if !self.panic_allows_forge() => Some(
-                "would be compiled with LLVM, as it unwinds (-C panic=unwind) and Forge compiles wasm32 code that unwinds only with -Ctarget-feature=+exception-handling"
-                    .into(),
-            ),
-            None => self.wasm1_feature().map(|feature| {
-                format!(
-                    "would be compiled with LLVM, as its flags turn `{feature}` off (-C target-cpu or -C target-feature) and Forge compiles wasm32 code only for WebAssembly 2.0"
-                )
-            }),
-        }
+        let backend = self.explicit_codegen_backend()?;
+        (backend != forge).then(|| format!("would be compiled with the codegen backend its flags select (-Zcodegen-backend={backend})"))
     }
 
     fn has_explicit_linker(&self) -> bool {
@@ -757,13 +661,6 @@ impl<'a> Invocation<'a> {
         codegen_options(self.hashed.iter().copied()).any(|(key, val)| {
             key == "lto" && !matches!(val, Some("false" | "off" | "no" | "n"))
         })
-    }
-
-    /// The link argument that makes this wasm32 unit's link
-    /// position-independent ([`wasm_pic_link_arg`]). `None` for any other
-    /// target.
-    fn wasm_pic_link_arg(&self) -> Option<&str> {
-        is_wasm32(self.effective_target()).then(|| wasm_pic_link_arg(self.hashed.iter().copied())).flatten()
     }
 
     /// Does this invocation pass flags that prevent Forge from remapping
@@ -897,19 +794,7 @@ impl<'a> Invocation<'a> {
             // rustc lets a later `-Zcodegen-backend` replace an earlier one.
             // Respect the unit's existing choice instead of overriding it.
             && !self.has_explicit_codegen_backend()
-            && self.panic_allows_forge()
-            // WebAssembly 1.0 (MVP) code is LLVM's: Forge would ignore the
-            // flags and emit WebAssembly 2.0 instructions.
-            && self.wasm1_feature().is_none()
             && (self.target_code(ctx) || (ctx.host_macros && self.host_code(ctx)))
-            // With `-Zbuild-std`: its build script enables the `f16` and
-            // `f128` routines from the cfgs of rustc's default backend;
-            // wasm32 does not have either type yet.
-            && !(self.crate_name == "compiler_builtins" && self.target.is_some_and(|t| t.starts_with("wasm32")))
-            // A position-independent wasm32 link (`-shared`, `--pie`,
-            // `--experimental-pic`) takes position-independent objects,
-            // and Forge's are for a static link: such a unit is LLVM's.
-            && self.wasm_pic_link_arg().is_none()
             // `proc_macro`, which `-Zbuild-std=std` always builds for the
             // target too: `Literal::f16_suffixed` takes an `f16`, which
             // Forge only has on AArch64. Nothing links it into the
@@ -3354,28 +3239,6 @@ fn linker_args<'a>(args: impl Iterator<Item = (&'a str, &'a str)> + 'a) -> impl 
     })
 }
 
-/// The link argument (`-C link-arg(s)`, `-Z pre-link-arg(s)`) that asks
-/// `wasm-ld` for a position-independent output, if any: `-shared`, `-pie`
-/// or `--experimental-pic`, with one dash or two, alone or in a `-Wl,` list
-/// for a compiler driver. Every object of such a link must be
-/// position-independent (`GOT.mem` / `GOT.func` imports,
-/// `R_WASM_MEMORY_ADDR_REL_SLEB`), and Forge's wasm32 objects use the static
-/// relocation model.
-///
-/// The relocation model alone does not ask for one: `wasm32-wasip2` is
-/// `relocation-model=pic` by default and its link is static, so its
-/// position-independent standard library links with Forge's objects. Only
-/// arguments on the unit's own command line are seen: the ones of
-/// `RUSTFLAGS` or a cargo config reach every crate, a build script's
-/// `cargo::rustc-link-arg` only the unit that links.
-fn wasm_pic_link_arg<'a>(args: impl Iterator<Item = (&'a str, &'a str)> + 'a) -> Option<&'a str> {
-    let pic = |arg: &str| matches!(arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')), Some("shared" | "pie" | "experimental-pic"));
-    linker_args(args).find(|arg| match arg.strip_prefix("-Wl,") {
-        Some(list) => list.split(',').any(pic),
-        None => pic(arg),
-    })
-}
-
 /// Did the user explicitly select or disable the linker on a Linux GNU link?
 fn has_explicit_linux_gnu_linker(args: &[(&str, &str)]) -> bool {
     if has_explicit_linker(args.iter().copied()) {
@@ -3539,12 +3402,8 @@ pub fn run_rustdoc(rustdoc: &OsStr, mut args: Vec<OsString>) -> i32 {
     let mut expanded = expand_rustdoc_argfiles(&args);
     let read = expanded.as_mut().unwrap_or(&mut args);
     let count = read.len();
-    if let Some(flag) = std::env::var_os("__FORGE_RUSTDOC_BACKEND_FLAG") {
-        if bootstrap_disabled {
-            read.retain(|arg| arg != &flag);
-        } else {
-            crate::front::gate_doctest_backend(read, &flag, &host);
-        }
+    if bootstrap_disabled && let Some(flag) = std::env::var_os("__FORGE_RUSTDOC_BACKEND_FLAG") {
+        read.retain(|arg| arg != &flag);
     }
     // Forge only drops arguments.
     let edited = read.len() != count;
@@ -8766,221 +8625,12 @@ mod tests {
         assert!(forge(&format!("{base} --target aarch64-unknown-linux-gnu")));
         let cross = Ctx { cross: true, ..unwinding };
         assert!(!parse_invocation(&base).unwrap().uses_forge(&cross));
-        assert!(forge(&format!("{base} --target wasm32-wasip1")));
-        assert!(forge(&format!("{base} --target wasm32-wasip1-threads")));
-        assert!(forge(&format!("{base} --target wasm32-unknown-unknown")));
-        assert!(forge(&format!("{base} --target wasm32-wasip2")));
-        assert!(!forge(&format!("{base} --target wasm32-wasip3")));
         assert!(!forge(&format!("{base} --target riscv64gc-unknown-linux-gnu")));
         assert!(forge(&format!("{base} --target aarch64-apple-darwin")));
         let cb = base.replace("--crate-name foo", "--crate-name compiler_builtins");
         assert!(forge(&format!("{cb} --target aarch64-apple-darwin")));
         assert!(forge(&format!("{cb} --target x86_64-unknown-linux-gnu")));
-        assert!(!forge(&format!("{cb} --target wasm32-unknown-unknown")));
-        assert!(!forge(&format!("{cb} --target wasm32-wasip2")));
-        assert!(!forge(&format!("{cb} --target wasm32-wasip1-threads")));
         assert!(!forge(&base.replace("dep-info,metadata,link", "dep-info,metadata")), "check builds generate no code");
-    }
-
-    #[test]
-    fn wasm_unwind_gate_requires_explicit_panic_abort() {
-        let f = Fixture::new("wasm-unwind");
-        let ctx = Ctx { cross: true, unwind: true, ..f.ctx.clone() };
-        for target in ["wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2", "wasm32-unknown-unknown"] {
-            let abort = format!("{} --target {target}", f.cmdline());
-            let default = abort.replace("-C panic=abort", "");
-            assert!(parse_invocation(&abort).unwrap().uses_forge(&ctx));
-            assert!(!parse_invocation(&default).unwrap().uses_forge(&ctx));
-            assert!(!parse_invocation(&format!("{abort} -Cpanic=unwind")).unwrap().uses_forge(&ctx));
-        }
-    }
-
-    /// wasm32 code that unwinds is Forge's with WebAssembly exception
-    /// handling (`try_table`), and LLVM's without: the feature as the
-    /// unit's flags leave it, the last mention winning.
-    #[test]
-    fn wasm_unwind_uses_forge_with_exception_handling() {
-        let f = Fixture::new("wasm-unwind-eh");
-        let ctx = Ctx { cross: true, unwind: true, ..f.ctx.clone() };
-        let strict = Ctx { no_llvm_fallback: true, ..ctx.clone() };
-        let eh = |flags: &str| wasm_exception_handling(flags.split_whitespace().map(|option| ("-C", option)));
-        assert!(!eh(""));
-        assert!(eh("target-feature=+exception-handling"));
-        assert!(eh("target_feature=+simd128,+exception-handling"));
-        assert!(eh("target-cpu=bleeding-edge"));
-        assert!(eh("target-cpu=bleeding-edge target-cpu=generic target-feature=+exception-handling"));
-        assert!(!eh("target-cpu=bleeding-edge target-cpu=generic"));
-        assert!(!eh("target-cpu=bleeding-edge target-feature=-exception-handling"));
-        assert!(!eh("target-feature=+exception-handling target-feature=+simd128,-exception-handling"));
-        assert!(eh("target-feature=-exception-handling,+exception-handling"));
-        assert!(!eh("target-feature=+exception-handling-x,+tail-call"));
-        for target in ["wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2", "wasm32-unknown-unknown"] {
-            let abort = format!("{} --target {target}", f.cmdline());
-            let unwind = abort.replace("-C panic=abort", "");
-            for on in ["-Ctarget-feature=+exception-handling", "-C target-cpu=bleeding-edge", "-Ctarget-feature=-exception-handling,+exception-handling"] {
-                for cmd in [format!("{unwind} {on}"), format!("{abort} -Cpanic=unwind {on}"), format!("{abort} {on}")] {
-                    let inv = parse_invocation(&cmd).unwrap();
-                    assert!(inv.uses_forge(&ctx), "{cmd}");
-                    assert_eq!(inv.refused(&strict), None, "{cmd}");
-                }
-            }
-            for off in ["", "-Ctarget-feature=+exception-handling,-exception-handling", "-Ctarget-cpu=bleeding-edge -Ctarget-feature=-exception-handling"] {
-                let cmd = format!("{abort} -Cpanic=unwind {off}");
-                let inv = parse_invocation(&cmd).unwrap();
-                assert!(!inv.uses_forge(&ctx), "{cmd}");
-                let why = inv.refused(&strict).unwrap();
-                assert!(why.ends_with("only with -Ctarget-feature=+exception-handling"), "{why}");
-            }
-        }
-        // A native target unwinds whatever the feature flags say.
-        let native = format!("{} -Ctarget-feature=-exception-handling", f.cmdline().replace("-C panic=abort", ""));
-        assert!(parse_invocation(&native).unwrap().panic_allows_forge());
-    }
-
-    /// Forge compiles wasm32 code for WebAssembly 2.0 only. A unit whose
-    /// flags ask for WebAssembly 1.0 (MVP) code goes to LLVM, which honors
-    /// them; `--no-llvm-fallback` refuses it.
-    #[test]
-    fn wasm1_flags_fall_back_to_llvm() {
-        let f = Fixture::new("wasm1-flags");
-        let ctx = Ctx { cross: true, ..f.ctx.clone() };
-        let strict = Ctx { no_llvm_fallback: true, ..ctx.clone() };
-        let all_back = "+bulk-memory,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext";
-        for target in ["wasm32-wasip1", "wasm32-unknown-unknown"] {
-            let base = format!("{} --target {target}", f.cmdline());
-            let check = |flags: &str, forge: bool| {
-                let cmd = format!("{base} {flags}");
-                let inv = parse_invocation(&cmd).unwrap();
-                assert_eq!(inv.uses_forge(&ctx), forge, "{cmd}");
-                assert_eq!(inv.uses_forge(&strict), forge, "{cmd}");
-                assert_eq!(inv.refused(&ctx), None, "{cmd}");
-                let refused = inv.refused(&strict);
-                assert_eq!(refused.is_none(), forge, "{cmd}");
-                if let Some(why) = refused {
-                    assert!(why.starts_with("would be compiled with LLVM, as its flags turn `"), "{why}");
-                    assert!(why.ends_with("Forge compiles wasm32 code only for WebAssembly 2.0"), "{why}");
-                }
-            };
-            // WebAssembly 2.0: the default, and what does not touch it.
-            for flags in [
-                "",
-                "-Ctarget-cpu=generic",
-                "-C target-cpu=generic",
-                "-Ctarget-cpu=bleeding-edge",
-                "-Ctarget-feature=+simd128",
-                "-C target-feature=+simd128",
-                "-Ctarget-feature=-simd128",
-                "-C target-feature=-simd128",
-                "-Ctarget-feature=+simd128 -C target-feature=-simd128,+tail-call",
-                "-Ctarget-feature=+bulk-memory,+sign-ext",
-            ] {
-                check(flags, true);
-            }
-            // `-C target-cpu=mvp`, in every spelling.
-            for flags in [
-                "-Ctarget-cpu=mvp",
-                "-C target-cpu=mvp",
-                "-Ctarget_cpu=mvp",
-                "-C target_cpu=mvp",
-                "--codegen=target-cpu=mvp",
-                "--codegen target-cpu=mvp",
-                "-Ctarget-cpu=mvp -Ctarget-feature=+simd128",
-                "-Ctarget-cpu=mvp -Ctarget-feature=+bulk-memory,+sign-ext",
-            ] {
-                check(flags, false);
-            }
-            // rustc takes the last `-C target-cpu`.
-            check("-Ctarget-cpu=generic -C target-cpu=mvp", false);
-            check("-Ctarget-cpu=mvp -C target-cpu=generic", true);
-            // `mvp` with every feature back on is WebAssembly 2.0 again.
-            check(&format!("-Ctarget-cpu=mvp -Ctarget-feature={all_back}"), true);
-            check(&format!("-C target-feature={all_back} -C target-cpu=mvp"), true);
-            check(&format!("-Ctarget-cpu=mvp -Ctarget-feature={}", all_back.replace(",+multivalue", "")), false);
-            // `lime1` has `bulk-memory-opt` and `call-indirect-overlong`,
-            // not `bulk-memory` and `reference-types`.
-            check("-Ctarget-cpu=lime1", false);
-            check("-C target-cpu=lime1 -Ctarget-feature=+simd128", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+reference-types", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory,+reference-types", true);
-            check("-Ctarget-feature=+bulk-memory -C target-feature=+reference-types -Ctarget-cpu=lime1", true);
-            check("-Ctarget-cpu=lime1 -C target-cpu=generic", true);
-            // LLVM enables no feature for a CPU name it does not know.
-            for cpu in ["native", "genric"] {
-                check(&format!("-Ctarget-cpu={cpu}"), false);
-                check(&format!("-C target-cpu={cpu} -Ctarget-feature=+simd128"), false);
-                check(&format!("-Ctarget-cpu={cpu} -Ctarget-feature={all_back}"), true);
-                check(&format!("-Ctarget-cpu={cpu} -C target-cpu=generic"), true);
-            }
-            for cpu in ["mvp", "lime1", "native"] {
-                let why = parse_invocation(&format!("{base} -Ctarget-cpu={cpu}")).unwrap().refused(&strict).unwrap();
-                assert!(why.contains("turn `bulk-memory` off (-C target-cpu or -C target-feature)"), "{why}");
-            }
-            // Each feature Forge's code always uses, turned off.
-            for feature in [
-                "bulk-memory",
-                "bulk-memory-opt",
-                "sign-ext",
-                "nontrapping-fptoint",
-                "mutable-globals",
-                "multivalue",
-                "reference-types",
-                "call-indirect-overlong",
-            ] {
-                for flags in [
-                    format!("-Ctarget-feature=-{feature}"),
-                    format!("-C target-feature=-{feature}"),
-                    format!("-Ctarget_feature=-{feature}"),
-                    format!("-C target_feature=-{feature}"),
-                    format!("--codegen=target-feature=-{feature}"),
-                    format!("--codegen target-feature=-{feature}"),
-                    format!("-Ctarget-feature=+simd128,-{feature}"),
-                    format!("-Ctarget-cpu=bleeding-edge -Ctarget-feature=-{feature}"),
-                    format!("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory,+reference-types,-{feature}"),
-                ] {
-                    check(&flags, false);
-                }
-                let why = parse_invocation(&format!("{base} -Ctarget-feature=-{feature}")).unwrap().refused(&strict).unwrap();
-                assert!(why.contains(&format!("turn `{feature}` off")), "{why}");
-            }
-            check("-Ctarget-feature=-bulk-memory,-bulk-memory-opt", false);
-            // The last mention of a feature wins, within a list and across
-            // options, in either spelling.
-            check("-Ctarget-feature=-bulk-memory,+bulk-memory", true);
-            check("-C target-feature=-bulk-memory,+bulk-memory", true);
-            check("-Ctarget-feature=+bulk-memory,-bulk-memory", false);
-            check("-C target-feature=+bulk-memory,-bulk-memory", false);
-            check("-Ctarget-feature=-sign-ext -C target-feature=+sign-ext", true);
-            check("-C target-feature=-sign-ext -Ctarget_feature=+simd128 --codegen=target-feature=+sign-ext", true);
-            check("-Ctarget-feature=+sign-ext -C target-feature=-sign-ext", false);
-            check("-C target_feature=+multivalue --codegen target-feature=-multivalue", false);
-        }
-        // Another target's flags are not read as WebAssembly's.
-        for flags in ["-Ctarget-cpu=mvp", "-C target-feature=-bulk-memory", "-Ctarget-feature=-sign-ext,-multivalue"] {
-            let host = format!("{} {flags}", f.cmdline());
-            let host = parse_invocation(&host).unwrap();
-            assert!(host.uses_forge(&f.ctx) && host.wasm1_feature().is_none(), "{flags}");
-            let cross = format!("{} --target aarch64-unknown-linux-gnu {flags}", f.cmdline());
-            let cross = parse_invocation(&cross).unwrap();
-            assert!(cross.uses_forge(&ctx) && cross.refused(&strict).is_none(), "{flags}");
-        }
-    }
-
-    #[test]
-    fn only_wasm32_needs_an_abort_to_unwind() {
-        let f = Fixture::new("wasm-unwind");
-        let abort = f.cmdline();
-        let unwind = abort.replace("-C panic=abort", "");
-        let allowed = |cmd: &str, target: &str| {
-            parse_invocation(&format!("{cmd} --target={target}")).unwrap().panic_allows_forge()
-        };
-        assert!(allowed(&unwind, "x86_64-unknown-linux-gnu"));
-        assert!(allowed(&unwind, "aarch64-apple-darwin"));
-        // wasm32 is the one target that needs an explicit abort (or
-        // exception handling) for Forge to compile it.
-        assert!(!allowed(&unwind, "wasm32-wasip1"));
-        assert!(allowed(&abort, "wasm32-wasip1"));
-        assert!(parse_invocation(&unwind).unwrap().panic_allows_forge());
     }
 
     /// A unit of host code as cargo asks for it, in a directory of its own.
@@ -9327,8 +8977,7 @@ mod tests {
     }
 
     /// RUSTFLAGS can take target code Forge would compile to another
-    /// backend: a `-C panic=unwind` after the profile's `-C panic=abort`
-    /// (on wasm32), or a `-Zcodegen-backend`.
+    /// backend: a `-Zcodegen-backend`.
     /// `--no-llvm-fallback` fails such a unit before rustc runs.
     #[test]
     fn no_llvm_fallback_refuses_target_code_rustflags_take_from_forge() {
@@ -9336,20 +8985,6 @@ mod tests {
         let strict = Ctx { cross: true, no_llvm_fallback: true, ..f.ctx.clone() };
         let abort = f.cmdline();
         let refused = |ctx: &Ctx, cmd: &str| parse_invocation(cmd).unwrap().refused(ctx);
-        assert!(supported_target("wasm32-wasip1") && supported_target("wasm32-wasip2") && supported_target("wasm32-unknown-unknown"));
-        // The threaded WASI target: shared memory, `+atomics`.
-        assert!(supported_target("wasm32-wasip1-threads") && is_wasm32("wasm32-wasip1-threads"));
-        for target in ["wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2", "wasm32-unknown-unknown"] {
-            let overridden = format!("{abort} --target={target} -Cpanic=unwind");
-            assert!(parse_invocation(&overridden).unwrap().abort_overridden);
-            assert!(refused(&strict, &overridden).is_some_and(|why| why.starts_with("would be compiled with LLVM, as it unwinds")), "{target}");
-            // Abort: Forge's; without the option: LLVM's, as before.
-            assert_eq!(refused(&strict, &format!("{abort} --target={target}")), None);
-            assert_eq!(refused(&f.ctx, &overridden), None);
-            // Host code in a cross build, and code that generates none.
-            assert_eq!(refused(&strict, &format!("{abort} -Cpanic=unwind")), None);
-            assert_eq!(refused(&strict, &overridden.replace("dep-info,metadata,link", "dep-info,metadata")), None);
-        }
         // In a build for this machine with `panic = "abort"`, a unit that
         // only unwinds is host code; one whose abort was overridden is not.
         let unwinding = abort.replace("-C panic=abort", "-C panic=unwind");
@@ -9359,7 +8994,7 @@ mod tests {
         // Another backend, in a cross build and in a build for this machine;
         // rustc takes the last `-Zcodegen-backend`.
         let native = Ctx { no_llvm_fallback: true, ..f.ctx.clone() };
-        for (ctx, unit) in [(&strict, format!("{abort} --target=wasm32-wasip1")), (&native, abort.clone())] {
+        for (ctx, unit) in [(&strict, format!("{abort} --target=aarch64-unknown-linux-gnu")), (&native, abort.clone())] {
             for (flags, backend) in [
                 ("-Zcodegen-backend=cranelift", "cranelift"),
                 ("-Z codegen_backend=llvm", "llvm"),
@@ -9376,118 +9011,29 @@ mod tests {
         // Host code and proc-macros may use any backend.
         assert_eq!(refused(&native, &abort.replace("-C panic=abort", "-Zcodegen-backend=llvm")), None);
         assert_eq!(refused(&native, &format!("{} -Zcodegen-backend=llvm", abort.replace("--crate-type lib", "--crate-type proc-macro"))), None);
+        // Host code in a cross build, and code that generates none.
+        assert_eq!(refused(&strict, &format!("{abort} -Zcodegen-backend=llvm")), None);
+        let checked = format!("{abort} --target=aarch64-unknown-linux-gnu -Zcodegen-backend=llvm").replace("dep-info,metadata,link", "dep-info,metadata");
+        assert_eq!(refused(&strict, &checked), None);
         // The standard library under `-Zbuild-std` is not checked:
-        // `compiler_builtins` for wasm32 stays LLVM's, as the prebuilt one is.
-        let builtins = format!("{abort} --target=wasm32-wasip1").replace("--crate-name foo", "--crate-name compiler_builtins");
-        assert!(!parse_invocation(&builtins).unwrap().uses_forge(&strict));
-        assert_eq!(refused(&strict, &builtins), None);
+        // `proc_macro` for x86_64 stays LLVM's, as the prebuilt one is.
+        let std = format!("{abort} --target=x86_64-unknown-linux-gnu").replace("--crate-name foo", "--crate-name proc_macro");
+        assert!(!parse_invocation(&std).unwrap().uses_forge(&strict));
+        assert_eq!(refused(&strict, &std), None);
     }
 
-    /// `wasm32-wasip2` is position-independent by default (its target's
-    /// relocation model) and links statically: Forge's. A link the unit's
-    /// own arguments make position-independent is LLVM's, on every wasm32
-    /// target and on no other.
+    /// Link arguments that ask for a position-independent link are ordinary
+    /// links: they do not take a unit from Forge.
     #[test]
-    fn wasm_position_independent_links_use_llvm() {
-        let f = Fixture::new("wasm-pic-link");
+    fn position_independent_link_args_keep_forge() {
+        let f = Fixture::new("pic-link");
         let ctx = Ctx { cross: true, ..f.ctx.clone() };
         let strict = Ctx { no_llvm_fallback: true, ..ctx.clone() };
-        let forge = |cmd: &str| parse_invocation(cmd).unwrap().uses_forge(&ctx);
-        let refused = |cmd: &str| parse_invocation(cmd).unwrap().refused(&strict);
-        // The arguments rustc gets (one option may be two of them, and one
-        // value may hold spaces), and the link argument that is reported.
-        let pic_args: [(&[&str], &str); 9] = [
-            (&["-Clink-arg=-shared"], "-shared"),
-            (&["-C", "link-arg=--shared"], "--shared"),
-            (&["-Clink-arg=--pie"], "--pie"),
-            (&["--codegen", "link-arg=-pie"], "-pie"),
-            (&["-Clink_arg=--experimental-pic"], "--experimental-pic"),
-            (&["-Clink-args=--export=f --experimental-pic"], "--experimental-pic"),
-            (&["-Zpre-link-arg=-shared"], "-shared"),
-            (&["-Zpre-link-args=--no-entry --pie"], "--pie"),
-            (&["-Clink-arg=-Wl,--no-entry,-shared"], "-Wl,--no-entry,-shared"),
-        ];
-        for target in ["wasm32-wasip2", "wasm32-wasip1", "wasm32-unknown-unknown"] {
-            let lib = format!("{} --target {target}", f.cmdline());
-            let bin = lib.replace("--crate-type lib", "--crate-type bin");
-            let cdylib = lib.replace("--crate-type lib", "--crate-type cdylib");
-            for unit in [&lib, &bin, &cdylib] {
-                assert!(forge(unit), "{unit}");
-                assert_eq!(refused(unit), None, "{unit}");
-                // The relocation model is not a link argument.
-                for model in ["-Crelocation-model=pic", "-C relocation-model=static", "-Crelocation-model=pie"] {
-                    assert!(forge(&format!("{unit} {model}")), "{target} {model}");
-                    assert_eq!(refused(&format!("{unit} {model}")), None, "{target} {model}");
-                }
-                for (flags, arg) in pic_args {
-                    let mut a = args(unit);
-                    a.extend(flags.iter().map(|flag| flag.to_string()));
-                    let inv = Invocation::parse(a.iter().map(String::as_str)).unwrap();
-                    assert_eq!(inv.wasm_pic_link_arg(), Some(arg), "{target} {flags:?}");
-                    assert!(!inv.uses_forge(&ctx), "{target} {flags:?}");
-                    let why = format!(
-                        "would be compiled with LLVM, as its link arguments ask for a position-independent link (`{arg}`) and Forge compiles wasm32 code only for a static link"
-                    );
-                    assert_eq!(inv.refused(&strict), Some(why), "{target} {flags:?}");
-                    assert_eq!(inv.refused(&ctx), None, "{target} {flags:?}");
-                }
-                // Other link arguments, and names that only contain one.
-                for other in [
-                    "-Clink-arg=--export=shared",
-                    "-Clink-arg=--no-entry",
-                    "-Clink-arg=--import-memory",
-                    "-Clink-arg=-sharedx",
-                    "-Clink-arg=--pie-off",
-                    "-Clink-arg=-Wl,--export=pie",
-                    "-L native=--pie",
-                    "--cfg shared",
-                ] {
-                    assert!(forge(&format!("{unit} {other}")), "{target} {other}");
-                }
-            }
-            // Another backend the flags select comes first.
-            let named = format!("{bin} -Clink-arg=--pie -Zcodegen-backend=cranelift");
-            assert!(refused(&named).is_some_and(|why| why.contains("-Zcodegen-backend=cranelift")), "{target}");
-        }
-        // No other target: `-shared` and `-pie` are ordinary links there.
         for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-musl"] {
             let unit = format!("{} --target {target} -Clink-arg=-shared -Clink-arg=-pie", f.cmdline());
             let inv = parse_invocation(&unit).unwrap();
-            assert_eq!(inv.wasm_pic_link_arg(), None, "{target}");
             assert!(inv.uses_forge(&ctx), "{target}");
             assert_eq!(inv.refused(&strict), None, "{target}");
-        }
-    }
-
-    /// `wasm32-wasip2` links with the target's own linker,
-    /// `wasm-component-ld`, which wraps the module `wasm-ld` writes into a
-    /// component: no default of Forge's names another linker for it.
-    #[test]
-    fn wasip2_links_with_the_target_s_component_linker() {
-        let f = Fixture::new("wasip2-linker");
-        let sysroot = f.dir.join("sysroot");
-        for target in ["wasm32-wasip2", "wasm32-wasip1", "wasm32-unknown-unknown"] {
-            let lib = format!("{} --target {target}", f.cmdline());
-            let bin = lib.replace("--crate-type lib", "--crate-type bin");
-            let cdylib = lib.replace("--crate-type lib", "--crate-type cdylib");
-            let test = format!("{lib} --test");
-            for host in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
-                let gcc_ld = sysroot.join("lib").join("rustlib").join(host).join("bin").join("gcc-ld");
-                fs::create_dir_all(&gcc_ld).unwrap();
-                fs::write(gcc_ld.join("ld.lld"), b"fake ld.lld").unwrap();
-                let ctx = Ctx { cross: true, host: host.into(), sysroot: Some(sysroot.clone()), no_lld: NoLld::Off, ..f.ctx.clone() };
-                for unit in [&lib, &bin, &cdylib, &test] {
-                    let a = args(unit);
-                    let inv = Invocation::parse(a.iter().map(String::as_str)).unwrap();
-                    let mut extra = Vec::new();
-                    assert_eq!(link_step(&ctx, &inv, &a, &mut extra), None, "{host} -> {unit}");
-                    assert!(!default_cross_linker(&ctx, &inv, &mut extra), "{host} -> {unit}");
-                    assert_eq!(default_linux_gnu_linker(&ctx, &inv, None, &mut extra), None, "{host} -> {unit}");
-                    assert_eq!(extra, Vec::<String>::new(), "{host} -> {unit}");
-                }
-                let doctest = ["--test", "--target", target, "-Cpanic=abort"];
-                assert!(rustdoc_linker_flags(host, doctest.into_iter()).is_empty(), "{host} -> {target}");
-            }
         }
     }
 
@@ -9504,7 +9050,7 @@ mod tests {
         fs::File::create_new(&session).unwrap();
         f.ctx.session = Some(session.clone());
         let strict = Ctx { cross: true, no_llvm_fallback: true, ..f.ctx.clone() };
-        let cmd = format!("{} --target=wasm32-wasip1 -Cpanic=unwind", f.cmdline());
+        let cmd = format!("{} --target=aarch64-unknown-linux-gnu -Zcodegen-backend=llvm", f.cmdline());
         let args: Vec<String> = cmd.split_whitespace().map(str::to_owned).collect();
         let inv = parse_invocation(&cmd).unwrap();
         let sidecar = inv.out_dir.join(format!("lib{}.forge-lto", inv.output_stem()));
@@ -9513,7 +9059,7 @@ mod tests {
         let code = run_invocation(strict, parse_invocation(&cmd).unwrap(), &["false".into()], &args, &args, false, None, false);
         assert_eq!(code, 101);
         let log = fs::read_to_string(&session).unwrap();
-        assert!(log.starts_with(&format!("{REFUSED_UNIT}\tfoo\t0\t0\twould be compiled with LLVM, as it unwinds")), "{log}");
+        assert!(log.starts_with(&format!("{REFUSED_UNIT}\tfoo\t0\t0\twould be compiled with the codegen backend its flags select")), "{log}");
         assert_eq!(fs::read(&sidecar).unwrap(), b"ir");
 
         // Without the option the unit goes to LLVM, and its sidecar goes.
@@ -9549,7 +9095,7 @@ mod tests {
     fn no_llvm_fallback_leaves_no_target_code_to_another_backend() {
         let f = Fixture::new("strict-matrix");
         let base = f.cmdline().replace(" -C panic=abort", "");
-        let targets = [String::new(), format!(" --target={HOST_TARGET}"), " --target=wasm32-wasip1".into()];
+        let targets = [String::new(), format!(" --target={HOST_TARGET}"), " --target=x86_64-unknown-linux-musl".into()];
         let mut target_units = 0;
         for (cross, unwind) in [(false, false), (false, true), (true, false), (true, true)] {
             let ctx = Ctx { cross, unwind, no_llvm_fallback: true, ..f.ctx.clone() };
@@ -12150,7 +11696,7 @@ mod tests {
 
             // Cross targets on a Linux GNU host do not trigger native GNU lld injection.
             let other_gnu = if host.starts_with("aarch64-") { "x86_64-unknown-linux-gnu" } else { "aarch64-unknown-linux-gnu" };
-            for cross_target in [other_gnu, "aarch64-unknown-linux-musl", "wasm32-unknown-unknown", "wasm32-wasip2"] {
+            for cross_target in [other_gnu, "aarch64-unknown-linux-musl"] {
                 assert_eq!(pick(&base_ctx, None, &format!("{bin} --target {cross_target}")), (None, Vec::new()), "{host} -> {cross_target}");
                 assert_eq!(pick(&disable_rustc, None, &format!("{bin} --target {cross_target}")), (None, Vec::new()), "{host} disable_rustc -> {cross_target}");
             }

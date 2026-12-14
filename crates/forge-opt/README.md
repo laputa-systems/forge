@@ -31,18 +31,15 @@ callees never pay for it). `optimize_function` runs both phases.
 
 The vectorizers run after if-conversion (single-block bodies) and full
 unrolling (straight-line code for SLP), like LLVM's late placement.
-At O3 on x86-64 and SIMD128-enabled wasm32, the loop vectorizer also widens
+At O3 on x86-64, the loop vectorizer also widens
 contiguous unsigned i32 loads for read-only i64 reductions, including products.
-On 64-bit targets a sum wider than its elements (`u8` bytes added to a `u32`,
+A sum wider than its elements (`u8` bytes added to a `u32`,
 `i16` samples to an `i64`) keeps the element's lanes for the loads and adds
 them to the accumulator in pairs, the lane width doubling up to the sum's; at
 O3 a loop that only reduces is interleaved by four while its vectors fit the
 registers, with a second vector loop of one vector a trip before the scalar one.
 `FORGE_VECTORIZE=0` takes them out of the pipelines. Together they cost
-about 1% of optimizer time (synbench, regex + serde_json). On wasm32 they
-run only in modules marked `wasm_simd` (`-Ctarget-feature=+simd128`, as
-`cfg(target_feature = "simd128")` sees it), at speed levels, and emit only
-what the SIMD128 lowering has (`vectorize::wasm_simd_ok`).
+about 1% of optimizer time (synbench, regex + serde_json).
 
 Before inlining, `call_indirect` of a known function is devirtualized. A pass
 that already ran without changing anything is skipped if nothing changed
@@ -184,33 +181,6 @@ the tail call in a function with a struct-return pointer when the callee
 is handed that pointer as its own (it returns it in `rax`, as the caller
 must).
 
-## Small `sret` results in registers on wasm32 (`sret_promote.rs`)
-
-rustc returns anything larger than a scalar pair (`Option<(usize, usize)>`,
-`Result<(u32, u32), E>`, a `String`) through a hidden `sret` pointer to a
-slot of the caller, which on `wasm32` costs every caller a shadow-stack
-frame. `sret_promote` runs once per `ptr_32` module at O2/O3, after
-`cold_args`, and rewrites a `Local` function whose address is never taken
-when:
-
-* its `sret` pointer is only the address of plain loads and stores at
-  constant offsets: overlapping accesses (an enum's variants) form one
-  field, an integer as wide as the bytes they cover when their types
-  differ (at most 8 bytes); at most 4 fields, 16 bytes;
-* every call is direct, not an invoking call, and passes a stack slot of
-  the caller big enough for the fields, or the caller's own `sret`;
-* most calls gain (`FORGE_SRET_RULE=all`: every one): their destination
-  slot is otherwise only loaded and stored at constant offsets (or handed
-  to other promoted calls), so that SROA removes them.
-
-The callee drops the parameter, works on a private slot and returns the
-fields (multi-value: `forge-wasm` keeps several results of a local
-function on the operand stack); each call stores the results where the
-pointer pointed. `sroa`, `instcombine`, `cse`, `dse`, `dce`,
-`cfg_simplify`, `layout` and `compact` then run on the functions changed.
-`FORGE_NO_SRET_PROMOTE=1` disables it, `FORGE_PRINT_SRET=1` prints each
-decision.
-
 ## Call targets known through a join or a call (`devirt.rs`, `ipcp.rs`)
 
 `instcombine` already calls a function directly when the callee of a
@@ -304,9 +274,9 @@ captured variable to a register across a loop yet.
 | `jump_thread` | threads predecessors whose arguments make the block's branch condition constant (also by their known bits: a `None` tag `bor`ed into a word) straight to the known successor (inlined `Option`-returning `next()` followed by `match`) | only blocks with ≤4 pure instructions, not loop headers; body values used later are recomputed in the (single-predecessor) successor; params used later are re-plumbed through new params of the successor, which may have other predecessors when they sit under a non-threaded single-predecessor successor (they pass the params too: the `None` arm of a peeked `Option` that the tests of the `Some` value also reach); 32 rounds max |
 | `ifconv` | small diamonds/triangles (≤3 pure instructions per side, ≤3 differing values) and `brif c, j(a), j(b)` → `select`; also both-sides-return diamonds | side blocks must have a single predecessor and not be cold |
 | `loop_unswitch` | unswitches a loop-invariant branch inside a loop (every destination stays in the loop): a `brif`, or a `switch` whose edges reach exactly two destinations. The loop is cloned, each copy keeps one destination (the branch becomes a `jump`), and a new preheader branches on the same value to pick the copy, so each copy is a single chain for the passes after it | one entry edge, no `invoke` or landing pad in the loop, loop ≤ 64 instructions, ≤ 2 invariant conditions per function; every family testing a condition is unswitched, at most once per condition (two selectors make at most four families) |
-| `loop_fill` | (O2/O3, before the first `sroa`) a fill in a single-block counted loop that does other work is one `memset` before the loop: `core::array::from_fn`, `GenericArray::default()` and other builders that store element `i` and a count of the elements written so far on every turn (the varying address keeps the array, and the count beside it, in memory). The loop stays without the stores; `sroa` then promotes the count and `deadloop` removes a loop that only counts | one entering block ending in a `jump`; the only exit is the loop's own `brif`, with a constant number of turns (`!=` against a bound a multiple of the step away, constants or addresses off one base; ordered tests between constants, reached without wrapping); the stores write one invariant byte (an `i8` from outside the loop or a constant of equal bytes) and together cover exactly the stride on each turn; no other load, store or memory operation of the loop may alias the filled range; no call (but pure backend instructions), atomic, fence, volatile access or trapping instruction in the loop; with 32-bit pointers every access must be `notrap`; fills of at most 1 GiB |
+| `loop_fill` | (O2/O3, before the first `sroa`) a fill in a single-block counted loop that does other work is one `memset` before the loop: `core::array::from_fn`, `GenericArray::default()` and other builders that store element `i` and a count of the elements written so far on every turn (the varying address keeps the array, and the count beside it, in memory). The loop stays without the stores; `sroa` then promotes the count and `deadloop` removes a loop that only counts | one entering block ending in a `jump`; the only exit is the loop's own `brif`, with a constant number of turns (`!=` against a bound a multiple of the step away, constants or addresses off one base; ordered tests between constants, reached without wrapping); the stores write one invariant byte (an `i8` from outside the loop or a constant of equal bytes) and together cover exactly the stride on each turn; no other load, store or memory operation of the loop may alias the filled range; no call (but pure backend instructions), atomic, fence, volatile access or trapping instruction in the loop; fills of at most 1 GiB |
 | `unroll` | (O3) full unrolling of innermost loops with a single exit at the header, an induction param starting at a constant, constant step on every back edge, compared to a constant (itself or plus a constant: `while i + 1 < N`); trip count by simulation | ≤16 trips and ≤400 instructions total (O3) |
-| `loop_vectorize` | innermost two-block counted loops (`H: brif (p cc n), B, E`, `B: ...; jump H`): induction `p` (+2^k) against an invariant bound (`ult`/`slt`/`ne`); other header params must be inductions, integer reductions (`iadd isub smin smax umin umax`, accumulator used nowhere else) or unchanged. Vectorizes what the stores and reductions need: unit-stride loads/stores, lane-wise ops, compares feeding selects, inductions used as data; addresses stay scalar (lane 0). `VF = 128/W` for one lane width W per loop, interleaved ×2 for small bodies. A guard block computes the trip count T, `K = T & -(VF*UF)` and checks every stored range against every other accessed range (`[start, start + K*W/8)` disjoint, same-address pairs exempt); the vector loop runs K iterations, a middle block reduces and re-enters the original loop, which runs the rest. A bottom-tested loop of one block (`B: ...; brif (p' cc n), B, E` with `p'` the induction's next value: `slice::Iter::fold`, so `sum`, `max`, `min` and `for_each` over a slice) is vectorized too: its values leave only as exit edge arguments (loop invariant, or a param's next value), and the middle block makes the last vector iteration's test, leaving by the exit edge when nothing is left | no float reductions (no reassociation without fast-math); i64x2 multiply only for widening products on x86-64 and Wasm SIMD128; one exit; bodies ≤ 96 instructions, ≤ 16 runtime checks |
+| `loop_vectorize` | innermost two-block counted loops (`H: brif (p cc n), B, E`, `B: ...; jump H`): induction `p` (+2^k) against an invariant bound (`ult`/`slt`/`ne`); other header params must be inductions, integer reductions (`iadd isub smin smax umin umax`, accumulator used nowhere else) or unchanged. Vectorizes what the stores and reductions need: unit-stride loads/stores, lane-wise ops, compares feeding selects, inductions used as data; addresses stay scalar (lane 0). `VF = 128/W` for one lane width W per loop, interleaved ×2 for small bodies. A guard block computes the trip count T, `K = T & -(VF*UF)` and checks every stored range against every other accessed range (`[start, start + K*W/8)` disjoint, same-address pairs exempt); the vector loop runs K iterations, a middle block reduces and re-enters the original loop, which runs the rest. A bottom-tested loop of one block (`B: ...; brif (p' cc n), B, E` with `p'` the induction's next value: `slice::Iter::fold`, so `sum`, `max`, `min` and `for_each` over a slice) is vectorized too: its values leave only as exit edge arguments (loop invariant, or a param's next value), and the middle block makes the last vector iteration's test, leaving by the exit edge when nothing is left | no float reductions (no reassociation without fast-math); i64x2 multiply only for widening products on x86-64; one exit; bodies ≤ 96 instructions, ≤ 16 runtime checks |
 | `slp` | packs isomorphic scalar code of one block into v128 ops. Seeds: runs of consecutive stores of computed values (2×64 or 4×32 bits), loop-carried header params of two-block loops (the back-edge values pack; params become v128), and horizontal `op(a, b)` of 64-bit lanes (`vreduce`, lane order: exact for `fadd`). Bundles grow through same-opcode ops (operands never swapped), consecutive loads, splats, constants, gathers; bitcasts are free. Vector ops are placed late (at the bundle's last scalar), extracts serve surviving scalar uses; the block or loop is packed only if the instruction count drops. Also retypes loop-carried int params that only carry float bits into float params | each scalar in one bundle; loads/stores move only past provably non-aliasing accesses; copy-only store pairs are left to the backend's ldp/stp |
 | `slp_pairs` | (O3) packs pairs of independent f64 divisions / square roots of one block, with the isomorphic code feeding them, into `fdiv.2d` / `fsqrt.2d` (a divider serves two lanes in the time of one: an unrolled n-body step is bound by it). The second lane's computation is first moved up to the first's; two `vreduce_fadd.f64x2` pack into one pairwise add (`zip1 + zip2`); operations whose scalars are needed elsewhere stay scalar and are gathered; results are extracted for their scalar users. Same cost model as `slp` | lanes are independent (the second never depends on the first); only pure instructions move, and loads that no effect separates from the first lane |
 | `tail_dup` | (O2/O3, after `merge_tails`) a join that only computes a call's target or arguments (≤4 pure instructions or loads) and returns that call's results is copied into every predecessor that jumps to it, so each arm ends in its own tail call (the handlers of a threaded interpreter: `jmp [table + 8*op]` per arm instead of a jump to a shared one) | the join has ≥2 incoming edges and at most 8, is not the entry block; predecessors reaching it by a `brif`/`switch` keep the shared block; no store or other effect before the call |

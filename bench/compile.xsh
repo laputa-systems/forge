@@ -1,7 +1,7 @@
 ##! Compile-time benchmark on real crates: cargo build with LLVM vs Forge.
 ##!
 ##! For each crate directory (default: bench/compile/synbench) and profile
-##! (dev, release), does a clean `cargo build --target aarch64-apple-darwin`
+##! (dev, release), does a clean `cargo build --target <host triple>`
 ##! with each backend and reports wall time and CPU time (user+sys of cargo and
 ##! every rustc it spawns). Build scripts and proc-macros are host artifacts and
 ##! are built by LLVM in both cases (RUSTFLAGS only apply to --target crates).
@@ -14,9 +14,9 @@
 use measure
 use options
 
-const TARGET = "aarch64-apple-darwin"
-
 type Options = {crate: Str, profiles: Str, plugin: Str, run_args: Str}
+type Toolchain = {channel: Str}
+type ToolchainFile = {toolchain: Toolchain}
 
 type Built = {backend: Str, wall: Float, cpu: Float, run_cpu: Float?, output: Str}
 
@@ -44,12 +44,15 @@ pure ratio_text(value: Float?) -> Str {
 let run_args = options.take_variadic(args, "--run-args")
 let script = process.script_path()?.resolve()?
 let root = script.parent().parent()
+let toolchain = toml.read(fp"{root}/rust-toolchain.toml")?.require(ToolchainFile)?.toolchain.channel
+let target = measure.measured([f"{env.get("HOME")?}/.cargo/bin/rustc", f"+{toolchain}", "--print", "host-tuple"])?.stdout.utf8()?.trim()
+let plugin_file = if "apple-darwin" in target { "librustc_codegen_forge.dylib" } else { "librustc_codegen_forge.so" }
 let parsed = options.parse(
   run_args.rest,
   {
     crate: {form: "--crate CRATE", default: f"{root}/bench/compile/synbench"},
     profiles: {form: "--profiles PROFILES", default: "dev,release"},
-    plugin: {form: "--plugin PLUGIN", default: f"{root}/target-plugin/release/librustc_codegen_forge.dylib"},
+    plugin: {form: "--plugin PLUGIN", default: f"{root}/target-plugin/release/{plugin_file}"},
     run_args: {form: "--run-args ARGS", default: "", help: "arguments for the built binary: every word up to the next option"},
   },
   "bench/compile.xsh",
@@ -70,14 +73,14 @@ for profile in parsed.profiles.split(",") {
     if backend == "forge" {
       environment["RUSTFLAGS"] = f"-Zcodegen-backend={parsed.plugin}"
     }
-    var argv = [cargo, "+nightly", "build", "-q", "--target", TARGET, "--target-dir", target_dir.display()]
+    var argv = [cargo, f"+{toolchain}", "build", "-q", "--target", target, "--target-dir", target_dir.display()]
     if profile == "release" {
       argv += ["--release"]
     }
     let unset = if backend == "forge" { [] } else { ["RUSTFLAGS"] }
     let prepare = if backend == "forge" { [f"RUSTFLAGS=-Zcodegen-backend={parsed.plugin}"] } else { ["-u", "RUSTFLAGS"] }
     cd (source) {
-      run env @prepare $cargo +nightly fetch -q
+      run env @prepare $cargo f"+{toolchain}" fetch -q
     }?
     let done = measure.measured(argv, cwd: source, environment: environment, unset: unset)?
     if done.code != 0 {
@@ -89,7 +92,7 @@ for profile in parsed.profiles.split(",") {
     let sub = if profile == "dev" { "debug" } else { "release" }
     var ran = Ran(seconds: null, output: "")
     if run_args.present {
-      ran = run_bin(fp"{target_dir}/{TARGET}/{sub}/{name}", run_args.values, 3)?
+      ran = run_bin(fp"{target_dir}/{target}/{sub}/{name}", run_args.values, 3)?
     }
     results += [Built(backend: backend, wall: done.wall_s, cpu: done.cpu_s, run_cpu: ran.seconds, output: ran.output)]
   }

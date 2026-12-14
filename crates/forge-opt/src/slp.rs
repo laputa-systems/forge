@@ -36,7 +36,6 @@ use smallvec::SmallVec;
 use crate::PassCtx;
 use crate::alias::{AliasInfo, Base, Loc, decompose};
 use crate::util::*;
-use crate::vectorize::wasm_simd_ok;
 
 /// Node budget per block graph.
 const MAX_NODES: usize = 1024;
@@ -46,10 +45,6 @@ const MAX_DEPTH: u32 = 32;
 const MAX_HSEEDS: usize = 128;
 
 pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
-    // wasm32 without `simd128`: no v128 at all.
-    if f.ptr_32 && !cx.decls.wasm_simd() {
-        return false;
-    }
     let packed = slp(f);
     packed | (avx2(cx, f) && wide_pairs(f))
 }
@@ -304,10 +299,7 @@ fn pair_wide(
     }
 }
 
-pub fn run_pairs(f: &mut Function, cx: &PassCtx) -> bool {
-    if f.ptr_32 && !cx.decls.wasm_simd() {
-        return false;
-    }
+pub fn run_pairs(f: &mut Function, _cx: &PassCtx) -> bool {
     slp_pairs(f)
 }
 
@@ -601,9 +593,6 @@ impl<'a> Graph<'a> {
                 }
                 InstData::Binary { op, .. } => {
                     vbinary_ok(op, shape)?;
-                    if f.ptr_32 && !wasm_simd_ok(&InstData::VBinary { op, shape, args: [Value::INVALID; 2] }) {
-                        return None;
-                    }
                     let (mut a, mut b) = (Lanes::new(), Lanes::new());
                     for &i in &insts {
                         match *f.inst(i) {
@@ -620,10 +609,7 @@ impl<'a> Graph<'a> {
                 }
                 InstData::Unary { op, ty: rt, arg } => {
                     let from = f.value_type(arg);
-                    let vshape = crate::vectorize::vunary_shape(op, from, rt)?;
-                    if f.ptr_32 && !wasm_simd_ok(&InstData::VUnary { op, shape: vshape, arg: Value::INVALID }) {
-                        return None;
-                    }
+                    crate::vectorize::vunary_shape(op, from, rt)?;
                     let mut a = Lanes::new();
                     for &i in &insts {
                         match *f.inst(i) {
@@ -2101,11 +2087,6 @@ fn slp_loop(f: &mut Function, h: Block, b: Block) -> bool {
             Type::I64 => matches!(op, BinaryOp::Iadd | BinaryOp::Smin | BinaryOp::Smax | BinaryOp::Umin | BinaryOp::Umax),
             _ => false,
         };
-        let ok = ok
-            && (!fr.ptr_32
-                || VecShape::from_lane(ty).is_some_and(|shape| {
-                    wasm_simd_ok(&InstData::VReduce { op, shape, arg: Value::INVALID })
-                }));
         if !ok || g.owner.contains_key(&i) {
             continue;
         }

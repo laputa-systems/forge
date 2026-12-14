@@ -13,10 +13,8 @@
 ##!   scripts/xsh/run tests/torture_gen.xsh --seeds 0:200                  # Forge O0..O3 on aarch64
 ##!   scripts/xsh/run tests/torture_gen.xsh --seeds 0:50 --target x86_64-unknown-linux-musl
 ##!   scripts/xsh/run tests/torture_gen.xsh --seed 17 --print              # the program of one seed
-##!   scripts/xsh/run tests/torture_gen.xsh --seeds 0:250 --target wasm32-wasip1 --opts "0 2 3 s z 3+simd128"
-##! An opt is a level with optional `+simd128` (-Ctarget-feature=+simd128) and
-##! `+lto` (FORGE_LTO=1) suffixes. wasm32-wasip1 modules must pass
-##! `WebAssembly.validate` and run under Node's WASI (tests/wasm/run_wasi.mjs).
+##! An opt is a level with optional `+FEATURE` (-Ctarget-feature=+FEATURE) and
+##! `+lto` (FORGE_LTO=1) suffixes.
 ##! A build that runs past the timeout fails at every level but 0 (an infinite
 ##! loop LLVM's build does not have).
 ##! Failing programs are kept in target-tests/torture-gen/fail-<seed>.rs.
@@ -45,7 +43,6 @@ type Exe = {code: Int, stdout: Bytes, stderr: Bytes}
 
 var mt: List[Int] = []
 var mt_index = WORDS
-var pointer_bits = 64
 var functions: List[Function] = []
 var helpers: List[Str] = []
 var names = 0
@@ -165,7 +162,7 @@ proc pick(items: List[Str]) -> Str {
   items[below(items.len())]
 }
 
-pure bits_of(ty: Str, pointer: Int) -> Int {
+pure bits_of(ty: Str) -> Int {
   match ty {
     "u8" => 8
     "i8" => 8
@@ -177,7 +174,7 @@ pure bits_of(ty: Str, pointer: Int) -> Int {
     "i64" => 64
     "u128" => 128
     "i128" => 128
-    else => pointer
+    else => 64
   }
 }
 
@@ -243,7 +240,7 @@ proc literal(ty: Str) -> Str {
     let value = pick(["0.0", "-0.0", "1.5", "-2.25", "1e10", "-3e-5", "255.75", "65536.5", "-129.5", "4294967296.0", wide.format(3)])
     return f"{value}_{ty}"
   }
-  let width = bits_of(ty, pointer_bits)
+  let width = bits_of(ty)
   let signed = ty.starts_with("i")
   let chance = random_float()
   if chance < 0.3 {
@@ -377,7 +374,7 @@ proc expression(ty: Str, scope: List[Var], depth: Int) -> Str {
       pool[at] = pool[15 - i]
     }
     var arms: List[Str] = []
-    let width = bits_of(ty, pointer_bits)
+    let width = bits_of(ty)
     for value in chosen |> sort() {
       if ty.starts_with("u") and value < 0 {
         continue
@@ -595,9 +592,8 @@ proc function(index: Int) -> Str {
   text.join("\n")
 }
 
-proc program(seed: Int, pointer: Int) -> Str {
+proc program(seed: Int) -> Str {
   seed_stream(seed)
-  pointer_bits = pointer
   functions = []
   helpers = []
   names = 0
@@ -625,10 +621,6 @@ proc program(seed: Int, pointer: Int) -> Str {
   out.join("\n") + "\n"
 }
 
-pure is_wasm(target: Str) -> Bool {
-  target.starts_with("wasm32")
-}
-
 proc compile(argv: List[Str], environment: Map[Str], unset: List[Str]) -> Result[Exe] {
   let done = measure.measured(argv, environment: environment, unset: unset, timeout: 600s)?
   Exe(code: done.code, stdout: done.stdout, stderr: done.stderr)
@@ -636,15 +628,10 @@ proc compile(argv: List[Str], environment: Map[Str], unset: List[Str]) -> Result
 
 ## Runs a generated program; null when it takes too long. Calls inside nested
 ## loops can make a program that LLVM's -O2 reduces to nothing run for minutes
-## unoptimized (LLVM's own -O0 build too). A wasm32-wasip1 module runs under
-## Node's WASI (tests/wasm/run_wasi.mjs).
+## unoptimized (LLVM's own -O0 build too).
 proc run_exe(settings: Settings, exe: Path) -> Result[Exe?] {
-  var argv = [exe.display()]
-  if is_wasm(settings.target) {
-    argv = ["node", "--no-warnings", f"{settings.root}/tests/wasm/run_wasi.mjs", exe.display()]
-  }
   var ran: Exe? = null
-  match measure.measured(argv, timeout: time.seconds(settings.timeout)) {
+  match measure.measured([exe.display()], timeout: time.seconds(settings.timeout)) {
     Ok(done) => {
       ran = Exe(code: done.code, stdout: done.stdout, stderr: done.stderr)
     }
@@ -652,17 +639,6 @@ proc run_exe(settings: Settings, exe: Path) -> Result[Exe?] {
     Err(error) => return Err(error)
   }
   Ok(ran)
-}
-
-## `WebAssembly.validate`'s complaint about a module, or "" when valid.
-proc wasm_invalid(artifact: Path) -> Result[Str] {
-  let js = "const m=require('fs').readFileSync(process.argv[1]);try{new WebAssembly.Module(m)}catch(e){console.log(e.message);process.exit(1)}"
-  let done = measure.measured(["node", "--no-warnings", "-e", js, artifact.display()], timeout: 600s)?
-  if done.code == 0 {
-    return Ok("")
-  }
-  let said = done.stdout.utf8()?.trim()
-  if said == "" { "invalid" } else { said }
 }
 
 proc reference_build(settings: Settings, level: Str, source: Path, exe: Path) -> Result[Exe] {
@@ -682,9 +658,7 @@ proc check(settings: Settings, item: Program) -> Result[Checked] {
   let seed = item.seed
   let out = settings.out
   let source = fp"{out}/g{seed}.rs"
-  let wasm = is_wasm(settings.target)
   source.write(item.source)?
-  let ext = if wasm { ".wasm" } else { "" }
   var tgt = settings.rustc
   if settings.target != "" {
     tgt += ["--target", settings.target]
@@ -698,7 +672,7 @@ proc check(settings: Settings, item: Program) -> Result[Checked] {
     plugin: settings.plugin,
     timeout: settings.timeout,
   )
-  let reference = fp"{out}/g{seed}-llvm{ext}"
+  let reference = fp"{out}/g{seed}-llvm"
   let built = reference_build(with_target, "2", source, reference)?
   if built.code != 0 {
     let report = f"seed {seed}: generator made a program LLVM rejects\n{measure.tail(built.stderr.utf8()?, 2000)}"
@@ -727,20 +701,12 @@ proc check(settings: Settings, item: Program) -> Result[Checked] {
         flags += [f"-Ctarget-feature=+{extra}"]
       }
     }
-    let exe = fp"{out}/g{seed}-forge{opt}{ext}"
+    let exe = fp"{out}/g{seed}-forge{opt}"
     let argv = [@tgt, f"-Zcodegen-backend={settings.plugin}", @flags, source.display(), "-o", exe.display()]
     let forged = compile(argv, environment, unset)?
     if forged.code != 0 {
       problems += [f"seed {seed} O{opt}: Forge build failed\n{measure.tail(forged.stderr.utf8()?, 1500)}"]
       continue
-    }
-    if wasm {
-      let why = wasm_invalid(exe)?
-      if why != "" {
-        problems += [f"seed {seed} O{opt}: WebAssembly.validate rejects the module: {why}"]
-        exe.remove()?
-        continue
-      }
     }
     let ran = run_exe(settings, exe)?
     guard let got = ran else {
@@ -756,7 +722,7 @@ proc check(settings: Settings, item: Program) -> Result[Checked] {
     if got.stdout != want.stdout or got.code != want.code {
       if !tried_unoptimized {
         tried_unoptimized = true
-        let arbiter = fp"{out}/g{seed}-llvm0{ext}"
+        let arbiter = fp"{out}/g{seed}-llvm0"
         if reference_build(with_target, "0", source, arbiter)?.code == 0 {
           unoptimized = run_exe(settings, arbiter)?
         }
@@ -798,10 +764,9 @@ let parsed = options.parse(
   },
   "tests/torture_gen.xsh",
 )?.require(Options)?
-let pointer = if is_wasm(parsed.target) { 32 } else { 64 }
 
 if parsed.seed != "" and parsed.show {
-  let text = program(parsed.seed as Int, pointer)
+  let text = program(parsed.seed as Int)
   io.write_stdout(text)?
   exit 0
 }
@@ -837,7 +802,7 @@ while next < end {
   let stop = if next + parsed.jobs * 4 < end { next + parsed.jobs * 4 } else { end }
   var programs: List[Program] = []
   for seed in range(stop - next) {
-    programs += [Program(seed: next + seed, source: program(next + seed, pointer))]
+    programs += [Program(seed: next + seed, source: program(next + seed))]
   }
   let checked = programs |> par-map(jobs: parsed.jobs) { |item| check(settings, item) }
   for attempt in checked {

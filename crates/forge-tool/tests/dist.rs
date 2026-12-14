@@ -11,7 +11,7 @@ const FILES: &[(&str, &str)] = &[
     (
         "Cargo.toml",
         "[package]\nname = \"distdemo\"\nversion = \"0.4.2\"\nedition = \"2021\"\n\n\
-         [package.metadata.forge.dist]\ntargets = [\"macos-arm64\", \"linux-x64\", \"wasi\"]\n",
+         [package.metadata.forge.dist]\ntargets = [\"macos-arm64\", \"linux-x64\", \"linux-arm64\"]\n",
     ),
     ("src/main.rs", "fn main() { println!(\"hello from distdemo {}\", env!(\"CARGO_PKG_VERSION\")); }\n"),
     ("README.md", "# distdemo\n"),
@@ -126,20 +126,20 @@ fn dry_run_plans_every_target_and_builds_nothing() {
     assert!(plan.contains("docs:      README.md, LICENSE"), "{plan}");
     assert!(plan.contains("1. aarch64-apple-darwin (macos-arm64)"), "{plan}");
     assert!(plan.contains("2. x86_64-unknown-linux-musl (linux-x64)"), "{plan}");
-    assert!(plan.contains("3. wasm32-wasip1 (wasi)"), "{plan}");
+    assert!(plan.contains("3. aarch64-unknown-linux-musl (linux-arm64)"), "{plan}");
     let manifest = project.join("Cargo.toml");
-    assert!(plan.contains(&format!("forge build --release --target wasm32-wasip1 --manifest-path {}", manifest.display())), "{plan}");
+    assert!(plan.contains(&format!("forge build --release --target aarch64-unknown-linux-musl --manifest-path {}", manifest.display())), "{plan}");
     for artifact in [
         "dist/distdemo-0.4.2-aarch64-apple-darwin.tar.gz (tar.gz)",
         "dist/distdemo-0.4.2-x86_64-unknown-linux-musl.tar.gz (tar.gz)",
-        "dist/distdemo-0.4.2-wasm32-wasip1.wasm (none)",
+        "dist/distdemo-0.4.2-aarch64-unknown-linux-musl.tar.gz (tar.gz)",
     ] {
         assert!(plan.contains(artifact), "{artifact}:\n{plan}");
     }
 
     // The command line wins, and the plan is JSON for scripts.
     let out = sandbox.dist(&[
-        "--dry-run", "--json", "--targets", "all-desktop,wasm", "--out-dir", "out", "--version", "1.0.0-rc.1", "--format", "tar.gz", "--no-strip", "--", "--locked",
+        "--dry-run", "--json", "--targets", "all-desktop,linux-x64-gnu", "--out-dir", "out", "--version", "1.0.0-rc.1", "--format", "tar.gz", "--no-strip", "--", "--locked",
     ]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let plan = json(&out);
@@ -155,7 +155,7 @@ fn dry_run_plans_every_target_and_builds_nothing() {
     let targets = plan["targets"].as_array().unwrap();
     let triples: Vec<&str> = targets.iter().map(|t| t["target"].as_str().unwrap()).collect();
     assert_eq!(triples, [
-        "aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "wasm32-unknown-unknown",
+        "aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-gnu",
     ]);
     for target in targets {
         let triple = target["target"].as_str().unwrap();
@@ -167,7 +167,7 @@ fn dry_run_plans_every_target_and_builds_nothing() {
         assert_eq!(build.last(), Some(&"--locked"));
     }
     assert_eq!(targets[2]["requested"], "all-desktop");
-    assert_eq!(targets[3]["requested"], "wasm");
+    assert_eq!(targets[3]["requested"], "linux-x64-gnu");
 
     // Nothing was compiled or written.
     assert_eq!(names(&project), ["Cargo.toml", "LICENSE", "README.md", "notes.txt", "src"]);
@@ -187,12 +187,12 @@ fn dry_run_plans_every_target_and_builds_nothing() {
     refused(&["--format", "rar"], "unknown format `rar`");
     refused(&["--out-dir", "--dry-run"], "missing value for --out-dir: `--dry-run` is an option");
     refused(&["--dry-run", "--version", "../../1.0"], "`../../1.0` cannot be the version in a file name");
-    refused(&["--dry-run", "--targets", "linux-x64", "--", "--target", "wasi"], "`--target wasi` after `--` conflicts with the targets to build (x86_64-unknown-linux-musl)");
+    refused(&["--dry-run", "--targets", "linux-x64", "--", "--target", "linux-arm64"], "`--target linux-arm64` after `--` conflicts with the targets to build (x86_64-unknown-linux-musl)");
     assert_eq!(names(&project), ["Cargo.toml", "LICENSE", "README.md", "notes.txt", "src"]);
 
     // `forge cross` without a target is `forge dist`.
-    let out = sandbox.command().args(["cross", "--targets", "wasi", "--dry-run"]).output().unwrap();
-    assert!(out.status.success() && text(&out.stdout).contains("1. wasm32-wasip1 (wasi)"), "{}", text(&out.stderr));
+    let out = sandbox.command().args(["cross", "--targets", "linux-arm64", "--dry-run"]).output().unwrap();
+    assert!(out.status.success() && text(&out.stdout).contains("1. aarch64-unknown-linux-musl (linux-arm64)"), "{}", text(&out.stderr));
     let out = sandbox.command().args(["dist", "--help"]).output().unwrap();
     assert!(out.status.success() && text(&out.stdout).contains("forge dist [--targets <LIST>]"));
 }

@@ -85,21 +85,6 @@ pub enum RelocTarget {
     Func(FuncId),
     Data(DataId),
     LibCall(LibCall),
-    /// WebAssembly `__stack_pointer` global.
-    WasmStackPointer,
-    /// WebAssembly `__indirect_function_table` table.
-    WasmIndirectTable,
-    /// WebAssembly indirect-call signature index (into the function's `Wasm` metadata).
-    WasmType(u32),
-    /// WebAssembly object-local unsigned 64x64->high64 multiply helper.
-    WasmUmulhi64,
-    /// WebAssembly `__tls_base` global: the address of the running
-    /// thread's block of thread-local data.
-    WasmTlsBase,
-    /// WebAssembly `__cpp_exception` tag: the exceptions of the Itanium
-    /// C++ ABI, which Rust panics are (one `i32`, the address of the
-    /// `_Unwind_Exception`).
-    WasmCppException,
 }
 
 /// Relocation kinds. Names follow the instruction field being patched, not a
@@ -145,29 +130,10 @@ pub enum RelocKind {
     /// variable's `tls_index` GOT entry, on the `lea rdi` of the
     /// `lea` / `call __tls_get_addr` sequence (which linkers relax).
     X86TlsGd,
-    /// WebAssembly `R_WASM_FUNCTION_INDEX_LEB` (5-byte padded ULEB128).
-    WasmFunctionIndexLeb,
-    /// WebAssembly `R_WASM_TABLE_INDEX_SLEB` (5-byte padded SLEB128).
-    WasmTableIndexSleb,
-    /// WebAssembly `R_WASM_MEMORY_ADDR_LEB` (5-byte padded ULEB128, with addend).
-    WasmMemoryAddrLeb,
-    /// WebAssembly `R_WASM_MEMORY_ADDR_SLEB` (5-byte padded SLEB128, with addend).
-    WasmMemoryAddrSleb,
-    /// WebAssembly `R_WASM_TYPE_INDEX_LEB` (5-byte padded ULEB128).
-    WasmTypeIndexLeb,
-    /// WebAssembly `R_WASM_GLOBAL_INDEX_LEB` (5-byte padded ULEB128).
-    WasmGlobalIndexLeb,
-    /// WebAssembly `R_WASM_TABLE_NUMBER_LEB` (5-byte padded ULEB128).
-    WasmTableNumberLeb,
     /// x86-64 ELF local-exec TLS: absolute thread-pointer offset (`lea r, [r + sym@TPOFF]`).
     X86TpOff32,
     /// x86-64 ELF initial-exec TLS: RIP-relative GOT entry of the offset (`add r, [rip + sym@GOTTPOFF]`).
     X86GotTpOff32,
-    /// WebAssembly `R_WASM_MEMORY_ADDR_TLS_SLEB` (5-byte padded SLEB128,
-    /// with addend): the offset of a thread-local from `__tls_base`.
-    WasmMemoryAddrTlsSleb,
-    /// WebAssembly `R_WASM_TAG_INDEX_LEB` (5-byte padded ULEB128).
-    WasmTagIndexLeb,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -192,16 +158,6 @@ pub enum UnwindInfo {
     CompactUnwindAt { encoding: u32, prologue_offset: u32 },
     /// Raw DWARF CFI instructions of the function's FDE, after the CIE's.
     DwarfCfi(Vec<u8>),
-    /// WebAssembly per-function metadata needed by the Wasm object writer.
-    Wasm {
-        indirect_sigs: Vec<forge_ir::Signature>,
-        uses_stack_pointer: bool,
-        uses_indirect_table: bool,
-        /// The optional WebAssembly features the function's code uses, as
-        /// [`forge_ir::WasmFeatures::bits`]: the object writer declares
-        /// the union over its functions in the `target_features` section.
-        features_used: u8,
-    },
 }
 
 impl UnwindInfo {
@@ -480,9 +436,6 @@ pub trait TargetIsa: Send + Sync {
     /// Backends opt into persistent code caching by providing this key.
     fn cache_features(&self) -> Option<u64> {
         None
-    }
-    fn pointer_bytes(&self) -> u32 {
-        8
     }
     /// Compiles one function. `decls` describes every symbol the function
     /// may reference; it is shared read-only between threads.

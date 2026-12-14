@@ -7,7 +7,7 @@
 //! ```
 //!
 //! Without `PATH`, the project's binary is built (`forge build`) first.
-//! ELF (32/64-bit), Mach-O (64-bit) and WebAssembly files are read
+//! ELF (32/64-bit) and Mach-O (64-bit) files are read
 //! directly (see `binfmt`), and Rust symbols demangled (see `demangle`).
 
 mod binfmt;
@@ -609,7 +609,7 @@ pub fn cmd_with_toolchain(toolchain: Option<&str>, args: &[String]) -> i32 {
             "usage: forge size [PATH] [--release] [--bin NAME] [--target T] [--crates] [--sections]\n\
              \x20                 [-n TOP] [--filter SUBSTR] [--diff BASELINE_OR_BIN] [--save-baseline FILE] [--json]\n\n\
              Without PATH, builds the project's binary with `forge build` and measures it.\n\
-             Reads ELF (32/64-bit), Mach-O (64-bit) and WebAssembly files.\n\
+             Reads ELF (32/64-bit) and Mach-O (64-bit) files.\n\
              \x20 --crates          code size by crate (instead of the largest functions)\n\
              \x20 --sections        sections only\n\
              \x20 -n TOP            rows of the function and crate tables (default 20; 0: all)\n\

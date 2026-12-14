@@ -95,9 +95,6 @@ pub(crate) fn shrink_wrap_env_enabled() -> bool {
 /// `forge_codegen::stack_protect::needs_canary`), which disables machine
 /// shrink-wrapping.
 fn has_stack_canary(f: &Function) -> bool {
-    if f.ptr_32 {
-        return false;
-    }
     match f.stack_protector {
         StackProtector::None => false,
         StackProtector::Basic => f.slots.iter().any(|s| s.align <= 1 && s.size >= 8),
@@ -107,11 +104,11 @@ fn has_stack_canary(f: &Function) -> bool {
 }
 
 /// Whether machine-level shrink-wrapping is expected to run for `f` on the
-/// current target. When shrink-wrapping is disabled (wasm32 targets, variadic
+/// current target. When shrink-wrapping is disabled (variadic
 /// functions, stack-protector functions, or `FORGE_NO_SHRINK_WRAP=1`),
 /// `fastpath` keeps its existing `.slow` outlining behavior.
-fn shrink_wrap_applies(f: &Function, target_shrink_wrap: bool) -> bool {
-    target_shrink_wrap && f.sig.variadic_from.is_none() && !has_stack_canary(f)
+fn shrink_wrap_applies(f: &Function, shrink_wrap: bool) -> bool {
+    shrink_wrap && f.sig.variadic_from.is_none() && !has_stack_canary(f)
 }
 
 /// May the code generator need a frame for `i`: a call, or what it lowers
@@ -793,7 +790,7 @@ fn slow_half(f: &Function, p: &Plan, name: &str) -> (Function, bool) {
                 } else if let Some(&nv) = direct.get(&a) {
                     subst.push((a, nv));
                 } else if let Some(&slot) = slots.get(&a) {
-                    let ptr_ty = g.ptr_ty();
+                    let ptr_ty = Type::I64;
                     let (ai, av) = make1(&mut g, InstData::StackAddr { slot, offset: 0 }, ptr_ty);
                     let (li, lv) = make1(&mut g, InstData::Load { ty: f.value_type(a), flags, addr: av, offset: 0 }, f.value_type(a));
                     prep.extend([ai, li]);
@@ -816,7 +813,7 @@ fn slow_half(f: &Function, p: &Plan, name: &str) -> (Function, bool) {
         g.blocks[b.index()].insts = new;
     }
     let store = |g: &mut Function, v: Value, slot: StackSlot| {
-        let ptr_ty = g.ptr_ty();
+        let ptr_ty = Type::I64;
         let (ai, av) = make1(g, InstData::StackAddr { slot, offset: 0 }, ptr_ty);
         let si = g.make_inst(InstData::Store { flags, value: v, addr: av, offset: 0 }, &[]);
         [ai, si]
@@ -970,8 +967,8 @@ fn split_address_edges(f: &mut Function) -> bool {
     changed
 }
 
-pub fn run(m: &mut Module, level: OptLevel, target_shrink_wrap: bool) -> bool {
-    !disabled() && run_with(m, level, Budget { cost: max_cost(), shared: max_shared() }, target_shrink_wrap && shrink_wrap_env_enabled())
+pub fn run(m: &mut Module, level: OptLevel) -> bool {
+    !disabled() && run_with(m, level, Budget { cost: max_cost(), shared: max_shared() }, shrink_wrap_env_enabled())
 }
 
 /// [`run`] with what a split may cost.

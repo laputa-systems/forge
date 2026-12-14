@@ -49,7 +49,7 @@ pub(crate) enum Slot {
 /// The contents a load of `ty` at `off` in `d` always sees, when `d` is
 /// non-preemptible read-only data defined here and the load stays inside it.
 /// A relocation is only read whole.
-pub(crate) fn read_slot(decls: &ModuleDecls, ptr_32: bool, d: DataId, off: i64, ty: Type) -> Option<Slot> {
+pub(crate) fn read_slot(decls: &ModuleDecls, d: DataId, off: i64, ty: Type) -> Option<Slot> {
     let dd = decls.datas.get(d.index())?;
     // Only non-preemptible definitions: `Weak` can be overridden at link time,
     // and `Export` can be interposed across ELF shared objects.
@@ -64,17 +64,11 @@ pub(crate) fn read_slot(decls: &ModuleDecls, ptr_32: bool, d: DataId, off: i64, 
     if off < 0 || end > dd.bytes.len() as i64 {
         return None;
     }
-    let ptr_ty = if ptr_32 { Type::I32 } else { Type::I64 };
-    let ptr_size = ptr_ty.bytes() as i64;
     let mut matched: Option<Slot> = None;
     for r in &dd.relocs {
         let ro = r.offset as i64;
-        if ro < end && off < ro + ptr_size {
-            if matched.is_some() || ro != off || ty != ptr_ty {
-                return None;
-            }
-            // A wasm function "address" is a table index: no arithmetic on it.
-            if ptr_32 && matches!(r.target, Symbol::Func(_)) && r.addend != 0 {
+        if ro < end && off < ro + 8 {
+            if matched.is_some() || ro != off || ty != Type::I64 {
                 return None;
             }
             matched = Some(Slot::Addr(r.target, i32::try_from(r.addend).ok()?));
@@ -90,7 +84,7 @@ pub(crate) fn read_slot(decls: &ModuleDecls, ptr_32: bool, d: DataId, off: i64, 
 
 /// The `len` bytes at `off` in the read-only data `d`, if the definition
 /// is final (as for [`read_slot`]) and no relocation writes any of them.
-pub(crate) fn read_plain_bytes(decls: &ModuleDecls, ptr_32: bool, d: DataId, off: i64, len: usize) -> Option<&[u8]> {
+pub(crate) fn read_plain_bytes(decls: &ModuleDecls, d: DataId, off: i64, len: usize) -> Option<&[u8]> {
     let dd = decls.datas.get(d.index())?;
     if dd.kind != DataKind::ReadOnly || !matches!(dd.linkage, Linkage::Local | Linkage::Hidden) {
         return None;
@@ -99,8 +93,7 @@ pub(crate) fn read_plain_bytes(decls: &ModuleDecls, ptr_32: bool, d: DataId, off
     if off < 0 || end > dd.bytes.len() as i64 {
         return None;
     }
-    let ptr_size = if ptr_32 { 4 } else { 8 };
-    if dd.relocs.iter().any(|r| (r.offset as i64) < end && off < r.offset as i64 + ptr_size) {
+    if dd.relocs.iter().any(|r| (r.offset as i64) < end && off < r.offset as i64 + 8) {
         return None;
     }
     Some(&dd.bytes[off as usize..end as usize])
@@ -174,7 +167,6 @@ impl Walk<'_> {
     }
 
     fn follow(&mut self, f: &Function, v: Value) -> Option<(Targets, usize)> {
-        let norm = |off: i64| if f.ptr_32 { i64::from(off as i32) } else { off };
         match f.value_def(v) {
             ValueDef::Param(b, k) => {
                 if Some(b) == self.entry {
@@ -227,9 +219,9 @@ impl Walk<'_> {
                     if low != CLOSED && k != 0 {
                         return None;
                     }
-                    Some((set.into_iter().map(|(s, o)| (s, norm(o.wrapping_add(k)))).collect(), low))
+                    Some((set.into_iter().map(|(s, o)| (s, o.wrapping_add(k))).collect(), low))
                 }
-                InstData::Load { ty, flags, addr, offset } if !flags.contains(MemFlags::VOLATILE) && ty == f.ptr_ty() => {
+                InstData::Load { ty, flags, addr, offset } if !flags.contains(MemFlags::VOLATILE) && ty == Type::I64 => {
                     let (tables, low) = self.targets(f, addr)?;
                     if low != CLOSED || tables.is_empty() {
                         return None;
@@ -237,7 +229,7 @@ impl Walk<'_> {
                     let mut set = Targets::new();
                     for (sym, o) in tables {
                         let Symbol::Data(d) = sym else { return None };
-                        let Slot::Addr(t, addend) = read_slot(self.decls, f.ptr_32, d, norm(o.wrapping_add(i64::from(offset))), ty)? else {
+                        let Slot::Addr(t, addend) = read_slot(self.decls, d, o.wrapping_add(i64::from(offset)), ty)? else {
                             return None;
                         };
                         if !add(&mut set, (t, i64::from(addend))) {
@@ -292,7 +284,7 @@ fn joined_slot(w: &mut Walk, f: &Function, ty: Type, addr: Value, offset: i32) -
     for (sym, o) in tables {
         let Symbol::Data(d) = sym else { return None };
         let at = o.wrapping_add(off);
-        let s = read_slot(w.decls, f.ptr_32, d, if f.ptr_32 { i64::from(at as i32) } else { at }, ty)?;
+        let s = read_slot(w.decls, d, at, ty)?;
         if slot.is_some_and(|prev| prev != s) {
             return None;
         }
@@ -310,7 +302,7 @@ pub(crate) fn run(f: &mut Function, decls: &ModuleDecls) -> bool {
     let mut aliased = false;
     // A block parameter that is one address on every edge is that address
     // (so that the callees it is passed to, and the stores of it, see it).
-    let ptr_ty = f.ptr_ty();
+    let ptr_ty = Type::I64;
     for bi in 0..f.layout.len() {
         let b = f.layout[bi];
         if Some(b) == entry || f.blocks[b.index()].params.is_empty() {

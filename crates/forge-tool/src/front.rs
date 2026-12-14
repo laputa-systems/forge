@@ -411,28 +411,6 @@ fn cargo_config_mentions_from(cwd: &Path, needles: &[&str]) -> bool {
     false
 }
 
-/// Does `flags` (rust flags, or a cargo configuration) name what turns
-/// WebAssembly exception handling on: `+exception-handling`, or the
-/// `bleeding-edge` CPU, which has it?
-fn mentions_wasm_exception_handling(flags: &str) -> bool {
-    flags.contains("+exception-handling") || flags.contains("bleeding-edge")
-}
-
-/// May the rust flags of a build run from `cwd` with the cargo arguments
-/// `cargo` turn `exception-handling` on for wasm32? Those of the
-/// environment (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`,
-/// `CARGO_BUILD_RUSTFLAGS`, `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`), of a
-/// `--config` argument and of the cargo configuration files. Forge then
-/// compiles the wasm32 units that unwind with the feature, and the wrapper
-/// decides for each unit from the flags rustc gets
-/// ([`crate::wrapper::wasm_exception_handling`]).
-fn wasm_exception_handling_possible(cwd: &Path, cargo: &[String]) -> bool {
-    std::env::vars_os().any(|(name, value)| {
-        name.to_str().is_some_and(|name| name.ends_with("RUSTFLAGS")) && value.to_str().is_some_and(mentions_wasm_exception_handling)
-    }) || cargo.iter().any(|arg| mentions_wasm_exception_handling(arg))
-        || cargo_config_mentions_from(cwd, &["+exception-handling", "bleeding-edge"])
-}
-
 /// Does a cargo configuration file that applies here (`.cargo/config.toml`
 /// of this directory and its parents, and of `CARGO_HOME`) contain one of
 /// `needles`?
@@ -617,47 +595,6 @@ fn doctest_backend_flag(flag: &str) -> Option<&str> {
     let option = flag.strip_prefix("-Z").unwrap_or(flag);
     let (name, backend) = option.split_once('=').unwrap_or((option, ""));
     crate::wrapper::same_flag_name(name, "codegen-backend").then_some(backend)
-}
-
-/// Drop the backend flag Forge added if this rustdoc invocation unwinds for
-/// wasm32 without exception handling
-/// ([`crate::wrapper::wasm_exception_handling`]), or asks for WebAssembly
-/// 1.0 (MVP) code ([`crate::wrapper::wasm1_feature`]). Cargo's rustdoc
-/// flags apply to every selected target.
-pub(super) fn gate_doctest_backend(args: &mut Vec<OsString>, backend_flag: &OsStr, host: &str) {
-    let mut target = host;
-    let mut panic_abort = false;
-    let mut codegen_options = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        let Some(arg) = arg.to_str() else { continue };
-        let explicit_target = match arg {
-            "--target" => iter.next().and_then(|value| value.to_str()),
-            _ => arg.strip_prefix("--target="),
-        };
-        if let Some(value) = explicit_target {
-            target = value;
-            continue;
-        }
-        let codegen = match arg {
-            "-C" | "--codegen" => iter.next().and_then(|value| value.to_str()),
-            _ => arg.strip_prefix("-C").or_else(|| arg.strip_prefix("--codegen=")),
-        };
-        if let Some(option) = codegen {
-            codegen_options.push(("-C", option));
-            if let Some(value) = option.strip_prefix("panic=") {
-                panic_abort = value == "abort";
-            }
-        }
-    }
-    let wasm = crate::wrapper::is_wasm32(target);
-    let wasm_eh = wasm && crate::wrapper::wasm_exception_handling(codegen_options.iter().copied());
-    let wasm1 = wasm && crate::wrapper::wasm1_feature(codegen_options.into_iter()).is_some();
-    if (wasm1 || !crate::wrapper::allows_forge_unwind(target, panic_abort, wasm_eh))
-        && let Some(index) = args.iter().rposition(|arg| arg == backend_flag)
-    {
-        args.remove(index);
-    }
 }
 
 pub(crate) fn read_manifest(dir: &Path) -> Option<toml_edit::Document<String>> {
@@ -2383,7 +2320,7 @@ fn forge_backend(args: &CargoArgs, tc: &Toolchain) -> Result<(PathBuf, Vec<Strin
 ///
 /// Opt-in: measured on synbench and realworld, a Forge-built std makes the
 /// binary larger and slower than the toolchain's LLVM-built one today.
-fn build_std_args(parsed: &CargoArgs, tc: &Toolchain, targets: &[String], wasm_unwind: bool) -> Result<Vec<String>, String> {
+fn build_std_args(parsed: &CargoArgs, tc: &Toolchain, targets: &[String]) -> Result<Vec<String>, String> {
     if !tc.nightly() {
         return Err("requires a nightly toolchain".into());
     }
@@ -2397,18 +2334,7 @@ fn build_std_args(parsed: &CargoArgs, tc: &Toolchain, targets: &[String], wasm_u
     if !sysroot.join("lib/rustlib/src/rust/library/std/Cargo.toml").exists() {
         return Err("the toolchain has no `rust-src` component (`rustup component add rust-src`)".into());
     }
-    // WebAssembly aborts unless the build unwinds with exception handling
-    // (`wasm_unwind`): `panic_unwind` does not build there otherwise, and
-    // cargo builds what the program needs from `std,panic_abort`. One
-    // `-Zbuild-std` list serves every target of the build, so wasm32 next
-    // to a native target (which needs `panic_unwind`) has none that fits.
-    let all = || targets.iter().map(String::as_str).chain(targets.is_empty().then_some(tc.host()));
-    let wasm = all().filter(|t| t.starts_with("wasm32")).count();
-    if wasm != 0 && wasm != all().count() {
-        return Err("wasm32 and native targets in one build (build them separately)".into());
-    }
-    let crates = if wasm != 0 && !wasm_unwind { "std,panic_abort" } else { "std,panic_unwind,panic_abort" };
-    let mut extra = vec![format!("-Zbuild-std={crates}")];
+    let mut extra = vec!["-Zbuild-std=std,panic_unwind,panic_abort".to_string()];
     if targets.is_empty() {
         // `-Zbuild-std` needs an explicit target: the binary goes to
         // `target/<triple>/<profile>` instead of `target/<profile>`.
@@ -5058,32 +4984,20 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
             let profile = profile_settings(manifest.as_deref(), &parsed.profile);
             let configured = std::env::var(&var).ok();
             let panic = configured.as_deref().or(profile.panic).unwrap_or("unwind");
-            let wasm_target = targets.iter().any(|t| crate::wrapper::is_wasm32(t));
             // Doc tests: rustdoc compiles them itself, without the wrapper.
             let doc_flags = (kind == Kind::Tests).then(|| {
                 let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
                 let in_config = cargo_config_mentions_from(&cwd, &["rustdocflags"]);
                 doctest_flags(var("CARGO_ENCODED_RUSTDOCFLAGS").as_deref(), var("RUSTDOCFLAGS").as_deref(), in_config, &plugin.to_string_lossy())
             });
-            let rustdoc_wrapper = rustdoc.is_file().then(|| std::env::current_exe().ok()).flatten();
             // The target code this build gives to LLVM, known before
             // anything is changed: `--no-llvm-fallback` stops here.
             // (A check has no target code to give.)
             let mut llvm_units: Vec<&str> = Vec::new();
-            // wasm32 code that unwinds is Forge's with exception handling:
-            // the wrapper decides for each unit when the flags may enable it.
-            let wasm_unwind = wasm_target && (panic != "abort" || kind == Kind::Tests);
-            let wasm_eh = wasm_unwind && wasm_exception_handling_possible(&cwd, &parsed.cargo);
-            if generates_code && wasm_unwind && !wasm_eh {
-                llvm_units.push("wasm32 units without -Cpanic=abort or -Ctarget-feature=+exception-handling use LLVM");
-            }
             if runs_doctests(parsed) {
                 let forge_plugin = plugin.to_string_lossy();
                 match &doc_flags {
                     Some(None) => llvm_units.push("rustdocflags are set in a cargo config: doc tests are compiled with LLVM"),
-                    Some(Some((_, true))) if wasm_target && rustdoc_wrapper.is_none() => {
-                        llvm_units.push("cannot wrap rustdoc: doc tests are compiled with LLVM");
-                    }
                     // The user's choice, without the option.
                     Some(Some((flags, false))) if strict && doctest_backend(flags) != Some(forge_plugin.as_ref()) => {
                         llvm_units.push("rustdocflags select another codegen backend (-Zcodegen-backend): doc tests are compiled with it");
@@ -5204,31 +5118,15 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
                 let doctests = runs_doctests(parsed);
                 match doc_flags {
                     Some((flags, added_backend)) => {
-                        let mut forward_flags = true;
                         if added_backend && rustdoc.is_file() {
                             cmd.env("__FORGE_RUSTDOC_BACKEND_FLAG", format!("-Zcodegen-backend={}", plugin.display()));
-                        }
-                        if added_backend && wasm_target {
-                            // LLVM doc tests need the native objects even
-                            // when some libraries were built with panic=abort.
-                            if doctests {
-                                keep_native_code(&mut cmd);
-                            }
-                            match &rustdoc_wrapper {
-                                Some(exe) => {
-                                    cmd.env("RUSTDOC", exe).env("__FORGE_RUSTDOC", &rustdoc);
-                                }
-                                None => forward_flags = false,
-                            }
                         }
                         // Another backend's doc tests link the libraries'
                         // own objects.
                         if doctests && doctest_backend(&flags) != Some(plugin.to_string_lossy().as_ref()) {
                             keep_native_code(&mut cmd);
                         }
-                        if forward_flags {
-                            cmd.env("CARGO_ENCODED_RUSTDOCFLAGS", flags);
-                        }
+                        cmd.env("CARGO_ENCODED_RUSTDOCFLAGS", flags);
                     }
                     None => {
                         // They link the libraries' own objects.
@@ -5239,7 +5137,7 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
                 }
             }
             if generates_code && !install_bins && std::env::var("FORGE_BUILD_STD").is_ok_and(|v| !v.is_empty() && v != "0") {
-                match build_std_args(parsed, &tc, &targets, wasm_eh && panic != "abort") {
+                match build_std_args(parsed, &tc, &targets) {
                     Ok(args) => cargo_args = args,
                     Err(why) => note(&format!("FORGE_BUILD_STD: {why}: linking the toolchain's std")),
                 }
@@ -7734,57 +7632,6 @@ mod tests {
     }
 
     #[test]
-    fn doctest_backend_gate_uses_each_rustdoc_invocations_target_and_panic_strategy() {
-        let backend_flag = "-Zcodegen-backend=/forge/plugin";
-        let keeps_backend = |host, flags: &[&str]| {
-            let mut args: Vec<OsString> = ["--test", "src/lib.rs"].into_iter()
-                .chain(flags.iter().copied()).chain([backend_flag]).map(OsString::from).collect();
-            gate_doctest_backend(&mut args, OsStr::new(backend_flag), host);
-            assert_eq!(args[1], "src/lib.rs");
-            args.iter().any(|arg| arg == backend_flag)
-        };
-        let arm = "aarch64-unknown-linux-gnu";
-        let x64 = "x86_64-unknown-linux-gnu";
-        // Native targets keep the backend, whether they unwind or abort.
-        assert!(keeps_backend(x64, &["--target", arm]));
-        assert!(keeps_backend(arm, &[]));
-        assert!(keeps_backend(x64, &["--target=aarch64-unknown-linux-gnu", "-Cpanic=abort"]));
-        assert!(keeps_backend(arm, &["-C", "panic=abort"]));
-        assert!(keeps_backend(arm, &["-Cpanic=abort", "--codegen=panic=unwind"]));
-        // wasm32 doc tests that unwind are LLVM's, unless they do with
-        // exception handling.
-        assert!(!keeps_backend(x64, &["--target=wasm32-unknown-unknown"]));
-        assert!(keeps_backend(x64, &["--target=wasm32-unknown-unknown", "-Ctarget-feature=+exception-handling"]));
-        assert!(keeps_backend(x64, &["--target=wasm32-wasip1", "-C", "target-cpu=bleeding-edge"]));
-        assert!(!keeps_backend(x64, &["--target=wasm32-wasip1", "-Ctarget-feature=+exception-handling", "-Ctarget-feature=-exception-handling"]));
-        assert!(mentions_wasm_exception_handling("-Cpanic=unwind -Ctarget-feature=+simd128,+exception-handling"));
-        assert!(mentions_wasm_exception_handling("rustflags = [\"-Ctarget-cpu=bleeding-edge\"]"));
-        assert!(!mentions_wasm_exception_handling("-Cpanic=unwind -Ctarget-feature=-exception-handling"));
-        assert!(keeps_backend(x64, &["--target=wasm32-wasip1", "-Cpanic=abort"]));
-        assert!(!keeps_backend(x64, &["--target=wasm32-wasip1", "-Cpanic=abort", "--codegen=panic=unwind"]));
-        // So are the ones that ask for WebAssembly 1.0 (MVP) code.
-        let wasm = |flags: &[&str]| keeps_backend(x64, &[&["--target=wasm32-wasip1", "-Cpanic=abort"], flags].concat());
-        assert!(wasm(&["-Ctarget-cpu=generic", "-Ctarget-feature=+simd128"]));
-        assert!(wasm(&["-C", "target-feature=-simd128"]));
-        assert!(!wasm(&["-Ctarget-cpu=mvp"]));
-        assert!(!wasm(&["-C", "target-cpu=mvp"]));
-        assert!(!wasm(&["--codegen=target_cpu=mvp"]));
-        assert!(wasm(&["-Ctarget-cpu=mvp", "-C", "target-cpu=generic"]));
-        assert!(!wasm(&["-Ctarget-cpu=lime1"]));
-        assert!(wasm(&["-Ctarget-cpu=lime1", "-Ctarget-feature=+bulk-memory,+reference-types"]));
-        assert!(!wasm(&["-C", "target-cpu=native"]));
-        for feature in ["bulk-memory", "bulk-memory-opt", "sign-ext", "nontrapping-fptoint", "mutable-globals", "multivalue"] {
-            assert!(!wasm(&[&format!("-Ctarget-feature=-{feature}")]), "{feature}");
-            assert!(!wasm(&["-C", &format!("target-feature=+simd128,-{feature}")]), "{feature}");
-            assert!(wasm(&[&format!("-Ctarget-feature=-{feature}"), "--codegen", &format!("target_feature=+{feature}")]), "{feature}");
-        }
-        assert!(wasm(&["-Ctarget-feature=-bulk-memory,+bulk-memory"]));
-        assert!(!wasm(&["-Ctarget-feature=+bulk-memory,-bulk-memory"]));
-        // Another target's flags are not read as WebAssembly's.
-        assert!(keeps_backend(arm, &["-Ctarget-cpu=mvp", "-Ctarget-feature=-sign-ext"]));
-    }
-
-    #[test]
     fn doc_tests_run_as_cargo_decides() {
         for runs in ["test", "t -p foo --release", "test --doc", "test --lib --doc", "test -- --bins --no-run", "+stable test --features=x"] {
             assert!(runs_doctests(&parse(runs)), "{runs}");
@@ -7839,12 +7686,12 @@ mod tests {
         assert_eq!(a.cargo, ["test", "-p", "foo", "--", "--no-llvm-fallback"]);
         assert!(a.no_llvm_fallback);
 
-        let a = parse("+stable -Z unstable-options --config x=1 test --profile=ci --target wasm32-wasip1 -q -- --llvm --nocapture");
+        let a = parse("+stable -Z unstable-options --config x=1 test --profile=ci --target aarch64-unknown-linux-musl -q -- --llvm --nocapture");
         assert_eq!(a.toolchain.as_deref(), Some("stable"));
         assert_eq!(a.subcommand.as_deref(), Some("test"));
-        assert_eq!(a.cargo.join(" "), "-Z unstable-options --config x=1 test --profile=ci --target wasm32-wasip1 -q -- --llvm --nocapture");
+        assert_eq!(a.cargo.join(" "), "-Z unstable-options --config x=1 test --profile=ci --target aarch64-unknown-linux-musl -q -- --llvm --nocapture");
         assert!(!a.llvm, "arguments after -- belong to the test binary");
-        assert_eq!((a.profile.as_str(), a.targets.as_slice(), a.quiet), ("ci", &["wasm32-wasip1".to_string()][..], true));
+        assert_eq!((a.profile.as_str(), a.targets.as_slice(), a.quiet), ("ci", &["aarch64-unknown-linux-musl".to_string()][..], true));
 
         let a = parse("run --profile bench-fast --target=aarch64-apple-darwin");
         assert_eq!((a.profile.as_str(), a.targets[0].as_str()), ("bench-fast", "aarch64-apple-darwin"));
@@ -8360,7 +8207,7 @@ mod tests {
             source: Source::Nightly,
         };
         // No rust-src in that toolchain.
-        assert!(build_std_args(&parse("build --release"), &tc, &[], false).is_err());
+        assert!(build_std_args(&parse("build --release"), &tc, &[]).is_err());
         let dir = std::env::temp_dir().join(format!("forge-build-std-{}", std::process::id()));
         let lib = dir.join("lib/rustlib/src/rust/library/std");
         fs::create_dir_all(&lib).unwrap();
@@ -8368,9 +8215,9 @@ mod tests {
         let tc = Toolchain { cargo: dir.join("bin/cargo"), rustc: dir.join("bin/rustc"), ..tc };
         let args = |s: &str| {
             let parsed = parse(s);
-            build_std_args(&parsed, &tc, &parsed.targets, false).map(|a| a.join(" "))
+            build_std_args(&parsed, &tc, &parsed.targets).map(|a| a.join(" "))
         };
-        let configured = build_std_args(&parse("build --release"), &tc, &["aarch64-unknown-linux-musl".into()], false).unwrap();
+        let configured = build_std_args(&parse("build --release"), &tc, &["aarch64-unknown-linux-musl".into()]).unwrap();
         assert!(!configured.iter().any(|a| a.starts_with("--target")));
         assert_eq!(args("build --release").unwrap(), "build --release -Zbuild-std=std,panic_unwind,panic_abort --target=aarch64-apple-darwin");
         assert_eq!(
@@ -8378,17 +8225,6 @@ mod tests {
             "run --target aarch64-apple-darwin -Zbuild-std=std,panic_unwind,panic_abort -- --flag x"
         );
         assert_eq!(args("build -Zbuild-std=core --target x").unwrap(), "build -Zbuild-std=core --target x");
-        let wasm = build_std_args(&parse("build --release"), &tc, &["wasm32-wasip1".into()], false).unwrap();
-        assert_eq!(wasm.join(" "), "build --release -Zbuild-std=std,panic_abort");
-        // A wasm32 build that unwinds (exception handling) needs it too.
-        let unwinds = build_std_args(&parse("build --release"), &tc, &["wasm32-wasip1".into()], true).unwrap();
-        assert_eq!(unwinds.join(" "), "build --release -Zbuild-std=std,panic_unwind,panic_abort");
-        // No `-Zbuild-std` list fits wasm32 and a native target at once:
-        // `panic_unwind` does not build for wasm32, the native one needs it.
-        let mixed = build_std_args(&parse("build"), &tc, &["wasm32-unknown-unknown".into(), "aarch64-apple-darwin".into()], false);
-        assert!(mixed.unwrap_err().contains("wasm32 and native"));
-        let both = build_std_args(&parse("build"), &tc, &["wasm32-unknown-unknown".into(), "wasm32-wasip1".into()], false).unwrap();
-        assert_eq!(both.join(" "), "build -Zbuild-std=std,panic_abort");
         assert!(args("test").is_err() && args("install --path .").is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -8683,8 +8519,6 @@ mod tests {
             "x86_64-unknown-linux-gnux32",
             "aarch64_be-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu_ilp32",
-            "wasm32-unknown-unknown",
-            "wasm32-wasip1",
             "i686-unknown-linux-gnu",
         ] {
             assert!(!is_deferred_target(no), "{no}");
@@ -8721,7 +8555,7 @@ mod tests {
         let never = || -> Vec<String> { panic!("no cfg is needed") };
 
         let config = toml_edit::Document::parse(r#"
-            target.wasm32-wasip1.runner = "wasmtime  run --dir=."
+            target.aarch64-unknown-linux-gnu.runner = "qemu-aarch64  -L /sysroot"
             target.'cfg(target_os = "macos")'.runner = "wine"
             target.'cfg(unix)'.linker = "cc"
             target.'cfg(unix)'.runner = ["env", "A=1 2"]
@@ -8729,7 +8563,7 @@ mod tests {
             target.'cfg(not a cfg'.runner = "x"
         "#).unwrap();
         // The triple's own table wins, and rustc is not asked for its cfgs.
-        assert_eq!(runner_in(&config, cwd, "wasm32-wasip1", never), words(&["wasmtime", "run", "--dir=."]));
+        assert_eq!(runner_in(&config, cwd, "aarch64-unknown-linux-gnu", never), words(&["qemu-aarch64", "-L", "/sysroot"]));
         // A table without a runner leaves it to the cfg ones; an array keeps its words whole.
         assert_eq!(runner_in(&config, cwd, "x86_64-unknown-linux-gnu", unix), words(&["env", "A=1 2"]));
         assert_eq!(runner_in(&config, cwd, "aarch64-apple-darwin", || vec!["target_os=\"macos\"".to_string()]), words(&["wine"]));

@@ -563,8 +563,6 @@ impl<'a> P<'a> {
                     return self.err("function alignment exceeds 2^29");
                 }
                 d.align = align;
-            } else if self.eat_ident("wasmimport") {
-                d.wasm_import = Some(Box::new(crate::WasmImport { module: self.string()?, name: self.string()? }));
             } else {
                 break;
             }
@@ -612,7 +610,6 @@ pub fn parse_module(src: &str) -> Result<Module, ParseError> {
             p.pos += 1;
             let kw = chunk.word(at, len);
             match kw {
-                "ptr32" => m.decls.ptr_32 = true,
                 "unwind" => m.decls.unwind = true,
                 "no_trap_after_noreturn" => m.decls.no_trap_after_noreturn = true,
                 "unreachable_traps" => m.decls.unreachable_traps = true,
@@ -675,8 +672,6 @@ pub fn parse_module(src: &str) -> Result<Module, ParseError> {
                     }
                     data_aliases.push((name, linkage, target));
                 }
-                // `wasm_simd` and the other wasm feature keywords.
-                _ if let Some(feature) = crate::WasmFeatures::from_keyword(kw) => m.decls.wasm_features.insert(feature),
                 _ => return p.err(format!("unknown top-level item {kw}")),
             }
         }
@@ -728,7 +723,7 @@ pub fn parse_module(src: &str) -> Result<Module, ParseError> {
         };
         while p.eat_ident("reloc") {
             let offset: u32 = p.integer("relocation offset")?;
-            if zeroed || bytes.len().saturating_sub(offset as usize) < m.decls.ptr_bytes() as usize {
+            if zeroed || bytes.len().saturating_sub(offset as usize) < 8 {
                 return p.err("relocation has no initialized pointer-sized slot");
             }
             let target = symbol_ref(&mut p, &m.decls)?;
@@ -877,7 +872,7 @@ impl<'a> FnCtx<'a> {
 }
 
 fn parse_body(p: &mut P<'_>, decls: &ModuleDecls, decl: &FuncDecl) -> R<Function> {
-    let mut f = Function::new_with_ptr(decl.name.clone(), decl.sig.clone(), decls.ptr_32);
+    let mut f = Function::new(decl.name.clone(), decl.sig.clone());
     let number_limit = match p.lexed.toks[p.pos - 1] {
         Tok::OpenBrace(Some(end)) => end.get() - p.pos,
         _ => 0,
@@ -1308,7 +1303,7 @@ fn parse_inst<'a>(p: &mut P<'a>, f: &mut Function, cx: &mut FnCtx<'a>, decls: &M
             let offset = p.offset()?;
             f.make_inst(InstData::Store { flags: fl, value, addr, offset }, &[])
         }
-        "variadic_start" => f.make_inst(InstData::VariadicStart, &[f.ptr_ty()]),
+        "variadic_start" => f.make_inst(InstData::VariadicStart, &[Type::I64]),
         "stack_addr" => {
             let s = p.ident()?;
             let slot = s.strip_prefix("ss").and_then(|n| n.parse::<usize>().ok()).map_or_else(|| p.err("bad stack slot"), Ok)?;
@@ -1316,7 +1311,7 @@ fn parse_inst<'a>(p: &mut P<'a>, f: &mut Function, cx: &mut FnCtx<'a>, decls: &M
                 return p.err("undefined stack slot");
             }
             let offset = p.offset()?;
-            f.make_inst(InstData::StackAddr { slot: StackSlot::new(slot), offset }, &[f.ptr_ty()])
+            f.make_inst(InstData::StackAddr { slot: StackSlot::new(slot), offset }, &[Type::I64])
         }
         "lifetime_start" | "lifetime_end" => {
             let s = p.ident()?;
@@ -1330,10 +1325,10 @@ fn parse_inst<'a>(p: &mut P<'a>, f: &mut Function, cx: &mut FnCtx<'a>, decls: &M
         "symbol_addr" => {
             let sym = symref(p)?;
             let offset = p.offset()?;
-            f.make_inst(InstData::SymbolAddr { sym, offset }, &[f.ptr_ty()])
+            f.make_inst(InstData::SymbolAddr { sym, offset }, &[Type::I64])
         }
         "tls_addr" => match symref(p)? {
-            Symbol::Data(data) => f.make_inst(InstData::TlsAddr { data }, &[f.ptr_ty()]),
+            Symbol::Data(data) => f.make_inst(InstData::TlsAddr { data }, &[Type::I64]),
             _ => return p.err("tls_addr needs a data symbol"),
         },
         "call" => {
@@ -1452,7 +1447,7 @@ fn parse_inst<'a>(p: &mut P<'a>, f: &mut Function, cx: &mut FnCtx<'a>, decls: &M
             let args = f.make_list(&vals);
             f.make_inst(InstData::Return { args }, &[])
         }
-        "landingpad" => f.make_inst(InstData::LandingPad, &[f.ptr_ty()]),
+        "landingpad" => f.make_inst(InstData::LandingPad, &[Type::I64]),
         "invoke" => {
             let normal = parse_bc(p, f, cx)?;
             comma!();

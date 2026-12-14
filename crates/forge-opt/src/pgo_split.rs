@@ -111,7 +111,7 @@ struct RegionPlan {
 /// Outlines qualifying zero-count cold regions from hot functions across `m`.
 pub fn run(m: &mut Module) -> PgoSplitStats {
     let mut stats = PgoSplitStats::default();
-    if disabled() || m.decls.ptr_32 {
+    if disabled() {
         return stats;
     }
 
@@ -678,7 +678,7 @@ fn try_build_region(
 }
 
 fn build_cold_function(f: &Function, plan: &RegionPlan, cold_name: &str) -> (Function, Signature, bool) {
-    let ptr_ty = f.ptr_ty();
+    let ptr_ty = Type::I64;
     let mut sig = Signature {
         params: plan
             .live_ins
@@ -703,7 +703,7 @@ fn build_cold_function(f: &Function, plan: &RegionPlan, cold_name: &str) -> (Fun
         }
     }
 
-    let mut cold = Function::new_with_ptr(cold_name, sig.clone(), f.ptr_32);
+    let mut cold = Function::new(cold_name, sig.clone());
     cold.aarch64_fp16 = f.aarch64_fp16;
     cold.stack_protector = f.stack_protector;
     cold.opt_size = f.opt_size;
@@ -923,7 +923,7 @@ fn rewrite_caller_for_region(f: &mut Function, plan: &RegionPlan, cold_id: FuncI
         crate::util::drop_lifetimes_where(f, |s| unscope.contains(&s));
     }
     let stub = plan.entry;
-    let ptr_ty = f.ptr_ty();
+    let ptr_ty = Type::I64;
     let ret_tys: SmallVec<[Type; 4]> = match plan.exit {
         ExitKind::Return => f.sig.returns.iter().map(|r| r.ty).collect(),
         ExitKind::Diverge => SmallVec::new(),

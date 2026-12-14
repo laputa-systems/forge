@@ -142,12 +142,6 @@ fn nonempty_copies(f: &Function, cfg: &forge_ir::analysis::Cfg) -> BitSet {
 }
 
 pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
-    // On wasm32 (32-bit addresses) a copy is one `memory.copy`: the size
-    // tests and word moves would cost more instructions and bytes than the
-    // call they replace saves.
-    if f.ptr_32 {
-        return false;
-    }
     let mut sites = 0;
     let mut k = 0;
     let mut analysis = None;
@@ -165,7 +159,7 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
             let InstData::MemOp { kind: kind @ (MemOpKind::Copy | MemOpKind::Move), args: [dst, src, len] } = *f.inst(i) else {
                 return None;
             };
-            if done.contains(&i) || iconst_of(f, len).is_some() || f.value_type(len) != f.ptr_ty() {
+            if done.contains(&i) || iconst_of(f, len).is_some() || f.value_type(len) != Type::I64 {
                 return None;
             }
             if !is_coarse(f, len) {
@@ -228,7 +222,7 @@ fn expand_shift(f: &mut Function, b: Block, at: usize, pos: usize, shift: ArrayS
     // Derive the other end of the shift from its source. Only the
     // library path needs addresses and sizes as separate values.
     let delta = shift.displacement;
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     let (ki, off) = make_const(f, pty, delta as i64 as u64 as u128).unwrap();
     f.append_inst(fallback, ki);
     let (ai, dest) = make1(f, InstData::Binary { op: BinaryOp::Iadd, args: [src, off] }, pty);
@@ -254,11 +248,8 @@ fn expand_shift(f: &mut Function, b: Block, at: usize, pos: usize, shift: ArrayS
         let start = if delta > 0 { (n as i32 - 1) * delta } else { n as i32 * delta };
         let end = start + delta.abs();
         let mut loads = smallvec::SmallVec::<[(Value, i32); 2]>::new();
-        // (No vectors with 32-bit addresses: wasm32 targets have no SIMD
-        // unless asked for.)
-        let chunk = if f.ptr_32 { 8 } else { 16 };
-        for offset in (start..end).step_by(chunk) {
-            let ty = if end - offset < 16 || f.ptr_32 { Type::I64 } else { Type::V128 };
+        for offset in (start..end).step_by(16) {
+            let ty = if end - offset < 16 { Type::I64 } else { Type::V128 };
             let (i, value) = make1(f, InstData::Load { ty, flags: MemFlags::default(), addr: origin, offset }, ty);
             f.append_inst(fast, i);
             loads.push((value, offset));
@@ -296,7 +287,7 @@ fn expand(f: &mut Function, b: Block, at: usize, pos: usize, max: i64, nonempty:
         f.append_inst(blk, i);
         v
     };
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     let konst = |f: &mut Function, blk: Block, k: i64| ins(f, blk, InstData::Iconst { ty: pty, imm: k }, pty);
     let term = |f: &mut Function, blk: Block, d: InstData| {
         let i = f.make_inst(d, &[]);

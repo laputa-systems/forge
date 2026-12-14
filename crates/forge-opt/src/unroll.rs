@@ -491,7 +491,7 @@ fn bounded_guarded_ptr_trips(
     const MAX_GUARDED_SROA_BUDGET: usize = 540;
     let h = l.header;
     let ty = f.value_type(iv);
-    if ty != f.ptr_ty() || f.value_type(n) != ty || step == 0 || step > 16 || size > MAX_GUARDED_SROA_BODY || f.blocks[h.index()].cold {
+    if ty != Type::I64 || f.value_type(n) != ty || step == 0 || step > 16 || size > MAX_GUARDED_SROA_BODY || f.blocks[h.index()].cold {
         return None;
     }
     if li.loops.iter().any(|o| o.header != h && in_loop.contains(o.header.index())) {
@@ -749,7 +749,7 @@ fn analyze(
         // Symbolic bounds: same base, constant additive offset, equality exit.
         let IvStep::Add(step) = step else { return None };
         let n = nval?;
-        if !matches!(cc, IntCC::Eq | IntCC::Ne) || ty != f.ptr_ty() {
+        if !matches!(cc, IntCC::Eq | IntCC::Ne) || ty != Type::I64 {
             return None;
         }
         // N must be defined outside the loop.

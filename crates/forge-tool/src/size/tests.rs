@@ -9,27 +9,22 @@ const IFUNC: &str = "_ZN5other5ifunc17h0123456789abcdefE";
 /// A module with a big and a small function (legacy Rust names), one with a
 /// v0 name and a read-only string.
 fn module() -> forge::ir::Module {
-    module_for(false)
-}
-
-fn module_for(ptr32: bool) -> forge::ir::Module {
     let mut body = String::new();
     for k in 0..40 {
         body.push_str(&format!("  m{k} = imul a{k}, b\n  a{} = iadd m{k}, b\n", k + 1));
     }
     let text = format!(
-        "{}data @msg export rodata align 1 = \"hello forge size\\00\"\n\
+        "data @msg export rodata align 1 = \"hello forge size\\00\"\n\
          func @{BIG}(i64, i64) -> i64 export {{\nblock0(a0: i64, b: i64):\n{body}  return a40\n}}\n\
          func @{SMALL}(i64) -> i64 export {{\nblock0(x: i64):\n  return x\n}}\n\
-         func @{V0}(i64) -> i64 export {{\nblock0(x: i64):\n  y = iadd x, x\n  return y\n}}\n",
-        if ptr32 { "ptr32\n" } else { "" }
+         func @{V0}(i64) -> i64 export {{\nblock0(x: i64):\n  y = iadd x, x\n  return y\n}}\n"
     );
     forge::ir::parse::parse_module(&text).unwrap()
 }
 
 fn object(triple: &str) -> Vec<u8> {
     let opts = forge::CompileOptions { triple: triple.into(), ..Default::default() };
-    forge::compile_module(module_for(triple.starts_with("wasm32")), &opts).unwrap()
+    forge::compile_module(module(), &opts).unwrap()
 }
 
 #[track_caller]
@@ -123,266 +118,6 @@ fn macho_header_symbol_is_not_given_the_space_before_text() {
     let bin = parse(&f).unwrap();
     let syms: Vec<(&str, u64)> = bin.symbols.iter().map(|s| (s.name.as_str(), s.size)).collect();
     assert_eq!(syms, [("_first", 0x10), ("_second", 0x10)]);
-}
-
-#[test]
-fn wasm_objects() {
-    let bin = parse(&object("wasm32-unknown-unknown")).unwrap();
-    assert_eq!(bin.format, "WebAssembly");
-    let r = Report::of("t.o", &bin);
-    assert!(r.sections.iter().any(|s| s.name == "code" && s.kind == "code"), "{:?}", r.sections);
-    assert!(r.sections.iter().any(|s| s.name == "custom linking"), "{:?}", r.sections);
-    // Sections and headers add up to the file.
-    assert_eq!(r.section_total() + 8, r.file_size);
-    check_functions(&r);
-}
-
-fn uleb(out: &mut Vec<u8>, mut v: u64) {
-    loop {
-        let b = (v & 0x7f) as u8;
-        v >>= 7;
-        if v == 0 {
-            out.push(b);
-            return;
-        }
-        out.push(b | 0x80);
-    }
-}
-
-fn wasm_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
-    out.push(id);
-    uleb(out, payload.len() as u64);
-    out.extend_from_slice(payload);
-}
-
-/// A linked module: one imported function, two bodies, names in a `name`
-/// section, and a data segment.
-fn named_module() -> Vec<u8> {
-    let mut m = b"\0asm\x01\0\0\0".to_vec();
-    wasm_section(&mut m, 1, &[1, 0x60, 0, 0]);
-    wasm_section(&mut m, 2, &[1, 3, b'e', b'n', b'v', 1, b'f', 0, 0]);
-    wasm_section(&mut m, 3, &[2, 0, 0]);
-    let big: Vec<u8> = [vec![0], vec![0x01; 30], vec![0x0b]].concat();
-    let mut code = vec![2];
-    uleb(&mut code, big.len() as u64);
-    code.extend_from_slice(&big);
-    code.extend_from_slice(&[2, 0, 0x0b]);
-    wasm_section(&mut m, 10, &code);
-    wasm_section(&mut m, 11, &[1, 0, 0x41, 0, 0x0b, 4, 1, 2, 3, 4]);
-    let mut names = vec![4, b'n', b'a', b'm', b'e', 1];
-    let mut sub = vec![3];
-    for (i, n) in [(0u8, "env_f"), (1, BIG), (2, SMALL)] {
-        sub.push(i);
-        sub.push(n.len() as u8);
-        sub.extend_from_slice(n.as_bytes());
-    }
-    uleb(&mut names, sub.len() as u64);
-    names.extend_from_slice(&sub);
-    wasm_section(&mut m, 0, &names);
-    m
-}
-
-#[test]
-fn wasm_modules_with_a_name_section() {
-    let bin = parse(&named_module()).unwrap();
-    assert_eq!(bin.format, "WebAssembly");
-    let r = Report::of("t.wasm", &bin);
-    let f: Vec<(&str, u64)> = r.functions.iter().map(|f| (f.name.as_str(), f.size)).collect();
-    assert_eq!(f, [("my_app::big", 32), ("other::small", 2)]);
-    assert!(r.sections.iter().any(|s| s.name == "custom name" && s.kind == "debug"));
-    assert!(r.sections.iter().any(|s| s.name == "data" && s.kind == "data"));
-    assert_eq!(r.section_total() + 8, r.file_size);
-}
-
-/// A module without a name: one function `() -> ()` of `nops` nops.
-fn unnamed_module(nops: usize) -> Vec<u8> {
-    let mut m = b"\0asm\x01\0\0\0".to_vec();
-    wasm_section(&mut m, 1, &[1, 0x60, 0, 0]);
-    wasm_section(&mut m, 3, &[1, 0]);
-    let body: Vec<u8> = [vec![0], vec![0x01; nops], vec![0x0b]].concat();
-    let mut code = vec![1];
-    uleb(&mut code, body.len() as u64);
-    code.extend_from_slice(&body);
-    wasm_section(&mut m, 10, &code);
-    m
-}
-
-const COMPONENT: &[u8; 8] = b"\0asm\x0d\0\x01\0";
-
-/// The component of a `wasm32-wasip2` link, as `wasm-component-ld` lays it
-/// out: the program's module, the adapters' (no names), sections of the
-/// component itself between them, and a component nested in it.
-fn component() -> Vec<u8> {
-    let mut nested = COMPONENT.to_vec();
-    wasm_section(&mut nested, 7, &[0]); // type: none
-    wasm_section(&mut nested, 1, &named_module());
-    let mut c = COMPONENT.to_vec();
-    wasm_section(&mut c, 7, &[1, 0x40, 0, 1, 0]); // type: one function, () -> ()
-    wasm_section(&mut c, 10, &[0]); // import: none
-    wasm_section(&mut c, 1, &named_module());
-    wasm_section(&mut c, 1, &unnamed_module(4));
-    wasm_section(&mut c, 2, &[0]); // core instance: none
-    wasm_section(&mut c, 6, &[0]); // alias: none
-    wasm_section(&mut c, 7, &[0]); // type: none, again
-    wasm_section(&mut c, 4, &nested);
-    wasm_section(&mut c, 1, &unnamed_module(200));
-    wasm_section(&mut c, 8, &[0]); // canon: none
-    wasm_section(&mut c, 11, &[0]); // export: none
-    wasm_section(&mut c, 0, &[14, b'c', b'o', b'm', b'p', b'o', b'n', b'e', b'n', b't', b'-', b'n', b'a', b'm', b'e', 0, 1, b'c']);
-    wasm_section(&mut c, 0, &[9, b'p', b'r', b'o', b'd', b'u', b'c', b'e', b'r', b's', 0]);
-    wasm_section(&mut c, 42, &[1, 2, 3]); // a section of a later version
-    c
-}
-
-/// A component is read as the core modules in it: their functions, and
-/// their sections added up by name with the component's own.
-#[test]
-fn wasm_components_are_read_as_their_core_modules() {
-    let c = component();
-    let bin = parse(&c).unwrap();
-    assert_eq!((bin.format.as_str(), bin.arch.as_str()), ("WebAssembly component", "wasm32"));
-    assert_eq!(bin.note.as_deref(), Some("no `name` section in 2 of 4 core modules: their functions are numbered"));
-    let r = Report::of("t.wasm", &bin);
-    // The named module twice (once in the nested component); the unnamed
-    // functions of each module apart, though both are its function 0.
-    let f: Vec<(&str, u64, u64)> = r.functions.iter().map(|f| (f.name.as_str(), f.size, f.count)).collect();
-    assert_eq!(f, [("module[3].func[0]", 202, 1), ("my_app::big", 64, 2), ("module[1].func[0]", 6, 1), ("other::small", 4, 2)]);
-    let section = |name: &str| {
-        let mut found = r.sections.iter().filter(|s| s.name == name);
-        let s = found.next().unwrap_or_else(|| panic!("no section `{name}` in {:?}", r.sections));
-        assert!(found.next().is_none(), "`{name}` twice in {:?}", r.sections);
-        (s.size, s.kind.as_str())
-    };
-    // The code of the four modules is one section.
-    let of = |module: &[u8], name: &str| parse(module).unwrap().sections.iter().find(|s| s.name == name).unwrap().size;
-    let (named, small, large) = (named_module(), unnamed_module(4), unnamed_module(200));
-    assert_eq!(section("code"), (2 * of(&named, "code") + of(&small, "code") + of(&large, "code"), "code"));
-    assert_eq!(r.code_total(), section("code").0);
-    assert_eq!(section("data"), (2 * of(&named, "data"), "data"));
-    assert_eq!(section("custom name"), (2 * of(&named, "custom name"), "debug"));
-    assert_eq!(section("type"), (2 * of(&named, "type") + of(&small, "type") + of(&large, "type"), "other"));
-    // A component's own sections are not a module's of the same id.
-    assert_eq!(section("component type"), (7 + 3 + 3, "other"));
-    assert_eq!(section("component import"), (3, "other"));
-    assert_eq!(section("component core instance"), (3, "other"));
-    assert_eq!(section("component alias"), (3, "other"));
-    assert_eq!(section("component canon"), (3, "other"));
-    assert_eq!(section("component export"), (3, "other"));
-    assert_eq!(section("component custom component-name"), (20, "debug"));
-    assert_eq!(section("component custom producers"), (13, "other"));
-    assert_eq!(section("component section 42"), (5, "other"));
-    // What wraps a module or a nested component: the section's id, its
-    // length (two bytes of LEB128 from 128 on) and the 8 bytes of the
-    // header of what is nested.
-    let wrapper = |nested: usize| {
-        let mut length = Vec::new();
-        uleb(&mut length, nested as u64);
-        1 + length.len() as u64 + 8
-    };
-    assert_eq!((wrapper(small.len()), wrapper(large.len())), (10, 11));
-    assert_eq!(section("core module header"), (2 * wrapper(named.len()) + wrapper(small.len()) + wrapper(large.len()), "other"));
-    assert_eq!(section("component header"), (wrapper(8 + 3 + 1 + 2 + named.len()), "other"));
-    // Sections and the header add up to the file, as for a module.
-    assert_eq!(r.section_total() + 8, r.file_size);
-    assert_eq!(r.file_size, c.len() as u64);
-    let text = render(&r, &View { sections: true, crates: true, functions: true, top: 5 });
-    assert!(text.starts_with(&format!("t.wasm: WebAssembly component wasm32, {}", human(c.len() as u64))), "{text}");
-    assert!(text.contains("my_app::big") && text.contains("my_app"), "{text}");
-
-    // One module with names: nothing to note.
-    let mut one = COMPONENT.to_vec();
-    wasm_section(&mut one, 1, &named_module());
-    let bin = parse(&one).unwrap();
-    assert_eq!((bin.format.as_str(), bin.note.as_deref()), ("WebAssembly component", None));
-    assert_eq!(bin.symbols.len(), 2);
-    // No module at all (an encoded WIT package), or an empty component.
-    let mut types = COMPONENT.to_vec();
-    wasm_section(&mut types, 7, &[0]);
-    for empty in [&types[..], COMPONENT] {
-        let bin = parse(empty).unwrap();
-        assert_eq!(bin.format, "WebAssembly component");
-        assert_eq!(bin.note.as_deref(), Some("no core module in the component"));
-        assert!(bin.symbols.is_empty());
-        assert_eq!(bin.sections.iter().map(|s| s.size).sum::<u64>() + 8, empty.len() as u64);
-    }
-}
-
-#[test]
-fn malformed_wasm_components_are_refused() {
-    let whole = component();
-    assert!(parse(&whole).is_ok());
-    // Cut anywhere after the header but at the end of a top-level section.
-    let mut ends = vec![8];
-    let mut at = 8;
-    while at < whole.len() {
-        let mut len = 0usize;
-        let mut shift = 0;
-        let mut p = at + 1;
-        loop {
-            let b = whole[p];
-            p += 1;
-            len |= ((b & 0x7f) as usize) << shift;
-            shift += 7;
-            if b & 0x80 == 0 {
-                break;
-            }
-        }
-        at = p + len;
-        ends.push(at);
-    }
-    assert_eq!(ends.last(), Some(&whole.len()));
-    for cut in 0..whole.len() {
-        let parsed = crate::fuzz::no_panic("size::binfmt::parse", &whole[..cut], || parse(&whole[..cut]));
-        assert_eq!(parsed.is_ok(), ends.contains(&cut), "cut at {cut} of {}: {:?}", whole.len(), parsed.map(|b| b.format));
-    }
-
-    let err = |bytes: &[u8]| parse(bytes).unwrap_err();
-    // A module cut short inside a whole component section.
-    let module = named_module();
-    let mut c = COMPONENT.to_vec();
-    wasm_section(&mut c, 1, &module[..module.len() - 3]);
-    assert_eq!(err(&c), "wasm: truncated (core module 0 of the component)");
-    // A core module section that holds something else.
-    for inner in [&b""[..], b"\0asm", b"\x7fELF\x02\x01\x01\0", COMPONENT] {
-        let mut c = COMPONENT.to_vec();
-        wasm_section(&mut c, 1, &named_module());
-        wasm_section(&mut c, 1, inner);
-        assert_eq!(err(&c), "wasm: core module 1 of the component has no module header", "{inner:02x?}");
-    }
-    // A nested component that is a module, or nothing.
-    for inner in [&b""[..], b"\0asm\x01\0\0\0"] {
-        let mut c = COMPONENT.to_vec();
-        wasm_section(&mut c, 4, inner);
-        assert_eq!(err(&c), "wasm: a nested component has no component header", "{inner:02x?}");
-    }
-    // Components all the way down.
-    let nest = |levels: usize| {
-        let mut c = COMPONENT.to_vec();
-        wasm_section(&mut c, 1, &unnamed_module(1));
-        for _ in 0..levels {
-            let mut outer = COMPONENT.to_vec();
-            wasm_section(&mut outer, 4, &c);
-            c = outer;
-        }
-        c
-    };
-    let deepest = parse(&nest(64)).unwrap();
-    assert_eq!(deepest.symbols.len(), 1);
-    assert_eq!(deepest.sections.iter().map(|s| s.size).sum::<u64>() + 8, nest(64).len() as u64);
-    assert_eq!(err(&nest(65)), "wasm: more than 64 components nested in one another");
-    assert!(crate::fuzz::no_panic("size::binfmt::parse", &nest(3000), || parse(&nest(3000))).is_err());
-    // Another version of the component format, or another layer.
-    assert_eq!(err(b"\0asm\x0c\0\x01\0"), "wasm: unsupported version 0xc of layer 1 (a component is version 0xd of layer 1)");
-    assert_eq!(err(b"\0asm\x0d\0\x02\0"), "wasm: unsupported version 0xd of layer 2 (a component is version 0xd of layer 1)");
-    assert_eq!(err(b"\0asm\x01\0\x01\0"), "wasm: unsupported version 0x1 of layer 1 (a component is version 0xd of layer 1)");
-    assert_eq!(err(b"\0asm\x0d\0\x01"), "wasm: truncated header");
-    // A bad length, and a custom section without a name.
-    let mut c = COMPONENT.to_vec();
-    c.extend_from_slice(&[1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
-    assert_eq!(err(&c), "wasm: bad LEB128");
-    let mut c = COMPONENT.to_vec();
-    wasm_section(&mut c, 0, &[9, b'x']);
-    assert_eq!(err(&c), "wasm: truncated");
 }
 
 fn put16(v: &mut [u8], o: usize, x: u16) {
@@ -484,9 +219,6 @@ fn the_running_executable() {
 fn garbage_is_refused() {
     assert!(parse(b"hello world, not a binary").is_err());
     assert!(parse(b"\x7fELF\x02\x01").is_err());
-    let mut wasm = b"\0asm\x01\0\0\0".to_vec();
-    wasm.extend_from_slice(&[10, 50, 1]);
-    assert!(parse(&wasm).is_err());
 }
 
 fn report(sections: &[(&str, u64)], funcs: &[(&str, &str, u64)]) -> Report {
@@ -570,10 +302,10 @@ fn diff_and_baseline_through_the_command() {
 #[test]
 fn options() {
     let a = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-    let o = parse_opts(&a("app --release --bin=x --target wasm32-unknown-unknown --crates -n 5 --filter serde --diff b.json --save-baseline n.json --json")).unwrap();
+    let o = parse_opts(&a("app --release --bin=x --target x86_64-unknown-linux-musl --crates -n 5 --filter serde --diff b.json --save-baseline n.json --json")).unwrap();
     assert_eq!(o.path.as_deref(), Some("app"));
     assert!(o.release && o.crates && o.json && !o.sections);
-    assert_eq!((o.bin.as_deref(), o.target.as_deref(), o.top), (Some("x"), Some("wasm32-unknown-unknown"), 5));
+    assert_eq!((o.bin.as_deref(), o.target.as_deref(), o.top), (Some("x"), Some("x86_64-unknown-linux-musl"), 5));
     assert_eq!((o.filter.as_deref(), o.diff.as_deref(), o.save_baseline.as_deref()), (Some("serde"), Some("b.json"), Some("n.json")));
     assert_eq!(parse_opts(&a("")).unwrap().top, 20);
     assert!(parse_opts(&a("-n x")).is_err());
@@ -630,21 +362,6 @@ fn a_size_rounding_to_a_full_unit_steps_into_the_next() {
     assert_eq!(human(1024 * 1024), "1.0 MiB");
     assert_eq!(human(1024 * 1024 * 1024 - 1), "1.0 GiB");
     assert_eq!(signed_human(-(1024 * 1024 - 1)), "-1.0 MiB");
-}
-
-/// An active data segment whose offset is `i32.const 11`: the immediate
-/// is the byte 0x0b, as `end` is. Only the section's size and its number of
-/// segments are read.
-#[test]
-fn wasm_data_segments_are_not_scanned() {
-    let mut m = b"\0asm\x01\0\0\0".to_vec();
-    // Three segments: active (memory 0), passive, active with a memory
-    // index; immediates 11 (0x0b) and 0x0b0b.
-    let data = [3, 0, 0x41, 0x0b, 0x0b, 2, 0x0b, 0x0b, 1, 1, 0x0b, 2, 0, 0x41, 0x8b, 0x16, 0x0b, 1, 0x0b];
-    wasm_section(&mut m, 11, &data);
-    let bin = parse(&m).unwrap();
-    assert_eq!(bin.sections.len(), 1);
-    assert_eq!((bin.sections[0].name.as_str(), bin.sections[0].size), ("data", 2 + data.len() as u64));
 }
 
 fn put64(v: &mut [u8], o: usize, x: u64) {
@@ -844,8 +561,6 @@ fn binaries_survive_adversarial_input() {
         object("aarch64-unknown-linux-gnu"),
         fat_of(&macho),
         macho,
-        object("wasm32-unknown-unknown"),
-        component(),
     ];
     for (k, seed) in seeds.iter().enumerate() {
         assert!(parse(seed).is_ok(), "seed {k}");
@@ -867,11 +582,7 @@ fn huge_counts_and_offsets_are_refused() {
     macho.resize(32, 0xff);
     let mut fat = 0xcafe_babe_u32.to_be_bytes().to_vec();
     fat.extend_from_slice(&[0x7f, 0xff, 0xff, 0xff]);
-    let mut wasm = b"\0asm\x01\0\0\0\x00".to_vec();
-    wasm.extend_from_slice(&[0xff; 10]);
-    let mut component = b"\0asm\x0d\0\x01\0\x01".to_vec();
-    component.extend_from_slice(&[0xff; 10]);
-    for input in [elf, macho, fat, wasm, component] {
+    for input in [elf, macho, fat] {
         assert!(no_panic("size::binfmt::parse", &input, || parse(&input)).is_err(), "{input:02x?}");
     }
 }

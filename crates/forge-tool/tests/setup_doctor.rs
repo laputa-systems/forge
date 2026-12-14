@@ -1662,7 +1662,7 @@ fn no_llvm_fallback_fails_a_build_llvm_would_get() {
     assert!(!out.stdout.contains("--no-llvm-fallback"), "{}", out.stdout);
 }
 
-/// Units of a build that LLVM compiles (wasm32 that unwinds, doc tests with
+/// Units of a build that LLVM compiles (doc tests with
 /// `rustdocflags` in a cargo config) or another backend (doc tests whose
 /// rustdocflags select it): refused before cargo runs, and only when they
 /// are part of the build.
@@ -1680,14 +1680,6 @@ fn no_llvm_fallback_refuses_units_llvm_would_compile() {
         assert_eq!(out.stderr.trim(), format!("forge: error: {why}, and --no-llvm-fallback forbids that (drop the option to allow LLVM)"));
     };
     let built = |out: &Out| assert!(out.code == 0 && out.stdout.contains("cargo=") && !out.stderr.contains("error"), "{}{}", out.stdout, out.stderr);
-
-    // wasm32 unwinds by default; with panic = "abort" its units are Forge's.
-    let wasm = ["build", "--target", "wasm32-unknown-unknown"];
-    refused(&run(&wasm, &[]), "wasm32 units without -Cpanic=abort or -Ctarget-feature=+exception-handling use LLVM");
-    built(&run(&wasm, &[("CARGO_PROFILE_DEV_PANIC", "abort")]));
-    // With exception handling they are Forge's when they unwind too.
-    built(&run(&wasm, &[("RUSTFLAGS", "-Ctarget-feature=+exception-handling")]));
-    refused(&run(&wasm, &[("RUSTFLAGS", "-Ctarget-feature=-exception-handling")]), "wasm32 units without -Cpanic=abort or -Ctarget-feature=+exception-handling use LLVM");
 
     // Doc tests whose rustdocflags select another backend; Forge's own is Forge.
     let cranelift = ("RUSTDOCFLAGS", "-Zcodegen-backend=cranelift");
@@ -1789,24 +1781,26 @@ fn seed(f: &Fixture, profile_dir: &str) -> PathBuf {
 fn no_llvm_fallback_refuses_before_the_target_directory_changes() {
     let f = Fixture::new("strict-seeded");
     f.setup();
-    let (host, wasm) = (seed(&f, "debug"), seed(&f, "wasm32-unknown-unknown/debug"));
+    let (host, cross) = (seed(&f, "debug"), seed(&f, &format!("{HOST}/debug")));
     let target = f.0.join("project/target");
     let before = tree(&target);
-    let wasm_build = ["build", "--target", "wasm32-unknown-unknown", "--no-llvm-fallback"];
-    // The whole build (a plugin for another rustc), and wasm32 units that unwind.
-    for (args, env) in [(&["build", "--no-llvm-fallback"][..], &[("RUSTUP_TOOLCHAIN", "nightly")][..]), (&wasm_build[..], &[][..])] {
+    // The whole build (a plugin for another rustc), and doc tests another backend compiles.
+    let cranelift = [("RUSTDOCFLAGS", "-Zcodegen-backend=cranelift")];
+    for (args, env) in [
+        (&["build", "--no-llvm-fallback"][..], &[("RUSTUP_TOOLCHAIN", "nightly")][..]),
+        (&["test", "--target", HOST, "--no-llvm-fallback"][..], &cranelift[..]),
+    ] {
         let out = f.forge(args, env);
         assert!(out.code == 101 && !out.stdout.contains("cargo=") && out.stderr.starts_with("forge: error: "), "{}{}", out.stdout, out.stderr);
         assert_eq!(tree(&target), before);
     }
-    // Allowed, the same build runs and clears its marker.
-    let out = f.forge(&wasm_build, &[("CARGO_PROFILE_DEV_PANIC", "abort")]);
+    // Allowed, a build runs and clears its marker.
+    let out = f.forge(&["build", "--target", HOST, "--no-llvm-fallback"], &[]);
     assert!(out.code == 0 && out.stdout.contains("cargo="), "{}{}", out.stdout, out.stderr);
-    assert!(!wasm.exists() && host.exists());
+    assert!(!cross.exists() && host.exists());
 }
 
-/// Target code RUSTFLAGS take from Forge (another `-Zcodegen-backend`, or
-/// `-C panic=unwind` over the profile's abort on wasm32) only shows when
+/// Target code RUSTFLAGS take from Forge (another `-Zcodegen-backend`) only shows when
 /// cargo compiles it: `--no-llvm-fallback` fails the unit before rustc
 /// runs, and the seeded target directory keeps its marker.
 #[test]
@@ -1832,11 +1826,6 @@ fn no_llvm_fallback_refuses_units_rustflags_take_from_forge() {
     let strict = ["build", "--no-llvm-fallback"];
     let cranelift = ("DEMO_FLAGS", "-Zcodegen-backend=cranelift");
     refused(&strict, &[cranelift], "would be compiled with the codegen backend its flags select (-Zcodegen-backend=cranelift)");
-    refused(
-        &["build", "--target", "wasm32-unknown-unknown", "--no-llvm-fallback"],
-        &[("CARGO_PROFILE_DEV_PANIC", "abort"), ("DEMO_FLAGS", "--target wasm32-unknown-unknown -C panic=abort -C panic=unwind")],
-        "would be compiled with LLVM, as it unwinds (-C panic=unwind) and Forge compiles wasm32 code that unwinds only with -Ctarget-feature=+exception-handling",
-    );
     // Without the option: the backend the flags select.
     let out = f.forge(&["build"], &[cranelift]);
     assert!(out.code == 0 && rustc_ran(&out) && out.stdout.matches("-Zcodegen-backend=").count() == 1, "{}{}", out.stdout, out.stderr);

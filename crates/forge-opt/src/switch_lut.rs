@@ -160,7 +160,7 @@ fn eval_const(f: &Function, v: Value, decls: &ModuleDecls, depth: u8) -> Option<
             Some(ConstVal::Int(ty, (imm as u64) & ty.mask()))
         }
         InstData::SymbolAddr { sym: Symbol::Data(did), offset } => {
-            if decls.ptr_32 || decls.datas.get(did.index()).is_none() {
+            if decls.datas.get(did.index()).is_none() {
                 return None;
             }
             Some(ConstVal::Sym(Symbol::Data(did), offset))
@@ -301,7 +301,7 @@ enum ColPlan {
     SymTable,
 }
 
-fn plan_column(vals: &[ConstVal], ptr_ty: Type, cases_len: usize) -> Option<ColPlan> {
+fn plan_column(vals: &[ConstVal], cases_len: usize) -> Option<ColPlan> {
     let first = vals[0];
     if vals.iter().all(|&v| v == first) {
         return Some(ColPlan::Const(first));
@@ -357,8 +357,7 @@ fn plan_column(vals: &[ConstVal], ptr_ty: Type, cases_len: usize) -> Option<ColP
             Some(ColPlan::IntTable { res_ty, store_ty, signed })
         }
         ConstVal::Sym(_, _) => {
-            if ptr_ty != Type::I64
-                || cases_len < MIN_SYM_CASES
+            if cases_len < MIN_SYM_CASES
                 || cases_len * 4 < vals.len() * 3
                 || !vals.iter().all(|v| matches!(v, ConstVal::Sym(Symbol::Data(_), _) | ConstVal::Int(Type::I64, 0)))
             {
@@ -369,8 +368,8 @@ fn plan_column(vals: &[ConstVal], ptr_ty: Type, cases_len: usize) -> Option<ColP
     }
 }
 
-fn plan_column_nullable_sym(vals: &[ConstVal], ptr_ty: Type, cases_len: usize) -> Option<ColPlan> {
-    if ptr_ty != Type::I64 || cases_len < MIN_SYM_CASES || cases_len * 4 < vals.len() * 3 {
+fn plan_column_nullable_sym(vals: &[ConstVal], cases_len: usize) -> Option<ColPlan> {
+    if cases_len < MIN_SYM_CASES || cases_len * 4 < vals.len() * 3 {
         return None;
     }
     let mut has_sym = false;
@@ -485,7 +484,7 @@ fn try_lower_switch_like(
         return false;
     }
 
-    let ptr_ty = f.ptr_ty();
+    let ptr_ty = Type::I64;
     let default_trap = decls.unreachable_traps && is_unreachable_trap(f, default);
 
     let mut dest: Option<ArmDest> = None;
@@ -542,8 +541,8 @@ fn try_lower_switch_like(
 
     let mut plans: SmallVec<[ColPlan; MAX_COLS]> = SmallVec::new();
     for c in 0..arity {
-        let Some(p) = plan_column(&cols[c], ptr_ty, cases.len())
-            .or_else(|| plan_column_nullable_sym(&cols[c], ptr_ty, cases.len()))
+        let Some(p) = plan_column(&cols[c], cases.len())
+            .or_else(|| plan_column_nullable_sym(&cols[c], cases.len()))
         else {
             return false;
         };

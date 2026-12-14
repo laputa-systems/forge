@@ -4,7 +4,7 @@ The headline numbers below are the ones published on [forge.prismsdk.dev](https:
 
 ## Method
 
-- **Machine:** Apple M4 Pro (14 cores) for the headline results and the detailed measurements. Three sections measure the `v0.2.0` release candidate (`79eb21bc`) and state their own method: [Apple M4 Pro](#apple-m4-pro-v020-release-candidate), [Linux x86-64](#linux-x86-64-amd-ryzen-7-pro-8700ge-zen-4-16-threads) on an AMD Ryzen 7 PRO 8700GE, and [GitHub Actions](#github-actions-benchmarkyml) on GitHub's hosted runners.
+- **Machine:** Apple M4 Pro (14 cores) for the headline results and the detailed measurements. Two sections measure the `v0.2.0` release candidate (`79eb21bc`) and state their own method: [Apple M4 Pro](#apple-m4-pro-v020-release-candidate) and [Linux x86-64](#linux-x86-64-amd-ryzen-7-pro-8700ge-zen-4-16-threads) on an AMD Ryzen 7 PRO 8700GE.
 - **Toolchain:** `nightly-2026-11-13` (`rustc 1.102.0-nightly (8eb778d04 2026-11-12)`). Its LLVM is **23.1.5**, so "LLVM" below means the same rustc with its default backend.
 - **Runs:** interleaved (Cargo, then Forge, then Cargo, and so on), so machine load affects both sides equally. The headline numbers are medians. The in-repo tables give the minimum of N runs, as noted.
 - **Workloads:**
@@ -309,64 +309,6 @@ This harness was written for these measurements and is self-contained. It is not
 16 of the 20 kernels run at LLVM's speed or faster. Exposing AVX-512 to run-time detection brings `crc32` (`crc32fast`, VPCLMULQDQ) from 1.97× to 1.00× and `ed25519_mul` (`curve25519-dalek`, AVX-512 IFMA) from 1.59× to 1.00×, and no kernel gets slower with it by more than 0.8%. Four kernels are still slower than with LLVM: `chacha20_rng_fill` (1.067×), `chacha20_cipher` (1.035×), `sha512` (1.016×) and `ed25519_mul` (1.005×).
 
 The same harness gave a geometric mean of 1.06× on 2026-12-10 (`1b063eb`), 1.16× with #1122 (`10b3363`) and 2.00× before it (`efadc75`). Forge v0.1.10 measures **4.31×** here: it masks AVX2, FMA and VPCLMULQDQ at run time and predates the vectorizer work of December 2026.
-
-## GitHub Actions (`benchmark.yml`)
-
-[`.github/workflows/benchmark.yml`](../.github/workflows/benchmark.yml) ran on **2026-12-11** at `79eb21bc` ([run 48737594054](https://github.com/0xtlt/forge/actions/runs/48737594054)). It measures Cargo (LLVM), Forge `v0.1.10` and Forge `79eb21bc` on GitHub's hosted runners: `ubuntu-latest` (`x86_64-unknown-linux-gnu`) for every suite, and `macos-15` (`aarch64-apple-darwin`) for the programs, `synbench` and `realworld`. Timings interleave the sides and add `wait4` CPU time; on Linux, Cachegrind also counts the instructions the programs run. Shared runners are noisier than the machines above: the workflow drops timing deltas that fail its significance tests (Mann-Whitney U and Wilcoxon). [`bench/bench.py`](../bench/bench.py) is the harness.
-
-Builds and binaries, Cargo against Forge `79eb21bc`. The ratio is Cargo's time over Forge's, so above 1× Forge is faster:
-
-| Runner | Project | Cold build | Warm rebuild | No-op rebuild | Stripped size | Run time |
-|---|---|---:|---:|---:|---:|---:|
-| Linux x86-64 | `synbench` | 8.05 → 3.06 s (2.63×) | 0.72 → 0.25 s (2.92×) | 15.9 → 14.4 ms (1.10×) | −18.8% | 47.6 → 36.5 ms (1.30×) |
-| Linux x86-64 | `realworld` | 9.38 → 5.88 s (1.59×) | 0.46 → 0.15 s (3.06×) | 20.3 → 19.3 ms (1.05×) | −10.8% | 16.4 → 15.5 ms (1.06×) |
-| Linux x86-64 | `laravel` ([laravel/rust](https://github.com/laravel/rust), Rust 1.100.1) | 342.13 → 167.43 s (2.04×) | 0.76 → 0.83 s (0.92×) | 0.26 → 0.29 s (0.91×) | −30.3% | — |
-| Linux x86-64 | `freya` ([marc2332/freya](https://github.com/marc2332/freya), Rust 1.100.1) | 268.48 → 148.20 s (1.81×) | 81.20 → 0.95 s (85.69×) | 0.40 → 0.43 s (0.91×) | −4.1% | — |
-| macOS arm64 | `synbench` | 13.30 → 4.78 s (2.78×) | 1.51 → 0.59 s (2.57×) | 75.0 → 45.3 ms (1.66×) | −25.4% | 73.2 → 64.1 ms (1.14×) |
-| macOS arm64 | `realworld` | 17.13 → 7.73 s (2.22×) | 0.86 → 0.26 s (3.30×) | 81.8 → 64.4 ms (1.27×) | −16.6% | 22.7 → 21.2 ms (1.07×) |
-
-No crate fell back to LLVM, and `synbench` and `realworld` print the same output with both backends.
-
-`poquelin` ([akanoa-test/poquelin](https://gitlab.com/akanoa-test/poquelin), a multi-crate workspace, Rust 1.100.1), wall time, Cargo → Forge:
-
-| Scenario | Cargo | Forge | Cargo / Forge |
-|---|---:|---:|---:|
-| Cold build | 116.79 s | 103.12 s | 1.13× |
-| First test build | 226.30 s | 116.91 s | 1.94× |
-| Release build | 228.26 s | 142.16 s | 1.61× |
-| Second checkout | 115.09 s | 17.28 s | 6.66× |
-| Edit, test build (median of 3) | 66.79 s | 37.67 s | 1.77× |
-| Edit a function body, build (median of 3) | 4.61 s | 4.59 s | 1.00× |
-| Edit an interface, build (median of 3) | 4.48 s | 3.97 s | 1.13× |
-| No-op build (median of 5) | 0.23 s | 0.24 s | 0.98× |
-
-Its two binaries are 34.8% and 30.1% smaller (unstripped), and two checkouts plus the store take 35.9% less disk than Cargo's two checkouts.
-
-`worktree-stress` (a built-in 3-crate workspace in 4 git worktrees) is where Forge's store pays most, and where it still loses on edits:
-
-| Scenario | Cargo: wall / peak RSS | Forge: wall / peak RSS | Cargo / Forge |
-|---|---:|---:|---:|
-| 4 worktrees built in parallel, cold | 23.34 s / 4.76 GB | 6.39 s / 1.37 GB | 3.65× |
-| Second checkout | 6.52 s / 1.22 GB | 0.13 s / 57.02 MB | 48.60× |
-| 4 worktrees, different edits, in parallel | 0.57 s / 1.05 GB | 1.92 s / 1.26 GB | 0.29× |
-| First edit after a new worktree | 0.33 s / 258.42 MB | 0.76 s / 334.57 MB | 0.44× |
-| Second edit | 0.34 s / 255.61 MB | 0.38 s / 306.15 MB | 0.90× |
-
-`bun` ([oven-sh/bun](https://github.com/oven-sh/bun), `--lto=off --rust-lto=off`): the full cold build takes 593.64 s against 881.44 s with LLVM, and the Rust-only rebuild 102.75 s against 223.82 s. `bun -e 0` starts in 4.0 ms (LLVM: 5.1 ms), the `bun build` bundle is byte-identical, and the stripped binary is 160.96 MB (LLVM: 145.91 MB).
-
-Shopify Function (`wasm32-wasip1`). The suite's limits are 256 KB of `.wasm` and 11,000,000 executed instructions, and every build stays within them:
-
-| Profile | Size, Cargo / Forge | Instructions for 200 lines, Cargo / Forge | Clean build, Cargo / Forge | Incremental build, Cargo / Forge |
-|---|---:|---:|---:|---:|
-| `O3` | 188.4 / 196.1 KB | 2,905,176 / 2,618,277 | 4.09 / 3.63 s | 1.06 / 0.40 s |
-| `O3+LTO` | 150.4 / 171.4 KB | 2,829,385 / 2,623,493 | 4.84 / 3.67 s | 1.64 / 0.28 s |
-| `Os+LTO` | 122.2 / 132.5 KB | 3,053,757 / 2,918,339 | 4.20 / 3.37 s | 1.33 / 0.27 s |
-| `Oz` | 159.1 / 152.1 KB | 4,923,975 / 3,790,386 | 4.04 / 3.33 s | 0.77 / 0.29 s |
-| `Oz+LTO` | 118.9 / 128.1 KB | 4,149,885 / 3,374,030 | 4.39 / 3.22 s | 1.19 / 0.26 s |
-
-`top500`: the 500 most downloaded crates on crates.io, 497 of them compatible with the runner's host (3 skipped). `forge build --release` builds **497 of 497** with Forge and no LLVM fallback, as `v0.1.10` did, 1.39× as fast as Cargo in aggregate (`v0.1.10`: 1.41×).
-
-Against Forge `v0.1.10`, the run flags 12 deltas above its thresholds (5% for times and sizes, 2% for Cachegrind instruction counts). On Linux: the instruction counts of `nbody` (+3.58%) and `sort` (+2.28%), `realworld`'s binary size (+5.48%), `shopify`'s `O3+LTO` clean build (+5.76%) and `bun`'s Rust-only rebuild (+8.11%). On the macOS runner: the compile times of five single-file programs (+7.55% to +15.68%), `push_bytes`'s run time (+7.54%) and `synbench`'s warm rebuild (+6.95%).
 
 ## Reproduce
 

@@ -661,7 +661,7 @@ fn guard(f: &mut Function, l: &Loop, ph: Block) -> Block {
 
 fn apply(f: &mut Function, cfg: &Cfg, dt: &DomTree, l: &Loop, in_loop: &BitSet, ph: Block, plan: &Plan) {
     let ty = plan.ty;
-    let ptr = f.ptr_ty();
+    let ptr = Type::I64;
     // The address, in the preheader.
     let mut pre: SmallVec<[Inst; 3]> = SmallVec::new();
     let addr = match plan.base {

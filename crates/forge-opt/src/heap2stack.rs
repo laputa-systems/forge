@@ -86,7 +86,7 @@ fn build_users(f: &Function, sc: &mut Heap2StackScratch) {
     sc.users.head.clear();
     sc.users.head.resize(f.values.len(), usize::MAX);
     sc.users.entries.clear();
-    let ptr_ty = f.ptr_ty();
+    let ptr_ty = Type::I64;
     macro_rules! record {
         ($b:expr, $i:expr, $v:expr) => {{
             let raw = $v;

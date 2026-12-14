@@ -455,7 +455,7 @@ fn sink_increments(f: &mut Function, sc: &mut FschedScratch) -> bool {
                     | InstData::AtomicLoad { addr: arg, .. }
                     | InstData::Splat { arg, .. } => rec!(arg),
                     InstData::Binary { op, args: [x, y] } => {
-                        if !has_inc_cand && matches!(op, BinaryOp::Iadd | BinaryOp::Isub) && f.value_type(x) == f.ptr_ty() {
+                        if !has_inc_cand && matches!(op, BinaryOp::Iadd | BinaryOp::Isub) && f.value_type(x) == Type::I64 {
                             has_inc_cand = true;
                         }
                         rec!(x);
@@ -524,7 +524,7 @@ fn sink_increments(f: &mut Function, sc: &mut FschedScratch) -> bool {
                 BinaryOp::Isub if crate::util::iconst_of(f, y).is_some() => x,
                 _ => continue,
             };
-            if f.value_type(p) != f.ptr_ty() {
+            if f.value_type(p) != Type::I64 {
                 continue;
             }
             // The pointer and its `nonnull` view.

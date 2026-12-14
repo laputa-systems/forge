@@ -335,7 +335,6 @@ dependencies = [
  "forge-ir",
  "forge-object",
  "forge-opt",
- "forge-wasm",
  "forge-x86_64",
  "object",
 ]
@@ -391,7 +390,6 @@ version = "0.2.0"
 dependencies = [
  "forge-codegen",
  "forge-ir",
- "forge-wasm",
  "object",
  "rustc-demangle",
  "rustc-hash",
@@ -427,16 +425,6 @@ dependencies = [
  "tokio",
  "toml_edit",
  "zstd",
-]
-
-[[package]]
-name = "forge-wasm"
-version = "0.2.0"
-dependencies = [
- "forge-codegen",
- "forge-ir",
- "rustc-hash",
- "smallvec",
 ]
 
 [[package]]
@@ -1337,7 +1325,6 @@ dependencies = [
  "forge",
  "forge-interp",
  "forge-ir",
- "forge-wasm",
  "object",
  "rustc-hash",
  "smallvec",

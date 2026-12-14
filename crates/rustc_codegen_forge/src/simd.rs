@@ -210,167 +210,6 @@ fn shuffle_const_generic_indices<'tcx>(
     Some(out)
 }
 
-/// The memory index of `llvm.wasm.memory.{size,grow}`, if a constant.
-fn wasm_memory_index<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: &Operand<'tcx>) -> Option<u128> {
-    let c = op.constant()?;
-    let cv = fx.monomorphize(c.const_);
-    match cv.eval(fx.tcx, fx.typing_env(), c.span).ok()? {
-        ConstValue::Scalar(rustc_middle::mir::interpret::Scalar::Int(i)) => Some(i.to_bits(i.size())),
-        _ => None,
-    }
-}
-
-/// The `__forge_wasm_*` import (`forge_ir::wasm_intrinsic`) of a baseline
-/// WebAssembly SIMD128 LLVM intrinsic (`llvm.wasm.*`, the `link_name`s of
-/// `core::arch::wasm32` functions without a target-independent IR op): the
-/// wasm backend emits the instruction in place of calls to it, with the
-/// operands in the order of the LLVM intrinsic's.
-pub(crate) fn wasm_simd128_import(llvm_name: &str) -> Option<&'static str> {
-    Some(match llvm_name.strip_prefix("llvm.wasm.")? {
-        "anytrue.v16i8" => "__forge_wasm_v128_any_true",
-        "alltrue.v16i8" => "__forge_wasm_i8x16_all_true",
-        "alltrue.v8i16" => "__forge_wasm_i16x8_all_true",
-        "alltrue.v4i32" => "__forge_wasm_i32x4_all_true",
-        "alltrue.v2i64" => "__forge_wasm_i64x2_all_true",
-        "dot" => "__forge_wasm_i32x4_dot_i16x8_s",
-        "avgr.unsigned.v16i8" => "__forge_wasm_i8x16_avgr_u",
-        "avgr.unsigned.v8i16" => "__forge_wasm_i16x8_avgr_u",
-        "extadd.pairwise.signed.v8i16" => "__forge_wasm_i16x8_extadd_pairwise_i8x16_s",
-        "extadd.pairwise.unsigned.v8i16" => "__forge_wasm_i16x8_extadd_pairwise_i8x16_u",
-        "extadd.pairwise.signed.v4i32" => "__forge_wasm_i32x4_extadd_pairwise_i16x8_s",
-        "extadd.pairwise.unsigned.v4i32" => "__forge_wasm_i32x4_extadd_pairwise_i16x8_u",
-        _ => return None,
-    })
-}
-
-#[cfg(test)]
-#[test]
-fn wasm_simd128_imports_are_the_registered_instructions() {
-    use forge_ir::wasm_intrinsic::{WasmIntrinsicKind, lookup};
-
-    let table = [
-        ("llvm.wasm.anytrue.v16i8", 0x53, 1, true),
-        ("llvm.wasm.alltrue.v16i8", 0x63, 1, true),
-        ("llvm.wasm.avgr.unsigned.v16i8", 0x7B, 2, false),
-        ("llvm.wasm.extadd.pairwise.signed.v8i16", 0x7C, 1, false),
-        ("llvm.wasm.extadd.pairwise.unsigned.v8i16", 0x7D, 1, false),
-        ("llvm.wasm.extadd.pairwise.signed.v4i32", 0x7E, 1, false),
-        ("llvm.wasm.extadd.pairwise.unsigned.v4i32", 0x7F, 1, false),
-        ("llvm.wasm.alltrue.v8i16", 0x83, 1, true),
-        ("llvm.wasm.avgr.unsigned.v8i16", 0x9B, 2, false),
-        ("llvm.wasm.alltrue.v4i32", 0xA3, 1, true),
-        ("llvm.wasm.dot", 0xBA, 2, false),
-        ("llvm.wasm.alltrue.v2i64", 0xC3, 1, true),
-    ];
-    for (llvm, opcode, arity, ret_i32) in table {
-        let import = wasm_simd128_import(llvm).unwrap_or_else(|| panic!("`{llvm}` has no import"));
-        let intrinsic = lookup(import).unwrap_or_else(|| panic!("`{import}` is not registered"));
-        assert_eq!(intrinsic.kind, WasmIntrinsicKind::Simd128 { opcode, arity, ret_i32 }, "{llvm}");
-        assert!(intrinsic.pure, "{llvm}");
-    }
-    let registered = forge_ir::wasm_intrinsic::WASM_INTRINSICS
-        .iter()
-        .filter(|i| matches!(i.kind, WasmIntrinsicKind::Simd128 { .. }))
-        .count();
-    assert_eq!(registered, table.len());
-    for other in [
-        "llvm.wasm.bitmask.v16i8",
-        "llvm.wasm.bitselect.v16i8",
-        "llvm.wasm.swizzle",
-        "llvm.wasm.q15mulr.sat.signed",
-        "llvm.wasm.relaxed.swizzle",
-        "llvm.wasm.memory.size.i32",
-        "llvm.wasm.",
-    ] {
-        assert_eq!(wasm_simd128_import(other), None, "{other}");
-    }
-}
-
-/// The `__forge_wasm_*` import (`forge_ir::wasm_intrinsic`) of an LLVM
-/// relaxed SIMD intrinsic (`llvm.wasm.relaxed.*`, the `link_name`s of
-/// `core::arch::wasm32`'s `*_relaxed_*` functions): the wasm backend emits
-/// the instruction in place of calls to it, with the operands in the order
-/// of the LLVM intrinsic's.
-pub(crate) fn wasm_relaxed_simd_import(llvm_name: &str) -> Option<&'static str> {
-    Some(match llvm_name.strip_prefix("llvm.wasm.relaxed.")? {
-        "swizzle" => "__forge_wasm_relaxed_swizzle",
-        "trunc.signed" => "__forge_wasm_relaxed_trunc_f32x4_s",
-        "trunc.unsigned" => "__forge_wasm_relaxed_trunc_f32x4_u",
-        "trunc.signed.zero" => "__forge_wasm_relaxed_trunc_f64x2_s_zero",
-        "trunc.unsigned.zero" => "__forge_wasm_relaxed_trunc_f64x2_u_zero",
-        "madd.v4f32" => "__forge_wasm_relaxed_madd_f32x4",
-        "nmadd.v4f32" => "__forge_wasm_relaxed_nmadd_f32x4",
-        "madd.v2f64" => "__forge_wasm_relaxed_madd_f64x2",
-        "nmadd.v2f64" => "__forge_wasm_relaxed_nmadd_f64x2",
-        "laneselect.v16i8" => "__forge_wasm_relaxed_laneselect_i8x16",
-        "laneselect.v8i16" => "__forge_wasm_relaxed_laneselect_i16x8",
-        "laneselect.v4i32" => "__forge_wasm_relaxed_laneselect_i32x4",
-        "laneselect.v2i64" => "__forge_wasm_relaxed_laneselect_i64x2",
-        "min.v4f32" => "__forge_wasm_relaxed_min_f32x4",
-        "max.v4f32" => "__forge_wasm_relaxed_max_f32x4",
-        "min.v2f64" => "__forge_wasm_relaxed_min_f64x2",
-        "max.v2f64" => "__forge_wasm_relaxed_max_f64x2",
-        "q15mulr.signed" => "__forge_wasm_relaxed_q15mulr_s",
-        "dot.i8x16.i7x16.signed" => "__forge_wasm_relaxed_dot_i8x16_i7x16_s",
-        "dot.i8x16.i7x16.add.signed" => "__forge_wasm_relaxed_dot_i8x16_i7x16_add_s",
-        _ => return None,
-    })
-}
-
-#[cfg(test)]
-#[test]
-fn wasm_relaxed_simd_imports_are_the_registered_instructions() {
-    use forge_ir::wasm_intrinsic::{WasmIntrinsicKind, lookup};
-
-    // Every `llvm.wasm.relaxed.*` of `core::arch::wasm32`, with the opcode
-    // (`0xFD` prefix) and the number of operands of its instruction.
-    let table = [
-        ("llvm.wasm.relaxed.swizzle", 0x100, 2),
-        ("llvm.wasm.relaxed.trunc.signed", 0x101, 1),
-        ("llvm.wasm.relaxed.trunc.unsigned", 0x102, 1),
-        ("llvm.wasm.relaxed.trunc.signed.zero", 0x103, 1),
-        ("llvm.wasm.relaxed.trunc.unsigned.zero", 0x104, 1),
-        ("llvm.wasm.relaxed.madd.v4f32", 0x105, 3),
-        ("llvm.wasm.relaxed.nmadd.v4f32", 0x106, 3),
-        ("llvm.wasm.relaxed.madd.v2f64", 0x107, 3),
-        ("llvm.wasm.relaxed.nmadd.v2f64", 0x108, 3),
-        ("llvm.wasm.relaxed.laneselect.v16i8", 0x109, 3),
-        ("llvm.wasm.relaxed.laneselect.v8i16", 0x10A, 3),
-        ("llvm.wasm.relaxed.laneselect.v4i32", 0x10B, 3),
-        ("llvm.wasm.relaxed.laneselect.v2i64", 0x10C, 3),
-        ("llvm.wasm.relaxed.min.v4f32", 0x10D, 2),
-        ("llvm.wasm.relaxed.max.v4f32", 0x10E, 2),
-        ("llvm.wasm.relaxed.min.v2f64", 0x10F, 2),
-        ("llvm.wasm.relaxed.max.v2f64", 0x110, 2),
-        ("llvm.wasm.relaxed.q15mulr.signed", 0x111, 2),
-        ("llvm.wasm.relaxed.dot.i8x16.i7x16.signed", 0x112, 2),
-        ("llvm.wasm.relaxed.dot.i8x16.i7x16.add.signed", 0x113, 3),
-    ];
-    for (llvm, opcode, arity) in table {
-        let import = wasm_relaxed_simd_import(llvm).unwrap_or_else(|| panic!("`{llvm}` has no import"));
-        let intrinsic = lookup(import).unwrap_or_else(|| panic!("`{import}` is not registered"));
-        assert_eq!(intrinsic.kind, WasmIntrinsicKind::RelaxedSimd { opcode, arity }, "{llvm}");
-        assert!(intrinsic.pure, "{llvm}");
-    }
-    // The registry holds no relaxed SIMD instruction the frontend cannot name.
-    let registered = forge_ir::wasm_intrinsic::WASM_INTRINSICS
-        .iter()
-        .filter(|i| matches!(i.kind, WasmIntrinsicKind::RelaxedSimd { .. }))
-        .count();
-    assert_eq!(registered, table.len());
-    for other in [
-        "llvm.wasm.relaxed.madd",
-        "llvm.wasm.relaxed.madd.v8f32",
-        "llvm.wasm.relaxed.laneselect.v4f32",
-        "llvm.wasm.relaxed.",
-        "llvm.wasm.swizzle",
-        "llvm.wasm.memory.size.i32",
-        "relaxed.swizzle",
-    ] {
-        assert_eq!(wasm_relaxed_simd_import(other), None, "{other}");
-    }
-}
-
 /// A SIMD type that maps onto (the low half of) one `v128` register.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VecTy {
@@ -695,78 +534,6 @@ fn is_aarch64(fx: &FunctionCx<'_, '_, '_>) -> bool {
     fx.tcx.sess.target.arch == rustc_target::spec::Arch::AArch64
 }
 
-fn is_wasm32(fx: &FunctionCx<'_, '_, '_>) -> bool {
-    fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32
-}
-
-fn wasm_simd_enabled(fx: &FunctionCx<'_, '_, '_>) -> bool {
-    !is_wasm32(fx)
-        || fx.mcx.module.decls.wasm_simd()
-        || fx.tcx.asm_target_features(fx.instance.def_id()).iter().any(|f| f.as_str() == "simd128")
-}
-
-/// Whether the function may use relaxed SIMD: the crate's target features
-/// (`-Ctarget-feature=+relaxed-simd`, `-Ctarget-cpu=bleeding-edge`) or its
-/// own `#[target_feature(enable = "relaxed-simd")]`.
-fn wasm_relaxed_simd_enabled(fx: &FunctionCx<'_, '_, '_>) -> bool {
-    fx.mcx.module.decls.wasm_features.contains(forge_ir::WasmFeatures::RELAXED_SIMD)
-        || fx.tcx.asm_target_features(fx.instance.def_id()).iter().any(|f| f.as_str() == "relaxed-simd")
-}
-
-fn wasm_supports_vbinary(op: BinaryOp, shape: VecShape) -> bool {
-    let float = shape.is_float();
-    match op {
-        BinaryOp::Band | BinaryOp::Bor | BinaryOp::Bxor => true,
-        BinaryOp::Swizzle => shape == VecShape::I8x16,
-        BinaryOp::Iadd | BinaryOp::Isub => !float,
-        BinaryOp::Imul => matches!(shape, VecShape::I16x8 | VecShape::I32x4 | VecShape::I64x2),
-        BinaryOp::Smin | BinaryOp::Smax | BinaryOp::Umin | BinaryOp::Umax => {
-            matches!(shape, VecShape::I8x16 | VecShape::I16x8 | VecShape::I32x4)
-        }
-        BinaryOp::Sqrdmulh => shape == VecShape::I16x8,
-        BinaryOp::Fadd | BinaryOp::Fsub | BinaryOp::Fmul | BinaryOp::Fdiv | BinaryOp::Fmin | BinaryOp::Fmax => float,
-        _ => false,
-    }
-}
-
-fn wasm_supports_vunary(op: UnaryOp, shape: VecShape) -> bool {
-    let float = shape.is_float();
-    match op {
-        UnaryOp::Bnot => true,
-        UnaryOp::Ineg => !float,
-        UnaryOp::Popcnt => shape == VecShape::I8x16,
-        UnaryOp::Fabs
-        | UnaryOp::Fneg
-        | UnaryOp::Sqrt
-        | UnaryOp::Ceil
-        | UnaryOp::Floor
-        | UnaryOp::FTrunc
-        | UnaryOp::Nearest => float,
-        UnaryOp::SToF | UnaryOp::UToF => shape == VecShape::F32x4,
-        UnaryOp::FToSSat | UnaryOp::FToUSat => shape == VecShape::I32x4,
-        _ => false,
-    }
-}
-
-fn wasm_supports_vicmp(cc: IntCC, shape: VecShape) -> bool {
-    !shape.is_float()
-        && (shape != VecShape::I64x2
-            || matches!(cc, IntCC::Eq | IntCC::Ne | IntCC::Slt | IntCC::Sgt | IntCC::Sle | IntCC::Sge))
-}
-
-fn wasm_supports_vfcmp(cc: FloatCC, shape: VecShape) -> bool {
-    shape.is_float()
-        && matches!(cc, FloatCC::Eq | FloatCC::Ne | FloatCC::Lt | FloatCC::Gt | FloatCC::Le | FloatCC::Ge)
-}
-
-fn wasm_supports_vreduce(op: BinaryOp, shape: VecShape) -> bool {
-    match op {
-        BinaryOp::Iadd => !shape.is_float(),
-        BinaryOp::Fadd => shape.is_float(),
-        _ => false,
-    }
-}
-
 /// Encoding of the NEON saturating add or subtract of whole registers with
 /// `bits`-wide lanes. "Three same": 0 Q U 01110 size 1 Rm opcode 1 Rn Rd.
 fn saturating_word(add: bool, signed: bool, bits: u32) -> u32 {
@@ -963,152 +730,6 @@ fn saturating_ops_compile_on_x86() {
         let options = forge::CompileOptions { triple, opt_level, verify: true, ..Default::default() };
         assert!(!forge::compile_module(m.clone(), &options).unwrap().is_empty());
     }
-}
-
-#[cfg(test)]
-#[test]
-fn wasm_simd_support_predicates() {
-    assert!(wasm_supports_vbinary(BinaryOp::Iadd, VecShape::I32x4));
-    assert!(wasm_supports_vbinary(BinaryOp::Imul, VecShape::I64x2));
-    assert!(!wasm_supports_vbinary(BinaryOp::Imul, VecShape::I8x16));
-    assert!(!wasm_supports_vbinary(BinaryOp::Ishl, VecShape::I32x4));
-    assert!(!wasm_supports_vbinary(BinaryOp::Sshr, VecShape::I64x2));
-    assert!(!wasm_supports_vbinary(BinaryOp::Ushr, VecShape::I32x4));
-    assert!(wasm_supports_vbinary(BinaryOp::Smin, VecShape::I32x4));
-    assert!(!wasm_supports_vbinary(BinaryOp::Umin, VecShape::I64x2));
-    assert!(wasm_supports_vbinary(BinaryOp::Swizzle, VecShape::I8x16));
-    assert!(!wasm_supports_vbinary(BinaryOp::Swizzle, VecShape::I32x4));
-    assert!(wasm_supports_vbinary(BinaryOp::Sqrdmulh, VecShape::I16x8));
-    assert!(!wasm_supports_vbinary(BinaryOp::Sqrdmulh, VecShape::I32x4));
-    assert!(wasm_supports_vbinary(BinaryOp::Fmin, VecShape::F64x2));
-
-    assert!(wasm_supports_vunary(UnaryOp::Bnot, VecShape::I64x2));
-    assert!(wasm_supports_vunary(UnaryOp::Ineg, VecShape::I64x2));
-    assert!(!wasm_supports_vunary(UnaryOp::Ineg, VecShape::F32x4));
-    assert!(wasm_supports_vunary(UnaryOp::Popcnt, VecShape::I8x16));
-    assert!(!wasm_supports_vunary(UnaryOp::Popcnt, VecShape::I32x4));
-    assert!(!wasm_supports_vunary(UnaryOp::Round, VecShape::F32x4));
-    assert!(wasm_supports_vunary(UnaryOp::Nearest, VecShape::F64x2));
-    assert!(wasm_supports_vunary(UnaryOp::SToF, VecShape::F32x4));
-    assert!(!wasm_supports_vunary(UnaryOp::UToF, VecShape::F64x2));
-    assert!(wasm_supports_vunary(UnaryOp::FToUSat, VecShape::I32x4));
-    assert!(!wasm_supports_vunary(UnaryOp::FToSSat, VecShape::I64x2));
-
-    assert!(wasm_supports_vicmp(IntCC::Ult, VecShape::I32x4));
-    assert!(wasm_supports_vicmp(IntCC::Slt, VecShape::I64x2));
-    assert!(!wasm_supports_vicmp(IntCC::Ult, VecShape::I64x2));
-    assert!(!wasm_supports_vicmp(IntCC::Eq, VecShape::F32x4));
-
-    assert!(wasm_supports_vfcmp(FloatCC::Lt, VecShape::F64x2));
-    assert!(!wasm_supports_vfcmp(FloatCC::Eq, VecShape::I32x4));
-
-    assert!(wasm_supports_vreduce(BinaryOp::Iadd, VecShape::I32x4));
-    assert!(wasm_supports_vreduce(BinaryOp::Fadd, VecShape::F64x2));
-    assert!(!wasm_supports_vreduce(BinaryOp::Smin, VecShape::I32x4));
-    assert!(!wasm_supports_vreduce(BinaryOp::Fmax, VecShape::F32x4));
-}
-
-#[cfg(all(test, feature = "backend"))]
-#[test]
-fn wasm_simd_ops_compile_and_reject_unsupported() {
-    use forge_ir::builder::{FunctionBuilder, SsaState};
-    use forge_ir::{Function, Linkage, Module, Signature};
-
-    let options = forge::CompileOptions {
-        triple: "wasm32-unknown-unknown".to_owned(),
-        opt_level: forge::OptLevel::O0,
-        verify: true,
-        ..Default::default()
-    };
-
-    let mut m = Module::new();
-    m.decls.ptr_32 = true;
-    m.decls.wasm_features.insert(forge_ir::WasmFeatures::SIMD128);
-    for shape in [VecShape::I8x16, VecShape::I16x8, VecShape::I32x4] {
-        for (add, signed) in [(false, false), (false, true), (true, false), (true, true)] {
-            let name = format!("sat_{}_{add}_{signed}", shape.name());
-            let sig = Signature::new(&[Type::V128; 2], &[Type::V128]);
-            let id = m.declare_func(&name, sig.clone(), Linkage::Export);
-            let mut f = Function::new_with_ptr(name, sig, true);
-            let mut ssa = SsaState::default();
-            let mut bcx = FunctionBuilder::new(&mut f, &mut ssa);
-            let entry = bcx.create_block();
-            let [a, b] = [(); 2].map(|_| bcx.append_block_param(entry, Type::V128));
-            bcx.switch_to_block(entry);
-            bcx.seal_block(entry);
-            let v = saturating_ops(&mut bcx, shape, add, signed, a, b);
-            bcx.ret(&[v]);
-            bcx.finalize();
-            m.define_func(id, f);
-        }
-    }
-    {
-        let sig = Signature::new(&[Type::V128, Type::V128], &[Type::I32]);
-        let id = m.declare_func("supported_ops", sig.clone(), Linkage::Export);
-        let mut func = Function::new_with_ptr("supported_ops", sig, true);
-        let mut ssa = SsaState::default();
-        let mut bcx = FunctionBuilder::new(&mut func, &mut ssa);
-        let entry = bcx.create_block();
-        let a = bcx.append_block_param(entry, Type::V128);
-        let b = bcx.append_block_param(entry, Type::V128);
-        bcx.switch_to_block(entry);
-        bcx.seal_block(entry);
-        let mul = bcx.vbinary(BinaryOp::Imul, VecShape::I32x4, a, b);
-        let fmin = bcx.vbinary(BinaryOp::Fmin, VecShape::F32x4, a, b);
-        let fv = bcx.vunary(UnaryOp::SToF, VecShape::F32x4, mul);
-        let fv = bcx.vbinary(BinaryOp::Fadd, VecShape::F32x4, fv, fmin);
-        let iv = bcx.vunary(UnaryOp::FToSSat, VecShape::I32x4, fv);
-        let ic = bcx.vicmp(IntCC::Slt, VecShape::I64x2, a, b);
-        let fc = bcx.vfcmp(FloatCC::Lt, VecShape::F64x2, a, b);
-        let sel = bcx.vselect(ic, iv, fc);
-        let sum = bcx.vreduce(BinaryOp::Iadd, VecShape::I32x4, sel);
-        bcx.ret(&[sum]);
-        bcx.finalize();
-        m.define_func(id, func);
-    }
-    assert!(!forge::compile_module(m, &options).unwrap().is_empty());
-
-    let compile_one = |ret_ty: Type, build: &dyn Fn(&mut FunctionBuilder<'_>, Value, Value) -> Value| {
-        let mut m = Module::new();
-        m.decls.ptr_32 = true;
-        m.decls.wasm_features.insert(forge_ir::WasmFeatures::SIMD128);
-        let sig = Signature::new(&[Type::V128, Type::V128], &[ret_ty]);
-        let id = m.declare_func("bad", sig.clone(), Linkage::Export);
-        let mut f = Function::new_with_ptr("bad", sig, true);
-        let mut ssa = SsaState::default();
-        let mut bcx = FunctionBuilder::new(&mut f, &mut ssa);
-        let entry = bcx.create_block();
-        let a = bcx.append_block_param(entry, Type::V128);
-        let b = bcx.append_block_param(entry, Type::V128);
-        bcx.switch_to_block(entry);
-        bcx.seal_block(entry);
-        let v = build(&mut bcx, a, b);
-        bcx.ret(&[v]);
-        bcx.finalize();
-        m.define_func(id, f);
-        forge::compile_module(m, &options)
-    };
-
-    assert!(!wasm_supports_vreduce(BinaryOp::Smin, VecShape::I32x4));
-    assert!(compile_one(Type::I32, &|bcx, a, _| bcx.vreduce(BinaryOp::Smin, VecShape::I32x4, a)).unwrap_err().to_string().contains("unsupported"));
-
-    assert!(!wasm_supports_vbinary(BinaryOp::Ishl, VecShape::I32x4));
-    assert!(compile_one(Type::V128, &|bcx, a, b| bcx.vbinary(BinaryOp::Ishl, VecShape::I32x4, a, b)).unwrap_err().to_string().contains("unsupported"));
-
-    assert!(!wasm_supports_vbinary(BinaryOp::Imul, VecShape::I8x16));
-    assert!(compile_one(Type::V128, &|bcx, a, b| bcx.vbinary(BinaryOp::Imul, VecShape::I8x16, a, b)).unwrap_err().to_string().contains("unsupported"));
-
-    assert!(!wasm_supports_vunary(UnaryOp::Round, VecShape::F32x4));
-    assert!(compile_one(Type::V128, &|bcx, a, _| bcx.vunary(UnaryOp::Round, VecShape::F32x4, a)).unwrap_err().to_string().contains("unsupported"));
-
-    assert!(!wasm_supports_vunary(UnaryOp::SToF, VecShape::F64x2));
-    assert!(compile_one(Type::V128, &|bcx, a, _| bcx.vunary(UnaryOp::SToF, VecShape::F64x2, a)).unwrap_err().to_string().contains("unsupported"));
-
-    assert!(!wasm_supports_vunary(UnaryOp::FToSSat, VecShape::I64x2));
-    assert!(compile_one(Type::V128, &|bcx, a, _| bcx.vunary(UnaryOp::FToSSat, VecShape::I64x2, a)).unwrap_err().to_string().contains("unsupported"));
-
-    assert!(!wasm_supports_vicmp(IntCC::Ult, VecShape::I64x2));
-    assert!(compile_one(Type::V128, &|bcx, a, b| bcx.vicmp(IntCC::Ult, VecShape::I64x2, a, b)).unwrap_err().to_string().contains("unsupported"));
 }
 
 /// Native 256-bit `Type::V256` lowering for portable `simd_*` intrinsics when
@@ -2351,7 +1972,7 @@ fn try_avx_float_shuffle_256<'tcx>(
                 fx.bcx.vconcat(s, s)
             } else {
                 let p = mem(fx, x).get_addr(fx);
-                fx.lib_call("__forge_x86_broadcastf128_256", &[fx.ptr_ty()], &[Type::V256], &[p])[0]
+                fx.lib_call("__forge_x86_broadcastf128_256", &[Type::I64], &[Type::V256], &[p])[0]
             };
             store_v256(fx, ret, v);
             return true;
@@ -2527,9 +2148,6 @@ fn try_wide_vector_intrinsic<'tcx>(
                     "simd_gt" => FloatCC::Gt,
                     _ => FloatCC::Ge,
                 };
-                if is_wasm32(fx) && !wasm_supports_vfcmp(cc, vt.shape) {
-                    return false;
-                }
                 let (x, y) = (op(fx, 0), op(fx, 1));
                 if k == 2 && has_x86_feature(fx, "avx") {
                     let (a, b) = (load_v256(fx, x), load_v256(fx, y));
@@ -2553,9 +2171,6 @@ fn try_wide_vector_intrinsic<'tcx>(
                     (_, true) => IntCC::Sge,
                     (_, false) => IntCC::Uge,
                 };
-                if is_wasm32(fx) && !wasm_supports_vicmp(cc, vt.shape) {
-                    return false;
-                }
                 let (x, y) = (op(fx, 0), op(fx, 1));
                 let (a, b) = (load_chunks(fx, x, k), load_chunks(fx, y, k));
                 let m: Vec<Value> = (0..k as usize).map(|h| fx.bcx.vicmp(cc, vt.shape, a[h], b[h])).collect();
@@ -2586,9 +2201,6 @@ fn try_wide_vector_intrinsic<'tcx>(
                 ("simd_shr", false) => BinaryOp::Ushr,
                 _ => return false,
             };
-            if is_wasm32(fx) && !wasm_supports_vbinary(bop, vt.shape) {
-                return false;
-            }
             if vt.shape.is_float() && k == 2 && has_x86_feature(fx, "avx") {
                 let (x, y) = (op(fx, 0), op(fx, 1));
                 let (a, b) = (load_v256(fx, x), load_v256(fx, y));
@@ -2908,7 +2520,7 @@ fn try_vector_intrinsic<'tcx>(
     args: &[Spanned<Operand<'tcx>>],
     ret: CPlace<'tcx>,
 ) -> bool {
-    if !vector_simd_enabled() || !wasm_simd_enabled(fx) {
+    if !vector_simd_enabled() {
         return false;
     }
     if args.is_empty() {
@@ -2951,9 +2563,6 @@ fn try_vector_intrinsic<'tcx>(
                     "simd_gt" => FloatCC::Gt,
                     _ => FloatCC::Ge,
                 };
-                if is_wasm32(fx) && !wasm_supports_vfcmp(cc, vt.shape) {
-                    return false;
-                }
                 let (x, y) = (op(fx, 0), op(fx, 1));
                 let (a, b) = (load_v(fx, x, vt), load_v(fx, y, vt));
                 fx.bcx.vfcmp(cc, vt.shape, a, b)
@@ -2970,9 +2579,6 @@ fn try_vector_intrinsic<'tcx>(
                     (_, true) => IntCC::Sge,
                     (_, false) => IntCC::Uge,
                 };
-                if is_wasm32(fx) && !wasm_supports_vicmp(cc, vt.shape) {
-                    return false;
-                }
                 let (x, y) = (op(fx, 0), op(fx, 1));
                 let (a, b) = (load_v(fx, x, vt), load_v(fx, y, vt));
                 fx.bcx.vicmp(cc, vt.shape, a, b)
@@ -3059,9 +2665,6 @@ fn try_vector_intrinsic<'tcx>(
                     _ => return false,
                 }
             };
-            if is_wasm32(fx) && !wasm_supports_vbinary(bop, vt.shape) {
-                return false;
-            }
             let (x, y) = (op(fx, 0), op(fx, 1));
             let (a, b) = (load_v(fx, x, vt), load_v(fx, y, vt));
             let v = fx.bcx.vbinary(bop, vt.shape, a, b);
@@ -3083,9 +2686,6 @@ fn try_vector_intrinsic<'tcx>(
                 ("simd_ctpop", false) if vt.shape == VecShape::I8x16 => UnaryOp::Popcnt,
                 _ => return false,
             };
-            if is_wasm32(fx) && !wasm_supports_vunary(uop, vt.shape) {
-                return false;
-            }
             let x = op(fx, 0);
             let a = load_v(fx, x, vt);
             let v = fx.bcx.vunary(uop, vt.shape, a);
@@ -3124,9 +2724,6 @@ fn try_vector_intrinsic<'tcx>(
                 // Integer widening to double-width lanes (`uxtl` / `sxtl`):
                 // interleave the lanes with zeros, or with themselves and
                 // shift the copy out arithmetically.
-                if vt.signed && is_wasm32(fx) && !wasm_supports_vbinary(BinaryOp::Sshr, rt.shape) {
-                    return false;
-                }
                 let lb = (vt.shape.lane_bits() / 8) as u8;
                 let mut idx = [0u8; 16];
                 for i in 0..16u8 {
@@ -3161,12 +2758,6 @@ fn try_vector_intrinsic<'tcx>(
                     Some(if rt.signed { UnaryOp::FToSSat } else { UnaryOp::FToUSat })
                 }
             };
-            if let Some(u) = conv
-                && is_wasm32(fx)
-                && !wasm_supports_vunary(u, rt.shape)
-            {
-                return false;
-            }
             let x = op(fx, 0);
             let a = load_v(fx, x, vt);
             let v = match conv {
@@ -3283,9 +2874,6 @@ fn try_vector_intrinsic<'tcx>(
                 "simd_reduce_all" if !float => (BinaryOp::Umin, vt.shape),
                 _ => return false,
             };
-            if is_wasm32(fx) && !wasm_supports_vreduce(rop, shape) {
-                return false;
-            }
             let x = op(fx, 0);
             let a = load_v(fx, x, vt);
             let mut r = fx.bcx.vreduce(rop, shape, a);
@@ -4082,7 +3670,7 @@ pub(crate) fn codegen_simd_intrinsic_call<'tcx>(
             let lane = if let Some(c) = const_int_operand(fx.bcx.func, idx) {
                 read_lane(fx, pv, &l, c as u64 & 0xffff_ffff)
             } else {
-                let i = fx.bcx.int_cast(idx, fx.ptr_ty(), false);
+                let i = fx.bcx.int_cast(idx, Type::I64, false);
                 let off = fx.bcx.imul_imm(i, l.layout.size.bytes() as i64);
                 pv.offset_value(fx, off).load(fx, l.ty, MemFlags::default())
             };
@@ -4098,7 +3686,7 @@ pub(crate) fn codegen_simd_intrinsic_call<'tcx>(
             if let Some(c) = const_int_operand(fx.bcx.func, idx) {
                 write_lane(fx, d.ptr, &l, c as u64 & 0xffff_ffff, x);
             } else {
-                let i = fx.bcx.int_cast(idx, fx.ptr_ty(), false);
+                let i = fx.bcx.int_cast(idx, Type::I64, false);
                 let off = fx.bcx.imul_imm(i, l.layout.size.bytes() as i64);
                 d.ptr.offset_value(fx, off).store(fx, x, MemFlags::default());
             }
@@ -4328,7 +3916,7 @@ pub(crate) fn codegen_simd_intrinsic_call<'tcx>(
                     (false, true) => "__forge_x86_maskload_ps_256",
                     (true, true) => "__forge_x86_maskload_pd_256",
                 };
-                let loaded = fx.lib_call(name, &[fx.ptr_ty(), vty], &[vty], &[base_ptr, m])[0];
+                let loaded = fx.lib_call(name, &[Type::I64, vty], &[vty], &[base_ptr, m])[0];
                 let zero_default = const_operand_bytes(fx, &args[2].node, ret.layout().size.bytes())
                     .is_some_and(|b| b.iter().all(|&byte| byte == 0));
                 let result = if zero_default {
@@ -4407,7 +3995,7 @@ pub(crate) fn codegen_simd_intrinsic_call<'tcx>(
                     (false, true) => "__forge_x86_maskstore_ps_256",
                     (true, true) => "__forge_x86_maskstore_pd_256",
                 };
-                fx.lib_call(name, &[fx.ptr_ty(), vty, vty], &[], &[base_ptr, m, v]);
+                fx.lib_call(name, &[Type::I64, vty, vty], &[], &[base_ptr, m, v]);
                 return;
             }
             let (pm, pv) = (mem(fx, mask), mem(fx, val));
@@ -4556,222 +4144,6 @@ pub(crate) fn codegen_llvm_intrinsic_call<'tcx>(
         }
         return;
     }
-    // `core::arch::wasm32::memory_{size,grow}` (dlmalloc, std's allocator
-    // on wasm32-unknown-unknown): imports the wasm backend lowers to the
-    // instructions. Memory 0: Forge does not target multi-memory, so the
-    // memory index (a const generic, LLVM's `immarg`) must be 0.
-    if fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32
-        && let Some(lib) = match name {
-            "llvm.wasm.memory.size.i32" => Some(crate::WASM_MEMORY_SIZE),
-            "llvm.wasm.memory.grow.i32" => Some(crate::WASM_MEMORY_GROW),
-            _ => None,
-        }
-    {
-        match args.first().map(|a| wasm_memory_index(fx, &a.node)) {
-            Some(Some(0)) => {}
-            Some(Some(m)) => fx.tcx.dcx().span_fatal(span, format!("`{name}` of memory {m}: rustc_codegen_forge only supports memory 0")),
-            _ => fx.tcx.dcx().span_fatal(span, format!("`{name}` needs a constant memory index")),
-        }
-        let values: Vec<_> = (1..args.len()).map(|i| op(fx, i).load_scalar(fx)).collect();
-        let params = vec![Type::I32; values.len()];
-        let r = fx.lib_call(lib, &params, &[Type::I32], &values)[0];
-        ret.write_cvalue(fx, CValue::by_val(r, ret.layout()));
-        return;
-    }
-    // `core::arch::wasm32::memory_atomic_{wait32,wait64,notify}` (std's
-    // futex on a threaded wasm32): imports the wasm backend lowers to the
-    // instructions. They block and wake threads: opaque calls to every
-    // pass, never folded and never moved.
-    if fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32
-        && let Some((lib, params)) = match name {
-            "llvm.wasm.memory.atomic.wait32" => Some((crate::WASM_MEMORY_ATOMIC_WAIT32, &[Type::I32, Type::I32, Type::I64][..])),
-            "llvm.wasm.memory.atomic.wait64" => Some((crate::WASM_MEMORY_ATOMIC_WAIT64, &[Type::I32, Type::I64, Type::I64][..])),
-            "llvm.wasm.memory.atomic.notify" => Some((crate::WASM_MEMORY_ATOMIC_NOTIFY, &[Type::I32, Type::I32][..])),
-            _ => None,
-        }
-    {
-        if args.len() != params.len() {
-            fx.tcx.dcx().span_fatal(span, format!("`{name}` takes {} arguments", params.len()));
-        }
-        // The instructions only exist with `atomics` (the stdarch
-        // functions enable it): the module that holds one has the feature.
-        fx.mcx.module.decls.wasm_features.insert(forge_ir::WasmFeatures::ATOMICS);
-        let values: Vec<_> = (0..args.len()).map(|i| op(fx, i).load_scalar(fx)).collect();
-        let r = fx.lib_call(lib, params, &[Type::I32], &values)[0];
-        ret.write_cvalue(fx, CValue::by_val(r, ret.layout()));
-        return;
-    }
-    // `llvm.wasm.throw(tag, exception)` (std's `_Unwind_RaiseException` on
-    // wasm32): the `throw` instruction of tag 0, `__cpp_exception`, which
-    // the wasm backend emits in place of the call. Control leaves for
-    // whatever catches, a landing pad of this function included.
-    if fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32 && name == "llvm.wasm.throw" {
-        if args.len() != 2 {
-            fx.tcx.dcx().span_fatal(span, format!("`{name}` takes 2 arguments"));
-        }
-        if !fx.mcx.module.decls.wasm_features.contains(forge_ir::WasmFeatures::EXCEPTION_HANDLING) {
-            fx.tcx.dcx().span_fatal(span, format!("`{name}` needs -Ctarget-feature=+exception-handling on wasm32"));
-        }
-        let values: Vec<_> = (0..args.len()).map(|i| op(fx, i).load_scalar(fx)).collect();
-        let ptr = fx.ptr_ty();
-        let id = fx.mcx.lib_func(forge_ir::wasm_intrinsic::THROW, &[Type::I32, ptr], &[]);
-        fx.mcx.module.decls.funcs[id.index()].nounwind = false;
-        fx.bcx.call(id, &values, &[]);
-        crate::base::invoke_after_call(fx, true);
-        return;
-    }
-    // `core::arch::wasm32`'s baseline SIMD128 intrinsics that map onto
-    // target-independent Forge IR ops: bitmask, bitselect, swizzle, and
-    // saturating rounding Q15 multiply.
-    if fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32 {
-        let whole = |fx: &FunctionCx<'_, '_, 'tcx>, ty: Ty<'tcx>| vec_ty(fx, ty).filter(|vt| vt.bytes == 16);
-        let require_simd = |fx: &FunctionCx<'_, '_, 'tcx>| {
-            if !wasm_simd_enabled(fx) {
-                fx.tcx.dcx().span_fatal(span, format!("`{name}` requires the `simd128` target feature"));
-            }
-        };
-        match name {
-            "llvm.wasm.bitmask.v16i8"
-            | "llvm.wasm.bitmask.v8i16"
-            | "llvm.wasm.bitmask.v4i32"
-            | "llvm.wasm.bitmask.v2i64" => {
-                require_simd(fx);
-                let shape = match name {
-                    "llvm.wasm.bitmask.v16i8" => VecShape::I8x16,
-                    "llvm.wasm.bitmask.v8i16" => VecShape::I16x8,
-                    "llvm.wasm.bitmask.v4i32" => VecShape::I32x4,
-                    _ => VecShape::I64x2,
-                };
-                let (Some(vt), BackendRepr::Scalar(s)) = (
-                    (args.len() == 1).then(|| whole(fx, fx.monomorphize(args[0].node.ty(fx.mir, fx.tcx)))).flatten(),
-                    ret.layout().backend_repr,
-                ) else {
-                    fx.tcx.dcx().span_fatal(span, format!("`{name}` takes one 128-bit vector and returns an integer"));
-                };
-                let rty = fx.scalar_ty(s);
-                if !rty.is_int() {
-                    fx.tcx.dcx().span_fatal(span, format!("`{name}` takes one 128-bit vector and returns an integer"));
-                }
-                let x = op(fx, 0);
-                let v = load_v(fx, x, vt);
-                let m = fx.bcx.vbitmask(shape, v);
-                let m = fx.bcx.int_cast(m, rty, false);
-                ret.write_cvalue(fx, CValue::by_val(m, ret.layout()));
-                return;
-            }
-            "llvm.wasm.bitselect.v16i8" => {
-                require_simd(fx);
-                let operands: Option<Vec<VecTy>> =
-                    args.iter().map(|a| whole(fx, fx.monomorphize(a.node.ty(fx.mir, fx.tcx)))).collect();
-                let (Some(operands), Some(rt)) = (operands.filter(|o| o.len() == 3), whole(fx, ret.layout().ty)) else {
-                    fx.tcx.dcx().span_fatal(span, format!("`{name}` takes 3 128-bit vectors and returns one"));
-                };
-                let (x0, x1, x2) = (op(fx, 0), op(fx, 1), op(fx, 2));
-                let (v1, v2, c) = (load_v(fx, x0, operands[0]), load_v(fx, x1, operands[1]), load_v(fx, x2, operands[2]));
-                // `llvm.wasm.bitselect(v1, v2, c)` = `(v1 & c) | (v2 & !c)`;
-                // Forge IR `vselect(mask, a, b)` = `(mask & a) | (!mask & b)`.
-                let r = fx.bcx.vselect(c, v1, v2);
-                store_v(fx, ret, r, rt);
-                return;
-            }
-            "llvm.wasm.swizzle" | "llvm.wasm.q15mulr.sat.signed" => {
-                require_simd(fx);
-                let (bop, shape) = if name == "llvm.wasm.swizzle" {
-                    (BinaryOp::Swizzle, VecShape::I8x16)
-                } else {
-                    (BinaryOp::Sqrdmulh, VecShape::I16x8)
-                };
-                let operands: Option<Vec<VecTy>> =
-                    args.iter().map(|a| whole(fx, fx.monomorphize(a.node.ty(fx.mir, fx.tcx)))).collect();
-                let (Some(operands), Some(rt)) = (operands.filter(|o| o.len() == 2), whole(fx, ret.layout().ty)) else {
-                    fx.tcx.dcx().span_fatal(span, format!("`{name}` takes 2 128-bit vectors and returns one"));
-                };
-                let (x0, x1) = (op(fx, 0), op(fx, 1));
-                let (a, b) = (load_v(fx, x0, operands[0]), load_v(fx, x1, operands[1]));
-                let r = fx.bcx.vbinary(bop, shape, a, b);
-                store_v(fx, ret, r, rt);
-                return;
-            }
-            _ => {}
-        }
-        // `core::arch::wasm32`'s remaining baseline SIMD128 intrinsics: each
-        // lowers in `forge-wasm` to a single `0xFD` instruction.
-        if let Some(lib) = wasm_simd128_import(name) {
-            require_simd(fx);
-            let (arity, ret_i32) = match forge_ir::wasm_intrinsic::lookup(lib).map(|i| i.kind) {
-                Some(forge_ir::wasm_intrinsic::WasmIntrinsicKind::Simd128 { arity, ret_i32, .. }) => {
-                    (usize::from(arity), ret_i32)
-                }
-                _ => crate::place::bug(format_args!("`{lib}` is not a SIMD128 instruction")),
-            };
-            let operands: Option<Vec<VecTy>> =
-                args.iter().map(|a| whole(fx, fx.monomorphize(a.node.ty(fx.mir, fx.tcx)))).collect();
-            let Some(operands) = operands.filter(|o| o.len() == arity) else {
-                fx.tcx.dcx().span_fatal(span, format!("`{name}` takes {arity} 128-bit vectors"));
-            };
-            let values: Vec<Value> = operands
-                .iter()
-                .enumerate()
-                .map(|(i, &vt)| {
-                    let x = op(fx, i);
-                    load_v(fx, x, vt)
-                })
-                .collect();
-            if ret_i32 {
-                let BackendRepr::Scalar(s) = ret.layout().backend_repr else {
-                    fx.tcx.dcx().span_fatal(span, format!("`{name}` returns a scalar integer"));
-                };
-                let rty = fx.scalar_ty(s);
-                if !rty.is_int() {
-                    fx.tcx.dcx().span_fatal(span, format!("`{name}` returns a scalar integer"));
-                }
-                let r = fx.lib_call(lib, &vec![Type::V128; arity], &[Type::I32], &values)[0];
-                let r = fx.bcx.int_cast(r, rty, false);
-                ret.write_cvalue(fx, CValue::by_val(r, ret.layout()));
-            } else {
-                let Some(rt) = whole(fx, ret.layout().ty) else {
-                    fx.tcx.dcx().span_fatal(span, format!("`{name}` returns a 128-bit vector"));
-                };
-                let r = fx.lib_call(lib, &vec![Type::V128; arity], &[Type::V128], &values)[0];
-                store_v(fx, ret, r, rt);
-            }
-            return;
-        }
-    }
-    // `core::arch::wasm32`'s relaxed SIMD (`f32x4_relaxed_madd`, ...): each
-    // intrinsic is one instruction of whole `v128`s, which the wasm backend
-    // emits in place of the import, operands in the order of the call. Its
-    // result is the engine's where the specification leaves a choice, so
-    // it is an opaque value here: nothing is folded or emulated.
-    if fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32
-        && let Some(lib) = wasm_relaxed_simd_import(name)
-    {
-        // LLVM cannot select the instruction without the feature either.
-        if !wasm_relaxed_simd_enabled(fx) {
-            fx.tcx.dcx().span_fatal(span, format!("`{name}` requires the `relaxed-simd` target feature"));
-        }
-        let arity = match forge_ir::wasm_intrinsic::lookup(lib).map(|i| i.kind) {
-            Some(forge_ir::wasm_intrinsic::WasmIntrinsicKind::RelaxedSimd { arity, .. }) => usize::from(arity),
-            _ => crate::place::bug(format_args!("`{lib}` is not a relaxed SIMD instruction")),
-        };
-        let whole = |fx: &FunctionCx<'_, '_, 'tcx>, ty: Ty<'tcx>| vec_ty(fx, ty).filter(|vt| vt.bytes == 16);
-        let operands: Option<Vec<VecTy>> =
-            args.iter().map(|a| whole(fx, fx.monomorphize(a.node.ty(fx.mir, fx.tcx)))).collect();
-        let (Some(operands), Some(rt)) = (operands.filter(|o| o.len() == arity), whole(fx, ret.layout().ty)) else {
-            fx.tcx.dcx().span_fatal(span, format!("`{name}` takes {arity} 128-bit vectors and returns one"));
-        };
-        let values: Vec<Value> = operands
-            .iter()
-            .enumerate()
-            .map(|(i, &vt)| {
-                let x = op(fx, i);
-                load_v(fx, x, vt)
-            })
-            .collect();
-        let r = fx.lib_call(lib, &vec![Type::V128; arity], &[Type::V128], &values)[0];
-        store_v(fx, ret, r, rt);
-        return;
-    }
     // x86: spin-loop hint and fences.
     match name {
         "llvm.x86.sse2.pause" => return,
@@ -4911,7 +4283,7 @@ pub(crate) fn codegen_llvm_intrinsic_call<'tcx>(
                 let size = v.layout().size.bytes() as i64;
                 let src = mem(fx, v).get_addr(fx);
                 let dst = fx.bcx.iadd_imm(addr, offset);
-                let len = fx.bcx.iconst(fx.ptr_ty(), size);
+                let len = fx.bcx.iconst(Type::I64, size);
                 fx.bcx.memop(forge_ir::MemOpKind::Copy, dst, src, len);
                 offset += size;
             }
@@ -5081,7 +4453,7 @@ pub(crate) fn codegen_llvm_intrinsic_call<'tcx>(
             let d = dest(fx, ret);
             for i in 0..il.count {
                 let k = read_lane(fx, pi, &il, i);
-                let k64 = fx.bcx.int_cast(k, fx.ptr_ty(), false);
+                let k64 = fx.bcx.int_cast(k, Type::I64, false);
                 let mut v = match pdef {
                     Some(pd) => read_lane(fx, pd, &il, i),
                     None => fx.bcx.iconst(Type::I8, 0),
@@ -5784,7 +5156,7 @@ fn ldst_word(load: bool, opcode: u32, n: usize, vt: VecTy) -> u32 {
 /// Loads `n` vectors with the structured load `word` from `addr` into the
 /// fields of `ret`.
 fn emit_ldst_load<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, word: u32, n: usize, addr: Value, ret: CPlace<'tcx>, vt: VecTy) {
-    let ptr = fx.ptr_ty();
+    let ptr = Type::I64;
     let rs = fx.lib_call(&format!("__forge_a64_ldst_{word:08x}"), &[ptr], &vec![Type::V128; n], &[addr]);
     // All vectors are in registers before `ret`, which may overlap the
     // source, is written.
@@ -5797,7 +5169,7 @@ fn emit_ldst_load<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, word: u32, n: usize, 
 /// Stores `vals` with the structured store `word` to `addr`.
 fn emit_ldst_store(fx: &mut FunctionCx<'_, '_, '_>, word: u32, mut vals: Vec<Value>, addr: Value) {
     let mut params = vec![Type::V128; vals.len()];
-    params.push(fx.ptr_ty());
+    params.push(Type::I64);
     vals.push(addr);
     fx.lib_call(&format!("__forge_a64_ldst_{word:08x}"), &params, &[], &vals);
 }
@@ -7195,7 +6567,7 @@ fn aes_table(fx: &mut FunctionCx<'_, '_, '_>, inverse: bool) -> Value {
 }
 
 fn aes_sub_byte(fx: &mut FunctionCx<'_, '_, '_>, table: Value, b: Value) -> Value {
-    let ptr = fx.ptr_ty();
+    let ptr = Type::I64;
     let idx = fx.bcx.int_cast(b, ptr, false);
     let addr = fx.bcx.iadd(table, idx);
     fx.bcx.load(Type::I8, MemFlags::NOTRAP, addr, 0)
@@ -8418,7 +7790,7 @@ fn codegen_x86_intrinsic_call<'tcx>(
         // The 128-bit form returns four half lanes and clears the upper
         // four lanes of its i16x8 result.
         let z = fx.bcx.iconst(Type::I8, 0);
-        let len = fx.bcx.iconst(fx.ptr_ty(), ret.layout().size.bytes() as i64);
+        let len = fx.bcx.iconst(Type::I64, ret.layout().size.bytes() as i64);
         fx.bcx.memop(forge_ir::MemOpKind::Set, dst, z, len);
         crate::asm::x86_f16_convert(fx, false, count, round, src, dst);
         finish_dest(fx, d);
@@ -8668,7 +8040,7 @@ fn codegen_x86_intrinsic_call<'tcx>(
             let m = op(fx, 1);
             let vty = if wide { Type::V256 } else { Type::V128 };
             let mv = if wide { load_v256(fx, m) } else { m.load_scalar(fx) };
-            let r = fx.lib_call(name, &[fx.ptr_ty(), vty], &[vty], &[ptr, mv])[0];
+            let r = fx.lib_call(name, &[Type::I64, vty], &[vty], &[ptr, mv])[0];
             if wide { store_v256(fx, ret, r); } else { ret.write_cvalue(fx, CValue::by_val(r, ret.layout())); }
             return;
         }
@@ -8687,7 +8059,7 @@ fn codegen_x86_intrinsic_call<'tcx>(
             } else {
                 (m.load_scalar(fx), val.load_scalar(fx))
             };
-            fx.lib_call(name, &[fx.ptr_ty(), vty, vty], &[], &[ptr, mv, vv]);
+            fx.lib_call(name, &[Type::I64, vty, vty], &[], &[ptr, mv, vv]);
             return;
         }
     }
@@ -9114,7 +8486,7 @@ fn codegen_x86_intrinsic_call<'tcx>(
             let il = lanes(fx, y.layout().ty);
             let (px, py) = (mem(fx, x), mem(fx, y));
             let d = dest(fx, ret);
-            let ptr = fx.ptr_ty();
+            let ptr = Type::I64;
             let size = l.layout.size.bytes();
             let per_half = 16 / size;
             let data = px.get_addr(fx);
@@ -9262,7 +8634,7 @@ fn codegen_x86_intrinsic_call<'tcx>(
             let d = dest(fx, ret);
             let (tbase, kbase, dbase) = (px.get_addr(fx), py.get_addr(fx), d.ptr.get_addr(fx));
             let head = fx.bcx.create_block();
-            let ptr = fx.ptr_ty();
+            let ptr = Type::I64;
             let i = fx.bcx.append_block_param(head, ptr);
             let exit = fx.bcx.create_block();
             let start = fx.bcx.iconst(ptr, 0);
@@ -9371,7 +8743,7 @@ fn codegen_x86_intrinsic_call<'tcx>(
             } else {
                 let d = dest(fx, ret);
                 let dst = d.ptr.get_addr(fx);
-                let len = fx.bcx.iconst(fx.ptr_ty(), bytes as i64);
+                let len = fx.bcx.iconst(Type::I64, bytes as i64);
                 fx.bcx.memop(forge_ir::MemOpKind::Copy, dst, addr, len);
                 finish_dest(fx, d);
             }
@@ -9398,7 +8770,7 @@ fn codegen_x86_intrinsic_call<'tcx>(
             let dst = op(fx, 2).load_scalar(fx);
             let (px, pm) = (mem(fx, x), mem(fx, m));
             let (abase, mbase) = (px.get_addr(fx), pm.get_addr(fx));
-            let ptr = fx.ptr_ty();
+            let ptr = Type::I64;
             let head = fx.bcx.create_block();
             let i = fx.bcx.append_block_param(head, ptr);
             let store = fx.bcx.create_block();
@@ -9716,7 +9088,7 @@ fn codegen_x86_intrinsic_call<'tcx>(
             let (src, offsets, mask) = (op(fx, 0), op(fx, 2), op(fx, 3));
             let base_ptr = op(fx, 1).load_scalar(fx);
             let scale = op(fx, 4).load_scalar(fx);
-            let ptr_ty = fx.ptr_ty();
+            let ptr_ty = Type::I64;
             let scale = fx.bcx.int_cast(scale, ptr_ty, false);
             let rl = lanes(fx, ret.layout().ty);
             let il = lanes(fx, offsets.layout().ty);

@@ -348,7 +348,7 @@ fn insert_counter_inc(
     counter_index: u32,
     atomic: bool,
 ) {
-    let ptr_ty = f.ptr_ty();
+    let ptr_ty = Type::I64;
     let byte_off = i64::from(counter_index) * 8;
     let mut seq: SmallVec<[Inst; 7]> = SmallVec::new();
 
@@ -614,7 +614,7 @@ fn emit_pgo_runtime(
     counters_data: DataId,
     total_counters: u32,
 ) {
-    let ptr_ty = module.decls.ptr_ty();
+    let ptr_ty = Type::I64;
     let tag = format!("{mod_hash:016x}");
 
     let Some((fn_getenv, getenv_rets)) = declare_libc_func(module, "getenv", &[ptr_ty], Some(ptr_ty)) else {
@@ -679,7 +679,7 @@ fn emit_pgo_runtime(
         fd.cold = true;
     }
 
-    let mut func = Function::new_with_ptr(flush_name, flush_sig, module.decls.ptr_32);
+    let mut func = Function::new(flush_name, flush_sig);
     let slot_final = func.create_stack_slot(1024, 8);
     let slot_tmp = func.create_stack_slot(1024, 8);
     let slot_fname = func.create_stack_slot(64, 8);
@@ -979,7 +979,7 @@ fn emit_pgo_runtime(
                 fd.inline = InlineHint::Never;
                 fd.cold = true;
             }
-            let mut init_fn = Function::new_with_ptr(init_name, init_sig, module.decls.ptr_32);
+            let mut init_fn = Function::new(init_name, init_sig);
             let mut init_ssa = SsaState::default();
             {
                 let mut b = FunctionBuilder::new(&mut init_fn, &mut init_ssa);
@@ -1030,10 +1030,6 @@ pub fn instrument_module(
     output_path: &str,
     atomic: bool,
 ) -> PgoInstrumentStats {
-    if module.decls.ptr_32 {
-        return PgoInstrumentStats::default();
-    }
-
     // Collect MSTs and metadata records before mutating any functions.
     let mut plan: Vec<(FuncId, CfgMst, u32)> = Vec::new();
     let mut records: Vec<FuncMetaRecord> = Vec::new();

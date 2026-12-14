@@ -49,7 +49,7 @@ fn stepped(f: &Function, v: Value, base: Value, step: i64) -> bool {
 fn recognize(f: &Function, h: Block) -> Option<CopyLoop> {
     // Every pointer, count and field is `usize` wide; the guards of
     // `expand` compare unsigned distances, which hold modulo 2^32 too.
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     let params = f.block_params(h);
     if params.len() != 3 || params.iter().any(|&v| f.value_type(v) != pty) {
         return None;
@@ -150,7 +150,7 @@ fn expand(f: &mut Function, c: CopyLoop, cx: &PassCtx) -> Option<()> {
     if dest.block != c.header {
         return None;
     }
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     let initial: [Value; 3] = f.list(dest.args).try_into().ok()?;
     let (n, src, zero) = (initial[c.count], initial[c.cursor], initial[c.len]);
     if f.iconst_value(zero) != Some(0) {
@@ -184,7 +184,7 @@ fn expand(f: &mut Function, c: CopyLoop, cx: &PassCtx) -> Option<()> {
         return None;
     }
     let offsets = [c.cap_off, c.ptr_off, c.len_off];
-    let word = f.ptr_bytes() as i32;
+    let word = 8_i32;
     if offsets.iter().enumerate().any(|(i, x)| offsets[i + 1..].iter().any(|y| x.abs_diff(*y) < word as u32)) {
         return None;
     }

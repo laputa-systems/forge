@@ -33,7 +33,7 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
         let &[a, rhs, len] = f.list(args) else { continue };
         if f.num_results(i) == 1
             && f.value_type(f.first_result(i)) == Type::I32
-            && [a, rhs, len].iter().all(|&v| f.value_type(v) == f.ptr_ty())
+            && [a, rhs, len].iter().all(|&v| f.value_type(v) == Type::I64)
             && min_length(f, len)
             && !matches!(f.terminator(b).map(|t| f.inst(t)), Some(InstData::Invoke { .. }))
         {
@@ -45,10 +45,8 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
     }
     let uses = crate::util::use_counts(f);
     // Split from the end so earlier sites stay in the original block.
-    // The inline short compare costs ~35 instructions per site: O3 only,
-    // and not on wasm32, where it grows a module by kilobytes (every sort
-    // of strings) and runs more instructions than the `memcmp` call.
-    let short = cx.level == crate::OptLevel::O3 && f.ptr_ty() == Type::I64;
+    // The inline short compare costs ~35 instructions per site: O3 only.
+    let short = cx.level == crate::OptLevel::O3;
     for &(b, i, args) in sites.iter().rev() {
         expand(f, b, i, args, &uses, short);
     }
@@ -264,7 +262,7 @@ const SHORT_MAX: i64 = 16;
 /// joins both paths and its parameter, which stands for `memcmp`'s result
 /// (only its sign is meaningful).
 fn short_compare(f: &mut Function, entry: Block, call: Inst, [a, rhs, len]: [Value; 3]) -> (Block, Value) {
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     let rty = f.value_type(f.first_result(call));
     let [slow, small, le8, w8, w4, order, join] = [(); 7].map(|_| f.create_block());
     let at = f.layout.iter().position(|&blk| blk == entry).unwrap() + 1;

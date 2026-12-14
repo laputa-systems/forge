@@ -155,7 +155,6 @@ pub(crate) fn write(
                 RelocTarget::LibCall(call) => {
                     runtime_names.insert(call.symbol_name(), None);
                 }
-                RelocTarget::WasmStackPointer | RelocTarget::WasmIndirectTable | RelocTarget::WasmType(_) | RelocTarget::WasmUmulhi64 | RelocTarget::WasmTlsBase | RelocTarget::WasmCppException => {}
             }
         }
     }
@@ -608,9 +607,6 @@ pub(crate) fn write(
                         flags: SymbolFlags::None,
                     })
                 })
-            }
-            RelocTarget::WasmStackPointer | RelocTarget::WasmIndirectTable | RelocTarget::WasmType(_) | RelocTarget::WasmUmulhi64 | RelocTarget::WasmTlsBase | RelocTarget::WasmCppException => {
-                unreachable!("Wasm relocation target in Mach-O writer")
             }
         }
     };

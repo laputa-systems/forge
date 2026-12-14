@@ -33,7 +33,7 @@ These flags are taken out of the command line before Cargo sees it.
 | `--llvm` | Compile with LLVM instead of the Forge backend (the store and parallel frontend stay on) |
 | `--no-store` | Do not read or write the shared store |
 | `--explain-misses` | Record what went into the key of every unit the build stores or reuses, and end the build with why units were compiled instead of taken from the store. Off by default: without it, a build hashes no key twice and writes no key record. Same as `FORGE_EXPLAIN_MISSES=1`. See [Why units miss the store](#why-units-miss-the-store) |
-| `--unwind` | Compile units without `panic=abort` with Forge as well. This is already the default unless the profile sets `panic = "abort"` (wasm32 units that unwind use LLVM unless [`exception-handling`](cross-compilation.md#unwinding) is on) |
+| `--unwind` | Compile units without `panic=abort` with Forge as well. This is already the default unless the profile sets `panic = "abort"` |
 | `--no-host-macros` | Compile proc-macros and the host libraries they link with LLVM. By default, on macOS and Linux glibc hosts (Arm64, x64), Forge compiles them too (build scripts stay on LLVM), and a proc-macro compiled by Forge that rustc cannot load, or that crashes rustc, goes back to LLVM by itself (see below). Same as `FORGE_HOST_MACROS=0` |
 | `--host-macros` | Compile proc-macros and host libraries with Forge: the default where it is supported, so only needed to override `FORGE_HOST_MACROS=0`. The last of `--host-macros` and `--no-host-macros` wins, and either wins over `FORGE_HOST_MACROS`. Either way, an up-to-date proc-macro that plain `cargo` compiled in the same target directory (rust-analyzer's `cargo check`) is kept as it is, so `cargo check` and `forge build` never compile it again in turn |
 | `--no-llvm-fallback` | Fail instead of compiling target code with LLVM (see below). Same as `FORGE_NO_LLVM_FALLBACK=1`. For CI and release gates |
@@ -46,10 +46,9 @@ These flags are taken out of the command line before Cargo sees it.
 - `--llvm` was passed, the target is not supported, or the plugin is missing or was built for another rustc. An installation problem is reported as `forge: warning:` and points to `forge doctor`.
 - Per crate: build scripts (these run inside the compiler), proc-macros and the host libraries they link with `--no-host-macros` or on hosts other than macOS and Linux glibc, and any crate the backend cannot compile yet. The first attempt fails, `forge` records it in the store and retries that crate with LLVM. Later builds go straight to LLVM. Each such crate gets one `forge: warning:` line per build.
 - A proc-macro compiled by Forge that rustc cannot load, or that crashes rustc twice before macro expansion is over: it goes back to LLVM with the host libraries Forge compiled for it, cargo runs again, and later builds say so in one `forge: warning:` line. If the crate that loaded it fails the same way with LLVM's proc-macros, Forge was not to blame: nothing is remembered, and rustc's error is the build's. A proc-macro's own panic or error is never a reason to go back.
-- `wasm32` units without `-Cpanic=abort` or the [`exception-handling`](cross-compilation.md#unwinding) target feature, and doc tests when `rustdocflags` are set in a cargo config.
-- `wasm32` units whose flags ask for WebAssembly 1.0 (`-C target-cpu=mvp`, `lime1` or an unknown name, or a [WebAssembly 2.0 feature](cross-compilation.md#webassembly-20-only) turned off). LLVM follows those flags, and this case prints no line.
+- Doc tests when `rustdocflags` are set in a cargo config.
 
-With `--no-llvm-fallback`, every case above except build scripts and proc-macros is a `forge: error:` instead, and the build fails (exit 101) before cargo runs, or, for a crate, when the backend fails on it. A wasm32 crate that unwinds without `exception-handling` only because `-C panic=unwind` in RUSTFLAGS overrides the profile's `panic = "abort"` fails when cargo compiles it, before rustc runs. So does a wasm32 crate whose flags ask for WebAssembly 1.0 (`-C target-cpu=mvp`, `lime1` or an unknown name, or a [WebAssembly 2.0 feature](cross-compilation.md#webassembly-20-only) turned off), which Forge does not generate. So does target code whose flags (RUSTFLAGS, a profile's `codegen-backend`) select another backend with `-Zcodegen-backend`, and doc tests whose rustdocflags do. Doc tests count only when they run (not for `bench`, `--no-run`, or a selection of targets without `--doc`). Crates an earlier build gave to LLVM are compiled with Forge again, and a crate the backend cannot compile fails the build without being recorded. Build scripts still use LLVM, and so do proc-macros with `--no-host-macros`: they run inside the compiler, not in the program. A proc-macro or host library Forge fails on goes back to LLVM as usual (with its warning), and the crate that loaded it is not blamed. The standard library is not checked: the prebuilt one is LLVM's, and with `FORGE_BUILD_STD=1` (`-Zbuild-std`) `compiler_builtins` on `wasm32` and `proc_macro` on targets other than AArch64 stay on LLVM without an error.
+With `--no-llvm-fallback`, every case above except build scripts and proc-macros is a `forge: error:` instead, and the build fails (exit 101) before cargo runs, or, for a crate, when the backend fails on it. So does, when cargo compiles it and before rustc runs, target code whose flags (RUSTFLAGS, a profile's `codegen-backend`) select another backend with `-Zcodegen-backend`, and doc tests whose rustdocflags do. Doc tests count only when they run (not for `bench`, `--no-run`, or a selection of targets without `--doc`). Crates an earlier build gave to LLVM are compiled with Forge again, and a crate the backend cannot compile fails the build without being recorded. Build scripts still use LLVM, and so do proc-macros with `--no-host-macros`: they run inside the compiler, not in the program. A proc-macro or host library Forge fails on goes back to LLVM as usual (with its warning), and the crate that loaded it is not blamed. The standard library is not checked: the prebuilt one is LLVM's, and with `FORGE_BUILD_STD=1` (`-Zbuild-std`) `proc_macro` on targets other than AArch64 stays on LLVM without an error.
 
 ## Power and CPU use
 
@@ -177,7 +176,7 @@ Cargo's selection flags (`-p`, `--workspace`, `--lib`, `--test`, `--release`, `-
 
 ## `forge size` / `forge bloat`
 
-Reads ELF (32/64-bit), Mach-O (64-bit) and WebAssembly files and demangles Rust symbols (legacy and v0). Without a path, it builds the project's binary with `forge build` first.
+Reads ELF (32/64-bit) and Mach-O (64-bit) files and demangles Rust symbols (legacy and v0). Without a path, it builds the project's binary with `forge build` first.
 
 ```sh
 forge size                                   # sections + the 20 largest functions
@@ -267,7 +266,7 @@ Builds one package for several targets and writes release archives plus `SHA256S
 
 ```sh
 forge dist                                    # the host, or the manifest's targets, into ./dist
-forge dist --targets all-desktop,wasi         # four desktop archives and a .wasm
+forge dist --targets all-desktop              # three desktop archives
 forge dist --targets linux-x64 --dry-run      # print the plan and compile nothing (--json for scripts)
 forge dist --bin cli -o release --version 1.2.0 --checksums -- --locked --features tls
 ```
@@ -280,7 +279,7 @@ forge dist --bin cli -o release --version 1.2.0 --checksums -- --locked --featur
 | `-o, --out-dir <DIR>` | Output directory (default `dist`) |
 | `--profile <PROF>` | Profile to build (default `release`) |
 | `--version <VER>` | Version in the archive names (default: the package's) |
-| `--format auto\|tar.gz\|zip\|none` | `auto`: bare `.wasm` for WebAssembly, `.tar.gz` otherwise |
+| `--format auto\|tar.gz\|zip\|none` | `auto`: `.tar.gz` |
 | `--no-strip` | Keep symbols and debug info (by default binaries are stripped with the toolchain's `llvm-strip`) |
 | `--checksums` | Also write `<artifact>.sha256` next to each artifact |
 | `-n, --dry-run` | Print the plan only |
@@ -293,7 +292,7 @@ Defaults can live in the manifest:
 
 ```toml
 [package.metadata.forge.dist]   # or [workspace.metadata.forge.dist]
-targets = ["all-desktop", "wasi"]
+targets = ["all-desktop"]
 format  = "auto"                # auto | tar.gz | zip | none
 out-dir = "dist"
 include = ["CHANGELOG.md"]      # extra files from the package
@@ -305,7 +304,7 @@ strip   = true
 ```sh
 forge cross <TARGET> [build|check|test|run|...] [cargo args]
 forge cross linux-musl                 # build
-forge cross wasm32 check
+forge cross linux-arm64 check
 forge cross --target linux-x64 build --release
 ```
 
@@ -518,7 +517,7 @@ Without `--big`, `forge gen` writes `N` functions. With `--big`, it instead writ
 | `FORGE_NO_JOBSERVER_THREADS=1` | One backend thread per rustc under a pipe jobserver |
 | `FORGE_HOST_MACROS=0` | Same as `--no-host-macros` (also `false`, `no`, `off`); any other non-empty value is `--host-macros`. A command-line flag wins |
 | `FORGE_NO_LLVM_FALLBACK=1` | Same as `--no-llvm-fallback` |
-| `FORGE_BUILD_STD=1` | `build` and `run`: compile std with Forge too (`-Zbuild-std`, needs `rust-src`; `std,panic_abort` on `wasm32-*`), stored once per toolchain and flags |
+| `FORGE_BUILD_STD=1` | `build` and `run`: compile std with Forge too (`-Zbuild-std`, needs `rust-src`), stored once per toolchain and flags |
 | `FORGE_LTO` | `0` off, `1` on anywhere, `auto` (default for release executables). See [Architecture](architecture.md#whole-program-lto) |
 | `FORGE_NATIVE_CACHE` | `0`: do not cache C/C++ objects. `1`: use the built-in cache even when `ccache` is installed |
 | `FORGE_STORE_VERIFY=1` | Quarantine and report store entries that fail verification during builds |

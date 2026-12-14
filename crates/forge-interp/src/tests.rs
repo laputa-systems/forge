@@ -101,48 +101,6 @@ fn calloc_rejects_a_count_size_overflow() {
 }
 
 #[test]
-fn ptr32_pointers_round_trip_through_i32_arguments() {
-    // In a `ptr32` module a pointer is an `i32`. The callee receives a
-    // caller's stack slot and a global through `i32 sret` parameters and
-    // stores through them; the caller reads both back. With 64-bit-wide
-    // regions every address truncated to 0, so the stores trapped
-    // OutOfBounds at address 0 and differential tests of such programs were
-    // vacuous (the original counted as UB: anything goes).
-    let src = r#"
-ptr32
-data @g local data align 4 = "\00\00\00\00"
-func @fill(i32 sret, i32) local {
-block0(v0: i32, v1: i32):
-  store notrap aligned v1, v0
-  return
-}
-func @main(i32) -> i32 export {
-  ss0 = slot 4 align 4
-block0(v0: i32):
-  v1 = stack_addr ss0
-  call @fill(v1, v0)
-  v2 = symbol_addr @g
-  v3 = iconst.i32 7
-  call @fill(v2, v3)
-  v4 = load.i32 notrap stack v1
-  v5 = load.i32 notrap v2
-  v6 = iadd v4, v5
-  return v6
-}
-"#;
-    assert_eq!(run(src, "main", &[Val::i32(35)]).unwrap(), vec![Val::i32(42)]);
-}
-
-#[test]
-fn ptr32_heap_pointer_fits_in_32_bits() {
-    let mut memory = Memory { ptr32: true, ..Default::default() };
-    let p = memory.malloc(16).unwrap();
-    assert_eq!(p as u32 as u64, p, "heap pointer must survive an i32 round trip");
-    memory.write_uint(p, 8, 0x1234_5678).unwrap();
-    assert_eq!(memory.read_uint(p, 8).unwrap(), 0x1234_5678);
-}
-
-#[test]
 fn semantics_edge_cases() {
     use eval::*;
     use forge_ir::{BinaryOp::*, Type::*, UnaryOp::*};
@@ -643,40 +601,9 @@ fn v512_values_keep_their_width() {
 }
 
 #[test]
-fn effective_addr_wraps_at_the_pointer_width() {
-    // A ptr32 pointer is an i32: base + offset wraps there. 0xffff_fff8 + 8
-    // is 0, not the 64-bit 0x1_0000_0000 that leaves the 32-bit address
-    // space.
-    let (base, off) = (0xffff_fff8u64, 8i32);
-    assert_eq!(effective_addr(base, off, true), 0);
-    assert_eq!(effective_addr(base, off, false), 0x1_0000_0000);
-    // Ordinary addresses agree.
-    assert_eq!(effective_addr(0x1000_0010, 0x20, true), 0x1000_0030);
-    assert_eq!(effective_addr(0x1000_0010, 0x20, false), 0x1000_0030);
-    // In 64 bits the offset is sign-extended.
-    assert_eq!(effective_addr(0x1_0000_0010, -0x10, false), 0x1_0000_0000);
-}
-
-#[test]
-fn a_ptr32_load_offset_wraps_in_32_bits() {
-    // `-16 + 16` is 0 as an i32, which no region holds, so the load traps at
-    // 0. Adding the base and offset in 64-bit arithmetic instead gives
-    // 0x1_0000_0000, outside the 32-bit address space: the load faults at
-    // that address (and with 64-bit-wide regions it would wrongly read the
-    // data region).
-    let src = r#"
-ptr32
-func @main(i32) -> i32 export {
-block0(v0: i32):
-  v1 = load.i32 notrap v0+16
-  return v1
-}
-"#;
-    let m = parse_module(src).unwrap();
-    verify_module(&m).unwrap();
-    let mut it = Interpreter::new(&m);
-    let err = it.call("main", &[Val::i32(-16)]).unwrap_err();
-    assert_eq!(err, Trap::OutOfBounds { addr: 0, size: 4 }, "the wrapped address is 0");
+fn effective_addr_sign_extends_the_offset() {
+    assert_eq!(effective_addr(0x1000_0010, 0x20), 0x1000_0030);
+    assert_eq!(effective_addr(0x1_0000_0010, -0x10), 0x1_0000_0000);
 }
 
 #[test]
@@ -746,42 +673,6 @@ block0:
     });
     assert_eq!(it.call("main", &[]).unwrap(), vec![Val::i64(1)]);
     assert_eq!(*seen.borrow(), [1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
-}
-
-#[test]
-fn byval_argument_of_a_ptr32_import_is_a_copy_in_the_stack_region() {
-    // A `ptr32` module's stack region sits below 2^32, so the copy's address
-    // comes from `Memory::stack_base`: the 64-bit `STACK_BASE` truncated to
-    // an `i32` is 0, which names no region.
-    let src = r#"
-ptr32
-decl @mutate(i32 byval 8 4) import
-data @g local data align 4 = "\01\00\00\00\02\00\00\00"
-func @main() -> i32 export {
-block0:
-  v0 = symbol_addr @g
-  call @mutate(v0)
-  v1 = load.i32 v0
-  return v1
-}
-"#;
-    let m = parse_module(src).unwrap();
-    verify_module(&m).unwrap();
-    let mut it = Interpreter::new(&m);
-    let stack_base = it.mem.stack_base();
-    it.register_host("mutate", move |mem, args| {
-        let p = args[0].bits as u64;
-        assert!(
-            p >= stack_base && p + 8 <= stack_base + mem.stack.len() as u64,
-            "the copy lives in the stack region, got {p:#x}"
-        );
-        assert_eq!(mem.slice(p, 8)?, &[1, 0, 0, 0, 2, 0, 0, 0][..]);
-        mem.write_uint(p, 4, 0xdead_beef)?;
-        Ok(vec![])
-    });
-    let stack_len = it.mem.stack.len();
-    assert_eq!(it.call("main", &[]).unwrap(), vec![Val::i32(1)]);
-    assert_eq!(it.mem.stack.len(), stack_len, "the copy is released after the call");
 }
 
 #[test]

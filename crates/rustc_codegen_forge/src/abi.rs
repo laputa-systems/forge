@@ -16,7 +16,7 @@ use rustc_target::callconv::{ArgAbi, ArgAttribute, ArgAttributes, ArgExtension, 
 use rustc_target::callconv::{ArgAbi, ArgAttribute, ArgAttributes, ArgExtension, CastTarget, FnAbi, PassMode};
 use smallvec::{SmallVec, smallvec};
 
-use crate::base::{FunctionCx, LocalInfo, codegen_operand, codegen_place, ptr_ty, scalar_to_ir};
+use crate::base::{FunctionCx, LocalInfo, codegen_operand, codegen_place, scalar_to_ir};
 use crate::place::{CPlace, CValue, Pointer, bug};
 
 fn reg_type(reg: Reg) -> Type {
@@ -138,7 +138,7 @@ enum DirectSimdPlan {
     /// slot on Darwin and Linux), with `count` lanes of `elem_bytes`
     /// zero-extended to `lane_stride`-byte lanes.
     AArch64D64 { count: u8, elem_bytes: u8, lane_stride: u8 },
-    /// x86-64 and wasm32 (`+simd128`): pass/return in a `v128`
+    /// x86-64: pass/return in a `v128`
     /// carrier with `packed_bytes` (`1`, `2`, or `4`) packed in the low bytes.
     V128Packed { packed_bytes: u8 },
     /// `<3 x i8>` / `<3 x u8>`: scalarized to 3 `i32` GPR parameters/returns
@@ -168,7 +168,6 @@ impl DirectSimdPlan {
 
 fn direct_simd_plan_for_shape(
     arch: &rustc_target::spec::Arch,
-    wasm_simd: bool,
     size_bytes: u64,
     count: u64,
     elem_kind: SimdElemKind,
@@ -217,17 +216,6 @@ fn direct_simd_plan_for_shape(
             (3, SimdElemKind::Int, 1, 4) => Some(DirectSimdPlan::SplitI8x3),
             _ => None,
         },
-        Arch::Wasm32 if wasm_simd => match (count, elem_kind, elem_bytes, size_bytes) {
-            (1, SimdElemKind::F16, 2, 2) => Some(DirectSimdPlan::Direct(Type::F16)),
-            (1, SimdElemKind::Int, 1, 1) => Some(DirectSimdPlan::V128Packed { packed_bytes: 1 }),
-            (2, SimdElemKind::Int, 1, 2) | (1, SimdElemKind::Int, 2, 2) => {
-                Some(DirectSimdPlan::V128Packed { packed_bytes: 2 })
-            }
-            (4, SimdElemKind::Int, 1, 4)
-            | (2, SimdElemKind::Int, 2, 4)
-            | (1, SimdElemKind::Int | SimdElemKind::F32, 4, 4) => Some(DirectSimdPlan::V128Packed { packed_bytes: 4 }),
-            _ => None,
-        },
         _ => None,
     }
 }
@@ -245,8 +233,7 @@ fn direct_simd_plan<'tcx>(tcx: TyCtxt<'tcx>, layout: TyAndLayout<'tcx>) -> Direc
     };
     let elem_bytes = element.size(&tcx.data_layout).bytes();
     let size = layout.size.bytes();
-    let wasm_simd = tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32 && crate::wasm_simd_enabled(tcx.sess);
-    direct_simd_plan_for_shape(&tcx.sess.target.arch, wasm_simd, size, count, elem_kind, elem_bytes).unwrap_or_else(|| {
+    direct_simd_plan_for_shape(&tcx.sess.target.arch, size, count, elem_kind, elem_bytes).unwrap_or_else(|| {
         tcx.dcx().fatal(format!(
             "rustc_codegen_forge: direct {size}-byte SIMD vector ({}) is not supported on {}",
             layout.ty, tcx.sess.target.llvm_target
@@ -419,12 +406,12 @@ fn arg_abi_params<'tcx>(tcx: TyCtxt<'tcx>, arg: &ArgAbi<'tcx, Ty<'tcx>>) -> Smal
         }
         #[cfg(not(forge_rustc_1_102))]
         PassMode::Indirect { meta_attrs: Some(_), .. } => {
-            let ptr = ptr_ty(tcx);
+            let ptr = Type::I64;
             smallvec![AbiParam::new(ptr), AbiParam::new(ptr)]
         }
         #[cfg(forge_rustc_1_100)]
         PassMode::Indirect { attrs, mode, .. } => {
-            let ptr = ptr_ty(tcx);
+            let ptr = Type::I64;
             if mode == IndirectMode::OnStack {
                 if tcx.sess.target.arch != rustc_target::spec::Arch::X86_64 {
                     tcx.dcx().fatal("rustc_codegen_forge: byval arguments require a SysV x86-64 target");
@@ -444,7 +431,7 @@ fn arg_abi_params<'tcx>(tcx: TyCtxt<'tcx>, arg: &ArgAbi<'tcx, Ty<'tcx>>) -> Smal
         }
         #[cfg(not(forge_rustc_1_100))]
         PassMode::Indirect { attrs, on_stack, .. } => {
-            let ptr = ptr_ty(tcx);
+            let ptr = Type::I64;
             if on_stack {
                 if tcx.sess.target.arch != rustc_target::spec::Arch::X86_64 {
                     tcx.dcx().fatal("rustc_codegen_forge: byval arguments require a SysV x86-64 target");
@@ -464,7 +451,7 @@ fn arg_abi_params<'tcx>(tcx: TyCtxt<'tcx>, arg: &ArgAbi<'tcx, Ty<'tcx>>) -> Smal
         }
         #[cfg(forge_rustc_1_102)]
         PassMode::IndirectUnsized { .. } => {
-            let ptr = ptr_ty(tcx);
+            let ptr = Type::I64;
             smallvec![AbiParam::new(ptr), AbiParam::new(ptr)]
         }
     }
@@ -474,7 +461,7 @@ fn ret_abi_params<'tcx>(tcx: TyCtxt<'tcx>, ret: &ArgAbi<'tcx, Ty<'tcx>>) -> (Opt
     match ret.mode {
         #[cfg(not(forge_rustc_1_102))]
         PassMode::Indirect { meta_attrs: Some(_), .. } => bug(format_args!("unsized return value")),
-        PassMode::Indirect { .. } => (Some(AbiParam::sret_for(ptr_ty(tcx))), vec![]),
+        PassMode::Indirect { .. } => (Some(AbiParam::sret_for(Type::I64)), vec![]),
         #[cfg(forge_rustc_1_102)]
         PassMode::IndirectUnsized { .. } => bug(format_args!("unsized return value")),
         _ => (None, arg_abi_params(tcx, ret).into_vec()),
@@ -757,7 +744,6 @@ fn cvalue_for_param<'tcx>(
 
 pub(crate) fn has_pointer_varargs(tcx: TyCtxt<'_>) -> bool {
     tcx.sess.target.is_like_darwin && tcx.sess.target.arch == rustc_target::spec::Arch::AArch64
-        || tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32
 }
 
 /// How the target's `VaList` reaches the anonymous arguments of a
@@ -804,7 +790,7 @@ pub(crate) fn sysv64_va_arg<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, list: Value
         rustc_abi::Primitive::Float(_) => (4, size.next_multiple_of(16) as i64, SYSV64_FP_END),
         rustc_abi::Primitive::Int(..) | rustc_abi::Primitive::Pointer(_) => (0, size.next_multiple_of(8) as i64, SYSV64_GP_END),
     };
-    let ptr = fx.ptr_ty();
+    let ptr = Type::I64;
     let flags = MemFlags::default();
     let in_reg = fx.bcx.create_block();
     let in_mem = fx.bcx.create_block();
@@ -1320,8 +1306,7 @@ pub(crate) fn codegen_terminator_call<'tcx>(
     codegen_call(fx, source_info, func, args, destination, CallExit::Jump(target))
 }
 
-/// `become func(args)`: the callee returns for this function. On wasm32 it
-/// is a tail call the backend guarantees ([`emit_guaranteed_tail_call`]).
+/// `become func(args)`: the callee returns for this function.
 pub(crate) fn codegen_tail_call<'tcx>(
     fx: &mut FunctionCx<'_, '_, 'tcx>,
     source_info: mir::SourceInfo,
@@ -1335,98 +1320,6 @@ pub(crate) fn codegen_tail_call<'tcx>(
 struct CallArg<'tcx> {
     value: CValue<'tcx>,
     is_owned: bool,
-}
-
-/// `become` on wasm32, where `return_call` frees the caller's frame before
-/// the callee runs:
-///
-/// ```text
-/// p = call @__forge_wasm_musttail(callee)
-/// results = call_indirect sig, p(args)
-/// return results
-/// ```
-/// The marker returns the address it is given, so the call cannot be
-/// inlined, given another signature or taken for another call, and
-/// `forge-wasm` lowers the pair to `return_call callee`
-/// (`return_call_indirect` for a function pointer or a method), or refuses
-/// the function when the call is no longer in tail position.
-///
-/// rustc gives the callee the caller's signature, so each argument has the
-/// caller's own incoming parameter to go in:
-///
-/// * the return pointer is the caller's;
-/// * an argument passed by reference would point into the frame that is
-///   about to go, so it is copied to a temporary, then (all arguments
-///   read) into the memory the caller's own parameter points to, which
-///   the caller's caller owns, and that pointer is passed. This is what
-///   rustc does for LLVM.
-fn emit_guaranteed_tail_call<'tcx>(
-    fx: &mut FunctionCx<'_, '_, 'tcx>,
-    span: rustc_span::Span,
-    target: CallTarget,
-    first_arg_override: Option<Value>,
-    fn_abi: &FnAbi<'tcx, Ty<'tcx>>,
-    call_args: SmallVec<[CallArg<'tcx>; 4]>,
-) {
-    let unsupported = |fx: &FunctionCx<'_, '_, 'tcx>, what: &str| -> ! {
-        fx.tcx.dcx().span_fatal(span, format!("rustc_codegen_forge: an explicit tail call {what} is not supported on wasm32"))
-    };
-    let caller = fx.fn_abi;
-    if fn_abi.c_variadic || caller.c_variadic {
-        unsupported(fx, "of or from a C-variadic function");
-    }
-    let indirect = |mode: &PassMode| matches!(mode, PassMode::Indirect { .. });
-    if !returns_like_caller(fx, fn_abi) || fn_abi.args.len() != caller.args.len() {
-        unsupported(fx, "with another signature than its caller's");
-    }
-    let entry = fx.bcx.func.entry_block().expect("a function being lowered has an entry block");
-    let incoming: SmallVec<[Value; 8]> = SmallVec::from_slice(fx.bcx.func.block_params(entry));
-    let mut next = 0;
-    let mut vals: SmallVec<[Value; 8]> = SmallVec::new();
-    if indirect(&fn_abi.ret.mode) {
-        vals.push(incoming[0]);
-        next = 1;
-    }
-    // Every argument is read before any of the caller's parameters is
-    // written: `become f(b, a)` swaps them.
-    let mut by_ref: SmallVec<[(CPlace<'tcx>, Value); 2]> = SmallVec::new();
-    for (i, a) in call_args.into_iter().enumerate() {
-        let arg_abi = &fn_abi.args[i];
-        let mine = &caller.args[i];
-        let at = next;
-        next += arg_abi_param_count(fx.tcx, mine);
-        if i == 0 && let Some(receiver) = first_arg_override {
-            vals.push(receiver);
-        } else if arg_abi.layout.is_unsized() {
-            unsupported(fx, "with an unsized argument");
-        } else if indirect(&arg_abi.mode) {
-            if !indirect(&mine.mode) || mine.layout.is_unsized() || mine.layout.size != arg_abi.layout.size {
-                unsupported(fx, "with another signature than its caller's");
-            }
-            let tmp = CPlace::new_stack_slot(fx, arg_abi.layout);
-            tmp.write_cvalue(fx, a.value);
-            by_ref.push((tmp, incoming[at]));
-            vals.push(incoming[at]);
-        } else {
-            vals.extend(adjust_arg_for_abi(fx, a.value, arg_abi, a.is_owned));
-        }
-    }
-    for (tmp, dst) in by_ref {
-        let v = tmp.to_cvalue(fx);
-        CPlace::for_ptr(Pointer::new(dst), v.layout()).write_cvalue(fx, v);
-    }
-    let callee = match target {
-        CallTarget::Direct(id) => fx.symbol_addr(IrSym::Func(id)),
-        CallTarget::Indirect(v) => v,
-    };
-    let ptr = fx.ptr_ty();
-    let marker = fx.mcx.lib_func(forge_ir::wasm_intrinsic::MUSTTAIL, &[ptr], &[ptr]);
-    let marked = fx.bcx.call(marker, &[callee], &[ptr]);
-    let marked = fx.bcx.func.first_result(marked);
-    let sig = fx.bcx.func.import_signature(sig_from_fn_abi(fx.tcx, fn_abi));
-    let call = fx.bcx.call_indirect(sig, marked, &vals);
-    let results: SmallVec<[Value; 4]> = fx.bcx.func.inst_results(call).collect();
-    fx.bcx.ret(&results);
 }
 
 fn codegen_call<'tcx>(
@@ -1538,16 +1431,6 @@ fn codegen_call<'tcx>(
             (CallTarget::Indirect(f), None)
         }
     };
-
-    // wasm32: a call followed by a return keeps the caller's frame unless
-    // the backend is told to make it a tail call, so `become` is marked for
-    // `forge-wasm` to guarantee, or refused.
-    if let CallExit::Return = exit
-        && fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32
-    {
-        emit_guaranteed_tail_call(fx, source_info.span, call_target, first_arg_override, fn_abi, call_args);
-        return;
-    }
 
     let call = |fx: &mut FunctionCx<'_, '_, 'tcx>, ret_ptr: Option<Value>| {
         let mut vals: SmallVec<[Value; 8]> = ret_ptr.into_iter().collect();
@@ -1708,95 +1591,85 @@ fn direct_simd_plan_matches_llvm_across_targets() {
 
     // 8-byte and 16-byte vectors continue to use the pre-existing F64/V128 carrier paths (unchanged by sub-8-byte SIMD lowering);
     // 32-byte vectors use V256 and 64-byte vectors V512 on x86-64.
-    for arch in [Arch::AArch64, Arch::X86_64, Arch::Wasm32] {
-        assert_eq!(direct_simd_plan_for_shape(&arch, false, 8, 8, E::Int, 1), Some(P::Direct(Type::F64)));
-        assert_eq!(direct_simd_plan_for_shape(&arch, false, 16, 16, E::Int, 1), Some(P::Direct(Type::V128)));
+    for arch in [Arch::AArch64, Arch::X86_64] {
+        assert_eq!(direct_simd_plan_for_shape(&arch, 8, 8, E::Int, 1), Some(P::Direct(Type::F64)));
+        assert_eq!(direct_simd_plan_for_shape(&arch, 16, 16, E::Int, 1), Some(P::Direct(Type::V128)));
         let expected_32 = if arch == Arch::X86_64 { Some(P::Direct(Type::V256)) } else { None };
-        assert_eq!(direct_simd_plan_for_shape(&arch, false, 32, 8, E::Int, 4), expected_32);
+        assert_eq!(direct_simd_plan_for_shape(&arch, 32, 8, E::Int, 4), expected_32);
         let expected_64 = if arch == Arch::X86_64 { Some(P::Direct(Type::V512)) } else { None };
-        assert_eq!(direct_simd_plan_for_shape(&arch, false, 64, 16, E::Int, 4), expected_64);
-        assert_eq!(direct_simd_plan_for_shape(&arch, false, 64, 16, E::F32, 4), expected_64);
+        assert_eq!(direct_simd_plan_for_shape(&arch, 64, 16, E::Int, 4), expected_64);
+        assert_eq!(direct_simd_plan_for_shape(&arch, 64, 16, E::F32, 4), expected_64);
     }
 
     // AArch64 (Darwin, Linux): all 10 sub-8-byte SIMD shapes.
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 1, 1, E::Int, 1),
+        direct_simd_plan_for_shape(&Arch::AArch64, 1, 1, E::Int, 1),
         Some(P::AArch64D64 { count: 1, elem_bytes: 1, lane_stride: 8 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 2, 1, E::Int, 2),
+        direct_simd_plan_for_shape(&Arch::AArch64, 2, 1, E::Int, 2),
         Some(P::AArch64D64 { count: 1, elem_bytes: 2, lane_stride: 8 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 1, E::Int, 4),
+        direct_simd_plan_for_shape(&Arch::AArch64, 4, 1, E::Int, 4),
         Some(P::AArch64D64 { count: 1, elem_bytes: 4, lane_stride: 8 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 1, E::F32, 4),
+        direct_simd_plan_for_shape(&Arch::AArch64, 4, 1, E::F32, 4),
         Some(P::AArch64D64 { count: 1, elem_bytes: 4, lane_stride: 8 })
     );
-    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, false, 2, 1, E::F16, 2), Some(P::Direct(Type::F16)));
+    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, 2, 1, E::F16, 2), Some(P::Direct(Type::F16)));
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 2, E::F16, 2),
+        direct_simd_plan_for_shape(&Arch::AArch64, 4, 2, E::F16, 2),
         Some(P::AArch64D64 { count: 1, elem_bytes: 4, lane_stride: 8 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 2, 2, E::Int, 1),
+        direct_simd_plan_for_shape(&Arch::AArch64, 2, 2, E::Int, 1),
         Some(P::AArch64D64 { count: 2, elem_bytes: 1, lane_stride: 4 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 2, E::Int, 2),
+        direct_simd_plan_for_shape(&Arch::AArch64, 4, 2, E::Int, 2),
         Some(P::AArch64D64 { count: 2, elem_bytes: 2, lane_stride: 4 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 4, E::Int, 1),
+        direct_simd_plan_for_shape(&Arch::AArch64, 4, 4, E::Int, 1),
         Some(P::AArch64D64 { count: 4, elem_bytes: 1, lane_stride: 2 })
     );
-    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 3, E::Int, 1), Some(P::SplitI8x3));
+    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, 4, 3, E::Int, 1), Some(P::SplitI8x3));
     assert_eq!(P::SplitI8x3.param_count(), 3);
     assert_eq!(P::SplitI8x3.abi_params().len(), 3);
 
     // x86-64: all 10 sub-8-byte SIMD shapes.
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 1, 1, E::Int, 1), Some(P::Direct(Type::I8)));
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 2, 1, E::Int, 2), Some(P::Direct(Type::I16)));
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 1, E::Int, 4), Some(P::Direct(Type::I32)));
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 1, E::F32, 4), Some(P::Direct(Type::F32)));
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 1, 1, E::Int, 1), Some(P::Direct(Type::I8)));
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 2, 1, E::Int, 2), Some(P::Direct(Type::I16)));
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 4, 1, E::Int, 4), Some(P::Direct(Type::I32)));
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 4, 1, E::F32, 4), Some(P::Direct(Type::F32)));
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::X86_64, false, 2, 1, E::F16, 2),
+        direct_simd_plan_for_shape(&Arch::X86_64, 2, 1, E::F16, 2),
         Some(P::V128Packed { packed_bytes: 2 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 2, E::F16, 2),
+        direct_simd_plan_for_shape(&Arch::X86_64, 4, 2, E::F16, 2),
         Some(P::V128Packed { packed_bytes: 4 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::X86_64, false, 2, 2, E::Int, 1),
+        direct_simd_plan_for_shape(&Arch::X86_64, 2, 2, E::Int, 1),
         Some(P::V128Packed { packed_bytes: 2 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 4, E::Int, 1),
+        direct_simd_plan_for_shape(&Arch::X86_64, 4, 4, E::Int, 1),
         Some(P::V128Packed { packed_bytes: 4 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 2, E::Int, 2),
+        direct_simd_plan_for_shape(&Arch::X86_64, 4, 2, E::Int, 2),
         Some(P::V128Packed { packed_bytes: 4 })
     );
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 3, E::Int, 1), Some(P::SplitI8x3));
-
-    // wasm32: direct sub-8-byte SIMD requires simd128 and rejects sret-packed shapes.
-    assert_eq!(direct_simd_plan_for_shape(&Arch::Wasm32, false, 4, 4, E::Int, 1), None);
-    assert_eq!(direct_simd_plan_for_shape(&Arch::Wasm32, true, 2, 1, E::F16, 2), Some(P::Direct(Type::F16)));
-    assert_eq!(
-        direct_simd_plan_for_shape(&Arch::Wasm32, true, 4, 4, E::Int, 1),
-        Some(P::V128Packed { packed_bytes: 4 })
-    );
-    assert_eq!(direct_simd_plan_for_shape(&Arch::Wasm32, true, 4, 3, E::Int, 1), None);
-    assert_eq!(direct_simd_plan_for_shape(&Arch::Wasm32, true, 4, 2, E::F16, 2), None);
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 4, 3, E::Int, 1), Some(P::SplitI8x3));
 
     // Unsupported architectures or shapes fall back cleanly (`None` -> fatal).
-    assert_eq!(direct_simd_plan_for_shape(&Arch::RiscV64, false, 4, 4, E::Int, 1), None);
-    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, false, 3, 3, E::Int, 1), None);
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 4, E::Other, 1), None);
+    assert_eq!(direct_simd_plan_for_shape(&Arch::RiscV64, 4, 4, E::Int, 1), None);
+    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, 3, 3, E::Int, 1), None);
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 4, 4, E::Other, 1), None);
 }
 
 #[allow(dead_code)]

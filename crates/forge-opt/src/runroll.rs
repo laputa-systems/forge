@@ -49,15 +49,9 @@ const MAX_BODY: usize = 24;
 
 /// Integer registers the allocator hands out: x86-64 has 16 but for the
 /// stack and frame pointers and the emitter's scratch (r11); AArch64 has
-/// x0-x15 and x19-x28. A Wasm engine's are unknown: partials are kept.
+/// x0-x15 and x19-x28.
 fn int_regs(cx: &PassCtx) -> usize {
-    if cx.decls.x86_64 {
-        13
-    } else if cx.decls.ptr_32 {
-        usize::MAX
-    } else {
-        26
-    }
+    if cx.decls.x86_64 { 13 } else { 26 }
 }
 
 /// Whether `FACTOR` partial sums per reduction fit the registers with the

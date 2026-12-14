@@ -40,7 +40,7 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
         return false;
     }
     // Constant-data peeling requires a read-only data pointer on an entry edge.
-    let ptr_ty = f.ptr_ty();
+    let ptr_ty = Type::I64;
     let has_rodata_arg = f.layout.iter().any(|&b| {
         f.terminator(b).is_some_and(|t| {
             (0..num_edges(f, t)).any(|e| {

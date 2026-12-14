@@ -32,10 +32,6 @@
 //!   names are roots of the walk that selects bodies, and are never made
 //!   local; every other function only Rust code references is.
 //!
-//! * A WebAssembly `cdylib` does what an executable does, under the
-//!   contract of its exports (`#[no_mangle]`, `#[export_name]`, what its
-//!   dependencies export): those names stay roots and keep their linkage.
-//!
 //! * `-C lto` (cargo's `lto = true`, "fat" or "thin") turns the mode on for
 //!   the crate that links, as `FORGE_LTO=1` does, but quietly falls back
 //!   like `FORGE_LTO=auto`; cargo builds its dependencies with
@@ -88,7 +84,7 @@ pub(crate) enum Role {
     ///
     /// `exports` is `None` for an executable with no opaque boundary pins:
     /// nothing outside the program names a function only Rust code references.
-    /// A Rust `dylib` (or wasm `cdylib`) gives the names other images link
+    /// A Rust `dylib` gives the names other images link
     /// against ([`Exports`]), and an executable or dylib with opaque
     /// non-sysroot dependencies unions in the symbols those opaque rlibs
     /// reference: they stay roots of the reachability walk, keep their
@@ -265,7 +261,7 @@ pub(crate) fn check_dylib_exports() -> Result<(), String> {
 
 /// Symbols that must remain visible across the whole-program boundary:
 ///
-/// * For a Rust `dylib` or wasm `cdylib`, its export contract
+/// * For a Rust `dylib`, its export contract
 ///   (`CrateInfo::exported_symbols`, metadata symbol included; optionally
 ///   narrowed by `FORGE_DYLIB_EXPORTS` for a Rust `dylib`).
 /// * For partial whole-program LTO with opaque non-sysroot dependencies
@@ -276,8 +272,8 @@ pub(crate) fn check_dylib_exports() -> Result<(), String> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Exports {
     names: Vec<String>,
-    /// Number of symbols from a `dylib`/`cdylib` export contract (`Some` iff
-    /// linking a `dylib`/`cdylib`).
+    /// Number of symbols from a `dylib` export contract (`Some` iff linking
+    /// a `dylib`).
     dylib_exports: Option<usize>,
     /// Number of unique symbols pinned for opaque non-sysroot boundary crates.
     opaque_pins: usize,
@@ -286,7 +282,7 @@ pub(crate) struct Exports {
 }
 
 impl Exports {
-    /// Export contract of a `dylib` or `cdylib`.
+    /// Export contract of a `dylib`.
     pub(crate) fn new(names: impl IntoIterator<Item = String>) -> Exports {
         let names = Self::normalize(names);
         let count = names.len();
@@ -317,7 +313,7 @@ impl Exports {
         Exports { names, dylib_exports, opaque_pins: self.opaque_pins, filter: Some(filter) }
     }
 
-    /// Unions opaque-boundary pins into an existing `dylib`/`cdylib` export contract.
+    /// Unions opaque-boundary pins into an existing `dylib` export contract.
     pub(crate) fn with_opaque_boundary(self, boundary_refs: impl IntoIterator<Item = String>) -> Exports {
         let pins = Self::normalize(boundary_refs);
         let opaque_pins = pins.len();
@@ -383,11 +379,9 @@ const MAX_FROZEN_ZEROED: usize = 256;
 /// load, or the source of a copy, in a function the program can run, and
 /// is held by no data it can reach. Its loads then fold to its contents,
 /// and what they guarded goes: std's alloc-error `HOOK` (never set: the
-/// default hook is called directly), `Backtrace`'s and `std_detect`'s
-/// caches on wasm. The atomic loads of such a static become plain loads:
-/// no store publishes anything through it (except in a module with the
-/// wasm32 `atomics` feature, where every atomic access is kept). Returns
-/// how many statics changed.
+/// default hook is called directly) and `Backtrace`'s caches. The atomic
+/// loads of such a static become plain loads: no store publishes anything
+/// through it. Returns how many statics changed.
 pub(crate) fn freeze_unwritten_statics<S: std::hash::BuildHasher>(
     m: &mut ir::Module,
     private: &std::collections::HashSet<String, S>,
@@ -472,11 +466,6 @@ pub(crate) fn freeze_unwritten_statics<S: std::hash::BuildHasher>(
     if count == 0 {
         return 0;
     }
-    // With wasm32 `atomics` an atomic access stays one, whatever it reads:
-    // the memory may be shared, and no pass decides otherwise there.
-    if m.decls.wasm_features.contains(ir::WasmFeatures::ATOMICS) {
-        return count;
-    }
     for f in m.bodies.iter_mut().flatten() {
         let loads: Vec<_> = f
             .layout_insts()
@@ -554,27 +543,23 @@ pub(crate) fn cli_requested(sess: &rustc_session::Session) -> bool {
     matches!(sess.opts.cg.lto, LtoCli::Yes | LtoCli::Fat | LtoCli::NoParam | LtoCli::Thin)
 }
 
-/// The crate types `-C lto` is supported for: an executable, and a
-/// WebAssembly `cdylib`. Under `-C lto` rustc links no Rust object of an
-/// rlib, and the objects Forge links again ([`relink_upstream_objects`])
-/// are archives the linker takes members from only for undefined symbols.
-/// An executable needs nothing else; a wasm32 `cdylib`'s exports are
-/// `--export` arguments, which make the linker take those members. A
-/// native `cdylib` or `dylib` would lose the `#[no_mangle]` and `#[used]`
-/// items of dependencies nothing references (rustc's `symbols.o`, which
-/// holds them, is not made under LTO), and a `staticlib` is an archive,
-/// which no linker argument reaches.
+/// The crate types `-C lto` is supported for: executables (and the rlibs
+/// they link). Under `-C lto` rustc links no Rust object of an rlib, and
+/// the objects Forge links again ([`relink_upstream_objects`]) are archives
+/// the linker takes members from only for undefined symbols. An executable
+/// needs nothing else; a `cdylib` or `dylib` would lose the `#[no_mangle]`
+/// and `#[used]` items of dependencies nothing references (rustc's
+/// `symbols.o`, which holds them, is not made under LTO), and a `staticlib`
+/// is an archive, which no linker argument reaches.
 pub(crate) fn check_cli_crate_types(sess: &rustc_session::Session, types: &[CrateType]) -> Result<(), String> {
     if !cli_requested(sess) {
         return Ok(());
     }
-    let wasm = sess.target.arch == rustc_target::spec::Arch::Wasm32;
-    match types.iter().find(|&&t| !(t == CrateType::Executable || t == CrateType::Rlib || (t == CrateType::Cdylib && wasm))) {
+    match types.iter().find(|&&t| !(t == CrateType::Executable || t == CrateType::Rlib)) {
         None => Ok(()),
         Some(t) => Err(format!(
-            "rustc_codegen_forge: `-C lto` is supported for executables{} only, not for a `{t}`; \
-             build without it (cargo: `lto = false`) or with `FORGE_LTO=1`",
-            if wasm { " and cdylibs" } else { " (and wasm32 cdylibs)" },
+            "rustc_codegen_forge: `-C lto` is supported for executables only, not for a `{t}`; \
+             build without it (cargo: `lto = false`) or with `FORGE_LTO=1`"
         )),
     }
 }
@@ -800,10 +785,10 @@ pub(crate) fn dylib_enabled() -> bool {
     crate::env_flag("FORGE_DYLIB_LTO")
 }
 
-/// The export contract of this `dylib` or `cdylib` (see [`Exports`]).
-fn dylib_exports(tcx: TyCtxt<'_>, crate_type: CrateType, filter: Option<&DylibExportFilter>) -> Exports {
+/// The export contract of this `dylib` (see [`Exports`]).
+fn dylib_exports(tcx: TyCtxt<'_>, filter: Option<&DylibExportFilter>) -> Exports {
     let info = rustc_codegen_ssa::CrateInfo::new(tcx, tcx.sess.target.cpu.to_string());
-    let listed = info.exported_symbols.get(&crate_type).into_iter().flatten();
+    let listed = info.exported_symbols.get(&CrateType::Dylib).into_iter().flatten();
     let darwin = tcx.sess.target.is_like_darwin;
     let mut names = Vec::new();
     for e in listed {
@@ -814,8 +799,8 @@ fn dylib_exports(tcx: TyCtxt<'_>, crate_type: CrateType, filter: Option<&DylibEx
             }
         }
     }
-    // (Listed already, outside wasm: the metadata section must survive unless
-    // excluded by `FORGE_DYLIB_EXPORTS`.)
+    // (The metadata section must survive unless excluded by
+    // `FORGE_DYLIB_EXPORTS`.)
     let metadata = rustc_middle::middle::exported_symbols::metadata_symbol_name(tcx);
     if filter.is_none_or(|f| f.matches(&metadata)) {
         names.push(metadata);
@@ -981,17 +966,13 @@ pub(crate) fn filter_dylib_link_exports(
 /// harnesses (a package can have dozens, each one the whole program
 /// again), and an executable that cannot use it is built without a word.
 /// Only for the targets where the mode is measured and tested
-/// ([`auto_target`]); elsewhere `FORGE_LTO=1` asks for it.
+/// ([`deferred_target`]); elsewhere `FORGE_LTO=1` asks for it.
 pub(crate) fn auto() -> bool {
     std::env::var("FORGE_LTO").is_ok_and(|v| v == "auto")
 }
 
-/// Targets supported by automatic release whole-program compilation.
-fn auto_target(target: &rustc_target::spec::Target) -> bool {
-    deferred_target(target) || target.arch == rustc_target::spec::Arch::Wasm32
-}
-
-/// Targets where the frontend can also defer native rlib code generation.
+/// Targets supported by automatic release whole-program compilation, where
+/// the frontend can also defer native rlib code generation.
 fn deferred_target(target: &rustc_target::spec::Target) -> bool {
     use rustc_abi::Endian;
     use rustc_target::spec::{Arch, Env, Os};
@@ -1032,7 +1013,7 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
     {
         return Role::None;
     }
-    if auto() && !auto_target(&tcx.sess.target) {
+    if auto() && !deferred_target(&tcx.sess.target) {
         return Role::None;
     }
     if library {
@@ -1053,13 +1034,10 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
         };
     }
     let dylib = types == [CrateType::Dylib] && dylib_enabled();
-    // A WebAssembly `cdylib` (a module whose exports JavaScript or a host
-    // calls) is a whole program under the contract of its exports.
-    let cdylib = types == [CrateType::Cdylib] && tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32;
-    if !dylib && !cdylib && (types != [CrateType::Executable] || (auto() && tcx.sess.opts.test)) {
+    if !dylib && (types != [CrateType::Executable] || (auto() && tcx.sess.opts.test)) {
         return Role::None;
     }
-    let crate_type = if dylib { CrateType::Dylib } else if cdylib { CrateType::Cdylib } else { CrateType::Executable };
+    let crate_type = if dylib { CrateType::Dylib } else { CrateType::Executable };
     use rustc_middle::middle::dependency_format::Linkage;
     let formats = tcx.dependency_formats(());
     let Some(list) = formats.get(&crate_type) else { return Role::None };
@@ -1132,22 +1110,18 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
     deps.sort();
     helpers.sort_unstable_by(|a, b| a.module.cmp(&b.module));
     if deps.is_empty() { return Role::None; }
-    if dylib || cdylib {
+    if dylib {
         // Statics keep their linkage: the export contract names data too,
         // and a dylib's import cells are not this step's to fold.
-        let filter = if dylib {
-            match DylibExportFilter::from_env() {
-                Ok(f) => f,
-                Err(e) => tcx.dcx().fatal(e),
-            }
-        } else {
-            None
+        let filter = match DylibExportFilter::from_env() {
+            Ok(f) => f,
+            Err(e) => tcx.dcx().fatal(e),
         };
-        let mut exports = dylib_exports(tcx, crate_type, filter.as_ref());
+        let mut exports = dylib_exports(tcx, filter.as_ref());
         if opaque_crates > 0 {
             exports = exports.with_opaque_boundary(boundary_refs);
         }
-        return Role::Link { paths: deps, helpers, exports: Some(exports), opaque_crates, is_dylib: dylib };
+        return Role::Link { paths: deps, helpers, exports: Some(exports), opaque_crates, is_dylib: true };
     }
     let exports = (!boundary_refs.is_empty()).then(|| Exports::opaque_boundary(boundary_refs));
     Role::Link { paths: deps, helpers, exports, opaque_crates, is_dylib: false }
@@ -3221,28 +3195,6 @@ fn statics_nothing_live_writes_become_read_only() {
     // The atomic load of a constant is a plain load.
     let text = ir::print::module_to_string(&m);
     assert!(text.contains("v1 = load.i8 notrap aligned v0"), "{text}");
-}
-
-/// With the wasm32 `atomics` feature the statics are frozen all the same,
-/// but an atomic load stays one: `memory.atomic.wait32` and the other
-/// threads' instances are not in the module.
-#[test]
-fn statics_frozen_with_wasm_atomics_keep_their_atomic_loads() {
-    let text = concat!(
-        "data @used local bss align 4 zero 4\n",
-        "func @main() -> i32 export {\nblock0:\n",
-        "  v0 = symbol_addr @used\n  v1 = atomic_load.i32 seqcst v0\n  return v1\n}\n",
-    );
-    for (atomics, load) in [(false, "v1 = load.i32 notrap aligned v0"), (true, "v1 = atomic_load.i32 seqcst v0")] {
-        let prefix = if atomics { "ptr32\nwasm_atomics\n" } else { "ptr32\n" };
-        let mut m = ir::parse::parse_module(&format!("{prefix}{text}")).unwrap();
-        assert_eq!(m.decls.wasm_features.contains(ir::WasmFeatures::ATOMICS), atomics);
-        let none = std::collections::HashSet::<String>::new();
-        assert_eq!(freeze_unwritten_statics(&mut m, &none, &none, None), 1);
-        assert_eq!(m.decls.data(m.decls.data_by_name("used").unwrap()).kind, ir::DataKind::ReadOnly);
-        let text = ir::print::module_to_string(&m);
-        assert!(text.contains(load), "atomics {atomics}: {text}");
-    }
 }
 
 /// `tests/run_forge_dylib_lto.sh` with the plugin `FORGE_BACKEND` names
@@ -5936,8 +5888,6 @@ fn deferred_library_mode_and_targets_match_frontend() {
         "x86_64-unknown-linux-gnux32",
         "aarch64_be-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu_ilp32",
-        "wasm32-unknown-unknown",
-        "wasm32-wasip1",
         "i686-unknown-linux-gnu",
     ] {
         let target = Target::expect_builtin(&TargetTuple::from_tuple(no));
@@ -6162,8 +6112,8 @@ pub(crate) fn relink_upstream_objects(sess: &rustc_session::Session, info: &mut 
         return;
     }
     let target = &sess.target;
-    // (GNU ld for ELF; not wasm-ld or ld64.)
-    let group = target.arch != rustc_target::spec::Arch::Wasm32 && target.binary_format == rustc_target::spec::BinaryFormat::Elf;
+    // (GNU ld for ELF; not ld64.)
+    let group = target.binary_format == rustc_target::spec::BinaryFormat::Elf;
     let arg = |a: &str| rustc_codegen_ssa::NativeLib {
         kind: NativeLibKind::LinkArg,
         name: rustc_span::Symbol::intern(a),

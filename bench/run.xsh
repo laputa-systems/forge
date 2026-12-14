@@ -23,10 +23,13 @@ enum RowStatus: Str {
   Mismatched = "OUTPUT MISMATCH",
 }
 
+type Toolchain = {channel: Str}
+type ToolchainFile = {toolchain: Toolchain}
+
 type Row = {name: Str, status: RowStatus, error: Str, llvm_compile: Float, llvm_run: Float?, forge_compile: Float, forge_run: Float?, ran_forge: Bool}
 
-proc compile_one(rustc: Str, src: Path, out: Path, opt: Str, plugin: Str, sysroot: Str) -> Result[Compiled] {
-  var argv = [rustc, "+nightly"]
+proc compile_one(rustc: Str, toolchain: Str, src: Path, out: Path, opt: Str, plugin: Str, sysroot: Str) -> Result[Compiled] {
+  var argv = [rustc, f"+{toolchain}"]
   if plugin != "" {
     argv += [f"-Zcodegen-backend={plugin}"]
     if sysroot != "" {
@@ -73,20 +76,23 @@ pure as_json(row: Row) -> Map[Any] {
 
 let script = process.script_path()?.resolve()?
 let root = script.parent().parent()
+let rustc = f"{env.get("HOME")?}/.cargo/bin/rustc"
+let toolchain = toml.read(fp"{root}/rust-toolchain.toml")?.require(ToolchainFile)?.toolchain.channel
+let version = measure.measured([rustc, f"+{toolchain}", "-vV"])?.stdout.utf8()?
+let plugin_file = if "apple-darwin" in version { "librustc_codegen_forge.dylib" } else { "librustc_codegen_forge.so" }
 let parsed = options.parse(
   args,
   {
     opt: {form: "--opt OPT", default: "3"},
     runs: {form: "--runs RUNS", default: 3},
     filter: {form: "--filter FILTER", default: ""},
-    plugin: {form: "--plugin PLUGIN", default: f"{root}/target-plugin/release/librustc_codegen_forge.dylib"},
+    plugin: {form: "--plugin PLUGIN", default: f"{root}/target-plugin/release/{plugin_file}"},
     json: {form: "--json JSON", default: ""},
     dir: {form: "--dir DIR", default: f"{root}/bench/programs", help: "directory of single-file programs"},
     sysroot: {form: "--sysroot SYSROOT", default: "", help: "std for Forge's builds (scripts/forge-sysroot.sh)"},
   },
   "bench/run.xsh",
 )?.require(Options)?
-let rustc = f"{env.get("HOME")?}/.cargo/bin/rustc"
 let out_dir = fp"{root}/bench/out"
 out_dir.mkdir(parents: true)?
 
@@ -96,12 +102,12 @@ for src in fp"{parsed.dir}".glob("*.rs")? {
   if parsed.filter != "" and parsed.filter not in name {
     continue
   }
-  let llvm = compile_one(rustc, src, fp"{out_dir}/{name}.llvm", parsed.opt, "", "")?
+  let llvm = compile_one(rustc, toolchain, src, fp"{out_dir}/{name}.llvm", parsed.opt, "", "")?
   guard let llvm_bin = llvm.binary else {
     eprint f"{name}: LLVM compile failed\n{llvm.error}"
     continue
   }
-  let forge = compile_one(rustc, src, fp"{out_dir}/{name}.forge", parsed.opt, parsed.plugin, parsed.sysroot)?
+  let forge = compile_one(rustc, toolchain, src, fp"{out_dir}/{name}.forge", parsed.opt, parsed.plugin, parsed.sysroot)?
   let reference = best_run(llvm_bin, parsed.runs)?
   var status: RowStatus = Passed
   var error = ""
