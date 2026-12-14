@@ -16,6 +16,8 @@ pub enum OperatingSystem {
     Linux,
     Windows,
     Wasi,
+    /// The freestanding Rust x86-64 ELF kernel target.
+    BareMetal,
     Unknown,
 }
 
@@ -131,6 +133,9 @@ impl Triple {
                 let mut v = ver.split('.').map(|part| part.parse::<u32>().unwrap_or(0));
                 os_version = Some((v.next().unwrap_or(0) as u16, v.next().unwrap_or(0) as u8, v.next().unwrap_or(0) as u8));
             }
+        }
+        if matches!(s, "x86_64-unknown-none" | "x86_64-unknown-none-elf") {
+            os = OperatingSystem::BareMetal;
         }
         if os == OperatingSystem::Unknown && rest.contains(&"apple") {
             return Err(format!("unsupported Apple platform in triple `{s}`"));

@@ -210,7 +210,10 @@ impl VecRegs {
 impl X64Isa {
     pub fn new(triple: Triple) -> Self {
         let darwin = triple.is_darwin();
-        let sysv_env = regs::reg_env();
+        let mut sysv_env = regs::reg_env();
+        if triple.os == forge_codegen::OperatingSystem::BareMetal {
+            sysv_env.allocatable[1].clear();
+        }
         let win64_env = regs::win64_reg_env();
         let sysv_avx_env = regs::avx_reg_env();
         let win64_avx_env = regs::win64_avx_reg_env();
@@ -275,7 +278,22 @@ impl TargetIsa for X64Isa {
         func: &Function,
         ctx: &mut CodegenContext,
     ) -> Result<CompiledFunction, CodegenError> {
-        let features = X86Features::of(decls, func);
+        let bare_metal = self.triple.os == forge_codegen::OperatingSystem::BareMetal;
+        if bare_metal {
+            let unsupported_sig = |sig: &forge_ir::Signature| sig.variadic_from.is_some()
+                || sig.call_conv == forge_ir::CallConv::Win64
+                || sig.params.iter().chain(&sig.returns).any(|a| a.ty.is_float() || a.ty.is_vector());
+            if std::iter::once(&func.sig).chain(&func.sigs).any(unsupported_sig)
+                || func.values.iter().any(|v| v.ty.is_float() || v.ty.is_vector())
+                || func.stack_protector != forge_ir::StackProtector::None
+            {
+                return Err(CodegenError::Unsupported(format!(
+                    "{}: freestanding x86-64 supports integer ABI and values only (no variadics or hosted stack protector)",
+                    func.name
+                )));
+            }
+        }
+        let features = if bare_metal { X86Features::default() } else { X86Features::of(decls, func) };
         let vregs = VecRegs::of(func, features)?;
         // Unwind edges in the form the lowering expects (already the case
         // for modules compiled through `forge::compile_module`).
@@ -313,6 +331,7 @@ impl TargetIsa for X64Isa {
         let r = (|| {
             s.lower.win64 = self.triple.format == forge_codegen::BinaryFormat::Coff;
             s.lower.msvc = self.triple.is_msvc();
+            s.lower.bare_metal = bare_metal;
             s.lower.set_features(features, vregs.ymm, vregs.zmm);
             s.lower.canary_slot = canary_slot;
             s.lower.tls = if self.elf() { Some(self.tls) } else { None };

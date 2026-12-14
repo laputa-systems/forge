@@ -87,6 +87,14 @@ jobs:
       - name: cargo clippy
         run: scripts/ci/forge.sh clippy --workspace --all-targets --locked -- -D warnings
 
+      # The freestanding x86-64 target is opt-in: the run above checks the
+      # refusal, this one checks what the opt-in compiles.
+      - name: cargo test (freestanding x86-64 opt-in)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          FORGE_EXPERIMENTAL_X86_NONE: "1"
+        run: scripts/ci/forge.sh test -p forge --test targets --locked
+
       - name: Build the release backend for the wasm end-to-end tests
         run: scripts/ci/forge.sh build --release --locked -p rustc_codegen_forge --target-dir target-plugin
 
@@ -104,6 +112,14 @@ jobs:
         run: |
           rustup target add --toolchain "$FORGE_TOOLCHAIN" x86_64-pc-windows-msvc
           tests/run_codeview_names.sh
+
+      - name: Test freestanding x86_64-unknown-none through the plugin on Linux x86-64
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        env:
+          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
+        run: |
+          rustup target add --toolchain "$FORGE_TOOLCHAIN" x86_64-unknown-none
+          tests/run_x86_none.sh
 
       - name: Test x86-64 SHA512 on Linux x86-64
         if: matrix.target == 'x86_64-unknown-linux-gnu'
