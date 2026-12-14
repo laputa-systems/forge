@@ -708,7 +708,6 @@ pub fn run(parsed: &mut CargoArgs) -> Option<i32> {
         no_llvm_fallback: parsed.no_llvm_fallback,
         explain_misses: parsed.explain_misses,
         quiet: parsed.quiet,
-        offline: parsed.offline,
         profile: plan.profile.clone(),
         targets: plan.target.iter().cloned().collect(),
         config_args: parsed.config_args.clone(),

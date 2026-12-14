@@ -55,7 +55,7 @@ Every other Cargo command works too (`forge run`, `forge clippy`, `forge doc`, `
 ## Why Forge?
 
 - **Native Rust backend, no libLLVM.** Forge lowers rustc's MIR to its own SSA IR, optimizes it, and emits AArch64 and x86-64 machine code directly. The plugin links 0 MB of `libLLVM`.
-- **Shared copy-on-write store.** A crate compiled once is reused by every checkout that needs the same build, as a copy-on-write clone on macOS APFS and Linux filesystems with reflink support, and a plain copy elsewhere. An optional S3-compatible remote cache (AWS S3, Cloudflare R2, MinIO, Tigris, Garage, and others — embedded via `rustls` backed by `aws-lc-rs` and statically linked `zstd`, with zero system `curl` or `openssl-sys` runtime dependency) can layer behind the local store for teams and CI. On `synbench`, a second git worktree builds in **0.17 s** where Cargo takes 7.11 s (**42× faster**). On `realworld`, warm one-line edits are **2.2× faster** (0.25 s) and no-op rebuilds take **34 ms**.
+- **Shared copy-on-write store.** A crate compiled once is reused by every checkout that needs the same build, as a copy-on-write clone on macOS APFS and Linux filesystems with reflink support, and a plain copy elsewhere. On `synbench`, a second git worktree builds in **0.17 s** where Cargo takes 7.11 s (**42× faster**). On `realworld`, warm one-line edits are **2.2× faster** (0.25 s) and no-op rebuilds take **34 ms**.
 - **Smaller, faster binaries.** Compared with rustc + LLVM 23.1.5: **−21%** binary size and **−21% to −28%** run time on the headline benchmarks. Forge has also compiled `rustc` itself: **72 s** to build and link, an **89 MB** binary (LLVM: 232 MB).
 - **Native hosts.** macOS on Apple Silicon. Linux on arm64 and x86-64 (glibc, and musl from source).
 - **5 targets out of the box.** macOS on Apple Silicon, static `linux-musl` (cross-linked with the bundled `rust-lld`, nothing to install) and Linux glibc, on Arm64 and x86-64. See [Cross-compilation](docs/cross-compilation.md).
@@ -68,15 +68,13 @@ These ship inside the one `forge` binary, so there is nothing else to install or
 
 | Command | What it does | Replaces |
 |---|---|---|
-| [`forge docker`](docs/docker.md) | Writes a multi-stage Dockerfile with cached dependency layers, compiled by Forge in the image | `cargo-chef` |
 | [`forge watch`](docs/cli.md#forge-watch) | Re-runs commands when sources change (FSEvents / inotify, no polling) | `cargo-watch` |
 | [`forge test --fast`](docs/cli.md#forge-test---fast) | Runs each test in its own process, in parallel, with retries, timeouts and JUnit output | `cargo-nextest` |
 | [`forge size`](docs/cli.md#forge-size--forge-bloat) / `bloat` | Breaks down sections, functions and crates of ELF and Mach-O files, and diffs them against a baseline | `cargo-bloat` |
 | [`forge timings`](docs/cli.md#forge-timings) | Shows per-crate build time, store hits, backend phases and the critical path, with an HTML timeline | `cargo build --timings` |
 | [`forge audit`](docs/cli.md#forge-audit) | Checks against RustSec advisories, checks licenses, writes a CycloneDX / SPDX SBOM | `cargo-audit`, `cargo-deny` |
 | [`forge unused`](docs/cli.md#forge-unused) / [`outdated`](docs/cli.md#forge-outdated) | Finds unused dependencies and newer releases on crates.io | `cargo-machete`, `cargo-outdated` |
-| [`forge dist`](docs/cli.md#forge-dist) / [`cross`](docs/cli.md#forge-cross) | Builds reproducible release archives with `SHA256SUMS` for many targets in one command | `cargo-dist`, `cross` |
-| [`forge store`](docs/cli.md#forge-store) `verify` / `gc` / `s3 check` | Rehashes and quarantines damaged store entries, prunes old ones, and checks S3 remote cache connectivity | `sccache` |
+| [`forge store`](docs/cli.md#forge-store) `verify` / `gc` | Rehashes and quarantines damaged store entries and prunes old ones | `sccache` |
 | [`forge du`](docs/cli.md#forge-du) | Shows how much disk space a `target/` really uses, counting shared clones once | — |
 | [`forge doctor`](docs/cli.md#forge-doctor) | Checks the installation and says how to fix each problem | — |
 
@@ -85,8 +83,7 @@ These ship inside the one `forge` binary, so there is nothing else to install or
 | Guide | Contents |
 |---|---|
 | [CLI reference](docs/cli.md) | Every command and flag: Cargo commands, built-in tools, store, setup, IR tools |
-| [Docker](docs/docker.md) | `forge docker init / build / prepare / cook`, BuildKit caches, static `scratch` and `distroless` images |
-| [Cross-compilation](docs/cross-compilation.md) | The supported targets, zero-setup musl, Apple, `forge dist` / `forge cross` |
+| [Cross-compilation](docs/cross-compilation.md) | The supported targets, zero-setup musl, Apple |
 | [Security](docs/security.md) | Store integrity and permissions, backend trust checks, stack protector, `forge audit` |
 | [Architecture](docs/architecture.md) | Crate map, the compilation pipeline, whole-program LTO, environment variables |
 | [Benchmarks](docs/benchmarks.md) | Method and results: Cargo vs MBX vs Forge, LLVM 23.1.5, `rustc` built by Forge, the `v0.2.0` release candidate on Apple M4 Pro and Zen 4 |

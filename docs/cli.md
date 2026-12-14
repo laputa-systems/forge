@@ -3,7 +3,7 @@
 `forge` takes Cargo's command line and runs the real Cargo. Workspaces, `-p`, features, profiles, build scripts, proc-macros and lockfiles behave exactly as they do with Cargo. `forge --help` prints the summary below. Most subcommands also accept `--help`.
 
 - [Cargo commands](#cargo-commands) · [Forge flags](#forge-flags) · [Power and CPU use](#power-and-cpu-use) · [Toolchain selection](#toolchain-selection) · [Offline and no-`rustup` environments](#offline-and-no-rustup-environments)
-- Built-in tools: [`watch`](#forge-watch) · [`test --fast`](#forge-test---fast) · [`size`](#forge-size--forge-bloat) · [`timings`](#forge-timings) · [`audit`](#forge-audit) · [`unused`](#forge-unused) · [`outdated`](#forge-outdated) · [`dist`](#forge-dist) · [`cross`](#forge-cross) · [`docker`](docker.md)
+- Built-in tools: [`watch`](#forge-watch) · [`test --fast`](#forge-test---fast) · [`size`](#forge-size--forge-bloat) · [`timings`](#forge-timings) · [`audit`](#forge-audit) · [`unused`](#forge-unused) · [`outdated`](#forge-outdated)
 - Store and setup: [`store`](#forge-store) · [`worktree seed`](#forge-worktree-seed) · [`du`](#forge-du) · [`install`](#forge-install) · [`setup`](#forge-setup) · [`doctor`](#forge-doctor)
 - [IR tools](#ir-tools): `compile`, `disasm`, `opt`, `bench`, `gen`
 - [Environment variables](#environment-variables)
@@ -256,56 +256,6 @@ forge outdated [--manifest-path PATH] [--workspace] [--root-deps-only] [--offlin
 
 `--root-deps-only` leaves out transitive dependencies. `--offline` reads only the cached index (`$FORGE_HOME/index-cache` and Cargo's own cache). `FORGE_INDEX_URL` selects another sparse index (an `https`, `http` or `file` URL).
 
-## `forge dist`
-
-Builds one package for several targets and writes release archives plus `SHA256SUMS` in one command. Full target list: [Cross-compilation](cross-compilation.md).
-
-```sh
-forge dist                                    # the host, or the manifest's targets, into ./dist
-forge dist --targets all-desktop              # three desktop archives
-forge dist --targets linux-x64 --dry-run      # print the plan and compile nothing (--json for scripts)
-forge dist --bin cli -o release --version 1.2.0 --checksums -- --locked --features tls
-```
-
-| Option | Meaning |
-|---|---|
-| `--targets <LIST>` | Comma-separated triples or short names (also `--target`). Default: `targets` from the manifest, otherwise the host |
-| `--bin <NAME>` | Pack only this binary (repeatable; default: every binary of the package) |
-| `-p, --package <PKG>`, `--manifest-path` | The package to pack |
-| `-o, --out-dir <DIR>` | Output directory (default `dist`) |
-| `--profile <PROF>` | Profile to build (default `release`) |
-| `--version <VER>` | Version in the archive names (default: the package's) |
-| `--format auto\|tar.gz\|zip\|none` | `auto`: `.tar.gz` |
-| `--no-strip` | Keep symbols and debug info (by default binaries are stripped with the toolchain's `llvm-strip`) |
-| `--checksums` | Also write `<artifact>.sha256` next to each artifact |
-| `-n, --dry-run` | Print the plan only |
-| `--json` | Plan or result as JSON on stdout |
-| `-- <cargo args>` | Passed to every `forge build` (`--features`, `--locked`, `--llvm`, ...) |
-
-Each target runs a plain `forge build --target <TRIPLE>` with the selected profile (`--release` by default, `--profile <PROF>` otherwise), so a target that is already built costs only a fingerprint check. A failing target does not stop the others, and the command then exits 1. Archives are reproducible: entries in a fixed order, no owner, one timestamp (`SOURCE_DATE_EPOCH`, otherwise 2006-07-24). `SHA256SUMS` works with `sha256sum -c` and `shasum -a 256 -c`, and keeps the lines from earlier runs whose files are still there.
-
-Defaults can live in the manifest:
-
-```toml
-[package.metadata.forge.dist]   # or [workspace.metadata.forge.dist]
-targets = ["all-desktop"]
-format  = "auto"                # auto | tar.gz | zip | none
-out-dir = "dist"
-include = ["CHANGELOG.md"]      # extra files from the package
-strip   = true
-```
-
-## `forge cross`
-
-```sh
-forge cross <TARGET> [build|check|test|run|...] [cargo args]
-forge cross linux-musl                 # build
-forge cross linux-arm64 check
-forge cross --target linux-x64 build --release
-```
-
-Runs that Cargo command with `--target <TRIPLE>`, using the same short names as `forge dist`. Without a target, `forge cross` behaves like `forge dist`.
-
 ## `forge store`
 
 The store (`~/.forge/store` by default) holds one file per distinct content (`v2/blobs/<blake3>`) and one manifest per compiled unit. The active store root is resolved in order from:
@@ -330,38 +280,10 @@ Leading `~/` expands against the user's home directory, and relative paths in `$
 | `forge store config unset [--project [DIR]]` | Remove the global or per-project store override |
 | `forge store config set --max-size N[K\|M\|G]` | Set `[store] max_size`: after a build that compiled anything, a store (or C/C++ object cache) above that size is collected in the background down to 90% of it, in `forge store gc --max-size` order (final links first, then least recently used first), at most once every 5 minutes; the legacy `v1/` directories are reclaimed then too, as by `forge store gc`, whatever the size. The collection never waits for a build, and a build never waits for it: a unit compiled while a collection runs is not stored |
 | `forge store config unset --max-size` | Remove `[store] max_size` |
-| `forge store s3 check` | Verify `[store.s3]` / `FORGE_STORE_S3_*` config, credentials, bucket connectivity, and missing-key `404` behavior (`s3:ListBucket`) |
-
-### Remote S3-compatible cache (L2)
-
-Forge can layer an S3-compatible bucket behind the local L1 store (AWS S3, Cloudflare R2, MinIO, Tigris, Garage, Wasabi, Backblaze B2, DigitalOcean Spaces, Ceph RGW, LocalStack) using an embedded `object_store` + `rustls` (backed by `aws-lc-rs`) client and statically linked `zstd` — zero system `curl` or `openssl-sys` runtime dependency (100% self-contained runtime binary), with HTTP/2 keep-alive, automatic retries on `429`/`503`, size-aware operation timeouts, and multipart uploads for large blobs. Local L1 is always checked first with zero network or async runtime overhead; on an L1 miss, Forge queries S3 for the Zstandard-compressed (level 3) unit manifest (`<prefix>/v2/units/<aa>/<unit_key>.json.zst`), streams missing blobs (`<prefix>/v2/blobs/<aa>/<blob_blake3>.zst`) to staged files on disk while verifying every blob's BLAKE3 digest before publishing into local L1, and restores outputs normally. After a local compile, Forge checks each blob with `HEAD` and uploads missing blobs (up to 512 MiB) before the unit manifest so concurrent readers never observe incomplete manifests. Any network, TLS, auth, or remote error fails open to local compilation.
-
-**Scope and semantics:**
-- **Non-link units only (`rlib`, `lib`, `rmeta`).** Only library/metadata compilation units are fetched from or uploaded to S3. Host-linked artifacts (executables, test binaries, `dylib`/`cdylib`/`staticlib`, proc-macros, and build scripts) stay in local L1 because system libraries, glibc, and SDKs are keyed by path rather than content. Units built with `-C target-cpu=native` also skip S3 fetch and upload.
-- **Manifest keying (`k1`).** Remote unit manifests are keyed by `k1` (`<prefix>/v2/units/<aa>/<k1>.json.zst`), so last writer wins across branches with identical `k1` (same flags and dependencies) and different `k2` (different source files); a mismatched `k2` is rejected on fetch and compiles locally.
-- **Compile-time `env!()` / `option_env!()`.** Values read at compile time via `env!()` or `option_env!()` are recorded in unit manifests and embedded in `.rlib` metadata uploaded to the shared bucket.
-- **Required IAM permissions.** All principals (both read-only and read-write) require `s3:ListBucket` in addition to `s3:GetObject` (and `s3:PutObject` for writers) so nonexistent keys return HTTP `404` rather than `403`. Run `forge store s3 check` to probe both the bucket and a missing key.
-- **Offline mode.** `--offline`, `--frozen`, `CARGO_NET_OFFLINE=true`, and `FORGE_OFFLINE=1` disable S3 remote cache access cleanly.
-
-Configure under `[store.s3]` in `$FORGE_HOME/config.toml` (never put credentials in `config.toml`; pass them via environment variables or the standard AWS credential chain):
-
-```toml
-[store.s3]
-bucket = "my-forge-cache"
-region = "auto"                                        # or AWS region (default: AWS_REGION / us-east-1)
-endpoint = "https://<account>.r2.cloudflarestorage.com" # optional; defaults to AWS S3
-prefix = "ci/forge"                                    # optional key prefix
-path_style = true                                      # default: true when endpoint is set or AWS bucket contains `.`, false otherwise
-read_only = false                                      # default: false (always read-only without credentials)
-allow_http = false                                     # default: false (loopback HTTP allowed for local dev)
-timeout_secs = 30                                      # default: 30 (valid range: 1..=600; per-chunk stall timeout + base of size-aware total timeout)
-```
-
-Environment variables override `config.toml`: `FORGE_STORE_S3_BUCKET`, `FORGE_STORE_S3_REGION`, `FORGE_STORE_S3_ENDPOINT`, `FORGE_STORE_S3_PREFIX`, `FORGE_STORE_S3_PATH_STYLE`, `FORGE_STORE_S3_READ_ONLY`, `FORGE_STORE_S3_ALLOW_HTTP`, `FORGE_STORE_S3_TIMEOUT_SECS`. Explicit `FORGE_STORE_S3_ACCESS_KEY_ID` / `FORGE_STORE_S3_SECRET_ACCESS_KEY` / `FORGE_STORE_S3_SESSION_TOKEN` credentials take precedence; otherwise Forge falls back to `AWS_*` env vars, WebIdentity OIDC (`AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN`), ECS/EKS container credentials, static key profiles in `~/.aws/credentials` (`AWS_PROFILE`; for SSO, assume-role, or `credential_process`, export credentials via `aws configure export-credentials` or `AWS_*` env vars), opt-in EC2 IMDS (probed only when `AWS_EC2_METADATA_DISABLED=false`, `AWS_METADATA_ENDPOINT`, or `AWS_EXECUTION_ENV` is set so developer laptops are not probed by default), or unsigned public-read (`read_only`) when unauthenticated. Run `forge store s3 check` to verify connectivity and permissions. See [Security](security.md#remote-s3-cache-trust-boundary).
 
 ### Why units miss the store
 
-Key records are opt-in. A build with `--explain-misses` (or `FORGE_EXPLAIN_MISSES=1`, for every build of a shell or CI job) keeps, with every unit it stores, what went into the unit's key, input by input, and records the units it takes from the store that have no record yet (also those it takes from the S3 remote cache into the local store; records are never uploaded). Without the option a build hashes no key a second time and writes no record. Records live in `v2/keys/`: `forge store status` counts them with the manifests, and `gc` (including `--max-size`) removes a record with the last unit stored under its key. Only settings show their values (`-C opt-level`, `--target`, features, cfgs); paths, linker arguments and environment variables are recorded as digests. The build also compares every unit it compiles with the closest stored unit of the same package version, crate and root source file, and ends with the dimensions they differ in, most common first:
+Key records are opt-in. A build with `--explain-misses` (or `FORGE_EXPLAIN_MISSES=1`, for every build of a shell or CI job) keeps, with every unit it stores, what went into the unit's key, input by input, and records the units it takes from the store that have no record yet. Without the option a build hashes no key a second time and writes no record. Records live in `v2/keys/`: `forge store status` counts them with the manifests, and `gc` (including `--max-size`) removes a record with the last unit stored under its key. Only settings show their values (`-C opt-level`, `--target`, features, cfgs); paths, linker arguments and environment variables are recorded as digests. The build also compares every unit it compiles with the closest stored unit of the same package version, crate and root source file, and ends with the dimensions they differ in, most common first:
 
 ```text
 forge: 0 units from the store, 21 compiled (21 added to the store)
@@ -382,8 +304,6 @@ On Unix without `ccache` on `PATH` (or with `FORGE_NATIVE_CACHE=1`), Forge cache
 ### Caching the store between CI runs
 
 CI runners start empty, so a cold build gets no store hits. Keeping the store between runs with [`actions/cache`](https://github.com/actions/cache) is what lets CI reuse compiled units. Cache the store root, not `target/`: the store already deduplicates every output, and a restored `target/` would be much larger and staler.
-
-The `[store.s3]` remote cache (see `forge store` above) also shares compiled units between runners, but it uploads only non-link units (`rlib`, `lib`, `rmeta`). `actions/cache` needs no bucket and preserves the whole local store, including final links such as binaries and test harnesses; the two compose.
 
 Cache what `forge store path` prints: `$FORGE_HOME/store` by default (`~/.forge/store`), or the `FORGE_STORE` / `[store] path` override. Do not cache all of `$FORGE_HOME`: the plugins, toolchain markers and `config.toml` beside the store are toolchain-specific and cheap to reinstall.
 
@@ -518,7 +438,6 @@ Without `--big`, `forge gen` writes `N` functions. With `--big`, it instead writ
 | `FORGE_NATIVE_CACHE` | `0`: do not cache C/C++ objects. `1`: use the built-in cache even when `ccache` is installed |
 | `FORGE_STORE_VERIFY=1` | Quarantine and report store entries that fail verification during builds |
 | `FORGE_STORE_LINK_MODE` | `auto` (default), `hardlink`, or `copy`. On Unix filesystems without reflinks (such as Linux `ext4`), `auto` falls back for non-root users to read-only `0444` hardlinks for `.rlib` archives and `.forge-lto` sidecars (safe with plain `cargo` and `rust-analyzer`, while build scripts, proc-macros, binaries, and `.rmeta` stay writable copies). Explicit `FORGE_STORE_LINK_MODE=hardlink` additionally opts into `0555` hardlinks for build-script executables (`build_script_*`) and proc-macro shared libraries (`.so`/`.dylib`) on initial ingest and fresh-profile restores whose dependencies are no newer than the cached blob (intended for pure-`forge` worktrees/CI; falls back to `0755` copies when a transitive dependency ran a `build.rs` in the current worktree or during incremental/partial rebuilds; final user binaries, test binaries, `cdylib`/`dylib`, and `.rmeta` files are always copied). Switching back from `hardlink` to `auto` leaves existing `0555` links in the worktree, so plain `cargo` may still hit permission errors on them until `forge` recompiles those outputs or `cargo clean` is run |
-| `FORGE_STORE_S3_*` | Configure or override the S3-compatible remote L2 build cache (`BUCKET`, `REGION`, `ENDPOINT`, `PREFIX`, `PATH_STYLE`, `READ_ONLY`, `ALLOW_HTTP`, `TIMEOUT_SECS`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`, `SESSION_TOKEN`); excluded from cache keys and stripped from child `rustc` / `rustdoc` environments |
 | `FORGE_STORE_INCREMENTAL=1` | Opt-in portable cross-worktree incremental session caching (`1`/`true`/`yes`/`on`; off by default). Stores finalized sessions in `v2/incr/` on cold misses and stages lazy `.forge-pending/` pointers on store hits for warm first edits (nightly builds only; respects `RUSTC_BOOTSTRAP=-1`) |
 | `FORGE_ALLOW_UNTRUSTED_BACKEND=1` | Load a plugin that other users could have replaced (with a warning) |
 | `FORGE_RELOCATE_WORKSPACE=0` | Keep workspace crates tied to their checkout (no sharing across worktrees) |

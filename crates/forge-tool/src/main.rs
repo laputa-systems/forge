@@ -8,11 +8,9 @@
 //! forge <any other cargo command>    # passed to cargo unchanged
 //! forge watch [-x CMD]... [-w PATH]  # run forge commands again when sources change
 //! forge test --fast [-j N] ...       # every test in its own process, in parallel
-//! forge store status | gc | verify | explain | path | config | s3 check  # the shared build store
+//! forge store status | gc | verify | explain | path | config  # the shared build store
 //! forge worktree seed [FROM]         # reuse another worktree's target dir
 //! forge du [DIR]                     # real disk use of a target dir
-//! forge dist [--targets LIST]        # release archives + SHA256SUMS per target
-//! forge cross TARGET [build|test|..] # a cargo command for another target
 //! forge setup [--backend PATH]       # install plugin + binary in ~/.forge
 //! forge doctor                       # check that installation
 //! forge --version | -V               # Forge's version, then the wrapped cargo's (-vV: both in full)
@@ -22,8 +20,6 @@
 //! forge outdated [--root-deps-only]  # newer releases on crates.io
 //! forge size [PATH] [--crates] [--diff BASE]  # what takes the space in a binary (alias: bloat)
 //! forge timings [--html PATH] [-- ARGS]       # where a build's time goes
-//! forge docker init | build          # Dockerfile with cached dependency layers, compiled by Forge
-//! forge docker prepare | cook        # its two steps (recipe.json, then dependencies)
 //! ```
 //!
 //! Forge IR tools (like llc/opt):
@@ -43,8 +39,6 @@ mod audit;
 mod build_info;
 mod child;
 mod deps;
-mod dist;
-mod docker;
 mod doctor;
 mod explain;
 mod file_lock;
@@ -59,7 +53,6 @@ mod native_cache;
 mod native_objects;
 mod power;
 mod private_tmp;
-mod s3;
 mod scheduler;
 mod semver;
 mod sha256;
@@ -131,7 +124,7 @@ fn usage_text() -> &'static str {
          \x20             [--filter SUBSTR] [--ignored | --include-ignored] [--list] [--no-capture]\n\
          \x20             [--slow SECS] [--build-jobs N]\n\
          \x20                  every test in its own process, in parallel (forge test --fast --help)\n\
-         \x20 forge store status | gc [--older-than AGE] [--max-size N[K|M|G]] [--all] | verify [--dry-run] | path | s3 check\n\
+         \x20 forge store status | gc [--older-than AGE] [--max-size N[K|M|G]] [--all] | verify [--dry-run] | path\n\
          \x20                  AGE: a number of days, or 12h / 2w / 1.5d (default: 30 days)\n\
          \x20 forge store explain PACKAGE[@VERSION]   how the stored variants of a package differ (key records\n\
          \x20                  of --explain-misses builds)\n\
@@ -139,11 +132,6 @@ fn usage_text() -> &'static str {
          \x20 forge store config set --max-size N[K|M|G] | unset --max-size   collect the store after builds\n\
          \x20 forge du [DIR]                     real disk use of a target dir\n\
          \x20 forge worktree seed [FROM] [--force]   clone another worktree's dependencies into target (Unix)\n\
-         \x20 forge dist [--targets LIST] [--out-dir DIR] [--format auto|tar.gz|zip|none] [--dry-run] [--json]\n\
-         \x20                                    build the package for each target (macos-arm64, linux-x64,\n\
-         \x20                                    all-desktop, a triple...) and pack the\n\
-         \x20                                    release archives with SHA256SUMS (forge dist --help)\n\
-         \x20 forge cross TARGET [build|check|test|...]   that cargo command for the target (linux-x64...)\n\
          \x20 forge setup [--backend PATH]       install the plugin and forge under ~/.forge\n\
          \x20 forge doctor                       check the installation (exits with 1 if it is broken)\n\
          \x20 forge --version | -V               Forge's version, then the version of the cargo it wraps\n\
@@ -161,15 +149,7 @@ fn usage_text() -> &'static str {
          \x20                                    sections, crates and functions of a binary (alias: bloat;\n\
          \x20                                    builds the project's binary without PATH)\n\
          \x20 forge timings [--release] [--html PATH] [--json] [--top N] [-- cargo build args]\n\
-         \x20                                    build with per-crate timings: store hits, phases, critical path\n\
-         \x20 forge docker init [--target musl|gnu|T] [--base scratch|distroless|alpine|debian] [--bin N]\n\
-         \x20                  [--port P] [--llvm] [--output PATH] [--force]\n\
-         \x20                                    multi-stage Dockerfile + .dockerignore, compiled in the image\n\
-         \x20                                    by the Forge backend (--llvm: by LLVM)\n\
-         \x20 forge docker build [-t TAG] [-f FILE] [--platform P] [--forge-src DIR] [CONTEXT] [-- docker args]\n\
-         \x20 forge docker prepare [--recipe-path recipe.json]   the manifests and lockfile, no sources\n\
-         \x20 forge docker cook [--recipe-path recipe.json] [--release] [--target T] [build args]\n\
-         \x20                  compile the recipe's dependencies only\n\n\
+         \x20                                    build with per-crate timings: store hits, phases, critical path\n\n\
          environment: FORGE_STORE (overrides $FORGE_HOME/config.toml; default ~/.forge/store), FORGE_HOME, FORGE_BACKEND, FORGE_THREADS,\n\
          \x20 FORGE_JOBS (cargo's -j), FORGE_CODEGEN_THREADS (per rustc), FORGE_SCHEDULER=0 (do not\n\
          \x20 share the CPU budget with the other builds of the machine),\n\
@@ -767,45 +747,11 @@ fn child_exit_code(code: i32) -> ExitCode {
     ExitCode::from(code.clamp(0, 255) as u8)
 }
 
-fn dist_or_cross_args(argv: &[String]) -> Option<(&str, Vec<String>)> {
-    match argv {
-        [cmd, rest @ ..] if matches!(cmd.as_str(), "dist" | "cross") => {
-            Some((cmd.as_str(), rest.to_vec()))
-        }
-        [tc, cmd, rest @ ..] if tc.len() > 1 && tc.starts_with('+') && matches!(cmd.as_str(), "dist" | "cross") => {
-            let mut args = Vec::with_capacity(rest.len() + 1);
-            args.push(tc.clone());
-            args.extend(rest.iter().cloned());
-            Some((cmd.as_str(), args))
-        }
-        _ => None,
-    }
-}
-
-#[test]
-fn prefixed_toolchain_reaches_dist_and_cross() {
-    let args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
-    assert_eq!(
-        dist_or_cross_args(&args(&["+nightly-2026-11-13", "dist", "--dry-run"])),
-        Some(("dist", args(&["+nightly-2026-11-13", "--dry-run"])))
-    );
-    assert_eq!(
-        dist_or_cross_args(&args(&["+1.100.1", "cross", "linux-x64", "check"])),
-        Some(("cross", args(&["+1.100.1", "linux-x64", "check"])))
-    );
-    assert_eq!(
-        dist_or_cross_args(&args(&["dist", "--json"])),
-        Some(("dist", args(&["--json"])))
-    );
-    assert_eq!(dist_or_cross_args(&args(&["+nightly", "build"])), None);
-    assert_eq!(dist_or_cross_args(&args(&["+", "dist"])), None);
-}
-
 /// The commands Forge answers itself rather than passing to cargo, so that
 /// `forge help CMD` is `forge CMD --help` for them.
 const FORGE_COMMANDS: &[&str] = &[
-    "store", "worktree", "du", "dist", "cross", "setup", "doctor", "audit", "unused", "outdated", "size",
-    "bloat", "timings", "watch", "docker",
+    "store", "worktree", "du", "setup", "doctor", "audit", "unused", "outdated", "size",
+    "bloat", "timings", "watch",
 ];
 
 /// Whether Cargo runs us as `RUSTDOC` (`__FORGE_RUSTDOC`): it starts rustdoc
@@ -920,13 +866,6 @@ fn main() -> ExitCode {
         return child_exit_code(wrapper::run(&argv));
     }
     let argv = help_for_forge_command(&argv).unwrap_or(argv);
-    if let Some((cmd, args)) = dist_or_cross_args(&argv) {
-        return child_exit_code(match cmd {
-            "dist" => dist::dist_cmd(&args),
-            "cross" => dist::cross_cmd(&args),
-            _ => unreachable!(),
-        });
-    }
     if let Some(verbose) = version_request(&argv) {
         return version(&argv, verbose);
     }
@@ -947,8 +886,7 @@ fn main() -> ExitCode {
         Some("audit") => return child_exit_code(audit::run(&argv[1..])),
         Some("unused") => return child_exit_code(deps::unused_cmd(&argv[1..])),
         Some("outdated") => return child_exit_code(deps::outdated_cmd(&argv[1..])),
-        Some("docker") => return child_exit_code(docker::cmd(&argv[1..])),
-                Some("--forge-version") => {
+        Some("--forge-version") => {
             println!("{}", build_info::BuildInfo::current().describe());
             return ExitCode::SUCCESS;
         }

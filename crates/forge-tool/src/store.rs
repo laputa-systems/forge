@@ -682,12 +682,11 @@ pub(crate) fn valid_blob_id(s: &str) -> bool {
 /// Extension appended to cold single-link blobs compressed at rest with zstd.
 const COMPRESSED_BLOB_SUFFIX: &str = ".zst";
 
-/// Zstandard compression level used for cold local blobs (matches S3 L2 so
-/// compressed local blobs can be uploaded directly without re-compression).
-const LOCAL_ZSTD_LEVEL: i32 = crate::s3::ZSTD_LEVEL;
+/// Zstandard compression level used for cold local blobs.
+const LOCAL_ZSTD_LEVEL: i32 = 3;
 
 /// Maximum Zstandard decoder window log for local compressed blobs (32 MiB).
-const MAX_LOCAL_ZSTD_WINDOW_LOG: u32 = crate::s3::MAX_BLOB_ZSTD_WINDOW_LOG;
+const MAX_LOCAL_ZSTD_WINDOW_LOG: u32 = 25;
 
 /// Minimum raw size for cold compression: tiny blobs occupy a single block
 /// anyway and gain nothing from zstd framing.
@@ -696,9 +695,8 @@ const MIN_COMPRESS_BLOB_BYTES: u64 = 4096;
 /// Minimum byte savings required to keep a compressed blob over raw.
 const MIN_COMPRESS_SAVINGS_BYTES: u64 = 1024;
 
-/// Maximum raw blob size eligible for cold compression (512 MiB, matching
-/// [`crate::s3::MAX_BLOB_DECOMPRESSED`]).
-const MAX_COMPRESS_BLOB_BYTES: u64 = crate::s3::MAX_BLOB_DECOMPRESSED as u64;
+/// Maximum raw blob size eligible for cold compression (512 MiB).
+const MAX_COMPRESS_BLOB_BYTES: u64 = 512 << 20;
 
 /// Hard upper bound on decompressed bytes when reading/verifying a local
 /// `.zst` blob whose uncompressed size is not specified (1 GiB).
@@ -976,44 +974,6 @@ fn verify_compressed_blob(
         return Err(io::Error::new(io::ErrorKind::InvalidData, "empty compressed blob"));
     }
     decompress_and_verify(file, sha, expected_size, MAX_LOCAL_BLOB_DECOMPRESSED, buf, |_| Ok(()))
-}
-
-/// Returns the uncompressed byte length of a `.zst` store blob in O(1) by
-/// reading the zstd frame header's pledged content size (at most 18 bytes),
-/// falling back to streaming decompression only when the header omits it.
-fn compressed_blob_size(path: &Path, sha: &str) -> io::Result<u64> {
-    let mut file = open_regular(path)?;
-    if file.metadata()?.len() == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "empty compressed blob"));
-    }
-    let mut hdr = [0u8; 18];
-    let mut filled = 0;
-    while filled < hdr.len() {
-        let n = file.read(&mut hdr[filled..])?;
-        if n == 0 {
-            break;
-        }
-        filled += n;
-    }
-    match zstd::zstd_safe::get_frame_content_size(&hdr[..filled]) {
-        Ok(Some(size)) if size <= MAX_LOCAL_BLOB_DECOMPRESSED => Ok(size),
-        Ok(Some(_)) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "compressed blob exceeds maximum size",
-        )),
-        Ok(None) => {
-            file.seek(io::SeekFrom::Start(0))?;
-            decompress_and_verify(
-                file,
-                sha,
-                None,
-                MAX_LOCAL_BLOB_DECOMPRESSED,
-                &mut Vec::new(),
-                |_| Ok(()),
-            )
-        }
-        Err(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "corrupt compressed blob header")),
-    }
 }
 
 /// RAII drop guard removing a temporary file unless explicitly disarmed after
@@ -1874,11 +1834,6 @@ pub struct StoreConfig {
     /// `store.max_size`: after a build, a store above this many bytes is
     /// collected in the background to 90% of it (see [`Store::auto_gc`]).
     pub max_size: Option<u64>,
-    /// `[store.s3]`: optional S3-compatible remote L2 build cache settings.
-    pub s3: Option<crate::s3::S3StoreConfig>,
-    /// Parse error from `[store.s3]`, kept isolated so `[store]` (`path`,
-    /// `projects`, `max_size`) remains active even if `[store.s3]` is invalid.
-    pub s3_error: Option<String>,
 }
 
 /// `N[K|M|G]` (decimal units, fractions allowed) in bytes.
@@ -1977,23 +1932,6 @@ impl StoreConfig {
                 _ => return Err("`store.max_size` must be a size above 0 such as \"8G\", \"500M\" or a number of bytes".to_string()),
             }
         }
-        if let Some(s3_item) = store_table.get("s3") {
-            match s3_item.as_table_like() {
-                Some(s3_table) => match crate::s3::S3StoreConfig::parse_table(s3_table) {
-                    Ok(s3_cfg) => {
-                        if !s3_cfg.is_empty() {
-                            cfg.s3 = Some(s3_cfg);
-                        }
-                    }
-                    Err(err) => {
-                        cfg.s3_error = Some(err);
-                    }
-                },
-                None => {
-                    cfg.s3_error = Some("`[store.s3]` must be a table".to_string());
-                }
-            }
-        }
         Ok(cfg)
     }
 
@@ -2021,9 +1959,6 @@ impl StoreConfig {
                     escape_toml_basic_string(path)
                 );
             }
-        }
-        if let Some(s3) = &self.s3 {
-            s3.write_toml(&mut out, escape_toml_basic_string);
         }
         out
     }
@@ -2142,40 +2077,6 @@ pub fn load_trusted_config_strict(home: &Path) -> Result<Option<(String, StoreCo
     };
     let cfg = StoreConfig::parse(&text).map_err(|e| format!("ignoring {}: {e}", path.display()))?;
     Ok(Some((text, cfg)))
-}
-
-/// Loads only `[store.s3]` from `$FORGE_HOME/config.toml` when the file is
-/// trusted and explicitly defines `[store.s3]`.
-///
-/// Returns `Ok(None)` when `home` is relative, `config.toml` is missing or
-/// untrusted (e.g. bad permissions), the file fails top-level TOML parsing, or
-/// `[store.s3]` is absent (even if unrelated `[store]` keys such as `max_size`
-/// are invalid). Returns `Err` only when `[store.s3]` IS present and invalid.
-pub fn load_trusted_s3_config(home: &Path) -> Result<Option<crate::s3::S3StoreConfig>, String> {
-    if !home.is_absolute() {
-        return Ok(None);
-    }
-    let path = config_path(home);
-    let Ok(Some(text)) = read_trusted_config(&path) else {
-        return Ok(None);
-    };
-    let Ok(doc) = toml_edit::Document::parse(&text) else {
-        return Ok(None);
-    };
-    let Some(s3_item) = doc
-        .get("store")
-        .and_then(|s| s.as_table_like())
-        .and_then(|t| t.get("s3"))
-    else {
-        return Ok(None);
-    };
-    match s3_item.as_table_like() {
-        Some(s3_table) => {
-            let s3_cfg = crate::s3::S3StoreConfig::parse_table(s3_table)?;
-            Ok((!s3_cfg.is_empty()).then_some(s3_cfg))
-        }
-        None => Err("`[store.s3]` must be a table".to_string()),
-    }
 }
 
 /// Writes `$FORGE_HOME/config.toml` atomically (`0600` temp file in
@@ -3435,35 +3336,6 @@ impl Store {
         Ok(sha)
     }
 
-    /// Creates a private temporary file in `v2/tmp/` for streaming a remote L2
-    /// blob directly to disk before publishing it via [`Store::publish_staged_blob`].
-    pub fn create_staged_blob(&self) -> io::Result<(PathBuf, fs::File)> {
-        let tmp = self.tmp_path();
-        let file = self.with_store_parent(&tmp, || create_private_file(&tmp))?;
-        Ok((tmp, file))
-    }
-
-    /// Atomically publishes an already BLAKE3-verified staged file from
-    /// `v2/tmp/` into `v2/blobs/<aa>/<sha>`. Removes `staged_path` on error.
-    pub fn publish_staged_blob(&self, sha: &str, staged_path: &Path) -> io::Result<()> {
-        if !valid_blob_id(sha) {
-            let _ = fs::remove_file(staged_path);
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad blob name"));
-        }
-        let blob = self.blob_path(sha);
-        if let Err(e) = self.check_parent(&blob) {
-            let _ = fs::remove_file(staged_path);
-            return Err(e);
-        }
-        let result = self.with_store_parent(&blob, || fs::rename(staged_path, &blob));
-        if result.is_err() {
-            let _ = fs::remove_file(staged_path);
-        } else {
-            let _ = fs::remove_file(self.compressed_blob_path(sha));
-        }
-        result
-    }
-
     fn ingest_bytes_at(&self, sha: &str, data: &[u8]) -> io::Result<()> {
         let blob = self.blob_path(sha);
         self.check_parent(&blob)?;
@@ -3477,67 +3349,6 @@ impl Store {
             let _ = fs::remove_file(self.compressed_blob_path(sha));
         }
         Ok(())
-    }
-
-    /// Fast check whether blob `sha` is already present in local L1 (raw or
-    /// cold zstd-compressed regular file, matching `expected_size` if given,
-    /// and verified if `verify_reads`).
-    pub fn has_blob(&self, sha: &str, expected_size: Option<u64>) -> bool {
-        if !valid_blob_id(sha) {
-            return false;
-        }
-        let blob = self.blob_path(sha);
-        if self.check_parent(&blob).is_err() {
-            return false;
-        }
-        let zst = self.compressed_blob_path(sha);
-        let verify = self.verify_reads || self.saw_invalid_data.load(Ordering::Relaxed);
-        let check_raw = || -> io::Result<()> {
-            let md = fs::symlink_metadata(&blob)?;
-            if !md.is_file() || expected_size.is_some_and(|sz| md.len() != sz) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "blob metadata mismatch"));
-            }
-            if verify {
-                verified_bytes(&blob, sha)?;
-            }
-            Ok(())
-        };
-        let check_zst = || -> io::Result<()> {
-            let md = fs::symlink_metadata(&zst)?;
-            if !md.is_file() || md.len() == 0 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "compressed blob metadata mismatch"));
-            }
-            if verify {
-                verify_compressed_blob(&zst, sha, expected_size, &mut Vec::new())?;
-            }
-            Ok(())
-        };
-        retry_raw_or_compressed(check_raw, check_zst).is_ok()
-    }
-
-    /// Returns the uncompressed byte length of blob `sha` in local L1 if it
-    /// exists as a raw or compressed regular file.
-    pub fn blob_size(&self, sha: &str) -> Option<u64> {
-        if !valid_blob_id(sha) {
-            return None;
-        }
-        let blob = self.blob_path(sha);
-        if self.check_parent(&blob).is_err() {
-            return None;
-        }
-        let zst = self.compressed_blob_path(sha);
-        retry_raw_or_compressed(
-            || {
-                let md = fs::symlink_metadata(&blob)?;
-                if md.is_file() {
-                    Ok(md.len())
-                } else {
-                    Err(io::Error::new(io::ErrorKind::InvalidData, "not a regular store file"))
-                }
-            },
-            || compressed_blob_size(&zst, sha),
-        )
-        .ok()
     }
 
     pub fn ingest_replay(&self, bytes: &[u8]) -> io::Result<String> {
@@ -3575,66 +3386,6 @@ impl Store {
             self.on_read_failure(sha, &err);
         }
         Err(err)
-    }
-
-    /// If blob `sha` is stored locally only as a compressed `.zst` file (no raw
-    /// blob present), reads the raw `.zst` frame (capped at `max_compressed`),
-    /// verifies its zstd framing, `max_decompressed` cap, window log, and
-    /// decompressed BLAKE3 digest against `sha`, and returns the compressed
-    /// bytes so callers such as S3 upload can transmit them without
-    /// re-compressing.
-    pub fn read_verified_compressed_blob(
-        &self,
-        sha: &str,
-        max_decompressed: usize,
-        max_compressed: u64,
-    ) -> io::Result<Option<Vec<u8>>> {
-        if !valid_blob_id(sha) {
-            return Err(io::Error::other("bad blob name"));
-        }
-        let raw = self.blob_path(sha);
-        self.check_parent(&raw)?;
-        if fs::symlink_metadata(&raw).is_ok() {
-            return Ok(None);
-        }
-        let zst = self.compressed_blob_path(sha);
-        let file = match open_regular(&zst) {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => {
-                self.on_read_failure(sha, &e);
-                return Err(e);
-            }
-        };
-        let len = file.metadata()?.len();
-        if len == 0 || len > max_compressed {
-            let err = io::Error::new(
-                io::ErrorKind::InvalidData,
-                if len == 0 { "empty compressed blob" } else { "compressed blob exceeds cap" },
-            );
-            self.on_read_failure(sha, &err);
-            return Err(err);
-        }
-        let mut compressed = Vec::new();
-        let cap = usize::try_from(len).map_err(io::Error::other)?;
-        compressed.try_reserve_exact(cap).map_err(io::Error::other)?;
-        file.take(max_compressed.saturating_add(1)).read_to_end(&mut compressed)?;
-        if compressed.len() as u64 > max_compressed {
-            let err = io::Error::new(io::ErrorKind::InvalidData, "compressed blob exceeds cap");
-            self.on_read_failure(sha, &err);
-            return Err(err);
-        }
-        let mut scratch = Vec::new();
-        decompress_and_verify(
-            io::Cursor::new(&compressed),
-            sha,
-            None,
-            max_decompressed as u64,
-            &mut scratch,
-            |_| Ok(()),
-        )
-        .inspect_err(|e| self.on_read_failure(sha, e))?;
-        Ok(Some(compressed))
     }
 
     /// Transparently promotes a cold `<sha>.zst` blob back to raw `<sha>` on
@@ -4214,10 +3965,6 @@ impl Store {
         self.root.join("units").join(shard).join(k1)
     }
 
-    pub fn unit_manifest_path(&self, k1: &str, k2: &str) -> PathBuf {
-        self.unit_dir(k1).join(k2)
-    }
-
     /// Read one manifest at a time so a hit stops I/O on older source revisions.
     /// Only regular files with a valid key as their name are manifests.
     pub fn manifests(&self, k1: &str) -> impl Iterator<Item = (PathBuf, Manifest)> {
@@ -4760,20 +4507,6 @@ impl Store {
                         if f[3] == "clone" || f[3] == "hardlink" {
                             st.put_bytes_cloned += bytes;
                         }
-                    }
-                    "s3-hit" => {
-                        st.s3_hits += 1;
-                        st.s3_hit_bytes += bytes;
-                    }
-                    "s3-miss" => {
-                        st.s3_misses += 1;
-                    }
-                    "s3-put" => {
-                        st.s3_puts += 1;
-                        st.s3_put_bytes += bytes;
-                    }
-                    "s3-err" => {
-                        st.s3_errors += 1;
                     }
                     _ => {}
                 }
@@ -5837,12 +5570,6 @@ pub struct Status {
     pub hit_ms: u64,
     pub puts: u64,
     pub put_bytes_cloned: u64,
-    pub s3_hits: u64,
-    pub s3_hit_bytes: u64,
-    pub s3_misses: u64,
-    pub s3_puts: u64,
-    pub s3_put_bytes: u64,
-    pub s3_errors: u64,
 }
 
 impl Status {
@@ -9843,7 +9570,7 @@ mod tests {
             stdout: String::new(),
         };
         store.write_manifest(k1, k2, &m).unwrap();
-        (store.unit_manifest_path(k1, k2), sha)
+        (store.unit_dir(k1).join(k2), sha)
     }
 
     fn incompressible_bytes(len: usize, seed: u64) -> Vec<u8> {
@@ -9918,22 +9645,8 @@ mod tests {
         assert_eq!(audit.units_ok, 4);
         assert_eq!(audit.units_bad, 0);
 
-        // `has_blob`, `blob_size`, `read_blob`, and `read_verified_compressed_blob` work seamlessly.
-        assert!(store.has_blob(&sha_cold, Some(cold_data.len() as u64)));
-        assert_eq!(store.blob_size(&sha_cold), Some(cold_data.len() as u64));
+        // `read_blob` works seamlessly.
         assert_eq!(store.read_blob(&sha_cold).unwrap(), cold_data);
-        let zst_bytes = store
-            .read_verified_compressed_blob(&sha_cold, crate::s3::MAX_BLOB_DECOMPRESSED, crate::s3::MAX_BLOB_COMPRESSED)
-            .unwrap()
-            .expect("compressed blob should be returned without re-compressing");
-        assert_eq!(zst_bytes, fs::read(&zst_path).unwrap());
-        assert!(
-            store
-                .read_verified_compressed_blob(&sha_hot, crate::s3::MAX_BLOB_DECOMPRESSED, crate::s3::MAX_BLOB_COMPRESSED)
-                .unwrap()
-                .is_none(),
-            "raw blobs should return None from read_verified_compressed_blob"
-        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -9987,7 +9700,7 @@ mod tests {
         };
         store.write_manifest(&"6".repeat(64), &"a".repeat(64), &m_cow).unwrap();
         let raw_cow = store.blob_path(&sha_cow);
-        set_mtime(&store.unit_manifest_path(&"6".repeat(64), &"a".repeat(64)), cold);
+        set_mtime(&store.unit_dir(&"6".repeat(64)).join("a".repeat(64)), cold);
         set_mtime(&raw_cow, cold);
 
         if method == Method::Clone && private_size(&raw_cow) == Some(0) {
@@ -10106,7 +9819,7 @@ mod tests {
         let bomb_sha = hash::hex_of(b"tiny");
         let bomb_zst = store.compressed_blob_path(&bomb_sha);
         fs::create_dir_all(bomb_zst.parent().unwrap()).unwrap();
-        let bomb = crate::s3::compress_zstd(&vec![0u8; 2 << 20]).unwrap();
+        let bomb = zstd::bulk::compress(&vec![0u8; 2 << 20], LOCAL_ZSTD_LEVEL).unwrap();
         fs::write(&bomb_zst, &bomb).unwrap();
         let bomb_out = Output { rel: "tiny.rlib".into(), sha: bomb_sha.clone(), size: 4, exec: false };
         let err = store
@@ -10183,12 +9896,12 @@ mod tests {
     }
 
     #[test]
-    fn blob_size_reads_zstd_frame_header_and_falls_back_when_unknown() {
-        let dir = test_dir("cold-zstd-blob-size");
+    fn read_blob_reads_compressed_blobs_and_rejects_corrupt_ones() {
+        let dir = test_dir("cold-zstd-read-blob");
         let store = Store::open(&dir.join("store")).unwrap();
         let cold = SystemTime::now() - COLD_BLOB_AGE - Duration::from_secs(120);
 
-        // 1. Cold blob compressed by `gc` embeds pledged content size in the zstd frame header.
+        // 1. Cold blob compressed by `gc`.
         let data: Vec<u8> = (0..98_304).map(|i| ((i / 19) & 0xff) as u8).collect();
         let (manifest, sha) = put_bytes_unit(&store, &"9".repeat(64), &"a".repeat(64), "libsize.rlib", &data);
         set_mtime(&manifest, cold);
@@ -10199,10 +9912,9 @@ mod tests {
         let zst = store.compressed_blob_path(&sha);
         assert!(!store.blob_path(&sha).exists());
         assert!(zst.is_file());
-        assert_eq!(store.blob_size(&sha), Some(data.len() as u64));
+        assert_eq!(store.read_blob(&sha).unwrap(), data);
 
-        // 2. Corrupting the tail well past the 18-byte frame header leaves the O(1) header
-        //    size lookup intact, proving `blob_size()` does not decompress the payload.
+        // 2. A corrupted tail fails the read.
         let orig_zst = fs::read(&zst).unwrap();
         assert!(orig_zst.len() > 32);
         let mut tail_corrupt = orig_zst.clone();
@@ -10210,12 +9922,10 @@ mod tests {
         tail_corrupt[last] ^= 0xff;
         tail_corrupt[last - 1] ^= 0xff;
         fs::write(&zst, &tail_corrupt).unwrap();
-        assert_eq!(store.blob_size(&sha), Some(data.len() as u64));
         assert_eq!(store.read_blob(&sha).unwrap_err().kind(), io::ErrorKind::InvalidData);
         fs::write(&zst, &orig_zst).unwrap();
 
-        // 3. A `.zst` frame written without pledged content size falls back cleanly to
-        //    streaming decompression and still returns the exact uncompressed length.
+        // 3. A `.zst` frame written without pledged content size reads back whole.
         let fallback_data: Vec<u8> = (0..16_384).map(|i| ((i / 5) & 0xff) as u8).collect();
         let fallback_sha = hash::hex_of(&fallback_data);
         let fallback_zst = store.compressed_blob_path(&fallback_sha);
@@ -10228,14 +9938,14 @@ mod tests {
         }
         assert_eq!(zstd::zstd_safe::get_frame_content_size(&encoded[..encoded.len().min(18)]).unwrap(), None);
         fs::write(&fallback_zst, &encoded).unwrap();
-        assert_eq!(store.blob_size(&fallback_sha), Some(fallback_data.len() as u64));
+        assert_eq!(store.read_blob(&fallback_sha).unwrap(), fallback_data);
 
-        // 4. Garbage header bytes return `None`.
+        // 4. Garbage header bytes fail the read.
         let bad_sha = hash::hex_of(b"corrupt-header");
         let bad_zst = store.compressed_blob_path(&bad_sha);
         fs::create_dir_all(bad_zst.parent().unwrap()).unwrap();
         fs::write(&bad_zst, b"not-a-zstd-frame-header-bytes").unwrap();
-        assert_eq!(store.blob_size(&bad_sha), None);
+        assert!(store.read_blob(&bad_sha).is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -10399,7 +10109,6 @@ mod tests {
                             .read_blob(sha)
                             .unwrap_or_else(|e| panic!("read_blob iter {i} failed: {e} (kind={:?})", e.kind()));
                         assert_eq!(read_back, *data);
-                        assert_eq!(store.blob_size(sha), Some(data.len() as u64));
                     }
                 })
             };
