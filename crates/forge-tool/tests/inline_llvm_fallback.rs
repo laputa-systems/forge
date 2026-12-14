@@ -6,7 +6,6 @@
 //! Needs the plugin of this tree, named by `FORGE_BACKEND`: one without
 //! the switch fails the retry, and the build then takes a second cargo
 //! run, as before.
-#![cfg(unix)]
 
 mod common;
 
@@ -233,8 +232,7 @@ fn a_build_forge_compiles_runs_each_rustc_once() {
 /// Cargo starts `mid` on the metadata of `dep`'s first attempt, and `mid`
 /// is done before the retry of `dep` is. The retry must leave that
 /// metadata as it is: a new `.rmeta`, even with the same bytes, is newer
-/// than `mid`, and the next build would compile `mid` and `app` again (on
-/// Windows, replacing a file another rustc has mapped fails).
+/// than `mid`, and the next build would compile `mid` and `app` again.
 #[test]
 fn a_retry_leaves_the_metadata_cargo_used_and_the_next_build_does_nothing() {
     let Some(plugin) = backend() else { return };

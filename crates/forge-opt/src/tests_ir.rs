@@ -4877,7 +4877,7 @@ block9:
         ],
     );
 
-    // `brif` passing `pv` on both edges + `memcmp(p, p, n)` + `ptr32` `brif` folding.
+    // `brif` passing `pv` on both edges + `memcmp(p, p, n)` + null-check `brif` folding.
     let src_both = r#"
 decl @__rust_alloc(i64, i64) -> i64 import
 decl @__rust_dealloc(i64, i64, i64) import
@@ -4914,15 +4914,14 @@ block4(v14: i64):
 "#;
     check_heapfwd_and_o3(src_both, true, &[("f", vec![Val::u64(3)]), ("f", vec![Val::u64(0)])]);
 
-    let src_ptr32 = r#"
-ptr32
-decl @__rust_alloc(i32, i32) -> i32 import
-decl @__rust_dealloc(i32, i32, i32) import
+    let src_null_checked = r#"
+decl @__rust_alloc(i64, i64) -> i64 import
+decl @__rust_dealloc(i64, i64, i64) import
 data @s local rodata align 1 = "abc"
-func @f(i32) -> i32 export {
-block0(v1: i32):
+func @f(i64) -> i64 export {
+block0(v1: i64):
   v2 = symbol_addr @s
-  v4 = iconst.i32 1
+  v4 = iconst.i64 1
   brif v1, block1, block2(v4)
 block1:
   v5 = call @__rust_alloc(v1, v4)
@@ -4930,28 +4929,28 @@ block1:
 block1b:
   memcpy v5, v2, v1
   jump block2(v5)
-block2(v6: i32):
+block2(v6: i64):
   brif v6, block3, block9
 block3:
   brif v1, block5, block6
 block5:
   v9 = load.i8 notrap v6
   call @__rust_dealloc(v6, v1, v4)
-  v10 = uext.i32 v9
+  v10 = uext.i64 v9
   return v10
 block6:
-  v13 = iconst.i32 7
+  v13 = iconst.i64 7
   return v13
 block9:
-  v14 = iconst.i32 999
+  v14 = iconst.i64 999
   return v14
 }
 "#;
-    let m_ptr32 = heapfwd_with_attrs(src_ptr32);
-    let t_ptr32 = text(&m_ptr32, "f");
-    assert_not(&t_ptr32, "__rust_alloc");
-    assert_has(&t_ptr32, "iconst.i32 1");
-    check_heapfwd_and_o3(src_ptr32, true, &[("f", vec![Val::i32(0)])]);
+    let m_null_checked = heapfwd_with_attrs(src_null_checked);
+    let t_null_checked = text(&m_null_checked, "f");
+    assert_not(&t_null_checked, "__rust_alloc");
+    assert_has(&t_null_checked, "iconst.i64 1");
+    check_heapfwd_and_o3(src_null_checked, true, &[("f", vec![Val::i64(0)])]);
 }
 
 #[test]
@@ -11537,18 +11536,15 @@ block0(v0: i64, v1: i64):
 }
 
 #[test]
-fn tagphi_reloads_through_a_pointer_of_the_target_width() {
-    // On wasm32 a reload at the end of a predecessor takes the slot's
-    // address as an `i32`; an `i64` `stack_addr` does not verify there
-    // (`FORGE_VERIFY_EACH_PASS=1` on std for wasm32).
-    let src = r#"ptr32
-func @copied(i32, i32) -> i32 export {
+fn tagphi_reloads_through_a_stack_address_after_a_copy() {
+    let src = r#"
+func @copied(i64, i32) -> i32 export {
   ss0 = slot 16 align 4
-block0(v0: i32, v1: i32):
+block0(v0: i64, v1: i32):
   v2 = stack_addr ss0
   brif v1, block1, block2
 block1:
-  v9 = iconst.i32 8
+  v9 = iconst.i64 8
   memcpy v2, v0, v9
   jump block3
 block2:
@@ -12055,7 +12051,7 @@ fn fastpath(src: &str, cost: usize) -> (Module, bool) {
 
 fn fastpath_within(src: &str, budget: crate::fastpath::Budget) -> (Module, bool) {
     let mut m = parse(src);
-    let changed = crate::fastpath::run_with(&mut m, OptLevel::O3, budget, false, true);
+    let changed = crate::fastpath::run_with(&mut m, OptLevel::O3, budget, true);
     verify_module(&m).unwrap_or_else(|e| panic!("{e}\n{m}"));
     (m, changed)
 }
@@ -12098,30 +12094,7 @@ block2:
     check_runs(&src, &m, &[("get", vec![Val::i64(5), Val::i64(7), Val::i64(9)]), ("get", vec![Val::i64(0), Val::i64(7), Val::i64(9)])]);
     // Once is enough.
     let mut again = m.clone();
-    assert!(!crate::fastpath::run_with(&mut again, OptLevel::O3, crate::fastpath::Budget { cost: 8, shared: 8 }, false, true));
-}
-
-#[test]
-fn fastpath_respects_explicit_win64_off_windows() {
-    let src = r#"
-decl @work(i64, i64, i64, i64, i64) -> i64 import
-func @five_args(i64, i64, i64, i64, i64) -> i64 win64cc export {
-block0(v0: i64, v1: i64, v2: i64, v3: i64, v4: i64):
-  z = iconst.i64 0
-  c = icmp eq v0, z
-  brif c, block1, block2
-block1:
-  return v1
-block2:
-  r = call @work(v0, v1, v2, v3, v4)
-  return r
-}
-"#;
-    // On Linux (`win64 = false`, `shrink_wrap = true`), a 5-arg `win64cc` function
-    // cannot tail-call a 5-arg `win64cc` `.slow` helper (Win64 only has 4 arg regs),
-    // so fastpath must not split it.
-    let mut m = forge_ir::parse::parse_module(src).unwrap();
-    assert!(!crate::fastpath::run_with(&mut m, OptLevel::O3, crate::fastpath::Budget { cost: 8, shared: 8 }, false, true));
+    assert!(!crate::fastpath::run_with(&mut again, OptLevel::O3, crate::fastpath::Budget { cost: 8, shared: 8 }, true));
 }
 
 /// The rest comes back to the kept part (a loop whose refill calls): the
@@ -12838,8 +12811,8 @@ block_err: cold
     assert!(fastpath(cold_target, 8).1, "cold slow target must still split");
 }
 
-/// Targets and functions where machine-level shrink-wrapping is off (Windows
-/// x64/ARM64, stack-protector functions, and `FORGE_NO_SHRINK_WRAP=1`) must
+/// Functions where machine-level shrink-wrapping is off (stack-protector
+/// functions and `FORGE_NO_SHRINK_WRAP=1`) must
 /// retain `.slow` outlining for trivial early-exit guards, while Unix
 /// AArch64/x86-64 keep gating them.
 #[test]
@@ -12861,22 +12834,11 @@ block2:
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
         "x86_64-unknown-linux-gnu",
-        "x86_64-apple-darwin",
     ] {
         let mut m = parse(void_guard);
         optimize_module_hooked_for_target(&mut m, OptLevel::O2, None, unix_triple, crate::InlinePolicy::Default);
         assert!(m.decls.func_by_name("void_guard.slow").is_none(), "{unix_triple}: void_guard must be gated when shrink-wrap is active");
     }
-    for win_triple in [
-        "x86_64-pc-windows-msvc",
-        "x86_64-pc-windows-gnu",
-        "aarch64-pc-windows-msvc",
-    ] {
-        let mut m = parse(void_guard);
-        optimize_module_hooked_for_target(&mut m, OptLevel::O2, None, win_triple, crate::InlinePolicy::Default);
-        assert!(m.decls.func_by_name("void_guard.slow").is_some(), "{win_triple}: void_guard must still split when shrink-wrap is off");
-    }
-
     // Stack-protector functions disable shrink-wrapping, so trivial early-exit
     // guards still split even on Unix targets.
     let protected_all = "\
@@ -13645,7 +13607,7 @@ fn reflected_crc_byte_uses_the_target_crc_or_one_nibble_table() {
                 .flat_map(|b| [0, -1, 0x1234_5678, (b as i32).wrapping_mul(0x1020_4081)].map(|state|
                     ("update", vec![Val::i32(state), Val::i8(b as i8)])))
                 .collect();
-            for target in ["x86_64-pc-windows-gnu", "aarch64-apple-darwin"] {
+            for target in ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"] {
                 let mut m = parse(&src);
                 optimize_module_hooked_for_target(&mut m, OptLevel::O3, None, target, crate::InlinePolicy::Default);
                 verify_module(&m).unwrap();
@@ -14841,10 +14803,10 @@ block4:
 }
 
 #[test]
-fn msvc_cleanups_resume_into_catch_pads_and_handlers_still_jump() {
+fn cleanups_and_handlers_resume_into_catch_pads() {
     // block2 is a cleanup that resumes into the catch pad block4; block5
     // is a handler (an inlined cleanup under a catching call) resuming
-    // into the same pad. With MSVC funclets the cleanup keeps its resume.
+    // into the same pad.
     let src = r#"
 unwind
 decl @__forge_test_throw(i64) import cold
@@ -14882,29 +14844,23 @@ block4: cold
 }
 "#;
     let runs: Vec<_> = (0..4).map(|x| ("f", vec![Val::i64(x)])).collect();
-    for msvc in [false, true] {
-        let mut m = parse(src);
-        m.decls.msvc_eh = msvc;
-        let decls = m.decls.clone();
-        let cx = PassCtx { decls: &decls, level: OptLevel::O2, attrs: None };
-        let f = m.bodies.iter_mut().flatten().next().unwrap();
-        assert!(crate::cfg_simplify::chain_resumes(f, &cx));
-        forge_ir::verify::verify_function(f, Some(&decls)).unwrap();
-        check_runs(src, &m, &runs);
-        let t = text(&m, "f");
-        assert_eq!(t.matches("call @_Unwind_Resume").count(), usize::from(msvc), "msvc: {msvc}\n{t}");
-    }
+    let mut m = parse(src);
+    let decls = m.decls.clone();
+    let cx = PassCtx { decls: &decls, level: OptLevel::O2, attrs: None };
+    let f = m.bodies.iter_mut().flatten().next().unwrap();
+    assert!(crate::cfg_simplify::chain_resumes(f, &cx));
+    forge_ir::verify::verify_function(f, Some(&decls)).unwrap();
+    check_runs(src, &m, &runs);
+    let t = text(&m, "f");
+    assert_eq!(t.matches("call @_Unwind_Resume").count(), 0, "{t}");
 }
 
 #[test]
-fn wasm_cleanups_resume_into_catch_pads_and_still_jump_into_cleanups() {
+fn cleanups_resume_into_catch_pads_and_into_cleanups() {
     // block2 is a cleanup that resumes into the catch pad block4, and so
     // does block5, the cleanup of a body inlined under the catching call.
     // block7 resumes into the cleanup block9 under a call that does not
-    // catch. With WebAssembly exception handling only block7 jumps: a
-    // cleanup that continued in the handler would be entered as the
-    // handler is, by Rust's exceptions only, and those of the embedder
-    // would skip it.
+    // catch.
     let src = r#"
 unwind
 decl @__forge_test_throw(i64) import cold
@@ -14957,30 +14913,24 @@ block9: cold
 }
 "#;
     let runs: Vec<_> = (0..8).map(|x| ("f", vec![Val::i64(x)])).collect();
-    for wasm_eh in [false, true] {
-        let mut m = parse(src);
-        m.decls.wasm_features.set(forge_ir::WasmFeatures::EXCEPTION_HANDLING, wasm_eh);
-        let decls = m.decls.clone();
-        let cx = PassCtx { decls: &decls, level: OptLevel::O2, attrs: None };
-        let f = m.bodies.iter_mut().flatten().next().unwrap();
-        assert!(crate::cfg_simplify::chain_resumes(f, &cx));
-        forge_ir::verify::verify_function(f, Some(&decls)).unwrap();
-        // Repeating the pass leaves the resumes it kept.
-        assert!(!crate::cfg_simplify::chain_resumes(f, &cx));
-        check_runs(src, &m, &runs);
-        let t = text(&m, "f");
-        // The resume that ends block9 stays; those into block4 stay with
-        // the feature, each still under its catching call, next to the
-        // one of block1. The unwind edge of block7 is gone either way.
-        let kept = if wasm_eh { 2 } else { 0 };
-        assert_eq!(t.matches("call @_Unwind_Resume").count(), 1 + kept, "wasm_eh: {wasm_eh}\n{t}");
-        assert_eq!(t.matches(", catch block").count(), 1 + kept, "wasm_eh: {wasm_eh}\n{t}");
-        assert_eq!(t.matches(", unwind block").count(), 2, "wasm_eh: {wasm_eh}\n{t}");
-    }
+    let mut m = parse(src);
+    let decls = m.decls.clone();
+    let cx = PassCtx { decls: &decls, level: OptLevel::O2, attrs: None };
+    let f = m.bodies.iter_mut().flatten().next().unwrap();
+    assert!(crate::cfg_simplify::chain_resumes(f, &cx));
+    forge_ir::verify::verify_function(f, Some(&decls)).unwrap();
+    // Repeating the pass leaves the resume it kept.
+    assert!(!crate::cfg_simplify::chain_resumes(f, &cx));
+    check_runs(src, &m, &runs);
+    let t = text(&m, "f");
+    // The resume that ends block9 stays. The unwind edge of block7 is gone.
+    assert_eq!(t.matches("call @_Unwind_Resume").count(), 1, "{t}");
+    assert_eq!(t.matches(", catch block").count(), 1, "{t}");
+    assert_eq!(t.matches(", unwind block").count(), 2, "{t}");
 }
 
 #[test]
-fn msvc_catching_bodies_stay_out_of_cleanup_code() {
+fn catching_bodies_inline_into_cleanup_code() {
     let src = r#"
 unwind
 decl @__forge_test_throw(i64) import cold
@@ -15017,23 +14967,18 @@ block2: cold
 }
 "#;
     let runs: Vec<_> = (0..4).map(|x| ("f", vec![Val::i64(x)])).collect();
-    for (triple, msvc) in [("x86_64-pc-windows-gnu", false), ("x86_64-pc-windows-msvc", true)] {
-        let mut m = parse(src);
-        crate::optimize_module_hooked_for_target(&mut m, OptLevel::O2, None, triple, crate::InlinePolicy::Default);
-        assert_eq!(m.decls.msvc_eh, msvc);
-        forge_ir::verify::verify_module(&m).unwrap();
-        check_runs(src, &m, &runs);
-        let t = text(&m, "f");
-        // The call in normal code is inlined either way.
-        assert_eq!(t.matches("call @guard").count(), usize::from(msvc), "msvc: {msvc}\n{t}");
-    }
+    let mut m = parse(src);
+    crate::optimize_module_hooked_for_target(&mut m, OptLevel::O2, None, "x86_64-unknown-linux-gnu", crate::InlinePolicy::Default);
+    forge_ir::verify::verify_module(&m).unwrap();
+    check_runs(src, &m, &runs);
+    let t = text(&m, "f");
+    assert_eq!(t.matches("call @guard").count(), 0, "{t}");
 }
 
 #[test]
-fn msvc_cleanup_inside_catch_handler_resumes_into_nested_catch() {
+fn cleanup_inside_catch_handler_jumps_into_nested_catch() {
     // block2 is a catch handler whose invoke unwinds to cleanup block4, which
-    // resumes into a nested catch pad block6. With MSVC funclets the cleanup
-    // keeps its resume through full optimization rather than jumping directly
+    // resumes into a nested catch pad block6: full optimization jumps directly
     // into block6.
     let src = r#"
 unwind
@@ -15071,22 +15016,19 @@ block6: cold
 }
 "#;
     let runs: Vec<_> = (0..4).map(|x| ("f", vec![Val::i64(x)])).collect();
-    for (triple, msvc) in [("x86_64-pc-windows-gnu", false), ("x86_64-pc-windows-msvc", true)] {
-        let mut m = parse(src);
-        crate::optimize_module_hooked_for_target(&mut m, OptLevel::O2, None, triple, crate::InlinePolicy::Default);
-        assert_eq!(m.decls.msvc_eh, msvc);
-        forge_ir::verify::verify_module(&m).unwrap();
-        check_runs(src, &m, &runs);
-        let t = text(&m, "f");
-        assert_eq!(t.matches("call @_Unwind_Resume").count(), usize::from(msvc), "msvc: {msvc}\n{t}");
-    }
+    let mut m = parse(src);
+    crate::optimize_module_hooked_for_target(&mut m, OptLevel::O2, None, "x86_64-unknown-linux-gnu", crate::InlinePolicy::Default);
+    forge_ir::verify::verify_module(&m).unwrap();
+    check_runs(src, &m, &runs);
+    let t = text(&m, "f");
+    assert_eq!(t.matches("call @_Unwind_Resume").count(), 0, "{t}");
 }
 
 #[test]
-fn msvc_catching_bodies_stay_out_of_transitive_cleanup_code() {
+fn catching_bodies_inline_into_transitive_cleanup_code() {
     // @outer's cleanup calls @mid, which calls catching @guard. After @guard
-    // inlines into @mid (or if @mid were inlined first), MSVC keeps the
-    // catching call out of @outer's cleanup code.
+    // inlines into @mid (or if @mid were inlined first), the catching call
+    // lands in @outer's cleanup code.
     let src = r#"
 unwind
 decl @__forge_test_throw(i64) import cold
@@ -15130,23 +15072,20 @@ block2: cold
 }
 "#;
     let runs: Vec<_> = (0..4).map(|x| ("outer", vec![Val::i64(x)])).collect();
-    for (triple, msvc) in [("x86_64-pc-windows-gnu", false), ("x86_64-pc-windows-msvc", true)] {
-        let mut m = parse(src);
-        crate::optimize_module_hooked_for_target(&mut m, OptLevel::O2, None, triple, crate::InlinePolicy::Default);
-        assert_eq!(m.decls.msvc_eh, msvc);
-        forge_ir::verify::verify_module(&m).unwrap();
-        check_runs(src, &m, &runs);
-        let f = m.body(m.decls.func_by_name("outer").unwrap()).unwrap();
-        let pad = forge_ir::unwind::cleanup_blocks(f);
-        let catch_in_cleanup = f.layout.iter().any(|&b| {
-            pad.get(b.index()).copied().unwrap_or(false)
-                && f.terminator(b).is_some_and(|t| matches!(f.inst(t), InstData::Invoke { catch: true, .. }))
-        });
-        let t = text(&m, "outer");
-        assert_eq!(catch_in_cleanup, !msvc, "msvc: {msvc}\n{t}");
-        let kept_calls = t.matches("call @mid").count() + t.matches("call @guard").count();
-        assert_eq!(kept_calls, usize::from(msvc), "msvc: {msvc}\n{t}");
-    }
+    let mut m = parse(src);
+    crate::optimize_module_hooked_for_target(&mut m, OptLevel::O2, None, "x86_64-unknown-linux-gnu", crate::InlinePolicy::Default);
+    forge_ir::verify::verify_module(&m).unwrap();
+    check_runs(src, &m, &runs);
+    let f = m.body(m.decls.func_by_name("outer").unwrap()).unwrap();
+    let pad = forge_ir::unwind::cleanup_blocks(f);
+    let catch_in_cleanup = f.layout.iter().any(|&b| {
+        pad.get(b.index()).copied().unwrap_or(false)
+            && f.terminator(b).is_some_and(|t| matches!(f.inst(t), InstData::Invoke { catch: true, .. }))
+    });
+    let t = text(&m, "outer");
+    assert!(catch_in_cleanup, "{t}");
+    let kept_calls = t.matches("call @mid").count() + t.matches("call @guard").count();
+    assert_eq!(kept_calls, 0, "{t}");
 }
 
 /// The bounds check of a promoted allocation adds a load/store offset to the

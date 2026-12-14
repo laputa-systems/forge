@@ -14,7 +14,7 @@
 use forge::ir::unpack_loc;
 use object::{Object, ObjectSection};
 
-const TRIPLES: [&str; 4] = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu"];
+const TRIPLES: [&str; 3] = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
 
 /// Lines 11 to 15 of `lib.rs` (file 0) in `work`, lines 4 and 5 of
 /// `other.rs` (file 1) in `leaf`.

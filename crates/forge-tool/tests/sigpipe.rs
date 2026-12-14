@@ -1,6 +1,5 @@
 //! A reader that goes away first (`forge ... | head`): forge ends like a
 //! Unix program, quietly, instead of panicking on the failed write.
-#![cfg(unix)]
 
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;

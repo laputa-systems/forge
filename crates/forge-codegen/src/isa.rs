@@ -33,13 +33,6 @@ pub enum LibCall {
     FloatUnTiDf,
     FloatTiSf,
     FloatUnTiSf,
-    /// Not a function: the `_tls_index` variable of a Windows image (the
-    /// module's slot in the thread's TLS array).
-    WinTlsIndex,
-    /// MinGW stack probe, taking the frame size in rax.
-    WinChkstk,
-    /// MSVC x64 stack probe (`__chkstk`), taking the frame size in rax.
-    WinChkstkMsvc,
     /// `__tls_get_addr`: the address of a thread-local variable (ELF
     /// general-dynamic TLS on x86-64); called by its own code sequence.
     TlsGetAddr,
@@ -49,11 +42,6 @@ pub enum LibCall {
     StackChkGuard,
     /// `__stack_chk_fail()`: a stack-protector canary was overwritten.
     StackChkFail,
-    /// Not a function: the Windows stack-protector guard
-    /// `__security_cookie`.
-    SecurityCookie,
-    /// `__security_check_cookie(cookie)` (Windows MSVC).
-    SecurityCheckCookie,
 }
 
 impl LibCall {
@@ -74,20 +62,15 @@ impl LibCall {
             LibCall::FloatUnTiDf => "__floatuntidf",
             LibCall::FloatTiSf => "__floattisf",
             LibCall::FloatUnTiSf => "__floatuntisf",
-            LibCall::WinChkstk => "___chkstk_ms",
-            LibCall::WinChkstkMsvc => "__chkstk",
-            LibCall::WinTlsIndex => "_tls_index",
             LibCall::TlsGetAddr => "__tls_get_addr",
             LibCall::StackChkGuard => "__stack_chk_guard",
             LibCall::StackChkFail => "__stack_chk_fail",
-            LibCall::SecurityCookie => "__security_cookie",
-            LibCall::SecurityCheckCookie => "__security_check_cookie",
         }
     }
 
     /// The symbol names a data object, not a function.
     pub fn is_data(self) -> bool {
-        matches!(self, LibCall::WinTlsIndex | LibCall::StackChkGuard | LibCall::SecurityCookie)
+        matches!(self, LibCall::StackChkGuard)
     }
 
     /// Calls never return.
@@ -102,21 +85,6 @@ pub enum RelocTarget {
     Func(FuncId),
     Data(DataId),
     LibCall(LibCall),
-    /// WebAssembly `__stack_pointer` global.
-    WasmStackPointer,
-    /// WebAssembly `__indirect_function_table` table.
-    WasmIndirectTable,
-    /// WebAssembly indirect-call signature index (into the function's `Wasm` metadata).
-    WasmType(u32),
-    /// WebAssembly object-local unsigned 64x64->high64 multiply helper.
-    WasmUmulhi64,
-    /// WebAssembly `__tls_base` global: the address of the running
-    /// thread's block of thread-local data.
-    WasmTlsBase,
-    /// WebAssembly `__cpp_exception` tag: the exceptions of the Itanium
-    /// C++ ABI, which Rust panics are (one `i32`, the address of the
-    /// `_Unwind_Exception`).
-    WasmCppException,
 }
 
 /// Relocation kinds. Names follow the instruction field being patched, not a
@@ -147,11 +115,6 @@ pub enum RelocKind {
     Arm64TlsDescAddLo12,
     /// ... marker on the `blr` (lets the linker relax the sequence).
     Arm64TlsDescCall,
-    /// COFF: high 12 bits of the symbol's offset in its section (`add ..,
-    /// lsl #12`); thread-local variables are addressed from the TLS block.
-    Arm64SecRelHigh12A,
-    /// COFF: low 12 bits of the symbol's offset in its section (`add`).
-    Arm64SecRelLow12A,
     /// Absolute 64-bit address.
     Abs64,
     /// x86-64 `call`/`jmp` rel32 (through the PLT / a stub when needed).
@@ -163,38 +126,14 @@ pub enum RelocKind {
     X86PcRel32,
     /// x86-64 RIP-relative load of the symbol's GOT entry (`mov r, [rip+got]`).
     X86GotPcRel32,
-    /// x86-64 RIP-relative load of a thread-local variable descriptor
-    /// (Mach-O TLV).
-    X86TlvPcRel32,
     /// x86-64 ELF general-dynamic TLS: RIP-relative address of the
     /// variable's `tls_index` GOT entry, on the `lea rdi` of the
     /// `lea` / `call __tls_get_addr` sequence (which linkers relax).
     X86TlsGd,
-    /// Win64 offset within the image TLS block.
-    X86SecRel32,
-    /// WebAssembly `R_WASM_FUNCTION_INDEX_LEB` (5-byte padded ULEB128).
-    WasmFunctionIndexLeb,
-    /// WebAssembly `R_WASM_TABLE_INDEX_SLEB` (5-byte padded SLEB128).
-    WasmTableIndexSleb,
-    /// WebAssembly `R_WASM_MEMORY_ADDR_LEB` (5-byte padded ULEB128, with addend).
-    WasmMemoryAddrLeb,
-    /// WebAssembly `R_WASM_MEMORY_ADDR_SLEB` (5-byte padded SLEB128, with addend).
-    WasmMemoryAddrSleb,
-    /// WebAssembly `R_WASM_TYPE_INDEX_LEB` (5-byte padded ULEB128).
-    WasmTypeIndexLeb,
-    /// WebAssembly `R_WASM_GLOBAL_INDEX_LEB` (5-byte padded ULEB128).
-    WasmGlobalIndexLeb,
-    /// WebAssembly `R_WASM_TABLE_NUMBER_LEB` (5-byte padded ULEB128).
-    WasmTableNumberLeb,
     /// x86-64 ELF local-exec TLS: absolute thread-pointer offset (`lea r, [r + sym@TPOFF]`).
     X86TpOff32,
     /// x86-64 ELF initial-exec TLS: RIP-relative GOT entry of the offset (`add r, [rip + sym@GOTTPOFF]`).
     X86GotTpOff32,
-    /// WebAssembly `R_WASM_MEMORY_ADDR_TLS_SLEB` (5-byte padded SLEB128,
-    /// with addend): the offset of a thread-local from `__tls_base`.
-    WasmMemoryAddrTlsSleb,
-    /// WebAssembly `R_WASM_TAG_INDEX_LEB` (5-byte padded ULEB128).
-    WasmTagIndexLeb,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -217,30 +156,8 @@ pub enum UnwindInfo {
     /// starts at `prologue_offset` bytes from function entry (all instructions
     /// in `[0, prologue_offset)` execute with no frame).
     CompactUnwindAt { encoding: u32, prologue_offset: u32 },
-    /// Raw DWARF CFI instructions for a function whose frame cannot be
-    /// represented in Mach-O compact unwind (for example, an off-Windows
-    /// Win64 function saving `rsi`, `rdi`, `xmm6..15`, or more than 5 GPRs).
+    /// Raw DWARF CFI instructions of the function's FDE, after the CIE's.
     DwarfCfi(Vec<u8>),
-    /// Win64 UNWIND_INFO followed in the object by optional handler data,
-    /// for the code before `code_len`. `ranges` is the code after it that
-    /// unwinds with a record of its own (MSVC EH funclets: each starts with
-    /// its own prologue), in increasing order. `cxx` makes
-    /// `__CxxFrameHandler3` the handler of the function and of its ranges
-    /// with `handler` set.
-    WindowsX64 { record: Vec<u8>, code_len: u32, ranges: Vec<Win64Range>, cxx: Option<Box<CxxFuncInfo>> },
-    /// Windows ARM64 frame encoding and byte offsets of return/tail-call
-    /// epilogues in the final code. Each restores the same set of registers.
-    WindowsArm64 { frame: u32, varargs_home: bool, reset_sp: bool, epilogues: Box<[u32]> },
-    /// WebAssembly per-function metadata needed by the Wasm object writer.
-    Wasm {
-        indirect_sigs: Vec<forge_ir::Signature>,
-        uses_stack_pointer: bool,
-        uses_indirect_table: bool,
-        /// The optional WebAssembly features the function's code uses, as
-        /// [`forge_ir::WasmFeatures::bits`]: the object writer declares
-        /// the union over its functions in the `target_features` section.
-        features_used: u8,
-    },
 }
 
 impl UnwindInfo {
@@ -253,71 +170,6 @@ impl UnwindInfo {
             _ => None,
         }
     }
-}
-
-/// Code of a Win64 function that has an unwind record of its own: one
-/// `.pdata` entry from `start` to `end` (byte offsets in the function's code).
-#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Win64Range {
-    pub start: u32,
-    pub end: u32,
-    /// UNWIND_INFO of the range.
-    pub record: Vec<u8>,
-    /// The range is a catch funclet: it gets the function's C++ EH handler
-    /// (cleanup funclets get none, as with MSVC and LLVM).
-    pub handler: bool,
-}
-
-/// The `__CxxFrameHandler3` tables of an x64 function (the `FuncInfo` of
-/// MSVC C++ EH). Code positions are byte offsets in the function's code;
-/// state -1 is outside every state.
-#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash, Debug, Default)]
-pub struct CxxFuncInfo {
-    /// One entry per state.
-    pub unwind_map: Vec<CxxUnwindEntry>,
-    /// Try blocks in LLVM's x64 order: a try block nested in another one's
-    /// try range comes before it, one nested in its handlers after it.
-    pub try_blocks: Vec<CxxTryBlock>,
-    /// `(code offset, state)` by increasing offset: the state of the code up
-    /// to the next entry. As in LLVM on x64, a state change after a call
-    /// takes effect at the call's end + 1.
-    pub ip_to_state: Vec<(u32, i32)>,
-    /// Offset of the frame's UnwindHelp slot from the establisher frame.
-    pub unwind_help: i32,
-}
-
-/// Leaving a state: the state to continue in (lower than the state left)
-/// and the cleanup funclet to run, if any.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct CxxUnwindEntry {
-    pub to_state: i32,
-    pub action: Option<u32>,
-}
-
-/// Code in states `try_low..=try_high` is caught by `handlers`, in order;
-/// the handlers run in states `try_high + 1..=catch_high`.
-#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash, Debug)]
-pub struct CxxTryBlock {
-    pub try_low: i32,
-    pub try_high: i32,
-    pub catch_high: i32,
-    pub handlers: Vec<CxxHandler>,
-}
-
-/// One catch clause (`HandlerType`).
-#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash, Debug)]
-pub struct CxxHandler {
-    /// `HT_*` flags: 0x8 catches by reference, 0x40 is `catch (...)`.
-    pub adjectives: u32,
-    /// The `TypeDescriptor` caught; `None` for `catch (...)`.
-    pub type_descriptor: Option<DataId>,
-    /// Where the runtime stores the caught object, from the establisher
-    /// frame; 0 for none.
-    pub catch_obj: i32,
-    /// Offset of the catch funclet: the start of a range with `handler`.
-    pub handler: u32,
-    /// Offset of the parent's establisher frame from the funclet's.
-    pub frame: u32,
 }
 
 /// A literal shared by all loads of its low bits, at their widest width.
@@ -401,7 +253,7 @@ pub struct CompiledFunction {
     /// increasing offset; empty without debug info.
     pub lines: Vec<(u32, u64)>,
     /// Place this function in the cold text section (`__TEXT,__text_cold` on Mach-O,
-    /// `.text.unlikely` on ELF, `.text$cold` on COFF).
+    /// `.text.unlikely` on ELF).
     #[serde(default)]
     pub cold: bool,
 }
@@ -584,9 +436,6 @@ pub trait TargetIsa: Send + Sync {
     /// Backends opt into persistent code caching by providing this key.
     fn cache_features(&self) -> Option<u64> {
         None
-    }
-    fn pointer_bytes(&self) -> u32 {
-        8
     }
     /// Compiles one function. `decls` describes every symbol the function
     /// may reference; it is shared read-only between threads.

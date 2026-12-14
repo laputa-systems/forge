@@ -41,20 +41,6 @@ fn main() {
         is_x86_feature_detected!("sha"),
         is_x86_feature_detected!("lzcnt"),
     );
-    #[cfg(all(windows, target_env = "gnu"))]
-    println!(
-        "sse3 {} ssse3 {} sse4.1 {} sse4.2 {} avx {} avx2 {} bmi1 {} bmi2 {} fma {} aes {}",
-        is_x86_feature_detected!("sse3"),
-        is_x86_feature_detected!("ssse3"),
-        is_x86_feature_detected!("sse4.1"),
-        is_x86_feature_detected!("sse4.2"),
-        is_x86_feature_detected!("avx"),
-        is_x86_feature_detected!("avx2"),
-        is_x86_feature_detected!("bmi1"),
-        is_x86_feature_detected!("bmi2"),
-        is_x86_feature_detected!("fma"),
-        is_x86_feature_detected!("aes"),
-    );
     // Code behind detection that Forge compiles: generic operations only.
     #[target_feature(enable = "popcnt")]
     unsafe fn pop(x: u64) -> i32 {

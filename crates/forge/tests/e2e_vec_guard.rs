@@ -110,7 +110,6 @@ const DRIVER: &str = r#"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-// `long long`, not `long`: the kernel takes i64s, and `long` is 32 bits on Windows.
 void kernel(double *buf, long long nbuf, const double *a, long long na, const double *b, long long nb);
 static double buf[64], a[64], b[64];
 static long long cur;

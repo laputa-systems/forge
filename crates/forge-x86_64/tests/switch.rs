@@ -1,6 +1,5 @@
 //! Switch lowering: every selector takes the arm the IR says. The compiled
-//! functions run (under Rosetta on an Apple host) where that is possible;
-//! their shape is checked everywhere.
+//! functions run on x86-64 hosts; their shape is checked everywhere.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -42,7 +41,7 @@ fn run(name: &str, funcs: &Runs) {
     let mut c = String::from("#include <stdio.h>\n#include <stdint.h>\n");
     let mut main = String::from("int main(void) {\n int bad = 0;\n");
     for (i, (f, cases)) in funcs.iter().enumerate() {
-        let sym = if cfg!(target_os = "macos") { format!("_f{i}") } else { format!("f{i}") };
+        let sym = format!("f{i}");
         let bytes: Vec<_> = f.code.iter().map(|b| b.to_string()).collect();
         writeln!(asm, ".globl {sym}\n.p2align 4\n{sym}: .byte {}", bytes.join(",")).unwrap();
         writeln!(c, "uint64_t f{i}(uint64_t);\nstatic const uint64_t t{i}[][2] = {{").unwrap();
@@ -64,14 +63,10 @@ fn run(name: &str, funcs: &Runs) {
     let [s, o, exe] = ["s", "c", "exe"].map(|e| dir.join(format!("x64-switch-{name}.{e}")));
     std::fs::write(&s, asm).unwrap();
     std::fs::write(&o, c).unwrap();
-    let arch: &[&str] = if cfg!(target_os = "macos") {
-        &["-arch", "x86_64"]
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        &[]
-    } else {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return;
-    };
-    let built = Command::new("cc").args(arch).arg("-w").arg(&s).arg(&o).arg("-o").arg(&exe).output();
+    }
+    let built = Command::new("cc").arg("-w").arg(&s).arg(&o).arg("-o").arg(&exe).output();
     if built.is_ok_and(|b| b.status.success())
         && let Ok(out) = Command::new(&exe).output()
     {

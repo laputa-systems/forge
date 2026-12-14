@@ -1,7 +1,6 @@
 use std::fmt;
 
-/// Value types. Pointers are plain integers of the target pointer width
-/// (`I32` on wasm32 and `I64` on the other currently supported targets).
+/// Value types. Pointers are plain `I64` integers.
 #[derive(serde::Serialize, serde::Deserialize, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Type {
@@ -198,7 +197,7 @@ pub enum ArgPurpose {
     Normal,
     /// Pointer to caller-allocated return storage (x8 on AArch64, first arg on x86-64 SysV).
     ///
-    /// The contract the optimizer relies on (`sret_promote`, `memcpyopt`):
+    /// The contract the optimizer relies on (`memcpyopt`):
     /// the storage is at least as large as the returned value and does not
     /// alias any other argument or memory the callee reaches; the callee
     /// keeps no usable pointer to it after returning (as for `ByRef`); and
@@ -252,10 +251,6 @@ pub enum CallConv {
     /// identical to `Default`.
     Fast,
     Cold,
-    /// Explicit System V AMD64 convention on a Windows target.
-    SysV64,
-    /// Explicit Microsoft x64 convention, including on non-Windows hosts.
-    Win64,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq, Hash, Debug, Default)]

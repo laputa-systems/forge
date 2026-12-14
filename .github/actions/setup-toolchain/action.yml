@@ -1,5 +1,5 @@
 name: Set up the pinned nightly
-description: Installs the toolchain pinned in rust-toolchain.toml with the components and wasm targets Forge needs.
+description: Installs the toolchain pinned in rust-toolchain.toml with the components Forge needs.
 runs:
   using: composite
   steps:
@@ -15,7 +15,6 @@ runs:
           export PATH="$HOME/.cargo/bin:$PATH"
         fi
         rustup toolchain install "$channel" --profile minimal \
-          --component rustc-dev,llvm-tools,rust-src,clippy \
-          --target wasm32-wasip1,wasm32-wasip1-threads,wasm32-unknown-unknown
+          --component rustc-dev,llvm-tools,rust-src,clippy
         echo "FORGE_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
         rustc +"$channel" -vV

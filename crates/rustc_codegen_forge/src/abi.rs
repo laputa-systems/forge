@@ -10,13 +10,10 @@ use rustc_index::Idx;
 use rustc_middle::ty::{self, Instance, InstanceKind, ShimKind, Ty, TyCtxt};
 use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
 use rustc_span::Spanned;
-#[cfg(forge_rustc_1_100)]
 use rustc_target::callconv::{ArgAbi, ArgAttribute, ArgAttributes, ArgExtension, CastTarget, FnAbi, IndirectMode, PassMode};
-#[cfg(not(forge_rustc_1_100))]
-use rustc_target::callconv::{ArgAbi, ArgAttribute, ArgAttributes, ArgExtension, CastTarget, FnAbi, PassMode};
 use smallvec::{SmallVec, smallvec};
 
-use crate::base::{FunctionCx, LocalInfo, codegen_operand, codegen_place, ptr_ty, scalar_to_ir};
+use crate::base::{FunctionCx, LocalInfo, codegen_operand, codegen_place, scalar_to_ir};
 use crate::place::{CPlace, CValue, Pointer, bug};
 
 fn reg_type(reg: Reg) -> Type {
@@ -88,18 +85,9 @@ fn cast_target_to_params(cast: &CastTarget) -> SmallVec<[(Size, Type); 4]> {
 pub(crate) fn arg_param_count(mode: &PassMode) -> usize {
     match mode {
         PassMode::Ignore => 0,
-        #[cfg(forge_rustc_1_102)]
         PassMode::Direct(_) | PassMode::Indirect { .. } => 1,
-        #[cfg(forge_rustc_1_102)]
         PassMode::Pair(..) | PassMode::IndirectUnsized { .. } => 2,
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Direct(_) | PassMode::Indirect { meta_attrs: None, .. } => 1,
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Pair(..) | PassMode::Indirect { meta_attrs: Some(_), .. } => 2,
-        #[cfg(forge_rustc_1_100)]
         PassMode::Cast { cast, pad_i32_count } => *pad_i32_count as usize + cast_target_to_params(cast).len(),
-        #[cfg(not(forge_rustc_1_100))]
-        PassMode::Cast { cast, pad_i32 } => usize::from(*pad_i32) + cast_target_to_params(cast).len(),
     }
 }
 
@@ -114,10 +102,7 @@ fn cast_arguments_keep_padding_and_register_offsets() {
     for (cast, expected) in cases {
         let parts: Vec<_> = cast_target_to_params(&cast).iter().map(|(offset, ty)| (offset.bytes(), *ty)).collect();
         assert_eq!(parts, expected);
-        #[cfg(forge_rustc_1_100)]
         let (mode, pad_count) = (PassMode::Cast { cast: Box::new(cast), pad_i32_count: 2 }, 2);
-        #[cfg(not(forge_rustc_1_100))]
-        let (mode, pad_count) = (PassMode::Cast { cast: Box::new(cast), pad_i32: true }, 1);
         assert_eq!(arg_param_count(&mode), pad_count + expected.len());
     }
 }
@@ -135,14 +120,14 @@ enum DirectSimdPlan {
     /// Pass/return as a single IR value of the exact layout size.
     Direct(Type),
     /// AArch64: pass/return in a 64-bit `d` register (`Type::F64`, 8-byte stack
-    /// slot on Darwin, Linux, and Windows), with `count` lanes of `elem_bytes`
+    /// slot on Darwin and Linux), with `count` lanes of `elem_bytes`
     /// zero-extended to `lane_stride`-byte lanes.
     AArch64D64 { count: u8, elem_bytes: u8, lane_stride: u8 },
-    /// x86-64 (SysV and Win64) and wasm32 (`+simd128`): pass/return in a `v128`
+    /// x86-64: pass/return in a `v128`
     /// carrier with `packed_bytes` (`1`, `2`, or `4`) packed in the low bytes.
     V128Packed { packed_bytes: u8 },
     /// `<3 x i8>` / `<3 x u8>`: scalarized to 3 `i32` GPR parameters/returns
-    /// (matching LLVM on AArch64 Darwin/Linux/Windows and x86-64 SysV/Win64).
+    /// (matching LLVM on AArch64 Darwin/Linux and x86-64 SysV).
     SplitI8x3,
 }
 
@@ -168,7 +153,6 @@ impl DirectSimdPlan {
 
 fn direct_simd_plan_for_shape(
     arch: &rustc_target::spec::Arch,
-    wasm_simd: bool,
     size_bytes: u64,
     count: u64,
     elem_kind: SimdElemKind,
@@ -179,8 +163,8 @@ fn direct_simd_plan_for_shape(
         8 => return Some(DirectSimdPlan::Direct(Type::F64)),
         16 => return Some(DirectSimdPlan::Direct(Type::V128)),
         32 if matches!(arch, Arch::X86_64) => return Some(DirectSimdPlan::Direct(Type::V256)),
-        // `__m512` in `zmm` (SysV) or by reference (Win64), which the
-        // backend decides; a function without `avx512f` is its error.
+        // `__m512` in `zmm`; a function without `avx512f` is the
+        // backend's error.
         64 if matches!(arch, Arch::X86_64) => return Some(DirectSimdPlan::Direct(Type::V512)),
         n if n >= 8 => return None,
         _ => {}
@@ -217,17 +201,6 @@ fn direct_simd_plan_for_shape(
             (3, SimdElemKind::Int, 1, 4) => Some(DirectSimdPlan::SplitI8x3),
             _ => None,
         },
-        Arch::Wasm32 if wasm_simd => match (count, elem_kind, elem_bytes, size_bytes) {
-            (1, SimdElemKind::F16, 2, 2) => Some(DirectSimdPlan::Direct(Type::F16)),
-            (1, SimdElemKind::Int, 1, 1) => Some(DirectSimdPlan::V128Packed { packed_bytes: 1 }),
-            (2, SimdElemKind::Int, 1, 2) | (1, SimdElemKind::Int, 2, 2) => {
-                Some(DirectSimdPlan::V128Packed { packed_bytes: 2 })
-            }
-            (4, SimdElemKind::Int, 1, 4)
-            | (2, SimdElemKind::Int, 2, 4)
-            | (1, SimdElemKind::Int | SimdElemKind::F32, 4, 4) => Some(DirectSimdPlan::V128Packed { packed_bytes: 4 }),
-            _ => None,
-        },
         _ => None,
     }
 }
@@ -245,8 +218,7 @@ fn direct_simd_plan<'tcx>(tcx: TyCtxt<'tcx>, layout: TyAndLayout<'tcx>) -> Direc
     };
     let elem_bytes = element.size(&tcx.data_layout).bytes();
     let size = layout.size.bytes();
-    let wasm_simd = tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32 && crate::wasm_simd_enabled(tcx.sess);
-    direct_simd_plan_for_shape(&tcx.sess.target.arch, wasm_simd, size, count, elem_kind, elem_bytes).unwrap_or_else(|| {
+    direct_simd_plan_for_shape(&tcx.sess.target.arch, size, count, elem_kind, elem_bytes).unwrap_or_else(|| {
         tcx.dcx().fatal(format!(
             "rustc_codegen_forge: direct {size}-byte SIMD vector ({}) is not supported on {}",
             layout.ty, tcx.sess.target.llvm_target
@@ -405,32 +377,19 @@ fn arg_abi_params<'tcx>(tcx: TyCtxt<'tcx>, arg: &ArgAbi<'tcx, Ty<'tcx>>) -> Smal
             ],
             _ => bug(format_args!("pair pass mode on {:?}", arg.layout.ty)),
         },
-        #[cfg(forge_rustc_1_100)]
         PassMode::Cast { ref cast, pad_i32_count } => {
             let mut v: SmallVec<[AbiParam; 4]> = (0..pad_i32_count).map(|_| AbiParam::new(Type::I32)).collect();
             v.extend(cast_target_to_params(cast).into_iter().map(|(_, t)| AbiParam::new(t)));
             v
         }
-        #[cfg(not(forge_rustc_1_100))]
-        PassMode::Cast { ref cast, pad_i32 } => {
-            let mut v: SmallVec<[AbiParam; 4]> = if pad_i32 { smallvec![AbiParam::new(Type::I32)] } else { smallvec![] };
-            v.extend(cast_target_to_params(cast).into_iter().map(|(_, t)| AbiParam::new(t)));
-            v
-        }
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Indirect { meta_attrs: Some(_), .. } => {
-            let ptr = ptr_ty(tcx);
-            smallvec![AbiParam::new(ptr), AbiParam::new(ptr)]
-        }
-        #[cfg(forge_rustc_1_100)]
         PassMode::Indirect { attrs, mode, .. } => {
-            let ptr = ptr_ty(tcx);
+            let ptr = Type::I64;
             if mode == IndirectMode::OnStack {
-                if tcx.sess.target.arch != rustc_target::spec::Arch::X86_64 || tcx.sess.target.is_like_windows {
+                if tcx.sess.target.arch != rustc_target::spec::Arch::X86_64 {
                     tcx.dcx().fatal("rustc_codegen_forge: byval arguments require a SysV x86-64 target");
                 }
                 let size = u32::try_from(arg.layout.size.bytes()).unwrap_or_else(|_| tcx.dcx().fatal("byval argument too large"));
-                let align = attrs.pointee_align.unwrap_or(crate::layout_align(arg.layout)).bytes() as u32;
+                let align = attrs.pointee_align.unwrap_or(arg.layout.align).bytes() as u32;
                 return smallvec![AbiParam { ty: ptr, ext: ArgExt::None, purpose: forge_ir::ArgPurpose::ByVal { size, align } }];
             }
             // rustc: the callee "can capture the address of the argument,
@@ -442,29 +401,8 @@ fn arg_abi_params<'tcx>(tcx: TyCtxt<'tcx>, arg: &ArgAbi<'tcx, Ty<'tcx>>) -> Smal
             };
             smallvec![AbiParam { ty: ptr, ext: ext_of(attrs), purpose }]
         }
-        #[cfg(not(forge_rustc_1_100))]
-        PassMode::Indirect { attrs, on_stack, .. } => {
-            let ptr = ptr_ty(tcx);
-            if on_stack {
-                if tcx.sess.target.arch != rustc_target::spec::Arch::X86_64 || tcx.sess.target.is_like_windows {
-                    tcx.dcx().fatal("rustc_codegen_forge: byval arguments require a SysV x86-64 target");
-                }
-                let size = u32::try_from(arg.layout.size.bytes()).unwrap_or_else(|_| tcx.dcx().fatal("byval argument too large"));
-                let align = attrs.pointee_align.unwrap_or(crate::layout_align(arg.layout)).bytes() as u32;
-                return smallvec![AbiParam { ty: ptr, ext: ArgExt::None, purpose: forge_ir::ArgPurpose::ByVal { size, align } }];
-            }
-            // rustc: the callee "can capture the address of the argument,
-            // but not the provenance".
-            let purpose = if attrs.regular.contains(rustc_target::callconv::ArgAttribute::CapturesAddress) {
-                forge_ir::ArgPurpose::ByRef
-            } else {
-                forge_ir::ArgPurpose::Normal
-            };
-            smallvec![AbiParam { ty: ptr, ext: ext_of(attrs), purpose }]
-        }
-        #[cfg(forge_rustc_1_102)]
         PassMode::IndirectUnsized { .. } => {
-            let ptr = ptr_ty(tcx);
+            let ptr = Type::I64;
             smallvec![AbiParam::new(ptr), AbiParam::new(ptr)]
         }
     }
@@ -472,10 +410,7 @@ fn arg_abi_params<'tcx>(tcx: TyCtxt<'tcx>, arg: &ArgAbi<'tcx, Ty<'tcx>>) -> Smal
 
 fn ret_abi_params<'tcx>(tcx: TyCtxt<'tcx>, ret: &ArgAbi<'tcx, Ty<'tcx>>) -> (Option<AbiParam>, Vec<AbiParam>) {
     match ret.mode {
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Indirect { meta_attrs: Some(_), .. } => bug(format_args!("unsized return value")),
-        PassMode::Indirect { .. } => (Some(AbiParam::sret_for(ptr_ty(tcx))), vec![]),
-        #[cfg(forge_rustc_1_102)]
+        PassMode::Indirect { .. } => (Some(AbiParam::sret_for(Type::I64)), vec![]),
         PassMode::IndirectUnsized { .. } => bug(format_args!("unsized return value")),
         _ => (None, arg_abi_params(tcx, ret).into_vec()),
     }
@@ -515,16 +450,8 @@ impl PointerFacts {
 fn mode_facts(mode: &PassMode) -> SmallVec<[PointerFacts; 2]> {
     match mode {
         PassMode::Ignore => smallvec![],
-        #[cfg(forge_rustc_1_102)]
         PassMode::Direct(attrs) | PassMode::Indirect { attrs, .. } => smallvec![PointerFacts::new(attrs)],
-        #[cfg(forge_rustc_1_102)]
         PassMode::Pair(a, b) | PassMode::IndirectUnsized { attrs: a, meta_attrs: b } => {
-            smallvec![PointerFacts::new(a), PointerFacts::new(b)]
-        }
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Direct(attrs) | PassMode::Indirect { attrs, meta_attrs: None, .. } => smallvec![PointerFacts::new(attrs)],
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Pair(a, b) | PassMode::Indirect { attrs: a, meta_attrs: Some(b), .. } => {
             smallvec![PointerFacts::new(a), PointerFacts::new(b)]
         }
         PassMode::Cast { .. } => smallvec![PointerFacts::default(); arg_param_count(mode)],
@@ -613,91 +540,25 @@ fn pointer_facts_follow_rustc_lane_by_lane() {
         // Each lane of a pair has its own.
         assert_eq!(mode_facts(&PassMode::Pair(int, a))[..], [none, facts]);
         assert_eq!(mode_facts(&PassMode::Pair(a, unique))[..], [facts, fu]);
-        #[cfg(forge_rustc_1_102)]
         let (unsized_indirect, indirect) = (
             PassMode::IndirectUnsized { attrs: a, meta_attrs: shared },
             PassMode::Indirect { attrs: a, address_space: None, mode: IndirectMode::Pointer },
         );
-        #[cfg(all(forge_rustc_1_100, not(forge_rustc_1_102)))]
-        let (unsized_indirect, indirect) = (
-            PassMode::Indirect { attrs: a, meta_attrs: Some(shared), address_space: None, mode: IndirectMode::Pointer },
-            PassMode::Indirect { attrs: a, meta_attrs: None, address_space: None, mode: IndirectMode::Pointer },
-        );
-        #[cfg(not(forge_rustc_1_100))]
-        let (unsized_indirect, indirect) = (
-            PassMode::Indirect { attrs: a, meta_attrs: Some(shared), on_stack: false },
-            PassMode::Indirect { attrs: a, meta_attrs: None, on_stack: false },
-        );
         assert_eq!(mode_facts(&unsized_indirect)[..], [facts, fs]);
         assert_eq!(mode_facts(&indirect)[..], [facts]);
     }
-    #[cfg(forge_rustc_1_100)]
     let cast = PassMode::Cast { cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))), pad_i32_count: 1 };
-    #[cfg(not(forge_rustc_1_100))]
-    let cast = PassMode::Cast { cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))), pad_i32: true };
     for mode in [PassMode::Ignore, PassMode::Direct(shared), PassMode::Pair(int, shared), cast] {
         assert_eq!(mode_facts(&mode).len(), arg_param_count(&mode));
     }
 }
 
-/// Windows variadic functions have no HFA/HVA argument class. A named
-/// or unnamed aggregate occupies whole integer words, or is passed by
-/// pointer above 16 bytes.
-fn call_arg_abi<'a, 'tcx>(
-    tcx: TyCtxt<'tcx>,
-    c_variadic: bool,
-    arg: &'a ArgAbi<'tcx, Ty<'tcx>>,
-) -> std::borrow::Cow<'a, ArgAbi<'tcx, Ty<'tcx>>> {
-    use rustc_target::callconv::Uniform;
-    if !c_variadic || !tcx.sess.target.is_like_windows || tcx.sess.target.arch != rustc_target::spec::Arch::AArch64 {
-        return std::borrow::Cow::Borrowed(arg);
-    }
-    let PassMode::Cast { ref cast, .. } = arg.mode else { return std::borrow::Cow::Borrowed(arg) };
-    if !cast.rest.is_consecutive {
-        return std::borrow::Cow::Borrowed(arg);
-    }
-    let mut adjusted = ArgAbi::new(arg.layout, |_, _| ArgAttributes::new());
-    if arg.layout.size.bytes() > 16 {
-        adjusted.make_indirect();
-    } else {
-        let unit = if arg.layout.align.bytes() >= 16 { Reg::i128() } else { Reg::i64() };
-        adjusted.cast_to(Uniform::new(unit, arg.layout.size));
-    }
-    std::borrow::Cow::Owned(adjusted)
-}
-
-/// LLVM legalizes a direct fp128 in the Rust ABI to a Win64 pointer (sret
-/// for results). rustc already makes the same adjustment for extern "C".
-pub(crate) fn native_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, abi: &'tcx FnAbi<'tcx, Ty<'tcx>>) -> &'tcx FnAbi<'tcx, Ty<'tcx>> {
-    if !crate::is_win64(&tcx.sess.target) {
-        return abi;
-    }
-    let direct_quad = |a: &ArgAbi<'tcx, Ty<'tcx>>| matches!(a.mode, PassMode::Direct(_))
-        && matches!(a.layout.backend_repr, BackendRepr::Scalar(s) if matches!(s.primitive(), rustc_abi::Primitive::Float(rustc_abi::Float::F128)));
-    if !std::iter::once(&abi.ret).chain(abi.args.iter()).any(direct_quad) {
-        return abi;
-    }
-    if matches!(abi.conv, CanonAbi::X86(rustc_abi::X86Call::SysV64)) {
-        tcx.dcx().fatal("rustc_codegen_forge: direct SysV64 f128 is not supported");
-    }
-    let mut abi = abi.clone();
-    for arg in std::iter::once(&mut abi.ret).chain(abi.args.iter_mut()) {
-        if direct_quad(arg) { arg.make_indirect(); }
-    }
-    tcx.arena.alloc(abi)
-}
-
 pub(crate) fn sig_from_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, fn_abi: &FnAbi<'tcx, Ty<'tcx>>) -> Signature {
-    let call_conv = match fn_abi.conv {
-        CanonAbi::Rust | CanonAbi::RustCold | CanonAbi::C | CanonAbi::Custom => forge_ir::CallConv::Default,
-        CanonAbi::X86(rustc_abi::X86Call::SysV64) if tcx.sess.target.arch == rustc_target::spec::Arch::X86_64 => {
-            if tcx.sess.target.is_like_windows { forge_ir::CallConv::SysV64 } else { forge_ir::CallConv::Default }
-        }
-        CanonAbi::X86(rustc_abi::X86Call::Win64) if tcx.sess.target.arch == rustc_target::spec::Arch::X86_64 => {
-            if tcx.sess.target.is_like_windows { forge_ir::CallConv::Default } else { forge_ir::CallConv::Win64 }
-        }
+    match fn_abi.conv {
+        CanonAbi::Rust | CanonAbi::RustCold | CanonAbi::C | CanonAbi::Custom => {}
+        CanonAbi::X86(rustc_abi::X86Call::SysV64) if tcx.sess.target.arch == rustc_target::spec::Arch::X86_64 => {}
         c => tcx.dcx().fatal(format!("rustc_codegen_forge: calling convention {c:?} is not supported")),
-    };
+    }
     if fn_abi.c_variadic {
         for arg in std::iter::once(&fn_abi.ret).chain(fn_abi.args.iter()) {
             if matches!(arg.mode, PassMode::Direct(_))
@@ -713,19 +574,11 @@ pub(crate) fn sig_from_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, fn_abi: &FnAbi<'tcx, Ty<'
     }
     let (ret_ptr, returns) = ret_abi_params(tcx, &fn_abi.ret);
     let mut params: Vec<AbiParam> = ret_ptr.into_iter().collect();
-    let groups = tcx.sess.target.arch == rustc_target::spec::Arch::AArch64
-        && !(tcx.sess.target.is_like_windows && fn_abi.c_variadic);
+    let groups = tcx.sess.target.arch == rustc_target::spec::Arch::AArch64;
     let mut args = fn_abi.args.iter().map(|arg| {
-        let arg = call_arg_abi(tcx, fn_abi.c_variadic, arg);
-        let mut parts = arg_abi_params(tcx, &arg);
-        #[cfg(forge_rustc_1_100)]
+        let mut parts = arg_abi_params(tcx, arg);
         let unpadded_cast = match arg.mode {
             PassMode::Cast { ref cast, pad_i32_count: 0 } => Some(cast),
-            _ => None,
-        };
-        #[cfg(not(forge_rustc_1_100))]
-        let unpadded_cast = match arg.mode {
-            PassMode::Cast { ref cast, pad_i32: false } => Some(cast),
             _ => None,
         };
         if groups
@@ -744,12 +597,12 @@ pub(crate) fn sig_from_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, fn_abi: &FnAbi<'tcx, Ty<'
         params.extend(fixed);
     }
     // The calling convention still applies to named arguments when the
-    // caller supplies no optional arguments (notably floats on WinARM64).
+    // caller supplies no optional arguments.
     let variadic_from = fn_abi.c_variadic.then_some(params.len() as u16);
     for rest in args {
         params.extend(rest);
     }
-    Signature { params, returns, call_conv, variadic_from }
+    Signature { params, returns, call_conv: forge_ir::CallConv::Default, variadic_from }
 }
 
 // --------------------------------------------------------------- prelude
@@ -793,26 +646,16 @@ fn cvalue_for_param<'tcx>(
             };
             fx.mark_value(CValue::by_val_pair(a, b, arg_abi.layout))
         }
-        #[cfg(forge_rustc_1_100)]
         PassMode::Cast { ref cast, pad_i32_count } => {
             from_casted_value(fx, &vals[pad_i32_count as usize..], arg_abi.layout, &cast_target_to_params(cast))
         }
-        #[cfg(not(forge_rustc_1_100))]
-        PassMode::Cast { ref cast, pad_i32 } => {
-            from_casted_value(fx, &vals[usize::from(pad_i32)..], arg_abi.layout, &cast_target_to_params(cast))
-        }
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Indirect { meta_attrs: Some(_), .. } => CValue::by_ref_unsized(Pointer::new(vals[0]), vals[1], arg_abi.layout),
         PassMode::Indirect { .. } => CValue::by_ref(Pointer::new(vals[0]), arg_abi.layout),
-        #[cfg(forge_rustc_1_102)]
         PassMode::IndirectUnsized { .. } => CValue::by_ref_unsized(Pointer::new(vals[0]), vals[1], arg_abi.layout),
     })
 }
 
 pub(crate) fn has_pointer_varargs(tcx: TyCtxt<'_>) -> bool {
-    (tcx.sess.target.is_like_darwin || tcx.sess.target.is_like_windows) && tcx.sess.target.arch == rustc_target::spec::Arch::AArch64
-        || crate::is_win64(&tcx.sess.target)
-        || tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32
+    tcx.sess.target.is_like_darwin && tcx.sess.target.arch == rustc_target::spec::Arch::AArch64
 }
 
 /// How the target's `VaList` reaches the anonymous arguments of a
@@ -859,7 +702,7 @@ pub(crate) fn sysv64_va_arg<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, list: Value
         rustc_abi::Primitive::Float(_) => (4, size.next_multiple_of(16) as i64, SYSV64_FP_END),
         rustc_abi::Primitive::Int(..) | rustc_abi::Primitive::Pointer(_) => (0, size.next_multiple_of(8) as i64, SYSV64_GP_END),
     };
-    let ptr = fx.ptr_ty();
+    let ptr = Type::I64;
     let flags = MemFlags::default();
     let in_reg = fx.bcx.create_block();
     let in_mem = fx.bcx.create_block();
@@ -920,15 +763,6 @@ pub(crate) fn codegen_fn_prelude<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, start_
                 ),
             );
         };
-        // `VaList` has the layout of the target's C ABI: the arguments of
-        // another calling convention (`win64` off Windows, `sysv64` on it)
-        // do not fit it.
-        if fx.bcx.func.sig.call_conv != forge_ir::CallConv::Default {
-            fx.tcx.dcx().span_fatal(
-                fx.mir.span,
-                format!("defining C-variadic functions with the {:?} ABI is not supported by rustc_codegen_forge", fn_abi.conv),
-            );
-        }
         kind
     });
 
@@ -963,8 +797,7 @@ pub(crate) fn codegen_fn_prelude<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, start_
             }
             place
         } else {
-            let arg_abi = call_arg_abi(fx.tcx, fn_abi.c_variadic, arg_abis.next().unwrap());
-            let value = cvalue_for_param(fx, &arg_abi, &mut params);
+            let value = cvalue_for_param(fx, arg_abis.next().unwrap(), &mut params);
             // An indirect argument already lives in the caller's storage.
             if let Some(v) = value && let Some((addr, meta)) = v.try_to_ptr() {
                 match meta {
@@ -1191,46 +1024,17 @@ fn adjust_arg_for_abi<'tcx>(
             let (a, b) = arg.load_scalar_pair(fx);
             smallvec![a, b]
         }
-        #[cfg(forge_rustc_1_100)]
         PassMode::Cast { ref cast, pad_i32_count } => {
             let mut v: SmallVec<[Value; 4]> = (0..pad_i32_count).map(|_| fx.bcx.iconst(Type::I32, 0)).collect();
             v.extend(to_casted_value(fx, arg, cast));
             v
         }
-        #[cfg(not(forge_rustc_1_100))]
-        PassMode::Cast { ref cast, pad_i32 } => {
-            let mut v: SmallVec<[Value; 4]> = if pad_i32 { smallvec![fx.bcx.iconst(Type::I32, 0)] } else { smallvec![] };
-            v.extend(to_casted_value(fx, arg, cast));
-            v
-        }
-        #[cfg(forge_rustc_1_100)]
         PassMode::Indirect { mode: IndirectMode::OnStack, .. } => {
             // The native caller copies these bytes to its outgoing frame.
             let (ptr, _) = arg.force_stack(fx);
             smallvec![ptr.get_addr(fx)]
         }
-        #[cfg(not(forge_rustc_1_100))]
-        PassMode::Indirect { on_stack: true, .. } => {
-            // The native caller copies these bytes to its outgoing frame.
-            let (ptr, _) = arg.force_stack(fx);
-            smallvec![ptr.get_addr(fx)]
-        }
-        #[cfg(forge_rustc_1_102)]
         PassMode::Indirect { .. } | PassMode::IndirectUnsized { .. } => {
-            if is_owned {
-                match arg.force_stack(fx) {
-                    (ptr, None) => smallvec![ptr.get_addr(fx)],
-                    (ptr, Some(meta)) => smallvec![ptr.get_addr(fx), meta],
-                }
-            } else {
-                // The callee owns the argument storage: pass a copy.
-                let place = CPlace::new_stack_slot(fx, arg.layout());
-                place.write_cvalue(fx, arg);
-                smallvec![place.to_ptr().get_addr(fx)]
-            }
-        }
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Indirect { .. } => {
             if is_owned {
                 match arg.force_stack(fx) {
                     (ptr, None) => smallvec![ptr.get_addr(fx)],
@@ -1341,15 +1145,12 @@ fn with_call_return_arg<'tcx>(
                 ret_place.write_cvalue(fx, v);
             }
         }
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Indirect { meta_attrs: Some(_), .. } => bug(format_args!("unsized return")),
         PassMode::Indirect { .. } => {
             if let Some(tmp) = tmp_place {
                 let v = tmp.to_cvalue(fx);
                 ret_place.write_cvalue(fx, v);
             }
         }
-        #[cfg(forge_rustc_1_102)]
         PassMode::IndirectUnsized { .. } => bug(format_args!("unsized return")),
     }
 }
@@ -1385,8 +1186,7 @@ pub(crate) fn codegen_terminator_call<'tcx>(
     codegen_call(fx, source_info, func, args, destination, CallExit::Jump(target))
 }
 
-/// `become func(args)`: the callee returns for this function. On wasm32 it
-/// is a tail call the backend guarantees ([`emit_guaranteed_tail_call`]).
+/// `become func(args)`: the callee returns for this function.
 pub(crate) fn codegen_tail_call<'tcx>(
     fx: &mut FunctionCx<'_, '_, 'tcx>,
     source_info: mir::SourceInfo,
@@ -1400,98 +1200,6 @@ pub(crate) fn codegen_tail_call<'tcx>(
 struct CallArg<'tcx> {
     value: CValue<'tcx>,
     is_owned: bool,
-}
-
-/// `become` on wasm32, where `return_call` frees the caller's frame before
-/// the callee runs:
-///
-/// ```text
-/// p = call @__forge_wasm_musttail(callee)
-/// results = call_indirect sig, p(args)
-/// return results
-/// ```
-/// The marker returns the address it is given, so the call cannot be
-/// inlined, given another signature or taken for another call, and
-/// `forge-wasm` lowers the pair to `return_call callee`
-/// (`return_call_indirect` for a function pointer or a method), or refuses
-/// the function when the call is no longer in tail position.
-///
-/// rustc gives the callee the caller's signature, so each argument has the
-/// caller's own incoming parameter to go in:
-///
-/// * the return pointer is the caller's;
-/// * an argument passed by reference would point into the frame that is
-///   about to go, so it is copied to a temporary, then (all arguments
-///   read) into the memory the caller's own parameter points to, which
-///   the caller's caller owns, and that pointer is passed. This is what
-///   rustc does for LLVM.
-fn emit_guaranteed_tail_call<'tcx>(
-    fx: &mut FunctionCx<'_, '_, 'tcx>,
-    span: rustc_span::Span,
-    target: CallTarget,
-    first_arg_override: Option<Value>,
-    fn_abi: &FnAbi<'tcx, Ty<'tcx>>,
-    call_args: SmallVec<[CallArg<'tcx>; 4]>,
-) {
-    let unsupported = |fx: &FunctionCx<'_, '_, 'tcx>, what: &str| -> ! {
-        fx.tcx.dcx().span_fatal(span, format!("rustc_codegen_forge: an explicit tail call {what} is not supported on wasm32"))
-    };
-    let caller = fx.fn_abi;
-    if fn_abi.c_variadic || caller.c_variadic {
-        unsupported(fx, "of or from a C-variadic function");
-    }
-    let indirect = |mode: &PassMode| matches!(mode, PassMode::Indirect { .. });
-    if !returns_like_caller(fx, fn_abi) || fn_abi.args.len() != caller.args.len() {
-        unsupported(fx, "with another signature than its caller's");
-    }
-    let entry = fx.bcx.func.entry_block().expect("a function being lowered has an entry block");
-    let incoming: SmallVec<[Value; 8]> = SmallVec::from_slice(fx.bcx.func.block_params(entry));
-    let mut next = 0;
-    let mut vals: SmallVec<[Value; 8]> = SmallVec::new();
-    if indirect(&fn_abi.ret.mode) {
-        vals.push(incoming[0]);
-        next = 1;
-    }
-    // Every argument is read before any of the caller's parameters is
-    // written: `become f(b, a)` swaps them.
-    let mut by_ref: SmallVec<[(CPlace<'tcx>, Value); 2]> = SmallVec::new();
-    for (i, a) in call_args.into_iter().enumerate() {
-        let arg_abi = &fn_abi.args[i];
-        let mine = &caller.args[i];
-        let at = next;
-        next += arg_abi_param_count(fx.tcx, mine);
-        if i == 0 && let Some(receiver) = first_arg_override {
-            vals.push(receiver);
-        } else if arg_abi.layout.is_unsized() {
-            unsupported(fx, "with an unsized argument");
-        } else if indirect(&arg_abi.mode) {
-            if !indirect(&mine.mode) || mine.layout.is_unsized() || mine.layout.size != arg_abi.layout.size {
-                unsupported(fx, "with another signature than its caller's");
-            }
-            let tmp = CPlace::new_stack_slot(fx, arg_abi.layout);
-            tmp.write_cvalue(fx, a.value);
-            by_ref.push((tmp, incoming[at]));
-            vals.push(incoming[at]);
-        } else {
-            vals.extend(adjust_arg_for_abi(fx, a.value, arg_abi, a.is_owned));
-        }
-    }
-    for (tmp, dst) in by_ref {
-        let v = tmp.to_cvalue(fx);
-        CPlace::for_ptr(Pointer::new(dst), v.layout()).write_cvalue(fx, v);
-    }
-    let callee = match target {
-        CallTarget::Direct(id) => fx.symbol_addr(IrSym::Func(id)),
-        CallTarget::Indirect(v) => v,
-    };
-    let ptr = fx.ptr_ty();
-    let marker = fx.mcx.lib_func(forge_ir::wasm_intrinsic::MUSTTAIL, &[ptr], &[ptr]);
-    let marked = fx.bcx.call(marker, &[callee], &[ptr]);
-    let marked = fx.bcx.func.first_result(marked);
-    let sig = fx.bcx.func.import_signature(sig_from_fn_abi(fx.tcx, fn_abi));
-    let call = fx.bcx.call_indirect(sig, marked, &vals);
-    let results: SmallVec<[Value; 4]> = fx.bcx.func.inst_results(call).collect();
-    fx.bcx.ret(&results);
 }
 
 fn codegen_call<'tcx>(
@@ -1556,7 +1264,6 @@ fn codegen_call<'tcx>(
         None => fx.fn_abi_of_fn_ptr(fn_sig, extra_args),
     };
 
-    let fn_abi = native_fn_abi(fx.tcx, fn_abi);
     let is_cold = fn_sig.abi() == ExternAbi::RustCold
         || instance.is_some_and(|i| fx.tcx.codegen_instance_attrs(i.def).flags.contains(CodegenFnAttrFlags::COLD));
     if is_cold {
@@ -1605,28 +1312,16 @@ fn codegen_call<'tcx>(
         }
     };
 
-    // wasm32: a call followed by a return keeps the caller's frame unless
-    // the backend is told to make it a tail call, so `become` is marked for
-    // `forge-wasm` to guarantee, or refused.
-    if let CallExit::Return = exit
-        && fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32
-    {
-        emit_guaranteed_tail_call(fx, source_info.span, call_target, first_arg_override, fn_abi, call_args);
-        return;
-    }
-
     let call = |fx: &mut FunctionCx<'_, '_, 'tcx>, ret_ptr: Option<Value>| {
         let mut vals: SmallVec<[Value; 8]> = ret_ptr.into_iter().collect();
         vals.extend(first_arg_override);
         let skip = usize::from(first_arg_override.is_some());
         for (i, a) in call_args.into_iter().enumerate().skip(skip) {
-            let arg_abi = call_arg_abi(fx.tcx, fn_abi.c_variadic, &fn_abi.args[i]);
-            vals.extend(adjust_arg_for_abi(fx, a.value, &arg_abi, a.is_owned));
+            vals.extend(adjust_arg_for_abi(fx, a.value, &fn_abi.args[i], a.is_owned));
         }
-        // `sysv64` and `win64` take variable arguments like the C ABI of
-        // their platform; `sig_from_fn_abi` selects the convention.
+        // `sysv64` takes variable arguments like the C ABI.
         if fn_abi.c_variadic
-            && !matches!(fn_abi.conv, CanonAbi::C | CanonAbi::X86(rustc_abi::X86Call::SysV64 | rustc_abi::X86Call::Win64))
+            && !matches!(fn_abi.conv, CanonAbi::C | CanonAbi::X86(rustc_abi::X86Call::SysV64))
         {
             fx.tcx.dcx().span_fatal(source_info.span, format!("variadic call for the {:?} ABI is not supported by rustc_codegen_forge", fn_abi.conv));
         }
@@ -1730,10 +1425,7 @@ pub(crate) fn codegen_drop<'tcx>(
 pub(crate) fn codegen_return(fx: &mut FunctionCx<'_, '_, '_>) {
     let fn_abi = fx.fn_abi;
     match fn_abi.ret.mode {
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Indirect { meta_attrs: Some(_), .. } => bug(format_args!("unsized return")),
         PassMode::Ignore | PassMode::Indirect { .. } => fx.bcx.ret(&[]),
-        #[cfg(forge_rustc_1_102)]
         PassMode::IndirectUnsized { .. } => bug(format_args!("unsized return")),
         PassMode::Direct(_) => {
             let place = fx.get_local_place(RETURN_PLACE);
@@ -1776,95 +1468,85 @@ fn direct_simd_plan_matches_llvm_across_targets() {
 
     // 8-byte and 16-byte vectors continue to use the pre-existing F64/V128 carrier paths (unchanged by sub-8-byte SIMD lowering);
     // 32-byte vectors use V256 and 64-byte vectors V512 on x86-64.
-    for arch in [Arch::AArch64, Arch::X86_64, Arch::Wasm32] {
-        assert_eq!(direct_simd_plan_for_shape(&arch, false, 8, 8, E::Int, 1), Some(P::Direct(Type::F64)));
-        assert_eq!(direct_simd_plan_for_shape(&arch, false, 16, 16, E::Int, 1), Some(P::Direct(Type::V128)));
+    for arch in [Arch::AArch64, Arch::X86_64] {
+        assert_eq!(direct_simd_plan_for_shape(&arch, 8, 8, E::Int, 1), Some(P::Direct(Type::F64)));
+        assert_eq!(direct_simd_plan_for_shape(&arch, 16, 16, E::Int, 1), Some(P::Direct(Type::V128)));
         let expected_32 = if arch == Arch::X86_64 { Some(P::Direct(Type::V256)) } else { None };
-        assert_eq!(direct_simd_plan_for_shape(&arch, false, 32, 8, E::Int, 4), expected_32);
+        assert_eq!(direct_simd_plan_for_shape(&arch, 32, 8, E::Int, 4), expected_32);
         let expected_64 = if arch == Arch::X86_64 { Some(P::Direct(Type::V512)) } else { None };
-        assert_eq!(direct_simd_plan_for_shape(&arch, false, 64, 16, E::Int, 4), expected_64);
-        assert_eq!(direct_simd_plan_for_shape(&arch, false, 64, 16, E::F32, 4), expected_64);
+        assert_eq!(direct_simd_plan_for_shape(&arch, 64, 16, E::Int, 4), expected_64);
+        assert_eq!(direct_simd_plan_for_shape(&arch, 64, 16, E::F32, 4), expected_64);
     }
 
-    // AArch64 (Darwin, Linux, Windows): all 10 sub-8-byte SIMD shapes.
+    // AArch64 (Darwin, Linux): all 10 sub-8-byte SIMD shapes.
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 1, 1, E::Int, 1),
+        direct_simd_plan_for_shape(&Arch::AArch64, 1, 1, E::Int, 1),
         Some(P::AArch64D64 { count: 1, elem_bytes: 1, lane_stride: 8 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 2, 1, E::Int, 2),
+        direct_simd_plan_for_shape(&Arch::AArch64, 2, 1, E::Int, 2),
         Some(P::AArch64D64 { count: 1, elem_bytes: 2, lane_stride: 8 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 1, E::Int, 4),
+        direct_simd_plan_for_shape(&Arch::AArch64, 4, 1, E::Int, 4),
         Some(P::AArch64D64 { count: 1, elem_bytes: 4, lane_stride: 8 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 1, E::F32, 4),
+        direct_simd_plan_for_shape(&Arch::AArch64, 4, 1, E::F32, 4),
         Some(P::AArch64D64 { count: 1, elem_bytes: 4, lane_stride: 8 })
     );
-    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, false, 2, 1, E::F16, 2), Some(P::Direct(Type::F16)));
+    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, 2, 1, E::F16, 2), Some(P::Direct(Type::F16)));
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 2, E::F16, 2),
+        direct_simd_plan_for_shape(&Arch::AArch64, 4, 2, E::F16, 2),
         Some(P::AArch64D64 { count: 1, elem_bytes: 4, lane_stride: 8 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 2, 2, E::Int, 1),
+        direct_simd_plan_for_shape(&Arch::AArch64, 2, 2, E::Int, 1),
         Some(P::AArch64D64 { count: 2, elem_bytes: 1, lane_stride: 4 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 2, E::Int, 2),
+        direct_simd_plan_for_shape(&Arch::AArch64, 4, 2, E::Int, 2),
         Some(P::AArch64D64 { count: 2, elem_bytes: 2, lane_stride: 4 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 4, E::Int, 1),
+        direct_simd_plan_for_shape(&Arch::AArch64, 4, 4, E::Int, 1),
         Some(P::AArch64D64 { count: 4, elem_bytes: 1, lane_stride: 2 })
     );
-    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, false, 4, 3, E::Int, 1), Some(P::SplitI8x3));
+    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, 4, 3, E::Int, 1), Some(P::SplitI8x3));
     assert_eq!(P::SplitI8x3.param_count(), 3);
     assert_eq!(P::SplitI8x3.abi_params().len(), 3);
 
-    // x86-64 (SysV and Win64): all 10 sub-8-byte SIMD shapes.
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 1, 1, E::Int, 1), Some(P::Direct(Type::I8)));
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 2, 1, E::Int, 2), Some(P::Direct(Type::I16)));
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 1, E::Int, 4), Some(P::Direct(Type::I32)));
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 1, E::F32, 4), Some(P::Direct(Type::F32)));
+    // x86-64: all 10 sub-8-byte SIMD shapes.
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 1, 1, E::Int, 1), Some(P::Direct(Type::I8)));
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 2, 1, E::Int, 2), Some(P::Direct(Type::I16)));
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 4, 1, E::Int, 4), Some(P::Direct(Type::I32)));
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 4, 1, E::F32, 4), Some(P::Direct(Type::F32)));
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::X86_64, false, 2, 1, E::F16, 2),
+        direct_simd_plan_for_shape(&Arch::X86_64, 2, 1, E::F16, 2),
         Some(P::V128Packed { packed_bytes: 2 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 2, E::F16, 2),
+        direct_simd_plan_for_shape(&Arch::X86_64, 4, 2, E::F16, 2),
         Some(P::V128Packed { packed_bytes: 4 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::X86_64, false, 2, 2, E::Int, 1),
+        direct_simd_plan_for_shape(&Arch::X86_64, 2, 2, E::Int, 1),
         Some(P::V128Packed { packed_bytes: 2 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 4, E::Int, 1),
+        direct_simd_plan_for_shape(&Arch::X86_64, 4, 4, E::Int, 1),
         Some(P::V128Packed { packed_bytes: 4 })
     );
     assert_eq!(
-        direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 2, E::Int, 2),
+        direct_simd_plan_for_shape(&Arch::X86_64, 4, 2, E::Int, 2),
         Some(P::V128Packed { packed_bytes: 4 })
     );
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 3, E::Int, 1), Some(P::SplitI8x3));
-
-    // wasm32: direct sub-8-byte SIMD requires simd128 and rejects sret-packed shapes.
-    assert_eq!(direct_simd_plan_for_shape(&Arch::Wasm32, false, 4, 4, E::Int, 1), None);
-    assert_eq!(direct_simd_plan_for_shape(&Arch::Wasm32, true, 2, 1, E::F16, 2), Some(P::Direct(Type::F16)));
-    assert_eq!(
-        direct_simd_plan_for_shape(&Arch::Wasm32, true, 4, 4, E::Int, 1),
-        Some(P::V128Packed { packed_bytes: 4 })
-    );
-    assert_eq!(direct_simd_plan_for_shape(&Arch::Wasm32, true, 4, 3, E::Int, 1), None);
-    assert_eq!(direct_simd_plan_for_shape(&Arch::Wasm32, true, 4, 2, E::F16, 2), None);
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 4, 3, E::Int, 1), Some(P::SplitI8x3));
 
     // Unsupported architectures or shapes fall back cleanly (`None` -> fatal).
-    assert_eq!(direct_simd_plan_for_shape(&Arch::RiscV64, false, 4, 4, E::Int, 1), None);
-    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, false, 3, 3, E::Int, 1), None);
-    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, false, 4, 4, E::Other, 1), None);
+    assert_eq!(direct_simd_plan_for_shape(&Arch::RiscV64, 4, 4, E::Int, 1), None);
+    assert_eq!(direct_simd_plan_for_shape(&Arch::AArch64, 3, 3, E::Int, 1), None);
+    assert_eq!(direct_simd_plan_for_shape(&Arch::X86_64, 4, 4, E::Other, 1), None);
 }
 
 #[allow(dead_code)]

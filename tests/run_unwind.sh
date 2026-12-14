@@ -7,7 +7,6 @@
 #   OPTS="3" tests/run_unwind.sh drop_order
 #   FORGE_VERIFY_EACH_PASS=1 tests/run_unwind.sh
 #   TARGET=aarch64-unknown-linux-gnu tests/run_unwind.sh   # links and runs in the container (scripts/linux)
-#   TARGET=x86_64-apple-darwin tests/run_unwind.sh         # runs under Rosetta 2
 #   SYSROOT=dir tests/run_unwind.sh     # Forge's builds link the std of scripts/forge-sysroot.sh
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # The plugin links against the pinned nightly's rustc (rust-toolchain.toml), not whatever `nightly` is today.
@@ -17,15 +16,6 @@ OUT=${OUT:-$ROOT/bench/out/unwind}
 OPTS=${OPTS:-0 1 2 3}
 RUSTC="$HOME/.cargo/bin/rustc +$TOOLCHAIN --edition=2021"
 RUNNER=
-case "$TARGET" in
-*-apple-darwin)
-    # Another Darwin architecture: the host links, and runs it (x86_64
-    # under Rosetta 2).
-    RUSTC="$RUSTC --target $TARGET"
-    [ "$OUT" = "$ROOT/bench/out/unwind" ] && OUT="$ROOT/bench/out/unwind-$TARGET"
-    TARGET=
-    ;;
-esac
 if [ -n "$TARGET" ]; then
     # Cross-compiled: the container links and runs, so OUT must be inside
     # the repository (the container mounts it).

@@ -364,9 +364,8 @@ mod x86 {
         assert_eq!(dst128_d, [-3.0, 12.0]);
         hash_f64s(h, &dst128_d);
 
-        // Real guard-page test on Unix: place active lanes at the end of a RW page
+        // Real guard-page test: place active lanes at the end of a RW page
         // and masked-off lanes across the boundary into a PROT_NONE guard page.
-        #[cfg(unix)]
         {
             unsafe extern "C" {
                 fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: isize) -> *mut u8;

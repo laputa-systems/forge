@@ -83,16 +83,6 @@ impl<'a> Lower<'a> {
                     self.emit(MInst::Store { op: store_op(ty), rs, mem });
                 }
             }
-            InstData::VariadicStart if crate::abi::uses_win64(&self.f.sig, self.c.win64) => {
-                if self.f.sig.variadic_from.is_none() {
-                    return Err(CodegenError::Abi("va_start outside variadic function".into()));
-                }
-                // The cursor starts at the first variadic argument's home slot:
-                // argument positions, where an i128 takes two slots.
-                let (home, _) = crate::abi::variadic_home(&self.f.sig, self.c.win64)?;
-                let rd = self.vreg(f.first_result(inst));
-                self.emit(MInst::Lea { sz: Sz::Q, rd, mem: AMode::InArg { off: home as i32 } });
-            }
             // System V: the `va_list` that `lower_params` initialized next
             // to the register save area.
             InstData::VariadicStart => {
@@ -104,7 +94,7 @@ impl<'a> Lower<'a> {
             }
             InstData::StackAddr { slot, offset } => {
                 let rd = self.vreg(f.first_result(inst));
-                self.stack_addr(rd, slot, offset);
+                self.emit(MInst::StackAddr { rd, slot: slot.0, off: offset });
             }
             InstData::SymbolAddr { sym, offset } => {
                 let rd = self.vreg(f.first_result(inst));
@@ -117,15 +107,9 @@ impl<'a> Lower<'a> {
             }
             InstData::TlsAddr { data } => {
                 let rd = self.vreg(f.first_result(inst));
-                // PE TLS reads the TEB using RAX and RCX. Other targets call
-                // a TLS accessor and need the usual call-clobber set.
-                let clobbers = if self.c.win64 {
-                    PRegSet::EMPTY.with(RAX).with(RCX)
-                } else {
-                    self.c.has_calls = true;
-                    call_clobbers(false)
-                };
-                let info = self.add_info(CallInfo { uses: PRegSet::EMPTY, defs: PRegSet::EMPTY.with(RAX), clobbers, ..Default::default() });
+                // The TLS accessor is a call and needs the usual call-clobber set.
+                self.c.has_calls = true;
+                let info = self.add_info(CallInfo { uses: PRegSet::EMPTY, defs: PRegSet::EMPTY.with(RAX), clobbers: caller_saved(), ..Default::default() });
                 self.emit(MInst::TlsAddr { target: RelocTarget::Data(data), info });
                 self.emit(MInst::Mov { rd, rm: rr(RAX) });
             }
@@ -144,11 +128,7 @@ impl<'a> Lower<'a> {
                     self.emit(MInst::MovImm { sz: Sz::L, rd, value: 0 });
                 } else if let Some(lc) = forge_codegen::legalize::func_id_libcall(callee) {
                     let sig = forge_codegen::legalize::libcall_signature(lc);
-                    if self.c.win64 && sig.params.iter().chain(&sig.returns).any(|p| p.ty == Type::I128) {
-                        self.win64_wide_libcall(inst, lc, &sig, &args);
-                    } else {
-                        self.lower_call(inst, &sig, Ok(RelocTarget::LibCall(lc)), &args)?;
-                    }
+                    self.lower_call(inst, &sig, Ok(RelocTarget::LibCall(lc)), &args)?;
                 } else if let Some(desc) = self.decls.func(callee).name.strip_prefix(crate::X86_ASM_PREFIX) {
                     self.lower_asm(inst, desc, &args)?;
                 } else {
@@ -327,15 +307,7 @@ impl<'a> Lower<'a> {
 
     fn lower_load(&mut self, rd: Reg, ty: Type, addr: Value, offset: i32, inst: Inst) -> R<()> {
         let op = load_op(ty);
-        // A Win64 symbol address is RIP-relative. Fold it directly into the
-        // load, including an atomic acquire load of an import or heap handle.
-        if self.c.win64 && let Some(&InstData::SymbolAddr { sym, offset: base }) = self.f.value_inst_data(self.f.resolve(addr))
-            && let Some(offset) = offset.checked_add(base)
-        {
-            let (target, _) = self.symbol_target(sym)?;
-            self.consume(addr);
-            self.emit(MInst::LoadSymbol { op, rd, target, offset });
-        } else if self.foldable_tls_addr(addr, inst)
+        if self.foldable_tls_addr(addr, inst)
             && let InstData::TlsAddr { data } = *self.f.inst(self.f.value_inst(self.f.resolve(addr)).unwrap())
             && op == LoadOp::Q64
         {
@@ -356,26 +328,14 @@ impl<'a> Lower<'a> {
     /// up in a shared object, so it goes through the GOT too (the linker
     /// relaxes the load to a `lea` when the symbol binds locally).
     fn through_got(&self, l: Linkage) -> bool {
-        if self.c.win64 { return false; }
-        matches!(l, Linkage::Import | Linkage::Weak) || (!self.darwin && matches!(l, Linkage::Export | Linkage::WeakImport))
+        matches!(l, Linkage::Import | Linkage::Weak | Linkage::Export | Linkage::WeakImport)
     }
 
     /// The stack-protector guard value (`forge_codegen::stack_protect`):
-    /// `%fs:0x28` on Linux (the TCB's `stack_guard`, glibc and musl),
-    /// `___stack_chk_guard` through the GOT on Darwin, `__security_cookie`
-    /// (MSVC) or `__stack_chk_guard` (MinGW) on Windows.
+    /// `%fs:0x28` on Linux (the TCB's `stack_guard`, glibc and musl).
     fn lower_stack_guard(&mut self, inst: Inst) {
         let rd = self.vreg(self.f.first_result(inst));
-        if self.c.win64 {
-            let target = if self.c.msvc { LibCall::SecurityCookie } else { LibCall::StackChkGuard };
-            self.emit(MInst::LoadSymbol { op: LoadOp::Q64, rd, target: RelocTarget::LibCall(target), offset: 0 });
-        } else if self.darwin {
-            let addr = self.new_int();
-            self.emit(MInst::SymbolAddr { rd: addr, target: RelocTarget::LibCall(LibCall::StackChkGuard), offset: 0, got: true });
-            self.emit(MInst::Load { op: LoadOp::Q64, rd, mem: AMode::Base { base: addr, disp: 0 } });
-        } else {
-            self.emit(MInst::LoadFs { rd, disp: 0x28 });
-        }
+        self.emit(MInst::LoadFs { rd, disp: 0x28 });
     }
 
     /// Some(initial exec?) for an ELF thread-local in the static TLS block, `None` for `__tls_get_addr`.
@@ -643,9 +603,6 @@ impl<'a> Lower<'a> {
 
     fn frame_slot(&self, addr: Value, disp: i32) -> Option<(u32, i32)> {
         let InstData::StackAddr { slot, offset } = *self.f.value_inst_data(self.f.resolve(addr))? else { return None };
-        if self.c.win64 && self.f.slots[slot.index()].align > 16 {
-            return None;
-        }
         Some((slot.0, offset.checked_add(disp)?))
     }
 
@@ -732,8 +689,8 @@ impl<'a> Lower<'a> {
     fn loaded_target(&mut self, callee: Value, call: Inst) -> Option<AMode> {
         // The jump reads its target after the epilogue frees the frame. A
         // slot's address held in a plain register (a block parameter, a
-        // select, a Win64 slot aligned above 16) is no register the
-        // emitter knows to read before it: such a function loads first.
+        // select) is no register the emitter knows to read before it:
+        // such a function loads first.
         if self.c.has_stack_addr {
             return None;
         }
@@ -2051,8 +2008,7 @@ impl<'a> Lower<'a> {
             return Err(CodegenError::Invalid("call arguments do not match the signature".into()));
         };
         let extra: SmallVec<[Type; 4]> = args[nflat..].iter().map(|&a| self.ty(a)).collect();
-        let abi = crate::abi::classify_prefix(sig, nparams, &extra, self.c.win64)?;
-        let win64 = crate::abi::uses_win64(sig, self.c.win64);
+        let abi = crate::abi::classify_prefix(sig, nparams, &extra)?;
         let tail = self.c.tail_call == Some(inst);
         self.c.has_calls |= !tail;
         if !tail {
@@ -2067,11 +2023,6 @@ impl<'a> Lower<'a> {
                 ArgLoc::RegPair(a, b) => {
                     locs.push((ArgLoc::Reg(a), args[ai], k));
                     locs.push((ArgLoc::Reg(b), args[ai + 1], k));
-                    ai += 2;
-                }
-                ArgLoc::RegStack(a, off) => {
-                    locs.push((ArgLoc::Reg(a), args[ai], k));
-                    locs.push((ArgLoc::Stack(off), args[ai + 1], k));
                     ai += 2;
                 }
                 ArgLoc::StackPair(off) => {
@@ -2091,40 +2042,6 @@ impl<'a> Lower<'a> {
         let arg_reg = |me: &mut Self, a: Value, k: usize| {
             let ty = me.ty(a);
             let ext = if k < nparams { sig.params[k].ext } else { ArgExt::None };
-            if win64 && ty == Type::V128 {
-                let slot = me.scratch_slot(16, 16);
-                let mem = AMode::Slot { slot, off: 0 };
-                let value = me.reg(a);
-                me.emit(MInst::Store { op: store_op(ty), rs: value, mem });
-                let ptr = me.new_int();
-                me.emit(MInst::Lea { sz: Sz::Q, rd: ptr, mem });
-                return ptr;
-            }
-            if win64 && ty == Type::V256 {
-                // Win64 frames keep 16-byte stack alignment; allocate 48 bytes
-                // and round `(slot + 16) & -32` for a 32-byte-aligned by-ref
-                // temporary without realigning the frame.
-                let slot = me.scratch_slot(48, 16);
-                let base = me.new_int();
-                me.emit(MInst::StackAddr { rd: base, slot, off: 16 });
-                let ptr = me.new_int();
-                me.emit(MInst::AluImm { op: AluOp::And, sz: Sz::Q, flags: false, rd: ptr, rn: base, imm: -32 });
-                let value = me.reg(a);
-                me.emit(MInst::Store { op: StoreOp::V256, rs: value, mem: AMode::Base { base: ptr, disp: 0 } });
-                return ptr;
-            }
-            if win64 && ty == Type::V512 {
-                // The same for a 64-byte-aligned temporary: 112 bytes on
-                // 16-byte alignment always hold one, at `(slot + 48) & -64`.
-                let slot = me.scratch_slot(112, 16);
-                let base = me.new_int();
-                me.emit(MInst::StackAddr { rd: base, slot, off: 48 });
-                let ptr = me.new_int();
-                me.emit(MInst::AluImm { op: AluOp::And, sz: Sz::Q, flags: false, rd: ptr, rn: base, imm: -64 });
-                let value = me.reg(a);
-                me.emit(MInst::Store { op: StoreOp::V512, rs: value, mem: AMode::Base { base: ptr, disp: 0 } });
-                return ptr;
-            }
             if ty.is_int() && ty.bits() < 32 && ext != ArgExt::None { me.ext32(a, ext == ArgExt::Sext) } else { me.reg(a) }
         };
         // Stack arguments (8-byte slots; integers are stored whole).
@@ -2153,7 +2070,7 @@ impl<'a> Lower<'a> {
                     continue;
                 }
                 let rs = arg_reg(self, a, k);
-                let op = if ty.is_int() || (win64 && ty.is_vector()) { StoreOp::Q64 } else { store_op(ty) };
+                let op = if ty.is_int() { StoreOp::Q64 } else { store_op(ty) };
                 self.emit(MInst::Store { op, rs, mem });
             }
         }
@@ -2164,15 +2081,7 @@ impl<'a> Lower<'a> {
             let ArgLoc::Reg(p) = loc else { continue };
             let ty = self.ty(a);
             let r = arg_reg(self, a, k);
-            if win64 && sig.variadic_from.is_some() && ty.is_float() {
-                let bits = self.new_int();
-                self.emit(MInst::XmmToGpr { sz: Sz::from_bits(ty.bits()), rd: bits, rn: r });
-                let gp = crate::abi::WIN_ARGS[hw(p) as usize];
-                moves.push((rr(gp), bits, Type::I64));
-                uses.insert(gp);
-            }
-            let carrier = if win64 && ty.is_vector() { Type::PTR } else { ty };
-            moves.push((Reg::preg(p), r, carrier));
+            moves.push((Reg::preg(p), r, ty));
             uses.insert(p);
         }
         // A tail call to what a load just read jumps through memory.
@@ -2193,7 +2102,7 @@ impl<'a> Lower<'a> {
             defs.insert(p);
         }
         let keeps_ymm =
-            !win64 && locs.iter().any(|&(loc, a, _)| matches!(loc, ArgLoc::Reg(_)) && matches!(self.ty(a), Type::V256 | Type::V512));
+            locs.iter().any(|&(loc, a, _)| matches!(loc, ArgLoc::Reg(_)) && matches!(self.ty(a), Type::V256 | Type::V512));
         if sig.returns.iter().any(|r| r.ty == Type::V256) {
             self.c.has_v256_call_ret = true;
         }
@@ -2210,16 +2119,12 @@ impl<'a> Lower<'a> {
             }
             return Ok(());
         }
-        let vararg_xmm = sig.variadic_from.filter(|_| !win64).map(|_| abi.num_xmm);
+        let vararg_xmm = sig.variadic_from.map(|_| abi.num_xmm);
         let nounwind = matches!(target, Ok(RelocTarget::Func(id)) if self.decls.func(id).nounwind);
-        // On ELF/Mach-O, an unwinding `invoke` passes through the SysV unwinder
-        // (libgcc / libunwind), which clobbers SysV-volatile registers (`rsi`,
-        // `rdi`, `xmm6..15`) even when the invoked callee itself uses Win64.
-        let unwinder_is_sysv = !self.c.win64 && self.c.invoke_call == Some(inst);
         let info = self.add_info(CallInfo {
             uses,
             defs,
-            clobbers: call_clobbers(win64 && !unwinder_is_sysv),
+            clobbers: caller_saved(),
             vararg_xmm,
             nounwind,
             keeps_ymm,
@@ -2234,7 +2139,7 @@ impl<'a> Lower<'a> {
                     },
                     _ => return unsupported("x86 instruction intrinsic"),
                 };
-                self.emit(MInst::RawCall { kind, win64_args: win64, info });
+                self.emit(MInst::RawCall { kind, info });
             }
             (Ok(t), _) => self.emit(MInst::Call { target: t, info }),
             (Err(_), Some(rn)) => self.emit(MInst::CallInd { rn, info }),
@@ -3485,60 +3390,14 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    /// compiler-builtins uses the MinGW C ABI. The legalizer supplies each
-    /// i128 as two SSA values; the helper takes a pointer and returns xmm0.
-    fn win64_wide_libcall(&mut self, inst: Inst, lc: LibCall, sig: &Signature, args: &[Value]) {
-        let mut regs = Vec::new();
-        let mut args = args.iter().copied();
-        let mut uses = PRegSet::EMPTY;
-        for (i, param) in sig.params.iter().enumerate() {
-            let value = self.reg(args.next().unwrap());
-            let (value, ty, preg) = if param.ty == Type::I128 {
-                let high = self.reg(args.next().unwrap());
-                let slot = self.scratch_slot(16, 16);
-                self.emit(MInst::Store { op: StoreOp::Q64, rs: value, mem: AMode::Slot { slot, off: 0 } });
-                self.emit(MInst::Store { op: StoreOp::Q64, rs: high, mem: AMode::Slot { slot, off: 8 } });
-                let ptr = self.new_int();
-                self.emit(MInst::Lea { sz: Sz::Q, rd: ptr, mem: AMode::Slot { slot, off: 0 } });
-                (ptr, Type::PTR, crate::abi::WIN_ARGS[i])
-            } else {
-                (value, param.ty, xmm(i as u8))
-            };
-            uses.insert(preg);
-            regs.push(copy_inst(ty, rr(preg), value));
-        }
-        for mi in regs { self.emit(mi); }
-        self.c.has_calls = true;
-        self.c.outgoing_size = self.c.outgoing_size.max(32);
-        let info = self.add_info(CallInfo { uses, defs: PRegSet::EMPTY.with(xmm(0)), clobbers: call_clobbers(self.c.win64), ..Default::default() });
-        self.emit(MInst::Call { target: RelocTarget::LibCall(lc), info });
-        if sig.returns[0].ty == Type::I128 {
-            let slot = self.scratch_slot(16, 16);
-            self.emit(MInst::Store { op: StoreOp::V128, rs: rr(xmm(0)), mem: AMode::Slot { slot, off: 0 } });
-            for (k, v) in self.f.inst_results(inst).enumerate() {
-                if self.c.uses[v.index()] > 0 {
-                    let rd = self.vreg(v);
-                    self.emit(MInst::Load { op: LoadOp::Q64, rd, mem: AMode::Slot { slot, off: 8 * k as i32 } });
-                }
-            }
-        } else {
-            self.emit_call_results(inst, &[xmm(0)]);
-        }
-    }
-
     fn mem_libcall(&mut self, lc: LibCall, d: Reg, s: Reg, l: Reg) {
-        let [dst, src, len] = if self.c.win64 {
-            self.c.outgoing_size = self.c.outgoing_size.max(32);
-            [RCX, RDX, R8]
-        } else {
-            [RDI, RSI, RDX]
-        };
+        let [dst, src, len] = [RDI, RSI, RDX];
         self.emit(MInst::Mov { rd: rr(dst), rm: d });
         self.emit(MInst::Mov { rd: rr(src), rm: s });
         self.emit(MInst::Mov { rd: rr(len), rm: l });
         self.c.has_calls = true;
         let uses = PRegSet::EMPTY.with(dst).with(src).with(len);
-        let info = self.add_info(CallInfo { uses, defs: PRegSet::EMPTY.with(RAX), clobbers: call_clobbers(self.c.win64), ..Default::default() });
+        let info = self.add_info(CallInfo { uses, defs: PRegSet::EMPTY.with(RAX), clobbers: caller_saved(), ..Default::default() });
         self.emit(MInst::Call { target: RelocTarget::LibCall(lc), info });
     }
 }
@@ -3605,7 +3464,7 @@ block0(v0: i8):
         .unwrap();
         let (_, f) = m.defined_funcs().next().unwrap();
         let mut c = super::super::LowerCtx::default();
-        Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
         assert!(!c.insts.iter().any(|i| matches!(i, MInst::Setcc { .. })), "{:?}", c.insts);
         assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::Cmov { .. })).count(), 1, "{:?}", c.insts);
     }
@@ -3618,7 +3477,7 @@ block0(v0: i8):
         forge_ir::verify::verify_module(&m).unwrap();
         let (_, f) = m.defined_funcs().next().unwrap();
         let mut c = super::super::LowerCtx::default();
-        Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
         for mb in &c.mblocks {
             let (start, end) = (mb.start as usize, mb.end as usize);
             let mut def_at = std::collections::HashMap::new();
@@ -3801,7 +3660,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             let hints: Vec<_> = c.insts.iter().filter(|i| matches!(i, MInst::Prefetch { hint, .. } if *hint == expected)).collect();
             assert_eq!(hints.len(), 1);
@@ -3829,7 +3688,7 @@ block1(v6: i64, v7: i64):
                 b.ret(&[r]);
                 b.seal_all_blocks();
                 let mut c = super::super::LowerCtx::default();
-                Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+                Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
                 assert!(!c.has_calls);
                 assert_eq!(c.insts.iter().filter(|i| matches!(i,
                     MInst::VAluImm { op, imm, .. } if *op == expected && *imm == predicate)).count(), 1);
@@ -3855,7 +3714,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             let native = c.insts.iter().filter(|i| match i {
                 MInst::VAlu { op, comm: false, rn, rm, .. } => scalar && *op == expected && rn == rm,
@@ -3884,7 +3743,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VUn { op, .. } if *op == expected)).count(), 1);
         }
@@ -3917,7 +3776,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             assert_eq!(c.insts.iter().filter(|i| matches!(i,
                 MInst::CvtFToSi { truncate: t, isz: iz, fsz: fz, .. }
@@ -3951,7 +3810,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             assert_eq!(c.insts.iter().filter(|i| matches!(i,
                 MInst::VAlu { op, comm: false, .. } if *op == expected)).count(), 1);
@@ -3986,7 +3845,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             assert_eq!(c.insts.iter().filter(|i| matches!(i,
                 MInst::VAlu { op, comm: false, .. } if *op == expected)).count(), 1);
@@ -4011,7 +3870,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r2]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VUn { op: sse::AESIMC, .. })).count(), 1);
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VUnImm { op: sse::AESKEYGENASSIST, imm: 27, .. })).count(), 1);
@@ -4034,7 +3893,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VAluImm { op: sse::SHA1RNDS4, imm: k, .. } if *k == imm)).count(), 1);
         }
@@ -4055,7 +3914,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::Sha256Rnds2 { .. })).count(), 1);
         }
@@ -4082,43 +3941,11 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             let crcs: Vec<_> = c.insts.iter().filter(|i| matches!(i, MInst::Crc32 { sz, .. } if *sz == expected)).collect();
             assert_eq!(crcs.len(), 1);
             assert!(crcs[0].keeps_flags());
-        }
-    }
-
-    #[test]
-    fn raw_call_records_the_call_abi() {
-        for (target_win64, cc, want_win64) in [
-            (false, forge_ir::CallConv::Default, false),
-            (true, forge_ir::CallConv::Default, true),
-            (false, forge_ir::CallConv::Win64, true),
-            (true, forge_ir::CallConv::SysV64, false),
-        ] {
-            let mut sig = Signature::new(&[Type::I32, Type::I32], &[Type::I64, Type::I64]);
-            sig.call_conv = cc;
-            let mut decls = ModuleDecls::default();
-            let callee = decls.declare_func("__forge_x86_cpuid", sig, forge_ir::Linkage::Import);
-            let mut f = Function::new("test", Signature::new(&[Type::I32, Type::I32], &[]));
-            let mut ssa = forge_ir::builder::SsaState::default();
-            let mut b = forge_ir::builder::FunctionBuilder::new(&mut f, &mut ssa);
-            let entry = b.create_block();
-            let leaf = b.append_block_param(entry, Type::I32);
-            let subleaf = b.append_block_param(entry, Type::I32);
-            b.switch_to_block(entry);
-            let _ = b.call(callee, &[leaf, subleaf], &[Type::I64, Type::I64]);
-            b.ret(&[]);
-            b.seal_all_blocks();
-            let mut c = super::super::LowerCtx { win64: target_win64, ..Default::default() };
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: !target_win64, cur_block: 0, cur_pos: 0 }.run().unwrap();
-            let raw: Vec<_> = c.insts.iter().filter_map(|i| match *i {
-                MInst::RawCall { kind, win64_args, .. } => Some((kind, win64_args)),
-                _ => None,
-            }).collect();
-            assert_eq!(raw, vec![(0, want_win64)], "{cc:?} on target_win64={target_win64}");
         }
     }
 
@@ -4150,7 +3977,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             let bmis: Vec<_> = c.insts.iter().filter(|i| matches!(i, MInst::Bmi { op, sz, .. } if *op == expected_op && *sz == expected_sz)).collect();
             assert_eq!(bmis.len(), 1, "{name}");
@@ -4188,7 +4015,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VAlu { op, comm: false, .. } if *op == expected)).count(), 1, "{name}");
         }
@@ -4213,7 +4040,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             let count = c.insts.iter().filter(|i| match (i, expected_imm) {
                 (MInst::VUn { op, .. }, None) => *op == expected_op,
@@ -4247,7 +4074,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[r]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{name} must not impose call clobbers");
             assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::VAluImm { op, imm, .. } if *op == expected_op && *imm == expected_imm)).count(), 1, "{name}");
         }
@@ -4258,7 +4085,7 @@ block1(v6: i64, v7: i64):
         forge_ir::verify::verify_module(&module).unwrap_or_else(|e| panic!("{e}\n{ir}"));
         let (_, f) = module.defined_funcs().next().unwrap();
         let mut c = super::super::LowerCtx::default();
-        Lower { f, decls: &module.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f, decls: &module.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
         c
     }
 
@@ -4473,7 +4300,7 @@ block0(s: f64, v: v128):
 
             // The feature implies AVX and nothing of AVX2.
             let mut c = super::super::LowerCtx { avx: true, vpclmulqdq: true, ymm: true, ..Default::default() };
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             let multiplies: Vec<(u8, bool)> = c
                 .insts
@@ -4488,7 +4315,7 @@ block0(s: f64, v: v128):
             // AVX2 does not provide the instruction, and it needs the AVX state.
             for (avx, avx2) in [(true, true), (true, false), (false, false)] {
                 let mut c = super::super::LowerCtx { avx, avx2, ymm: avx, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
+                let err = Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
                 assert!(matches!(err, CodegenError::Unsupported(_)), "avx={avx} avx2={avx2}: {err:?}");
             }
         }
@@ -4650,7 +4477,7 @@ block0(s: f64, v: v128):
                 ymm: needs_avx && uses_v256,
                 ..Default::default()
             };
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }
                 .run()
                 .unwrap_or_else(|e| panic!("failed to lower `{sym}`: {e}"));
 
@@ -4658,7 +4485,7 @@ block0(s: f64, v: v128):
             // must be rejected when only AVX and AVX2 are enabled.
             if needs_vpclmulqdq {
                 let mut avx2_only = super::super::LowerCtx { avx: true, avx2: true, ymm: uses_v256, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut avx2_only, darwin: true, cur_block: 0, cur_pos: 0 }
+                let err = Lower { f: &f, decls: &decls, c: &mut avx2_only, cur_block: 0, cur_pos: 0 }
                     .run()
                     .expect_err(&format!("`{sym}` must be rejected without vpclmulqdq"));
                 assert!(matches!(err, CodegenError::Unsupported(_)), "`{sym}`: expected Unsupported, got {err:?}");
@@ -4672,7 +4499,7 @@ block0(s: f64, v: v128):
             // Strict AVX2 gating: every AVX2-only intrinsic must be rejected under AVX1-only.
             if needs_avx2 {
                 let mut avx1_only = super::super::LowerCtx { avx: true, avx2: false, ymm: uses_v256, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut avx1_only, darwin: true, cur_block: 0, cur_pos: 0 }
+                let err = Lower { f: &f, decls: &decls, c: &mut avx1_only, cur_block: 0, cur_pos: 0 }
                     .run()
                     .expect_err(&format!("AVX2 intrinsic `{sym}` must be rejected without avx2"));
                 assert!(matches!(err, CodegenError::Unsupported(_)), "`{sym}`: expected Unsupported, got {err:?}");
@@ -4693,13 +4520,11 @@ block0(s: f64, v: v128):
             if spec.pure {
                 assert!(!c.has_calls, "pure intrinsic `{sym}` must not mark has_calls");
                 assert!(!has_call_or_mem, "pure intrinsic `{sym}` lowered to call/mem: {:?}", c.insts);
-                if !c.win64 {
-                    assert!(
-                        !c.insts.iter().any(|i| matches!(i, MInst::Load { .. } | MInst::Store { .. })),
-                        "pure intrinsic `{sym}` unexpectedly emitted memory ops: {:?}",
-                        c.insts
-                    );
-                }
+                assert!(
+                    !c.insts.iter().any(|i| matches!(i, MInst::Load { .. } | MInst::Store { .. })),
+                    "pure intrinsic `{sym}` unexpectedly emitted memory ops: {:?}",
+                    c.insts
+                );
             } else {
                 assert!(
                     c.has_calls || has_call_or_mem,
@@ -4710,11 +4535,11 @@ block0(s: f64, v: v128):
             // Verify FMA intrinsics strictly fail without `+fma`, and AVX-only intrinsics fail without `+avx`.
             if needs_fma {
                 let mut no_fma = super::super::LowerCtx { avx: true, avx2: true, fma: false, ymm: uses_v256, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut no_fma, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
+                let err = Lower { f: &f, decls: &decls, c: &mut no_fma, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
                 assert!(matches!(err, CodegenError::Unsupported(_)), "`{sym}` must fail without +fma, got {err:?}");
             } else if needs_avx {
                 let mut no_avx = super::super::LowerCtx { avx: false, avx2: false, fma: false, ymm: false, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut no_avx, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
+                let err = Lower { f: &f, decls: &decls, c: &mut no_avx, cur_block: 0, cur_pos: 0 }.run().unwrap_err();
                 assert!(matches!(err, CodegenError::Unsupported(_)), "`{sym}` must fail without +avx, got {err:?}");
             }
         }

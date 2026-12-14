@@ -10,7 +10,7 @@ fn an_unknown_store_command_lists_every_subcommand() {
     assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
     let err = String::from_utf8_lossy(&out.stderr);
     // `explain` is a subcommand too (`forge store explain PACKAGE`), and was missing.
-    for command in ["status", "gc", "verify", "path", "config", "explain", "s3"] {
+    for command in ["status", "gc", "verify", "path", "config", "explain"] {
         assert!(err.contains(command), "`{command}`: {err}");
     }
 }

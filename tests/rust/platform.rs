@@ -7,9 +7,6 @@ use std::ffi::{c_char, c_double, c_int, c_long, c_void};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU16, AtomicU64, AtomicUsize, Ordering::*};
 
-// The UCRT implements snprintf inline for C callers. Its compatibility
-// archive supplies the external function used by this Rust declaration.
-#[cfg_attr(target_env = "msvc", link(name = "legacy_stdio_definitions", kind = "static", modifiers = "-bundle"))]
 unsafe extern "C" {
     fn snprintf(buf: *mut c_char, n: usize, fmt: *const c_char, ...) -> c_int;
 }
@@ -106,14 +103,6 @@ fn allocator_layouts() {
 
 fn main() {
     allocator_layouts();
-    #[cfg(all(windows, target_arch = "x86_64", target_env = "gnu"))]
-    {
-        // Keep the std archive members for both native libraries reachable.
-        std::hint::black_box(std::env::home_dir());
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        listener.accept().unwrap();
-    }
     // Thread-locals: each thread sees its own copy, initialized from the image.
     println!("main tls {} {}", bump(1), bump(10));
     let shared = Arc::new(AtomicU64::new(0));

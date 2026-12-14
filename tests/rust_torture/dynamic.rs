@@ -216,7 +216,6 @@ fn main() {
     }
     drop(h);
     if cfg!(panic = "abort") {
-        // wasm32-wasip1: a panic aborts, nothing to catch.
         println!("unwind skip");
         return;
     }

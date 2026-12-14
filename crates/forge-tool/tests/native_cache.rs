@@ -1,5 +1,4 @@
 //! The built-in C object cache, through an alias of the forge binary.
-#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -22,14 +21,20 @@ impl Fixture {
     /// `cc` is an alias of forge, and the compiler behind it a program that
     /// notes each run and calls the system's.
     fn new(name: &str) -> Fixture {
-        Fixture::new_with_options(name, false)
+        Fixture::new_with_options(name, false, false)
     }
 
     fn new_without_prefix_map(name: &str) -> Fixture {
-        Fixture::new_with_options(name, true)
+        Fixture::new_with_options(name, true, false)
     }
 
-    fn new_with_options(name: &str, reject_prefix_map: bool) -> Fixture {
+    /// As where the assembler compresses debug sections by default.
+    #[cfg(target_os = "linux")]
+    fn new_compressing_debug_sections(name: &str) -> Fixture {
+        Fixture::new_with_options(name, true, true)
+    }
+
+    fn new_with_options(name: &str, reject_prefix_map: bool, compress_debug: bool) -> Fixture {
         let dir = std::env::temp_dir().join(format!("forge-native-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let (wrappers, tools) = (dir.join("cache/native-wrappers/x"), dir.join("tools"));
@@ -44,6 +49,13 @@ impl Fixture {
         } else {
             ""
         };
+        // Some assemblers compress debug sections by default, which hides
+        // the paths the tests look for. Mach-O has no such thing.
+        let compression = match (cfg!(target_os = "linux"), compress_debug) {
+            (false, _) => "",
+            (true, false) => "args[argc] = \"-gz=none\";\n",
+            (true, true) => "args[argc] = \"-gz=zlib\";\n",
+        };
         fs::write(
             &counter,
             format!(
@@ -56,7 +68,10 @@ impl Fixture {
                  FILE *a = fopen(\"{}\", \"a\");\n\
                  for (int i = 1; i < argc; i++) {{ fprintf(a, \"%s%s\", i > 1 ? \" \" : \"\", argv[i]); }}\n\
                  fprintf(a, \"\\n\"); fclose(a);\n\
-                 argv[0] = \"/usr/bin/cc\"; execv(argv[0], argv); return 127; }}\n",
+                 char *args[argc + 2];\n\
+                 memcpy(args, argv, argc * sizeof *argv); args[argc] = args[argc + 1] = NULL;\n\
+                 {compression}\
+                 args[0] = \"/usr/bin/cc\"; execv(args[0], args); return 127; }}\n",
                 dir.join("runs").display(),
                 dir.join("argvs").display(),
             ),
@@ -265,6 +280,31 @@ fn compiler_without_file_prefix_map_falls_back_without_leaking_paths() {
     build("one", "-g0");
     build("two", "-g0");
     assert_eq!(f.compilations(), 3);
+}
+
+// Mach-O objects have no compressed sections.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_path_in_a_compressed_debug_section_keeps_an_object_in_its_worktree() {
+    let f = Fixture::new_compressing_debug_sections("compressed-debug");
+    f.write("a.c", "#include \"gen.h\"\n");
+    let build = |worktree: &str| {
+        let out = f.out(worktree);
+        fs::write(out.join("gen.h"), "int twice(int x) { int y = x * 2; return y; }\n").unwrap();
+        let object = out.join("a.o");
+        let include = format!("-I{}", out.display());
+        let res = f.cc(&["-g", &include, "-c", "a.c", "-o", object.to_str().unwrap()], &[("OUT_DIR", &out)]);
+        assert!(res.status.success(), "{}", String::from_utf8_lossy(&res.stderr));
+        fs::read(object).unwrap()
+    };
+    let one = build("one");
+    let needle = f.dir.join("one");
+    let needle = needle.to_str().unwrap().as_bytes();
+    assert!(!one.windows(needle.len()).any(|w| w == needle), "not compressed");
+    build("two");
+    assert_eq!(f.compilations(), 2);
+    build("two");
+    assert_eq!(f.compilations(), 2);
 }
 
 #[test]

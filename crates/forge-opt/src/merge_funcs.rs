@@ -6,44 +6,15 @@
 //! again after that pipeline, where those facts no longer block a match.
 //! `FORGE_NO_ICF` turns both off. Direct-only duplicates can share an entry
 //! point. A body specialized on one callee can also be shared through
-//! wrappers that bind that callee to an extra pointer argument (on wasm32
-//! only a callee the module defines: [`bindable_callee`]). Bodies that
+//! wrappers that bind that callee to an extra pointer argument. Bodies that
 //! differ in a few constants or symbol addresses share one that takes them as
 //! arguments. `FORGE_NO_PARAM_MERGE=1` turns off both kinds of shared body.
-//! A function that leaves with a guaranteed tail call keeps its body
-//! ([`MustTail`]).
 use std::hash::{Hash, Hasher};
 use std::sync::{OnceLock, atomic::{AtomicUsize, Ordering}};
 
 use forge_ir::*;
 use rustc_hash::{FxHashMap, FxHasher};
 use smallvec::SmallVec;
-
-/// The marker of a guaranteed WebAssembly tail call (Rust's `become`,
-/// `forge_ir::wasm_intrinsic::MUSTTAIL`), to find the functions that leave
-/// with one.
-///
-/// No entry point may stand in for such a function: a forwarding thunk, or
-/// one that binds the constants and callees of a shared body, is a call and
-/// a `return`, which keeps a frame where the `become` was to free one, once
-/// for every round of a cycle of them. (Only a module with `tail-call` makes
-/// that call a tail call too; a function may enable the feature for itself,
-/// or be linked into a module without it.) So these functions keep their
-/// bodies, and a shared body never holds a marker, whose callee stays the
-/// literal `symbol_addr` the backend needs for a `return_call`.
-#[derive(Clone, Copy)]
-struct MustTail(Option<FuncId>);
-
-impl MustTail {
-    fn new(decls: &ModuleDecls) -> Self {
-        Self(decls.func_by_name(forge_ir::wasm_intrinsic::MUSTTAIL).filter(|&id| decls.func(id).linkage == Linkage::Import))
-    }
-
-    /// Whether `f` holds a guaranteed tail call.
-    fn in_body(self, f: &Function) -> bool {
-        self.0.is_some_and(|marker| f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Call { callee, .. } if callee == marker)))
-    }
-}
 
 /// Deduplicate identical local anonymous read-only data allocations
 /// (`__forge_alloc.*`) across crates in a whole-program module before
@@ -510,7 +481,6 @@ fn merge_direct_duplicates_impl(m: &mut Module, pre_late: bool) {
     }
     let mut canonical: Vec<_> = (0..nf).map(FuncId::new).collect();
     let mut thunks: Vec<(FuncId, FuncId)> = Vec::new();
-    let musttail = MustTail::new(&m.decls);
     for grp in multi {
         // Prefer an address-taken member as representative so non-address-taken
         // duplicates can be deleted outright without adding a thunk.
@@ -527,9 +497,6 @@ fn merge_direct_duplicates_impl(m: &mut Module, pre_late: bool) {
                 && f.sig.variadic_from.is_none()
                 && f.sig.call_conv == CallConv::default()
                 && !f.sig.params.iter().any(|p| matches!(p.purpose, ArgPurpose::ByVal { .. }))
-                // Named by its address, a duplicate that leaves with a
-                // guaranteed tail call keeps its body.
-                && !musttail.in_body(f)
             {
                 thunks.push((dup, rep));
             }
@@ -545,7 +512,7 @@ fn merge_direct_duplicates_impl(m: &mut Module, pre_late: bool) {
     for (dup, rep) in thunks {
         let d = m.decls.func(dup);
         let old = m.body(dup).unwrap();
-        let mut thunk = Function::new_with_ptr(d.name.clone(), d.sig.clone(), m.decls.ptr_32);
+        let mut thunk = Function::new(d.name.clone(), d.sig.clone());
         thunk.aarch64_fp16 = old.aarch64_fp16;
         thunk.stack_protector = old.stack_protector;
         thunk.opt_cap = old.opt_cap;
@@ -643,7 +610,6 @@ fn merge_parameterized(m: &mut Module) -> bool {
 /// `forge.shared.*` helper.
 fn merge_shared_callees_with_uses(m: &mut Module, cached_uses: Option<Uses>, allow_warm: bool) {
     let uses = cached_uses.unwrap_or_else(|| Uses::new(m));
-    let musttail = MustTail::new(&m.decls);
     let candidates: Vec<(FuncId, &Function, &FuncDecl)> = m
         .defined_funcs()
         .filter_map(|(id, f)| {
@@ -662,8 +628,6 @@ fn merge_shared_callees_with_uses(m: &mut Module, cached_uses: Option<Uses>, all
                 || f.sig.params.len() >= 7
                 || f.sig.params.iter().any(|p| matches!(p.purpose, ArgPurpose::ByVal { .. }))
                 || decl.linkage != Linkage::Local
-                // Every member becomes a thunk.
-                || musttail.in_body(f)
             {
                 return None;
             }
@@ -875,7 +839,7 @@ fn merge_shared_callees_with_uses(m: &mut Module, cached_uses: Option<Uses>, all
         // Reserve callee parameters first to match the thunk argument order.
         let mut indirect = Vec::new();
         for slots in &call_slots {
-            let ptr_ty = body.ptr_ty();
+            let ptr_ty = Type::I64;
             let p = body.append_block_param(entry, ptr_ty);
             body.sig.params.push(AbiParam::new(ptr_ty));
             let target_sig = m.decls.func(rep_sk.calls[slots[0]].1).sig.clone();
@@ -940,11 +904,11 @@ fn merge_shared_callees_with_uses(m: &mut Module, cached_uses: Option<Uses>, all
         for &si in &group_si {
             let (id, ref sk) = skels[si];
             let d = m.decls.func(id);
-            let mut thunk = Function::new_with_ptr(d.name.clone(), d.sig.clone(), m.decls.ptr_32);
+            let mut thunk = Function::new(d.name.clone(), d.sig.clone());
             (thunk.aarch64_fp16, thunk.stack_protector) = fp16;
             let b = thunk.append_block();
             let mut vals: Vec<_> = d.sig.params.iter().map(|p| thunk.append_block_param(b, p.ty)).collect();
-            let ptr_ty = thunk.ptr_ty();
+            let ptr_ty = Type::I64;
             for slots in &call_slots {
                 let target = sk.calls[slots[0]].1;
                 let p = thunk.make_inst(InstData::SymbolAddr { sym: Symbol::Func(target), offset: 0 }, &[ptr_ty]);
@@ -993,17 +957,10 @@ fn variant_slot(d: InstData) -> bool {
 /// calls, from its callers as a pointer argument, and call it indirectly.
 ///
 /// Not a variadic function, nor a backend pseudo-op (`__forge_*`), which
-/// only a direct call reaches. Nor, on wasm32, a function the module does
-/// not define (#1183): its address is a slot in the function table holding
-/// the import itself, and tools change an import's type after the link
-/// while fixing only the direct calls of it. wasm-bindgen gives a `JsValue`
-/// parameter the type `externref` and moves those calls to a shim, so a
-/// `call_indirect` that still passes an `i32` traps (`function signature
-/// mismatch`). Such a call stays direct, as it is in the source: functions
-/// that differ in it are no longer alike.
+/// only a direct call reaches.
 fn bindable_callee(decls: &ModuleDecls, callee: FuncId) -> bool {
     let cd = decls.func(callee);
-    cd.sig.variadic_from.is_none() && !cd.name.starts_with("__forge_") && (cd.linkage.is_definition() || !decls.ptr_32)
+    cd.sig.variadic_from.is_none() && !cd.name.starts_with("__forge_")
 }
 
 /// Blank `d`'s value operands and remap block targets to layout indices so
@@ -1084,8 +1041,6 @@ impl Skeleton {
         }
         // Lowering uses a literal length to expand small memory operations inline,
         // and x86-64 inline `asm!` `sym` operands require literal `symbol_addr`s.
-        // (No candidate holds the marker of a guaranteed WebAssembly tail call,
-        // which names its callee by one too: [`MustTail`].)
         let mut fixed = BitSet::new(f.insts.len());
         for (_, i) in f.layout_insts() {
             match *f.inst(i) {
@@ -1376,7 +1331,6 @@ impl Uses {
 /// in cold blocks or cold functions. Returns whether anything changed.
 fn merge_parameterized_with_uses(m: &mut Module, allow_warm: bool) -> (bool, Uses) {
     let uses = Uses::new(m);
-    let musttail = MustTail::new(&m.decls);
     let candidates: Vec<_> = m
         .defined_funcs()
         .filter_map(|(id, f)| {
@@ -1395,8 +1349,6 @@ fn merge_parameterized_with_uses(m: &mut Module, allow_warm: bool) -> (bool, Use
                 || f.sig.call_conv != CallConv::default()
                 || f.sig.params.len() >= MAX_REG_ARGS
                 || f.entry_block().is_none()
-                // A member whose address escapes becomes a thunk.
-                || musttail.in_body(f)
             {
                 return None;
             }
@@ -1615,7 +1567,7 @@ fn merge_parameterized_with_uses(m: &mut Module, allow_warm: bool) -> (bool, Use
     }
     for (id, helper, extra_args, returns, fp16) in deferred_thunks {
         let d = m.decls.func(id);
-        let mut thunk = Function::new_with_ptr(d.name.clone(), d.sig.clone(), m.decls.ptr_32);
+        let mut thunk = Function::new(d.name.clone(), d.sig.clone());
         (thunk.aarch64_fp16, thunk.stack_protector) = fp16;
         let b = thunk.append_block();
         let mut vals: Vec<_> = d.sig.params.iter().map(|p| thunk.append_block_param(b, p.ty)).collect();
@@ -2366,9 +2318,6 @@ block0:
         }
     }
 
-    /// `clear0` and `clear1` as wasm-bindgen imports them (`#[wasm_bindgen]
-    /// extern "C"` items such as `js_sys::Map::clear`).
-    const BINDGEN_CLEARS: &str = "decl @clear{k}(i32) import nounwind wasmimport \"__wbindgen_placeholder__\" \"__wbg_clear_{k}\"\n";
     /// `clear0` and `clear1` as plain `extern "C"` functions.
     const IMPORTED_CLEARS: &str = "decl @clear{k}(i32) import nounwind\n";
     /// `clear0` and `clear1` defined by the module.
@@ -2377,20 +2326,19 @@ block0:
     /// Two drop glues alike but for the function they hand a handle to:
     /// `drop0` calls `clear0`, `drop1` calls `clear1`, which `clears`
     /// declares (`{k}` stands for the index).
-    fn drop_glue_source(ptr32: bool, clears: &str) -> String {
-        let (mut src, ptr) = if ptr32 { (String::from("ptr32\n"), "i32") } else { (String::new(), "i64") };
-        src += "decl @release(i32) import nounwind\n";
+    fn drop_glue_source(clears: &str) -> String {
+        let mut src = String::from("decl @release(i32) import nounwind\n");
         for k in 0..2 {
             src += &clears.replace("{k}", &k.to_string());
         }
         for k in 0..2 {
-            src += &format!("func @drop{k}({ptr}) local dropglue noinline {{\nblock0(p: {ptr}):\n  v0 = load.i32 p\n");
+            src += &format!("func @drop{k}(i64) local dropglue noinline {{\nblock0(p: i64):\n  v0 = load.i32 p\n");
             for j in 1..10 {
                 src += &format!("  t{j} = imul v{}, v{}\n  v{j} = iadd t{j}, v0\n", j - 1, j - 1);
             }
             src += &format!("  call @clear{k}(v9)\n  return\n}}\n");
         }
-        src += &format!("func @driver({ptr}) export {{\nblock0(p: {ptr}):\n  call @drop0(p)\n  call @drop1(p)\n  return\n}}\n");
+        src += "func @driver(i64) export {\nblock0(p: i64):\n  call @drop0(p)\n  call @drop1(p)\n  return\n}\n";
         src
     }
 
@@ -2399,42 +2347,21 @@ block0:
     }
 
     #[test]
-    fn wasm_shared_bodies_never_bind_an_imported_callee() {
-        // Bound, `clear0` and `clear1` would be called through the function
-        // table, which would then hold both imports. wasm-bindgen gives an
-        // import that takes a `JsValue` an `externref` parameter after the
-        // link and moves only the direct calls to a shim: the table entry
-        // keeps the import, and the `call_indirect` that still passes an
-        // `i32` traps (`function signature mismatch`, #1183).
-        for clears in [BINDGEN_CLEARS, IMPORTED_CLEARS] {
-            for size_level in 0..=2 {
-                let mut m = forge_ir::parse::parse_module(&drop_glue_source(true, clears)).unwrap();
-                let before = m.to_string();
-                run_sized(&mut m, size_level);
-                forge_ir::verify::verify_module(&m).unwrap();
-                assert_eq!(m.to_string(), before, "size_level={size_level}");
+    fn shared_bodies_bind_local_and_imported_callees() {
+        for clears in [LOCAL_CLEARS, IMPORTED_CLEARS] {
+            let mut m = forge_ir::parse::parse_module(&drop_glue_source(clears)).unwrap();
+            run_sized(&mut m, 0);
+            forge_ir::verify::verify_module(&m).unwrap();
+            assert_eq!(shared_callee_helpers(&m), 1, "{m}");
+            for k in 0..2 {
+                let thunk = m.body(m.decls.func_by_name(&format!("drop{k}")).unwrap()).unwrap();
+                let bound = m.decls.func_by_name(&format!("clear{k}")).unwrap();
+                assert!(
+                    thunk.layout_insts().any(|(_, i)| matches!(*thunk.inst(i), InstData::SymbolAddr { sym: Symbol::Func(f), .. } if f == bound)),
+                    "{m}"
+                );
             }
         }
-        // A callee the module defines can still be bound: its table entry
-        // is a function of this module, with the type it was compiled with.
-        let mut m = forge_ir::parse::parse_module(&drop_glue_source(true, LOCAL_CLEARS)).unwrap();
-        run_sized(&mut m, 0);
-        forge_ir::verify::verify_module(&m).unwrap();
-        assert_eq!(shared_callee_helpers(&m), 1, "{m}");
-        for k in 0..2 {
-            let thunk = m.body(m.decls.func_by_name(&format!("drop{k}")).unwrap()).unwrap();
-            let bound = m.decls.func_by_name(&format!("clear{k}")).unwrap();
-            assert!(
-                thunk.layout_insts().any(|(_, i)| matches!(*thunk.inst(i), InstData::SymbolAddr { sym: Symbol::Func(f), .. } if f == bound)),
-                "{m}"
-            );
-        }
-        // On other targets an imported function's address is an ordinary
-        // one, and the same drop glues share a body.
-        let mut m = forge_ir::parse::parse_module(&drop_glue_source(false, IMPORTED_CLEARS)).unwrap();
-        run_sized(&mut m, 0);
-        forge_ir::verify::verify_module(&m).unwrap();
-        assert_eq!(shared_callee_helpers(&m), 1, "{m}");
     }
 
     #[test]
@@ -2453,7 +2380,7 @@ block0:
             }
             return;
         }
-        let mut m = forge_ir::parse::parse_module(&drop_glue_source(false, IMPORTED_CLEARS)).unwrap();
+        let mut m = forge_ir::parse::parse_module(&drop_glue_source(IMPORTED_CLEARS)).unwrap();
         run_sized(&mut m, 0);
         forge_ir::verify::verify_module(&m).unwrap();
         assert_eq!(shared_callee_helpers(&m).to_string(), std::env::var(CHILD).unwrap(), "{m}");
@@ -2501,133 +2428,6 @@ block0:
                     }
                 }
             }
-        }
-    }
-
-    /// `f0..f2`, alike but for `differ` (the function they `become`, an
-    /// integer constant, or a function they call) and each leaving with a
-    /// guaranteed tail call when `marker` is the marker's name; `escaping`
-    /// puts their addresses in a table.
-    fn become_source(marker: &str, differ: &str, escaping: bool) -> String {
-        let mut src = format!("ptr32\ndecl @{marker}(i32) -> i32 import nounwind\ndecl @effect(i32) -> i32 import\n");
-        let pick = |what: &str, k: usize| if differ == what { k } else { 0 };
-        for k in 0..3 {
-            src += &format!("decl @g{k}(i32) -> i32, i32 import\n");
-            src += &format!("func @leaf{k}(i32) -> i32 local noinline {{\nblock0(x: i32):\n  c = iconst.i32 {}\n  y = imul x, c\n  z = call @effect(y)\n  return z\n}}\n", k + 2);
-        }
-        for k in 0..3 {
-            src += &format!("func @f{k}(i32) -> i32, i32 local cold {{\n  sig0 = (i32) -> i32, i32\nblock0(x: i32):\n");
-            src += &format!("  c = iconst.i32 {}\n  v0 = iadd x, c\n", 3 + 7 * pick("constant", k));
-            for j in 1..10 {
-                src += &format!("  v{j} = imul v{}, x\n", j - 1);
-            }
-            src += &format!("  w = call @leaf{}(v9)\n  a = symbol_addr @g{}\n  p = call @{marker}(a)\n", pick("call", k), pick("callee", k));
-            src += "  u, v = call_indirect sig0, p(w)\n  return u, v\n}\n";
-        }
-        if escaping {
-            src += "data @table local rodata align 4 zero 12 reloc 0 @f0 reloc 4 @f1 reloc 8 @f2\n";
-        }
-        src += "func @caller(i32) -> i32 export {\nblock0(x: i32):\n  a, a2 = call @f0(x)\n  b, b2 = call @f1(a)\n  c, c2 = call @f2(b)\n  return c\n}\n";
-        src
-    }
-
-    fn holds_guaranteed_tail_call(m: &Module, name: &str) -> bool {
-        let f = m.body(m.decls.func_by_name(name).unwrap()).unwrap();
-        f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Call { .. }) && crate::util::is_musttail_call(f, &m.decls, i))
-    }
-
-    #[test]
-    fn functions_with_a_guaranteed_tail_call_keep_their_bodies() {
-        // Merged, the function a `become` names would be a parameter of the
-        // shared body (a `return_call_indirect`), and an entry point whose
-        // address is taken a plain call of that body: a frame the `become`
-        // was to free, in every function that enables `tail-call` for
-        // itself in a module without it.
-        let shared = |m: &Module| {
-            m.defined_funcs().any(|(id, _)| {
-                let name = &m.decls.func(id).name;
-                name.starts_with("forge.param.") || name.starts_with("forge.shared.")
-            })
-        };
-        for differ in ["callee", "constant", "call"] {
-            for escaping in [false, true] {
-                for (whole, size_level) in [(true, 0), (false, 1), (true, 2)] {
-                    let mut m = forge_ir::parse::parse_module(&become_source(forge_ir::wasm_intrinsic::MUSTTAIL, differ, escaping)).unwrap();
-                    m.decls.whole_program = whole;
-                    forge_ir::verify::verify_module(&m).unwrap();
-                    let before = m.to_string();
-                    run_sized(&mut m, size_level);
-                    forge_ir::verify::verify_module(&m).unwrap();
-                    let at = format!("differ={differ} escaping={escaping} size_level={size_level} whole={whole}\n{m}");
-                    assert!(!shared(&m), "{at}");
-                    for k in 0..3 {
-                        assert!(holds_guaranteed_tail_call(&m, &format!("f{k}")), "f{k} lost its tail call: {at}");
-                    }
-                    assert_eq!(m.to_string(), before, "{at}");
-                }
-                // It is the marker that keeps them apart: around any other
-                // opaque call the same functions share one body, behind an
-                // entry point each where their addresses are taken.
-                let mut m = forge_ir::parse::parse_module(&become_source("opaque", differ, escaping)).unwrap();
-                m.decls.whole_program = true;
-                run_sized(&mut m, 2);
-                forge_ir::verify::verify_module(&m).unwrap();
-                assert!(shared(&m), "differ={differ} escaping={escaping}\n{m}");
-                if escaping || differ == "call" {
-                    for k in 0..3 {
-                        let thunk = m.body(m.decls.func_by_name(&format!("f{k}")).unwrap()).unwrap();
-                        assert!(thunk.num_live_insts() <= 4, "differ={differ} escaping={escaping}\n{m}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn address_taken_duplicates_with_a_guaranteed_tail_call_keep_their_bodies() {
-        // `v0` and `v1` are the same function twice, both in a table: `v1`
-        // would shrink to a call of `v0` and a return.
-        let module = |marker: &str| {
-            let mut src = format!("ptr32\ndecl @{marker}(i32) -> i32 import nounwind\ndecl @g(i32) -> i32 import\n");
-            for name in ["v0", "v1", "v2"] {
-                src += &format!("func @{name}(i32) -> i32 local {{\n  sig0 = (i32) -> i32\nblock0(x: i32):\n  v0 = iadd x, x\n");
-                for j in 1..12 {
-                    src += &format!("  v{j} = imul v{}, x\n", j - 1);
-                }
-                src += &format!("  a = symbol_addr @g\n  p = call @{marker}(a)\n  r = call_indirect sig0, p(v11)\n  return r\n}}\n");
-            }
-            src += "data @vtable local rodata align 4 zero 8 reloc 0 @v0 reloc 4 @v1\n";
-            src += "func @driver(i32) -> i32 export {\nblock0(x: i32):\n  a = call @v1(x)\n  b = call @v2(a)\n  return b\n}\n";
-            let mut m = forge_ir::parse::parse_module(&src).unwrap();
-            m.decls.whole_program = true;
-            forge_ir::verify::verify_module(&m).unwrap();
-            m
-        };
-        for pre_late in [true, false] {
-            let merge = |m: &mut Module| if pre_late { merge_direct_duplicates_pre_late(m) } else { merge_direct_duplicates(m) };
-            let mut m = module(forge_ir::wasm_intrinsic::MUSTTAIL);
-            merge(&mut m);
-            forge_ir::verify::verify_module(&m).unwrap();
-            let [v0, v1, v2] = ["v0", "v1", "v2"].map(|name| m.decls.func_by_name(name).unwrap());
-            for name in ["v0", "v1"] {
-                assert!(holds_guaranteed_tail_call(&m, name), "pre_late={pre_late}: {name} lost its tail call\n{m}");
-            }
-            // The duplicate nothing names by its address has no entry point to keep.
-            assert!(m.body(v2).is_none(), "pre_late={pre_late}\n{m}");
-            let driver = m.body(m.decls.func_by_name("driver").unwrap()).unwrap();
-            let called: Vec<_> = driver.layout_insts().filter_map(|(_, i)| match *driver.inst(i) {
-                InstData::Call { callee, .. } => Some(callee),
-                _ => None,
-            }).collect();
-            assert_eq!(called, [v0, v0], "pre_late={pre_late}\n{m}");
-            assert!(m.body(v1).is_some());
-
-            // Without the marker `v1` is that call and return.
-            let mut m = module("opaque");
-            merge(&mut m);
-            forge_ir::verify::verify_module(&m).unwrap();
-            let thunk = m.body(m.decls.func_by_name("v1").unwrap()).unwrap();
-            assert_eq!(thunk.num_live_insts(), 2, "pre_late={pre_late}\n{m}");
         }
     }
 

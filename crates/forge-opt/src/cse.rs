@@ -2149,7 +2149,7 @@ fn merge_loads(
             let addr = match m.loc.base {
                 Base::Val(v) => v,
                 Base::Slot(slot) => {
-                    let ptr_ty = f.ptr_ty();
+                    let ptr_ty = Type::I64;
                     let (i, v) = make1(f, InstData::StackAddr { slot, offset: 0 }, ptr_ty);
                     let insts = &mut f.blocks[p.index()].insts;
                     insts.insert(insts.len() - 1, i);
@@ -3611,7 +3611,7 @@ fn forward_vector(f: &mut Function, mem: &[MemFact], l: &Loc, ty: Type, out: &mu
 /// known base (there it is exactly whether the ranges overlap).
 #[inline]
 fn may_alias_at(alias: &AliasInfo, b: Block, at: Inst, a: &Loc, c: &Loc) -> bool {
-    if a.base == c.base && a.base != Base::Unknown { a.overlaps(c, alias.ptr_32) } else { alias.may_alias_at(b, at, a, c) }
+    if a.base == c.base && a.base != Base::Unknown { a.overlaps(c) } else { alias.may_alias_at(b, at, a, c) }
 }
 
 fn push_fact(mem: &mut Vec<MemFact>, m: MemFact) {

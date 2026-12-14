@@ -1,6 +1,5 @@
 //! End-to-end integration tests for cross-worktree single-flight compilation
 //! deduplication (`v2/inflight/<ab>/<k1>.lock`).
-#![cfg(unix)]
 
 mod common;
 

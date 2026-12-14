@@ -2,7 +2,7 @@
 //!
 //! Every case is one instruction: the bytes Forge encodes for it and its
 //! Intel-syntax text. The text is assembled by the system assembler
-//! (`clang --target=x86_64-apple-darwin -c -x assembler`, LLVM's integrated
+//! (`clang --target=x86_64-unknown-linux-musl -c -x assembler`, LLVM's integrated
 //! assembler) and the bytes must be equal. Forge's bytes are then read back
 //! by `llvm-objdump`, which must decode each case as that one instruction.
 //!
@@ -504,7 +504,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn clang(src: &Path, obj: &Path) -> Option<std::process::Output> {
-    Command::new("clang").args(["--target=x86_64-apple-darwin", "-c", "-x", "assembler"]).arg(src).arg("-o").arg(obj).output().ok()
+    Command::new("clang").args(["--target=x86_64-unknown-linux-musl", "-c", "-x", "assembler"]).arg(src).arg("-o").arg(obj).output().ok()
 }
 
 fn tmp(name: &str) -> PathBuf {
@@ -546,7 +546,7 @@ fn assemble(tag: &str, lines: impl Iterator<Item = String>) -> Vec<u8> {
 /// The bytes between the symbols `fc_<i>` and `fc_<i + 1>` of `object`.
 fn case_bytes(object: &[u8], count: usize) -> Vec<Vec<u8>> {
     let file = object::File::parse(object).unwrap();
-    let text = file.section_by_name("__text").unwrap();
+    let text = file.section_by_name(".text").unwrap();
     let bytes = text.data().unwrap();
     let mut start = vec![usize::MAX; count + 1];
     for sym in file.symbols() {
@@ -574,7 +574,7 @@ fn objdump() -> Option<PathBuf> {
     let sysroot = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
     std::fs::read_dir(sysroot.join("lib/rustlib"))
         .ok()?
-        .filter_map(|e| Some(e.ok()?.path().join("bin").join(format!("llvm-objdump{}", std::env::consts::EXE_SUFFIX))))
+        .filter_map(|e| Some(e.ok()?.path().join("bin").join("llvm-objdump")))
         .find(|p| runs(p))
 }
 
@@ -595,7 +595,7 @@ fn disassemble(objdump: &Path, obj: &Path) -> HashMap<usize, Vec<String>> {
         if let Some(label) = line.strip_suffix(">:").and_then(|l| l.rsplit_once('<')).map(|(_, name)| name) {
             cur = label.trim_start_matches('_').strip_prefix("fc_").and_then(|n| n.parse::<usize>().ok());
         } else if let (Some(i), Some((_, inst))) = (cur, line.split_once(":\t").or_else(|| line.split_once(": "))) {
-            let inst = inst.split("##").next().unwrap();
+            let inst = inst.split('#').next().unwrap();
             let inst = inst.split_whitespace().collect::<Vec<_>>().join(" ");
             if !inst.is_empty() {
                 by_case.entry(i).or_default().push(inst);

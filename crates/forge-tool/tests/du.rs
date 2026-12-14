@@ -1,5 +1,4 @@
 //! `forge du` counts each inode once, like `du` does across its arguments.
-#![cfg(unix)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -349,7 +349,7 @@ pub(crate) fn report(package: &str, version: Option<&str>, records: &[(SystemTim
     };
     let mut s = String::new();
     for (newest, list) in &groups {
-        let source = newest.source.rsplit(['/', '\\']).take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+        let source = newest.source.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
         let kind = [newest.kind.as_str(), &source].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(", ");
         let kind = if kind.is_empty() { kind } else { format!(" ({kind})") };
         let (name, version, crate_name, kind) = (printable(&newest.package), printable(&newest.version), printable(&newest.crate_name), printable(&kind));

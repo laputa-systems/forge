@@ -157,13 +157,6 @@ pub struct LowerCtx {
     /// already in the block of the normal edge.
     pub invoke_call: Option<Inst>,
     pub uses_incoming_stack: bool,
-    /// Register save area between the frame record and the caller's stack
-    /// on Windows ARM64. With it the va_list cursor can cross x7 in memory.
-    pub varargs_home: bool,
-    /// Callee-saved pairs are stored lower register first (the order
-    /// Windows unwind codes describe); the other platforms use the order
-    /// of Mach-O compact unwind.
-    pub ms_frame: bool,
     /// Apple arm64 target (16 KiB hardware guard pages).
     pub darwin: bool,
     /// The stack-protector canary slot (`forge_codegen::stack_protect`):
@@ -384,8 +377,6 @@ impl<'a> Lower<'a> {
         c.outgoing_size = 0;
         c.has_calls = false;
         c.uses_incoming_stack = false;
-        c.varargs_home = self.platform == Platform::Windows && f.sig.variadic_from.is_some()
-            && f.layout_insts().any(|(_, i)| matches!(f.inst(i), InstData::VariadicStart));
         c.tail_call = None;
         c.invoke_call = None;
         c.has_stack_addr = f.sig.params.iter().any(|p| matches!(p.purpose, ArgPurpose::ByVal { .. }));

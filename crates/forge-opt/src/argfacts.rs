@@ -34,7 +34,7 @@ enum State {
 /// Adds the facts; returns the number of parameters that gained one.
 pub fn run(m: &mut Module) -> usize {
     let nf = m.decls.funcs.len();
-    let ptr_ty = m.decls.ptr_ty();
+    let ptr_ty = Type::I64;
     m.bodies.resize_with(nf, || None);
     // Local functions whose address is never taken: every call is in sight.
     let mut eligible: Vec<bool> = (0..nf)
@@ -476,7 +476,7 @@ block0(v0: i64, v9: i64):
                 modules.push(m);
             }
             for m in &modules {
-                let ptr_ty = m.decls.ptr_ty();
+                let ptr_ty = Type::I64;
                 for f in m.bodies.iter().flatten() {
                     let Some(entry) = f.entry_block() else { continue };
                     let ps: Vec<Value> = f.block_params(entry).iter().copied().filter(|&p| f.value_type(p) == ptr_ty).collect();

@@ -1,7 +1,7 @@
 //! Indirect sibling tail call (`call_indirect` in tail position) codegen tests
-//! across Darwin, Linux, and Windows ARM64 targets.
+//! across Darwin and Linux targets.
 
-use forge_codegen::{CodegenContext, CompiledFunction, Triple, UnwindInfo};
+use forge_codegen::{CodegenContext, CompiledFunction, Triple};
 use forge_ir::parse::parse_module;
 
 fn compile(triple: &str, ir: &str, name: &str) -> CompiledFunction {
@@ -38,7 +38,7 @@ block0(ip: i64, sp: i64, acc: i64):
   return nn
 }
 "#;
-    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"] {
+    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
         let cf = compile(triple, ir, "dispatch");
         let w = words(&cf);
         assert!(w.iter().copied().any(is_br), "{triple}: expected br xN: {w:#x?}");
@@ -70,17 +70,11 @@ block2:
   return r
 }
 "#;
-    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"] {
+    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
         let cf = compile(triple, ir, "saved_target");
         let w = words(&cf);
         assert!(w.contains(&0xd61f_0200), "{triple}: expected br x16 after restore_frame: {w:#x?}");
         assert!(!w.iter().copied().any(is_blr), "{triple}: unexpected blr: {w:#x?}");
-        if triple == "aarch64-pc-windows-msvc" {
-            let UnwindInfo::WindowsArm64 { epilogues, .. } = &cf.unwind else {
-                panic!("expected WindowsArm64 unwind info");
-            };
-            assert!(epilogues.len() >= 2, "expected both return and tail-call epilogues recorded: {epilogues:?}");
-        }
     }
 }
 
@@ -97,7 +91,7 @@ block0(fp: i64, x: i64):
   return r
 }
 "#;
-    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"] {
+    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
         let cf = compile(triple, ir, "escapes");
         let w = words(&cf);
         assert!(w.iter().copied().any(is_blr), "{triple}: escaping stack_addr must keep blr: {w:#x?}");

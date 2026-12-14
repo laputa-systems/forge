@@ -641,7 +641,7 @@ mod tests {
             features: feat,
             ..Default::default()
         };
-        Lower { f, decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run()?;
+        Lower { f, decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run()?;
         Ok(c)
     }
 

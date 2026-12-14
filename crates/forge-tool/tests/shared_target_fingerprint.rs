@@ -7,7 +7,6 @@
 //!   and proc-macros with 0 rebuilds, whoever compiled the proc-macros: a
 //!   `forge build` keeps cargo's, and after one `cargo check` the reverse
 //!   order settles too.
-#![cfg(unix)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

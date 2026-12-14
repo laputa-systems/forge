@@ -1,13 +1,11 @@
 //! # forge-x86_64
 //!
-//! The x86-64 backend of Forge (System V on macOS/Linux, Win64 on Windows GNU/MSVC).
+//! The x86-64 backend of Forge (System V on Linux).
 //!
 //! The usual pipeline per function, shared with the AArch64 backend, is (i128
 //! legalization) -> instruction selection ([`lower`]) -> register
 //! allocation (`forge_codegen::regalloc`) -> frame layout and encoding
-//! ([`emit`]). On MSVC, a function with unwind edges is first outlined into
-//! a parent and funclets. Each piece is legalized and compiled separately,
-//! then assembled into one function for C++ EH (`funclets`).
+//! ([`emit`]).
 //!
 //! * [`inst`]: machine instructions in three-address form; the emitter turns
 //!   them into two-address x86 code (the allocator is asked to put the
@@ -16,27 +14,18 @@
 //!   (rax/rdx for `div`/`mul`,
 //!   `cl` for shifts, rax for `cmpxchg`) are physical operands surrounded by
 //!   moves.
-//! * [`abi`]: System V and Win64 argument classification.
-//! * `funclets`: MSVC C++ EH assembly, including call-site states, catch
-//!   handlers, and cleanup actions for `__CxxFrameHandler3`.
+//! * [`abi`]: System V argument classification.
 //! * [`lower`]: instruction selection (`lea` address arithmetic, immediate
 //!   and memory operands, compare/test + `jcc`/`setcc`/`cmov` fusion, SSE
 //!   scalar floats, SSE vectors with a lane-wise fallback).
-//! * [`emit`]: frame layout (rbp frames, described by a compact unwind
-//!   encoding that the ELF writer turns into `.eh_frame`), allocator edits,
+//! * [`emit`]: frame layout (rbp frames, described by DWARF CFI that the
+//!   ELF writer puts into `.eh_frame`), allocator edits,
 //!   encoding ([`encode`]), RIP-relative literal pool, call sites of
-//!   invoking calls for the LSDA (`panic=unwind` on Mach-O, ELF and Windows GNU COFF).
-//!
-//! Darwin and Linux differ in two places: on ELF the address of an exported
-//! symbol is loaded from the GOT (it can be preempted in a shared object),
-//! and a thread-local is reached with the ELF model [`TlsOptions`] picks
-//! (local exec, initial exec, or the general-dynamic `lea rdi, sym@TLSGD` /
-//! `call __tls_get_addr`) instead of a Mach-O TLV descriptor.
+//!   invoking calls for the LSDA (`panic=unwind` on ELF).
 //!
 //! Baseline: x86-64-v2 (SSSE3, SSE4.1/4.2, POPCNT) for the code the backend
 //! itself selects. Tests: `tests/encoding.rs` (bytes against the system
 //! assembler) and `crates/forge/tests` run with
-//! `FORGE_TEST_TRIPLE=x86_64-apple-darwin` (Rosetta 2) or, for Linux,
 //! `FORGE_LINUX_ARCH=amd64 scripts/linux/test-e2e.sh` (a container).
 
 /// Shared registry of `__forge_x86_*` backend pseudo-op intrinsics and the
@@ -58,17 +47,11 @@ pub use forge_ir::x86_intrinsic::{
     X86IntrinsicSpec, X86Req, is_pure_x86_intrinsic, lookup_x86_intrinsic,
 };
 
-/// The offset of the `SymbolAddr` of the function itself that a catch
-/// funclet returns: the address of its landing, which the funclet
-/// assembly ([`funclets`]) fills in.
-pub(crate) const LANDING_MARK: i32 = i32::MIN;
-
 pub mod abi;
 pub mod asm;
 pub mod emit;
 pub mod encode;
 pub mod evex;
-mod funclets;
 pub mod inst;
 pub mod lower;
 mod rebase;
@@ -81,16 +64,12 @@ use forge_ir::{Function, ModuleDecls};
 /// The x86-64 ISA.
 pub struct X64Isa {
     triple: Triple,
-    sysv_env: RegEnv,
-    win64_env: RegEnv,
-    sysv_avx_env: RegEnv,
-    win64_avx_env: RegEnv,
-    sysv_avx512_env: RegEnv,
-    win64_avx512_env: RegEnv,
-    /// The six environments above, in that order, with `xmm16..xmm31`
+    env: RegEnv,
+    avx_env: RegEnv,
+    avx512_env: RegEnv,
+    /// The three environments above, in that order, with `xmm16..xmm31`
     /// ([`regs::with_upper`]).
-    upper_envs: [RegEnv; 6],
-    darwin: bool,
+    upper_envs: [RegEnv; 3],
     tls: TlsOptions,
 }
 
@@ -209,43 +188,31 @@ impl VecRegs {
 
 impl X64Isa {
     pub fn new(triple: Triple) -> Self {
-        let darwin = triple.is_darwin();
-        let mut sysv_env = regs::reg_env();
+        let mut env = regs::reg_env();
         if triple.os == forge_codegen::OperatingSystem::BareMetal {
-            sysv_env.allocatable[1].clear();
+            env.allocatable[1].clear();
         }
-        let win64_env = regs::win64_reg_env();
-        let sysv_avx_env = regs::avx_reg_env();
-        let win64_avx_env = regs::win64_avx_reg_env();
-        let sysv_avx512_env = regs::avx512_reg_env();
-        let win64_avx512_env = regs::win64_avx512_reg_env();
-        let upper_envs = [&sysv_env, &win64_env, &sysv_avx_env, &win64_avx_env, &sysv_avx512_env, &win64_avx512_env]
-            .map(regs::with_upper);
+        let avx_env = regs::avx_reg_env();
+        let avx512_env = regs::avx512_reg_env();
+        let upper_envs = [&env, &avx_env, &avx512_env].map(regs::with_upper);
         X64Isa {
             triple,
-            sysv_env,
-            win64_env,
-            sysv_avx_env,
-            win64_avx_env,
-            sysv_avx512_env,
-            win64_avx512_env,
+            env,
+            avx_env,
+            avx512_env,
             upper_envs,
-            darwin,
             tls: TlsOptions::default(),
         }
     }
 
-    /// The register environment of a function: its convention, the
-    /// width of its vector spill slots (16, 32 or 64 bytes), and whether
-    /// it allocates `xmm16..xmm31` ([`upper::enabled`]).
-    fn select_env(&self, win64: bool, regs: VecRegs, upper: bool) -> &RegEnv {
-        let (i, env) = match (win64, regs.ymm, regs.zmm) {
-            (false, false, false) => (0, &self.sysv_env),
-            (true, false, false) => (1, &self.win64_env),
-            (false, true, false) => (2, &self.sysv_avx_env),
-            (true, true, false) => (3, &self.win64_avx_env),
-            (false, _, true) => (4, &self.sysv_avx512_env),
-            (true, _, true) => (5, &self.win64_avx512_env),
+    /// The register environment of a function: the width of its vector
+    /// spill slots (16, 32 or 64 bytes), and whether it allocates
+    /// `xmm16..xmm31` ([`upper::enabled`]).
+    fn select_env(&self, regs: VecRegs, upper: bool) -> &RegEnv {
+        let (i, env) = match (regs.ymm, regs.zmm) {
+            (false, false) => (0, &self.env),
+            (true, false) => (1, &self.avx_env),
+            (_, true) => (2, &self.avx512_env),
         };
         if upper { &self.upper_envs[i] } else { env }
     }
@@ -269,7 +236,7 @@ impl TargetIsa for X64Isa {
         &self.triple
     }
     fn cache_features(&self) -> Option<u64> {
-        // SIMD features are encoded in the input IR. The triple selects the ABI.
+        // SIMD features are encoded in the input IR.
         Some(if self.elf() { self.tls.cache_bits() } else { 0 })
     }
     fn compile_function(
@@ -281,7 +248,6 @@ impl TargetIsa for X64Isa {
         let bare_metal = self.triple.os == forge_codegen::OperatingSystem::BareMetal;
         if bare_metal {
             let unsupported_sig = |sig: &forge_ir::Signature| sig.variadic_from.is_some()
-                || sig.call_conv == forge_ir::CallConv::Win64
                 || sig.params.iter().chain(&sig.returns).any(|a| a.ty.is_float() || a.ty.is_vector());
             if std::iter::once(&func.sig).chain(&func.sigs).any(unsupported_sig)
                 || func.values.iter().any(|v| v.ty.is_float() || v.ty.is_vector())
@@ -303,42 +269,25 @@ impl TargetIsa for X64Isa {
             f
         });
         let func = split.as_ref().unwrap_or(func);
-        // MSVC C++ EH: the parent and its funclets. They are outlined before
-        // `i128` is legalized (its calls no longer match `decls`), and each
-        // piece is legalized on its own: the pieces keep the slots of `func`.
-        if self.triple.is_msvc() && func.has_invoke() {
-            let o = forge_codegen::wineh::outline(func, decls)
-                .map_err(|e| CodegenError::Unsupported(format!("{}: MSVC C++ EH: {e}", func.name)))?;
-            if let Some(o) = o {
-                return self.compile_funclets(decls, func, &o, ctx);
-            }
-        }
         let legal = forge_codegen::legalize::legalize_i128(func, decls, &mut ctx.legalize)?;
         let func = legal.as_ref().unwrap_or(func);
         // Stack protector: the canary checks are ordinary IR from here on;
         // the guard load and the canary's place in the frame are ours.
-        let fail = if self.triple.is_msvc() {
-            forge_codegen::stack_protect::FailHandler::SecurityCheckCookie
-        } else {
-            forge_codegen::stack_protect::FailHandler::StackChkFail
-        };
-        let protected = forge_codegen::stack_protect::protect(func, fail);
+        let protected = forge_codegen::stack_protect::protect(func);
         let canary_slot = protected.as_ref().map(|(_, slot)| slot.0);
         let func = protected.as_ref().map_or(func, |(f, _)| f);
         let rebased = rebase::rebase(func);
         let func = rebased.as_ref().unwrap_or(func);
         let mut s = ctx.take_isa_scratch::<Scratch>();
         let r = (|| {
-            s.lower.win64 = self.triple.format == forge_codegen::BinaryFormat::Coff;
-            s.lower.msvc = self.triple.is_msvc();
             s.lower.bare_metal = bare_metal;
             s.lower.set_features(features, vregs.ymm, vregs.zmm);
             s.lower.canary_slot = canary_slot;
             s.lower.tls = if self.elf() { Some(self.tls) } else { None };
-            let mut l = lower::Lower { f: func, decls, c: &mut s.lower, darwin: self.darwin, cur_block: 0, cur_pos: 0 };
+            let mut l = lower::Lower { f: func, decls, c: &mut s.lower, cur_block: 0, cur_pos: 0 };
             l.run()?;
-            let env = self.select_env(abi::uses_win64(&func.sig, s.lower.win64), vregs, upper::enabled(&features));
-            emit::finish(&mut s.lower, &mut s.emit, env, func, decls, self.darwin)
+            let env = self.select_env(vregs, upper::enabled(&features));
+            emit::finish(&mut s.lower, &mut s.emit, env, func, decls)
         })();
         ctx.put_isa_scratch(s);
         r.map_err(|e| match e {
@@ -346,91 +295,6 @@ impl TargetIsa for X64Isa {
             CodegenError::Unsupported(m) => CodegenError::Unsupported(format!("{}: {m}", func.name)),
             CodegenError::RegAlloc(m) => CodegenError::RegAlloc(format!("{}: {m}", func.name)),
             CodegenError::Abi(m) => CodegenError::Abi(format!("{}: {m}", func.name)),
-        })
-    }
-}
-
-impl X64Isa {
-    /// Compiles the outlined form of `func` ([`funclets`]).
-    fn compile_funclets(
-        &self,
-        decls: &ModuleDecls,
-        func: &Function,
-        o: &forge_codegen::wineh::Outlined,
-        ctx: &mut CodegenContext,
-    ) -> Result<CompiledFunction, CodegenError> {
-        let named = |m: String| CodegenError::Unsupported(format!("{}: MSVC C++ EH: {m}", func.name));
-        let id = decls.func_by_name(&func.name).ok_or_else(|| named("the function is not declared".into()))?;
-        let typeinfo = match o.tries.iter().any(|t| t.rust) {
-            true => Some(decls.data_by_name(forge_codegen::wineh::CATCH_TYPEINFO).ok_or_else(|| {
-                named(format!("catching a Rust panic needs the `{}` data object", forge_codegen::wineh::CATCH_TYPEINFO))
-            })?),
-            false => None,
-        };
-        let parent = &o.funclets[0].func;
-        let legal = forge_codegen::legalize::legalize_i128(parent, decls, &mut ctx.legalize)?;
-        let parent = legal.as_ref().unwrap_or(parent);
-        let protected = forge_codegen::stack_protect::protect(parent, forge_codegen::stack_protect::FailHandler::SecurityCheckCookie);
-        let canary = protected.as_ref().map(|(_, slot)| slot.0);
-        let parent = protected.as_ref().map_or(parent, |(f, _)| f);
-        let features = X86Features::of(decls, func);
-        let vregs = VecRegs::of(func, features)?;
-        let mut pieces = Vec::with_capacity(o.funclets.len());
-        pieces.push(self.compile_piece(decls, parent, canary, emit::EhFrame::Parent, None, (features, vregs), ctx)?);
-        let parent_slot_off = pieces[0].1.slot_off.clone();
-        for fl in &o.funclets[1..] {
-            let landing = matches!(fl.kind, forge_codegen::wineh::FuncletKind::Catch { .. }).then_some(id);
-            let eh = emit::EhFrame::Funclet { parent_slot_off: parent_slot_off[..o.funclets[0].func.slots.len()].to_vec() };
-            let legal = forge_codegen::legalize::legalize_i128(&fl.func, decls, &mut ctx.legalize)?;
-            let fl_func = legal.as_ref().unwrap_or(&fl.func);
-            let fl_vregs = VecRegs::of(fl_func, features)?;
-            pieces.push(self.compile_piece(decls, fl_func, None, eh, landing, (features, fl_vregs), ctx)?);
-        }
-        funclets::assemble(o, pieces, id, typeinfo).map_err(|e| match e {
-            CodegenError::Invalid(m) => CodegenError::Invalid(format!("{}: {m}", func.name)),
-            e => e,
-        })
-    }
-
-    /// Lowers and emits one piece of a function with funclets.
-    #[allow(clippy::too_many_arguments)]
-    fn compile_piece(
-        &self,
-        decls: &ModuleDecls,
-        f: &Function,
-        canary_slot: Option<u32>,
-        eh: emit::EhFrame,
-        landing_of: Option<forge_ir::FuncId>,
-        (features, vregs): (X86Features, VecRegs),
-        ctx: &mut CodegenContext,
-    ) -> Result<(CompiledFunction, emit::EhOut), CodegenError> {
-        let mut s = ctx.take_isa_scratch::<Scratch>();
-        let funclet = matches!(eh, emit::EhFrame::Funclet { .. });
-        let r = (|| {
-            s.lower.win64 = true;
-            s.lower.msvc = true;
-            s.lower.set_features(features, vregs.ymm, vregs.zmm);
-            s.lower.canary_slot = canary_slot;
-            s.lower.tls = None;
-            s.lower.funclet = funclet;
-            s.lower.landing_of = landing_of;
-            s.emit.eh = Some(eh);
-            let mut l = lower::Lower { f, decls, c: &mut s.lower, darwin: self.darwin, cur_block: 0, cur_pos: 0 };
-            l.run()?;
-            // A funclet shares its parent's frame: both keep to `xmm0..xmm15`.
-            let env = self.select_env(abi::uses_win64(&f.sig, true), vregs, false);
-            let cf = emit::finish(&mut s.lower, &mut s.emit, env, f, decls, self.darwin)?;
-            Ok((cf, std::mem::take(&mut s.emit.eh_out)))
-        })();
-        s.lower.funclet = false;
-        s.lower.landing_of = None;
-        s.emit.eh = None;
-        ctx.put_isa_scratch(s);
-        r.map_err(|e| match e {
-            CodegenError::Invalid(m) => CodegenError::Invalid(format!("{}: {m}", f.name)),
-            CodegenError::Unsupported(m) => CodegenError::Unsupported(format!("{}: {m}", f.name)),
-            CodegenError::RegAlloc(m) => CodegenError::RegAlloc(format!("{}: {m}", f.name)),
-            CodegenError::Abi(m) => CodegenError::Abi(format!("{}: {m}", f.name)),
         })
     }
 }
@@ -471,15 +335,13 @@ mod wide_vector_tests {
             "func @v256_wide_op(i32) -> i32 export {\nblock0(v0: i32):\n  v1 = splat.i32x8 v0\n  v2 = viadd.i32x8 v1, v1\n  v3 = extractlane.i32x8 v2, 7\n  return v3\n}\n",
             "func @v256_mem(i64) export {\nblock0(p: i64):\n  v0 = load.v256 p\n  store v0, p\n  return\n}\n",
         ];
-        for triple_str in ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"] {
-            let isa = X64Isa::new(Triple::parse(triple_str).unwrap());
-            let mut ctx = CodegenContext::default();
-            for src in srcs {
-                let m = forge_ir::parse::parse_module(src).unwrap();
-                let (_, f) = m.defined_funcs().next().unwrap();
-                let err = isa.compile_function(&m.decls, f, &mut ctx).unwrap_err();
-                assert!(matches!(err, CodegenError::Unsupported(_)), "{triple_str}: expected Unsupported, got {err:?}");
-            }
+        let isa = X64Isa::new(Triple::parse("x86_64-unknown-linux-gnu").unwrap());
+        let mut ctx = CodegenContext::default();
+        for src in srcs {
+            let m = forge_ir::parse::parse_module(src).unwrap();
+            let (_, f) = m.defined_funcs().next().unwrap();
+            let err = isa.compile_function(&m.decls, f, &mut ctx).unwrap_err();
+            assert!(matches!(err, CodegenError::Unsupported(_)), "expected Unsupported, got {err:?}");
         }
     }
 
@@ -497,27 +359,25 @@ mod wide_vector_tests {
         ];
         let without = ["", " target_features \"avx2\"", " target_features \"avx2,fma,f16c\""];
         let with = [" target_features \"avx512f\"", " target_features \"avx512f,avx512vl,avx512bw,avx512dq\""];
-        for triple_str in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"] {
-            let isa = X64Isa::new(Triple::parse(triple_str).unwrap());
-            let mut ctx = CodegenContext::default();
-            for template in templates {
-                for feat in without.iter().chain(&with) {
-                    let src = template.replace("{feat}", feat);
-                    let m = forge_ir::parse::parse_module(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
-                    forge_ir::verify::verify_module(&m).unwrap_or_else(|e| panic!("{e}\n{src}"));
-                    let (_, f) = m.defined_funcs().next().unwrap();
-                    let res = isa.compile_function(&m.decls, f, &mut ctx);
-                    if with.contains(feat) {
-                        res.unwrap_or_else(|e| panic!("{triple_str}{feat}: {e:?}\n{src}"));
-                    } else {
-                        match res {
-                            // Without `avx` the `v256` of `v512_concat` is refused first.
-                            Err(CodegenError::Unsupported(why)) => assert!(
-                                why.contains("v512") && why.contains("avx512f") || feat.is_empty() && why.contains("v256"),
-                                "{triple_str}{feat}: {why}"
-                            ),
-                            other => panic!("{triple_str}{feat}: expected Unsupported, got {other:?}\n{src}"),
-                        }
+        let isa = X64Isa::new(Triple::parse("x86_64-unknown-linux-gnu").unwrap());
+        let mut ctx = CodegenContext::default();
+        for template in templates {
+            for feat in without.iter().chain(&with) {
+                let src = template.replace("{feat}", feat);
+                let m = forge_ir::parse::parse_module(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+                forge_ir::verify::verify_module(&m).unwrap_or_else(|e| panic!("{e}\n{src}"));
+                let (_, f) = m.defined_funcs().next().unwrap();
+                let res = isa.compile_function(&m.decls, f, &mut ctx);
+                if with.contains(feat) {
+                    res.unwrap_or_else(|e| panic!("{feat}: {e:?}\n{src}"));
+                } else {
+                    match res {
+                        // Without `avx` the `v256` of `v512_concat` is refused first.
+                        Err(CodegenError::Unsupported(why)) => assert!(
+                            why.contains("v512") && why.contains("avx512f") || feat.is_empty() && why.contains("v256"),
+                            "{feat}: {why}"
+                        ),
+                        other => panic!("{feat}: expected Unsupported, got {other:?}\n{src}"),
                     }
                 }
             }

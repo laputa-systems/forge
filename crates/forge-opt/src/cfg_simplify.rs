@@ -23,31 +23,6 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
     simplify_inner(f, Some(cx))
 }
 
-/// The blocks that cleanup pads (the pads of `invoke .., unwind`) reach
-/// without unwinding.
-fn cleanup_code(f: &Function) -> Vec<bool> {
-    let mut seen = vec![false; f.blocks.len()];
-    let mut stack: Vec<Block> = Vec::new();
-    for &b in &f.layout {
-        if let Some(&t) = f.blocks[b.index()].insts.last()
-            && let InstData::Invoke { unwind, catch: false, .. } = f.insts[t.index()]
-        {
-            stack.push(unwind.block);
-        }
-    }
-    while let Some(b) = stack.pop() {
-        if std::mem::replace(&mut seen[b.index()], true) {
-            continue;
-        }
-        let Some(&t) = f.blocks[b.index()].insts.last() else { continue };
-        match f.insts[t.index()] {
-            InstData::Invoke { normal, .. } => stack.push(normal.block),
-            _ => f.for_each_dest(t, |bc| stack.push(bc.block)),
-        }
-    }
-    seen
-}
-
 /// A cleanup that ends by resuming into a landing pad of its own function
 /// (what inlining leaves of a callee's `_Unwind_Resume` under an invoking
 /// call: `call @_Unwind_Resume(e)`, `invoke .., unwind pad`) jumps to what
@@ -59,24 +34,6 @@ fn cleanup_code(f: &Function) -> Vec<bool> {
 /// resuming a caught exception through the unwinder would enter the same
 /// cleanup again instead of reaching the handler in this frame.
 ///
-/// With MSVC C++ EH ([`ModuleDecls::msvc_eh`]), a cleanup does not jump
-/// into a catch handler: the cleanup runs as a funclet of its own, which
-/// ends by resuming, and the CRT then enters the handler's funclet. (The
-/// cleanups that inlining puts under a catching call are catch handlers
-/// themselves, and still jump.)
-///
-/// With WebAssembly exception handling
-/// ([`WasmFeatures::EXCEPTION_HANDLING`]) no resume under a catching call
-/// jumps to its pad. A pad is entered there by the catch clause its code
-/// asks for, and a handler may read the address of its exception: that
-/// is `catch $__cpp_exception`, which the exceptions of the embedder (a
-/// JavaScript `Error`, another tag) go past. A cleanup that continued in
-/// such a handler would be entered as it is, and they would skip what the
-/// cleanup drops. It keeps its resume instead: `catch_all_ref`, the
-/// cleanup, `throw_ref`. A cleanup still jumps into the cleanup it
-/// resumes to under a call that does not catch: neither reads the
-/// exception, both throw it again.
-///
 /// A pass of the late pipeline only (`chain_resumes`): a body is judged
 /// for inlining with its `_Unwind_Resume` calls. Without them the bodies
 /// that hold inlined cleanups look smaller and more of them are copied
@@ -87,22 +44,15 @@ pub fn chain_resumes(f: &mut Function, cx: &PassCtx) -> bool {
     }
     // (block, the exception it resumes with, the pad)
     let mut sites: SmallVec<[(Block, Value, BlockCall); 8]> = SmallVec::new();
-    let mut cleanup: Option<Vec<bool>> = None;
     for &b in &f.layout {
         let insts = f.block_insts(b);
         let n = insts.len();
         if n < 2 {
             continue;
         }
-        let InstData::Invoke { unwind, catch, .. } = f.insts[insts[n - 1].index()] else { continue };
+        let InstData::Invoke { unwind, .. } = f.insts[insts[n - 1].index()] else { continue };
         let InstData::Call { callee, args } = f.insts[insts[n - 2].index()] else { continue };
         if cx.decls.func(callee).name != "_Unwind_Resume" {
-            continue;
-        }
-        if catch && cx.decls.msvc_eh && cleanup.get_or_insert_with(|| cleanup_code(f))[b.index()] {
-            continue;
-        }
-        if catch && cx.decls.wasm_features.contains(WasmFeatures::EXCEPTION_HANDLING) {
             continue;
         }
         let &[e] = f.list(args) else { continue };
@@ -157,7 +107,7 @@ pub fn chain_resumes(f: &mut Function, cx: &PassCtx) -> bool {
                 args.push(f.append_block_param(pad, f.value_type(pv)));
             }
             f.blocks[body.index()].params = params;
-            let ptr_ty = f.ptr_ty();
+            let ptr_ty = Type::I64;
             let p = f.append_block_param(body, ptr_ty);
             f.blocks[body.index()].insts = rest.into_iter().collect();
             f.replace_uses(v, p);
@@ -1140,7 +1090,7 @@ fn unpack_i64_pair(f: &Function, v: Value) -> Option<(PackedHalf, PackedHalf)> {
     }
 }
 
-/// 2x32-bit structs (e.g. `[f32; 2]`, `(u32, u32)`, and slices on `wasm32`) are
+/// 2x32-bit structs (e.g. `[f32; 2]`, `(u32, u32)`) are
 /// often carried across loop/join block parameters packed into a single `i64`
 /// (`bor (uext lo), (ishl (uext hi), 32)` or partial-half mask updates). When
 /// every user of such an `i64` block parameter only reads its 32-bit halves,
@@ -1649,7 +1599,7 @@ block1(result: i64):
     }
 
     #[test]
-    fn splits_packed_i64_loop_param_on_ptr32() {
+    fn splits_packed_i64_loop_param() {
         let orig = parse_module(r#"
 func @f(i32, i32) -> i32 export {
 block0(p0: i32, n0: i32):
@@ -1680,10 +1630,8 @@ block3:
 }
 "#).unwrap();
         let mut m = orig.clone();
-        m.decls.ptr_32 = true;
         let id = m.decls.func_by_name("f").unwrap();
         let f = m.bodies[id.index()].as_mut().unwrap();
-        f.ptr_32 = true;
         assert!(simplify(f));
         assert!(crate::dce::dce(f));
         let text = forge_ir::print::function_to_string(f, None);
@@ -1729,7 +1677,6 @@ block3:
         let mut m = orig.clone();
         let id = m.decls.func_by_name("f").unwrap();
         let f = m.bodies[id.index()].as_mut().unwrap();
-        assert!(!f.ptr_32);
         assert!(simplify(f));
         assert!(crate::dce::dce(f));
         let text = forge_ir::print::function_to_string(f, None);

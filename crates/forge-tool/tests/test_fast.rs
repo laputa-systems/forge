@@ -2,7 +2,6 @@
 //! test run in its own process.
 //!
 //! Compiles with LLVM, or with the plugin `FORGE_BACKEND` names.
-#![cfg(unix)]
 
 use std::fs;
 use std::path::PathBuf;
@@ -408,8 +407,10 @@ fn tests_run_with_cargos_libraries_and_runner() {
     // An inline runner is relative to the invocation, even below a config file.
     let nested = Project(project.0.join("nested"));
     fs::create_dir(&nested.0).unwrap();
-    std::os::unix::fs::symlink("/bin/sh", nested.0.join("shell")).unwrap();
-    let setting = format!("target.{host}.runner = ['./shell', '{}', 'inline']", runner.display());
+    // A multi-call `/bin/sh` picks its program by the name it is run as.
+    fs::create_dir(nested.0.join("shell")).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", nested.0.join("shell/sh")).unwrap();
+    let setting = format!("target.{host}.runner = ['./shell/sh', '{}', 'inline']", runner.display());
     let run = nested.test(&["--fast", "--config", &setting, "--test", "env", "--no-capture", "runs"]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(run.stdout.contains("ran by inline"), "{}{}", run.stdout, run.stderr);

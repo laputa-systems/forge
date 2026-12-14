@@ -11,7 +11,6 @@ use std::io;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
-#[cfg(unix)]
 use std::time::Instant;
 
 static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
@@ -19,17 +18,14 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// How many process groups may run at once (one per parallel
 /// `forge test --fast` job), kept for a second interrupt to end.
-#[cfg(unix)]
 const RUNNING_GROUPS: usize = 128;
 
 /// The process groups running now, by leader id (0: free). A slot is taken
 /// when a group starts and freed just before its leader is reaped, while
 /// the id is still the group's.
-#[cfg(unix)]
 static RUNNING: [AtomicI32; RUNNING_GROUPS] = [const { AtomicI32::new(0) }; RUNNING_GROUPS];
 
 /// Notes that the group `pid` leads runs, for [`end_groups`].
-#[cfg(unix)]
 fn keep_group(pid: i32) {
     for slot in &RUNNING {
         if slot.compare_exchange(0, pid, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
@@ -39,7 +35,6 @@ fn keep_group(pid: i32) {
 }
 
 /// The group `pid` led is about to be reaped: nothing signals it again.
-#[cfg(unix)]
 fn release_group(pid: i32) {
     for slot in &RUNNING {
         let _ = slot.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
@@ -48,7 +43,6 @@ fn release_group(pid: i32) {
 
 /// Ends every running group with SIGKILL. For a second interrupt, which
 /// ends this process: nothing else would stop them afterwards.
-#[cfg(unix)]
 fn end_groups() {
     for slot in &RUNNING {
         let pid = slot.load(Ordering::SeqCst);
@@ -65,10 +59,7 @@ fn end_groups() {
 
 /// Makes `cmd` the leader of a new process group (Unix).
 fn own_group(cmd: &mut Command) {
-    #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(cmd, 0);
-    #[cfg(not(unix))]
-    let _ = cmd;
 }
 
 /// From now on SIGINT and SIGTERM only raise [`interrupted`] while
@@ -76,28 +67,25 @@ fn own_group(cmd: &mut Command) {
 /// end the process as usual otherwise, and the second one always does:
 /// it ends what still runs (see [`end_groups`]) before it.
 pub fn catch_interrupts() {
-    #[cfg(unix)]
-    {
-        extern "C" fn on_signal(signal: libc::c_int) {
-            if !BUSY.load(Ordering::SeqCst) {
-                // SAFETY: `_exit` is async-signal-safe.
-                unsafe { libc::_exit(128 + signal) };
-            }
-            if INTERRUPTED.swap(signal, Ordering::SeqCst) != 0 {
-                // The second one: the caller was told to stop the children,
-                // and gets no more time. End them here, then the process.
-                end_groups();
-                // SAFETY: `getpgrp`, `kill` and `_exit` are async-signal-safe.
-                unsafe { libc::_exit(128 + signal) };
-            }
+    extern "C" fn on_signal(signal: libc::c_int) {
+        if !BUSY.load(Ordering::SeqCst) {
+            // SAFETY: `_exit` is async-signal-safe.
+            unsafe { libc::_exit(128 + signal) };
         }
-        let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        // SAFETY: the handler only touches atomics and calls `getpgrp`,
-        // `kill` and `_exit`.
-        unsafe {
-            libc::signal(libc::SIGINT, handler);
-            libc::signal(libc::SIGTERM, handler);
+        if INTERRUPTED.swap(signal, Ordering::SeqCst) != 0 {
+            // The second one: the caller was told to stop the children,
+            // and gets no more time. End them here, then the process.
+            end_groups();
+            // SAFETY: `getpgrp`, `kill` and `_exit` are async-signal-safe.
+            unsafe { libc::_exit(128 + signal) };
         }
+    }
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler only touches atomics and calls `getpgrp`,
+    // `kill` and `_exit`.
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
     }
 }
 
@@ -121,7 +109,6 @@ pub fn interrupted_code() -> i32 {
 }
 
 /// Is any process of the group `pid` led still running?
-#[cfg(unix)]
 fn group_alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks that the group exists.
     if unsafe { libc::kill(-pid, 0) } != 0 {
@@ -183,7 +170,6 @@ impl Group {
     pub fn spawn(cmd: &mut Command) -> io::Result<Group> {
         own_group(cmd);
         let child = cmd.spawn()?;
-        #[cfg(unix)]
         if let Ok(pid) = i32::try_from(child.id()) {
             keep_group(pid);
         }
@@ -196,30 +182,17 @@ impl Group {
         if self.status.is_some() {
             return true;
         }
-        #[cfg(unix)]
-        {
-            // SAFETY: `info` is a valid, zeroed `siginfo_t`; WNOWAIT leaves
-            // the child to be waited for.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let waited = unsafe { libc::waitid(libc::P_PID, self.child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
-            // (An error: there is nothing left to wait for.)
-            waited != 0 || info.si_signo == libc::SIGCHLD
-        }
-        #[cfg(not(unix))]
-        match self.child.try_wait() {
-            Ok(None) => false,
-            Ok(Some(status)) => {
-                self.status = Some(status);
-                true
-            }
-            Err(_) => true,
-        }
+        // SAFETY: `info` is a valid, zeroed `siginfo_t`; WNOWAIT leaves
+        // the child to be waited for.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let waited = unsafe { libc::waitid(libc::P_PID, self.child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+        // (An error: there is nothing left to wait for.)
+        waited != 0 || info.si_signo == libc::SIGCHLD
     }
 
     /// The id of the group, while it is safe to signal: the leader was not
     /// reaped, and the id is not init's, every process's (`kill(-1)`), nor
     /// this process's own group.
-    #[cfg(unix)]
     fn id(&self) -> Option<i32> {
         let pid = i32::try_from(self.child.id()).ok()?;
         // SAFETY: `getpgrp` only reads.
@@ -228,12 +201,10 @@ impl Group {
 
     /// Is a process of the group still running (a leader that ended and
     /// waits to be reaped is not)?
-    #[cfg(unix)]
     fn alive(&self) -> bool {
         self.id().is_some_and(group_alive)
     }
 
-    #[cfg(unix)]
     fn signal(&self, signal: libc::c_int) {
         if let Some(group) = self.id() {
             // SAFETY: the group is this child's (see `id`).
@@ -248,7 +219,6 @@ impl Group {
         if let Some(status) = self.status {
             return Ok(status);
         }
-        #[cfg(unix)]
         if self.id().is_none() {
             // Not a group this may signal: the leader alone.
             let _ = self.child.kill();
@@ -283,14 +253,8 @@ impl Group {
                 self.signal(libc::SIGKILL);
             }
         }
-        #[cfg(not(unix))]
-        {
-            let _ = grace;
-            let _ = self.child.kill();
-        }
         // From here on nothing signals it: once the leader is reaped, the
         // id may be another group's (see `Group`).
-        #[cfg(unix)]
         if let Ok(pid) = i32::try_from(self.child.id()) {
             release_group(pid);
         }
@@ -307,7 +271,7 @@ impl Drop for Group {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

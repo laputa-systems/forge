@@ -1376,7 +1376,7 @@ fn codegen_gather_scatter<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, scatter: bool
     let k = ext(fx, k, Type::I64, false);
     let (offsets, data) = (op(fx, 2), op(fx, data_i));
     let scale = op(fx, 4).load_scalar(fx);
-    let ptr_ty = fx.ptr_ty();
+    let ptr_ty = Type::I64;
     let scale = ext(fx, scale, ptr_ty, false);
     let dl = lanes(fx, data.layout().ty);
     let il = lanes(fx, offsets.layout().ty);
@@ -1504,10 +1504,10 @@ pub(super) fn try_evex_generic<'tcx>(
             let kt = fx.bcx.ty(k);
             let x = load_vec(fx, v, bits);
             if load {
-                let r = fx.lib_call(&name, &[fx.ptr_ty(), kt, vty(bits)], &[vty(bits)], &[ptr, k, x])[0];
+                let r = fx.lib_call(&name, &[Type::I64, kt, vty(bits)], &[vty(bits)], &[ptr, k, x])[0];
                 write_vec(fx, ret, r);
             } else {
-                fx.lib_call(&name, &[fx.ptr_ty(), kt, vty(bits)], &[], &[ptr, k, x]);
+                fx.lib_call(&name, &[Type::I64, kt, vty(bits)], &[], &[ptr, k, x]);
             }
             true
         }

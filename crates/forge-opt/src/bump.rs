@@ -119,7 +119,7 @@ fn round(f: &mut Function, seen: &mut Vec<Value>) -> (bool, bool) {
                 for (k, &a) in f.list(bc.args).iter().enumerate() {
                     let n = f.resolve(a);
                     let Some(&param) = f.block_params(h).get(k) else { continue };
-                    if f.value_type(n) == f.ptr_ty()
+                    if f.value_type(n) == Type::I64
                         && increment(f, n).is_some_and(|(x, c)| c != 0 && root(f, x) == param)
                         && !cands.iter().any(|c| c.0 == n)
                         && !seen.contains(&n)
@@ -155,7 +155,7 @@ fn round(f: &mut Function, seen: &mut Vec<Value>) -> (bool, bool) {
             continue;
         }
         let Some((_, c)) = increment(f, n) else { continue };
-        let pty = f.ptr_ty();
+        let pty = Type::I64;
         let neg_c = crate::util::const_data(pty, c.wrapping_neg() as u64 as u128).unwrap();
         let pos_of = |f: &Function, i: Inst| f.block_insts(b).iter().position(|&x| x == i);
         let Some(npos) = pos_of(f, ni) else { continue };

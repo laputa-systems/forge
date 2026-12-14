@@ -29,7 +29,6 @@ fn main() {
         function_sections: false,
         import_redirects: Vec::new(),
         system_alloc: None,
-        private_statics: Vec::new(),
         inline_policy: Default::default(),
         tls: Default::default(),
         static_reloc: false,

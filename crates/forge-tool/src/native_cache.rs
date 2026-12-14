@@ -18,7 +18,7 @@ const WRAPPERS: &str = "__FORGE_NATIVE_WRAPPERS";
 /// The directory, below the Forge home's `cache`, of the alias directories.
 pub(super) const WRAPPER_DIR: &str = "native-wrappers";
 /// What the environment says about the toolchain.
-pub(super) const TOOL_ENV: [&[&str]; 2] = [crate::wrapper::APPLE_TOOL_ENV, &["TOOLCHAINS", "DRIVERKIT_DEPLOYMENT_TARGET"]];
+pub(super) const TOOL_ENV: [&[&str]; 2] = [crate::wrapper::APPLE_TOOL_ENV, &["TOOLCHAINS"]];
 const XCODE_DEVELOPER: &str = "__FORGE_NATIVE_DEVELOPER_DIR";
 const XCODE_SDK: &str = "__FORGE_NATIVE_SDKROOT";
 

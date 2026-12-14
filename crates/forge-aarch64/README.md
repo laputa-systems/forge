@@ -233,23 +233,22 @@ through the descriptor for thread-locals.
 
 ## Platforms (`abi::Platform`, from the triple)
 
-|                          | Darwin                     | Linux (ELF)                          | Windows (COFF, experimental)        |
-|--------------------------|----------------------------|--------------------------------------|-------------------------------------|
-| x18                      | reserved                   | allocatable (not on Android)         | reserved (TEB)                      |
-| variadic arguments       | all on the stack           | like named ones (AAPCS64)            | floats in x registers, whole call   |
-| stack arguments          | natural size and alignment | 8-byte slots                         | 8-byte slots                        |
-| i128 in registers        | any two                    | even-numbered first                  | even-numbered first                 |
-| address of a symbol      | GOT for imports and weak   | GOT for default visibility too       | always direct (no GOT)              |
-| thread-locals            | TLV descriptor call        | TLS descriptor call (`TLSDESC`)      | TEB TLS array + `_tls_index`, secrel |
-| atomics                  | LSE                        | `ldxr`/`stxr` loops (ARMv8.0)        | `ldxr`/`stxr` loops                 |
-| callee-saved pair order  | compact unwind's           | compact unwind's                     | lower register first (unwind codes) |
-| unwind tables            | compact unwind             | `.eh_frame` (from the same encoding) | `.pdata` / `.xdata`                 |
-| landing pads (LSDA)      | `__gcc_except_tab`         | `.gcc_except_table`, `zPLR` CIE      | not yet (SEH)                       |
+|                          | Darwin                     | Linux (ELF)                          |
+|--------------------------|----------------------------|--------------------------------------|
+| x18                      | reserved                   | allocatable                          |
+| variadic arguments       | all on the stack           | like named ones (AAPCS64)            |
+| stack arguments          | natural size and alignment | 8-byte slots                         |
+| i128 in registers        | any two                    | even-numbered first                  |
+| address of a symbol      | GOT for imports and weak   | GOT for default visibility too       |
+| thread-locals            | TLV descriptor call        | TLS descriptor call (`TLSDESC`)      |
+| atomics                  | LSE                        | `ldxr`/`stxr` loops (ARMv8.0)        |
+| unwind tables            | compact unwind             | `.eh_frame` (from the same encoding) |
+| landing pads (LSDA)      | `__gcc_except_tab`         | `.gcc_except_table`, `zPLR` CIE      |
 
 The frame has one shape everywhere, so `UnwindInfo::CompactUnwind` is the
-frame description on every platform; the ELF and COFF writers expand it
-into DWARF CFI and Windows unwind codes, one row or code per prologue
-instruction (epilogues are not described, as with compact unwind).
+frame description on every platform; the ELF writer expands it into DWARF
+CFI, one row per prologue instruction (epilogues are not described, as with
+compact unwind).
 
 The ELF TLS sequence is the general-dynamic descriptor form (`adrp x0` /
 `ldr x1` / `add x0` / `blr x1`, then `mrs tpidr_el0`): linkers relax it to
@@ -265,15 +264,13 @@ whose baseline lacks them (`-Ctarget-feature` is not plumbed through).
   high multiplication (`smulhi`/`umulhi`) are legalized to 64-bit operations
   before instruction selection.
 * Atomic operations on floats and v128; scalar `select` on v128 (the IR
-  verifier rejects it); variadic v128 arguments on Windows ARM64 (its
-  variadic home area saves only x0-x7; Darwin and AAPCS64 pass them like
-  named ones).
+  verifier rejects it).
 * No `fmla` (the IR has no fused multiply-add). Scalar and vector `fmul`
   support a `.d[i]` multiplier; other by-element forms, `ld1`/`st1` lane
   loads/stores, and `tbl2` are unsupported.
 * A 128-bit parallel-move cycle costs a `str q`/`ldr q` pair through the
   stack (no free-register or `eor`-swap cycle breaking).
-* Stack frames above 4 GiB are rejected. Same-width spill slots that do not
+* Stack frames above 1 TiB are rejected. Same-width spill slots that do not
   interfere share frame space; coloring is capped at 1,024 in-use cells and
   a bounded liveness matrix, with only unused slots removed on fallback.
 * No `ldp/stp` merging of accesses narrower than 4 bytes, no `adrp+ldr`

@@ -422,9 +422,6 @@ pub enum TlsModel {
     Tlv,
     /// ELF: TLS descriptor call (relaxed by the linker in executables).
     Desc,
-    /// Windows: the module's TLS block from the TEB, plus the variable's
-    /// offset in the `.tls` section.
-    WinTeb,
 }
 
 /// Memory ordering suffix of LSE / CAS instructions.
@@ -818,7 +815,7 @@ pub enum MInst {
 
     SymbolAddr { rd: Reg, target: RelocTarget, offset: i64, got: bool },
     /// x0 = address of the thread-local `target`, computed using `model`
-    /// (Mach-O TLV, ELF TLS descriptor, or Windows TEB).
+    /// (Mach-O TLV or ELF TLS descriptor).
     TlsAddr { target: RelocTarget, info: u32, model: TlsModel },
     /// rd = sp + offset of IR stack slot + off
     StackAddr { rd: Reg, slot: u32, off: i64 },

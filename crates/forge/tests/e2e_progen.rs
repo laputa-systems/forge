@@ -160,30 +160,15 @@ fn run_seed_with(seed: u64, opt: forge::OptLevel, scopes: bool) -> usize {
     }
     // Each case must start with fresh globals, including on platforms
     // without fork. Link once and dispatch a case by command-line index.
-    if common::test_triple().contains("-windows-") || std::env::var_os("FORGE_PROGEN_NO_FORK").is_some() {
+    if std::env::var_os("FORGE_PROGEN_NO_FORK").is_some() {
         c += r#"
-#ifdef _WIN32
-#include <windows.h>
-static LONG WINAPI trap(EXCEPTION_POINTERS *e) {
-    DWORD code = e->ExceptionRecord->ExceptionCode;
-    if (code != EXCEPTION_BREAKPOINT && code != EXCEPTION_ILLEGAL_INSTRUCTION)
-        return EXCEPTION_CONTINUE_SEARCH;
-    puts("T");
-    ExitProcess(0);
-}
-#else
 #include <signal.h>
 #include <unistd.h>
 static void trap(int signo) { write(1, "T\n", 2); _exit(0); }
-#endif
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     setvbuf(stdout, NULL, _IONBF, 0);
-#ifdef _WIN32
-    if (!AddVectoredExceptionHandler(1, trap)) return 3;
-#else
     signal(SIGILL, trap); signal(SIGTRAP, trap);
-#endif
     switch (atoi(argv[1])) {
 "#;
         for (ci, _) in &cases {

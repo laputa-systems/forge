@@ -167,9 +167,6 @@ pub struct EmitCtx {
     call_sites: Vec<(u32, u32, bool)>,
     /// (offset of the call, packed source location): line-table rows.
     lines: Vec<(u32, u64)>,
-    /// Windows ARM64 epilogue offsets. The extent includes the final branch.
-    win_epilogues: Vec<u32>,
-    win_epilogue_words: usize,
     /// (code offset, block flags: BLK_COLD / BLK_LOOP) of each emitted block,
     /// by offset (see `LowerCtx::cold_ids`).
     block_cold: Vec<(u32, u8)>,
@@ -197,12 +194,9 @@ pub struct EmitCtx {
 }
 
 struct Frame {
-    /// Pairs are stored lower register first (see `LowerCtx::ms_frame`).
-    ms: bool,
     /// Stack-probe interval in bytes: 16 KiB on Darwin (Apple Silicon guard
-    /// page), 4 KiB on Linux and Windows.
+    /// page), 4 KiB on Linux.
     probe_page: u32,
-    varargs_home: u32,
     needs_frame: bool,
     /// Callee-saved pairs in canonical order (first at fp-16).
     pairs: Vec<(PReg, PReg)>,
@@ -288,7 +282,6 @@ struct Emitter<'a> {
     inst_locs: &'a [u64],
     cur_row: u64,
     lines: &'a mut Vec<(u32, u64)>,
-    win_epilogues: &'a mut Vec<u32>,
     remat_def: &'a [u32],
     arg_only: &'a [bool],
     /// Within a single-predecessor path, `copies[r]` is the register whose value
@@ -426,7 +419,7 @@ fn keeps_address_regs(w: u32, scratch: u32, base: u32) -> bool {
 /// of the epilogue is a taken branch on the return path. Every return after
 /// the first branches to the epilogue when it has at least this many
 /// instructions, `ret` included.
-/// Stack-probe interval on Linux and Windows (4 KiB guard pages).
+/// Stack-probe interval on Linux (4 KiB guard pages).
 const STACK_PROBE_PAGE: u32 = 4096;
 /// Stack-probe interval on Darwin (16 KiB hardware guard pages on Apple Silicon).
 const STACK_PROBE_PAGE_DARWIN: u32 = 16384;
@@ -582,8 +575,6 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
         ec.dead_ends.clear();
         ec.raw_branch_reg = false;
         ec.lines.clear();
-        ec.win_epilogues.clear();
-        ec.win_epilogue_words = 2 + frame.pairs.len() + usize::from(frame.locals > 0 || frame.realign > 0);
         ec.label_off.clear();
         ec.label_off.resize(total_labels, NONE);
         ec.loop_header_of.clear();
@@ -604,7 +595,6 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
             inst_locs: if lc.inst_locs.len() == lc.insts.len() { &lc.inst_locs } else { &[] },
             cur_row: 0,
             lines: &mut ec.lines,
-            win_epilogues: &mut ec.win_epilogues,
             remat_def: &ec.remat_def,
             arg_only: &ec.arg_only,
             copies: [NO_COPY; 64],
@@ -806,15 +796,7 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
             align = align.max(value_align);
             let frame_code = compact_unwind(&frame);
             let prologue_off = shrink.as_ref().map_or(0, |p| ec.label_off[p.prologue_label as usize]);
-            let unwind = if frame.ms && frame.needs_frame {
-                ec.win_epilogues.sort_unstable();
-                UnwindInfo::WindowsArm64 {
-                    frame: frame_code,
-                    varargs_home: frame.varargs_home != 0,
-                    reset_sp: frame.locals > 0 || frame.realign > 0,
-                    epilogues: ec.win_epilogues.as_slice().into(),
-                }
-            } else if prologue_off > 0 && frame.needs_frame {
+            let unwind = if prologue_off > 0 && frame.needs_frame {
                 UnwindInfo::CompactUnwindAt { encoding: frame_code, prologue_offset: prologue_off }
             } else {
                 UnwindInfo::CompactUnwind(frame_code)
@@ -967,12 +949,6 @@ fn init_word_state(ec: &EmitCtx, state: &mut Vec<u8>) {
     }
     for f in ec.fixups.iter() {
         state[f.at as usize / 4] = 3;
-    }
-    // An asynchronous stack walk can observe every instruction in
-    // a Windows epilogue. Keep its restore sequence contiguous.
-    for &start in &ec.win_epilogues {
-        let first = start as usize / 4;
-        state[first..first + ec.win_epilogue_words].fill(3);
     }
     for &(at, _) in ec.pool_fix.iter() {
         state[at as usize / 4] = 3;
@@ -1945,9 +1921,6 @@ fn chain_runs(ec: &mut EmitCtx, state: &mut Vec<u8>) -> u32 {
     for l in ec.lines.iter_mut() {
         l.0 = map(l.0);
     }
-    for pos in &mut ec.win_epilogues {
-        *pos = map(*pos);
-    }
     for d in ec.dead_ends.iter_mut() {
         if *d >= 4 {
             *d = map(*d - 4) + 4;
@@ -2489,9 +2462,6 @@ fn fuse_ccmp_guards(ec: &mut EmitCtx, state: &mut Vec<u8>) -> u32 {
     for l in ec.lines.iter_mut() {
         l.0 = map(l.0);
     }
-    for pos in &mut ec.win_epilogues {
-        *pos = map(*pos);
-    }
     for d in ec.dead_ends.iter_mut() {
         *d = map(*d);
     }
@@ -2896,15 +2866,11 @@ fn align_loops(lc: &LowerCtx, ec: &mut EmitCtx, min_off: u32) -> (u32, u32) {
         let b = ec.block_cold.partition_point(|x| x.0 <= at);
         b > 0 && ec.block_cold[b - 1].1 & BLK_COLD != 0
     };
-    let epi_bytes = 4 * ec.win_epilogue_words as u32;
     let safe_pos = |pos: u32| -> bool {
         if pos < min_off || pos >= code_len || pos % 4 != 0 || is_cold(pos) {
             return false;
         }
         if pos >= 4 && is_hop(word_at(&ec.code, pos - 4).unwrap()) {
-            return false;
-        }
-        if epi_bytes > 0 && ec.win_epilogues.iter().any(|&e| e < pos && pos < e + epi_bytes) {
             return false;
         }
         true
@@ -3245,9 +3211,6 @@ fn align_loops(lc: &LowerCtx, ec: &mut EmitCtx, min_off: u32) -> (u32, u32) {
     for l in ec.lines.iter_mut() {
         map(&mut l.0);
     }
-    for pos in &mut ec.win_epilogues {
-        map(pos);
-    }
     for d in ec.dead_ends.iter_mut() {
         if *d != NONE && *d >= 4 {
             let mut prev = *d - 4;
@@ -3337,9 +3300,6 @@ fn remove_code(ec: &mut EmitCtx, merges: &[(u32, u32, u32, u32)], state: &[u8]) 
         ec.lines.retain(|l| merges.get(merges.partition_point(|m| m.1 <= l.0)).is_none_or(|m| l.0 < m.0));
         for l in ec.lines.iter_mut() {
             l.0 = shift(l.0);
-        }
-        for pos in &mut ec.win_epilogues {
-            *pos = shift(*pos);
         }
         // A dead end whose call went away is none: the code after it now
         // follows whatever stood before the removed words.
@@ -3706,9 +3666,9 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, f: &Function, decls: &forge_ir:
     let outgoing = align_up(lc.outgoing_size, 16);
     // 16-byte aligned (sp is): even spill units hold 16-byte vector slots.
     let spill_base = outgoing;
-    // Placed in u64: Windows ARM64 SEH caps frames at 4 GiB, while Unix/Darwin
-    // frames support multi-gigabyte stack slots (e.g. `[u8; u32::MAX]`) up to 1 TiB.
-    let frame_max: u64 = if lc.ms_frame { u32::MAX as u64 } else { 1u64 << 40 };
+    // Placed in u64: frames support multi-gigabyte stack slots
+    // (e.g. `[u8; u32::MAX]`) up to 1 TiB.
+    let frame_max: u64 = 1u64 << 40;
     let too_big = || err(format!("stack frame of `{}` exceeds target stack limit", f.name));
     let spill_end = outgoing as u64 + 8 * ec.ra_out.num_spill_slots as u64;
     if spill_end > frame_max {
@@ -3776,12 +3736,11 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, f: &Function, decls: &forge_ir:
     for i in 0..f.slots.len() {
         ec.slot_off.push(group_off[coloring.group_of[i] as usize]);
     }
-    // The prologue reserves FP/LR, the varargs home, the callee-saved
+    // The prologue reserves FP/LR, the callee-saved
     // pairs, the locals and, when realigning, up to `realign - 1` more
     // bytes: all of it must fit `frame_max`.
-    let varargs_home: u64 = if lc.varargs_home { 64 } else { 0 };
     let realign_pad: u64 = if max_align > 16 && !f.slots.is_empty() { max_align as u64 - 1 } else { 0 };
-    let fits = |end: u64| end.next_multiple_of(16) + cs_size as u64 + 16 + varargs_home + realign_pad <= frame_max;
+    let fits = |end: u64| end.next_multiple_of(16) + cs_size as u64 + 16 + realign_pad <= frame_max;
     // Too big in this order: the reordered placement below may still fit.
     if !fits(off) && !(off > PAIR_REACH as u64 && ng > 1) {
         return too_big();
@@ -3877,7 +3836,7 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, f: &Function, decls: &forge_ir:
     // A value in LR overwrites the return address: the frame record keeps it.
     let needs_frame = lc.has_calls || locals > 0 || cs_size > 0 || lc.uses_incoming_stack || realign > 0 || used.contains(LR);
     let probe_page = if lc.darwin { STACK_PROBE_PAGE_DARWIN } else { STACK_PROBE_PAGE };
-    Ok(Frame { ms: lc.ms_frame, probe_page, varargs_home: if lc.varargs_home { 64 } else { 0 }, needs_frame, pairs, cs_size, locals, realign, spill_base })
+    Ok(Frame { probe_page, needs_frame, pairs, cs_size, locals, realign, spill_base })
 }
 
 fn compact_unwind(fr: &Frame) -> u32 {
@@ -6041,12 +6000,12 @@ impl Emitter<'_> {
         let cs = fr.cs_size;
         let n = fr.pairs.len();
         if n == 0 {
-            self.put(enc_ldp_stp(false, false, 3, 29, 30, 31, -((16 + fr.varargs_home) as i32)));
+            self.put(enc_ldp_stp(false, false, 3, 29, 30, 31, -16));
         } else {
-            let order = |(a, b): (PReg, PReg)| if fr.ms { (a, b) } else { (b, a) };
+            let order = |(a, b): (PReg, PReg)| (b, a);
             let (a, _) = fr.pairs[n - 1];
             let (lo, hi) = order(fr.pairs[n - 1]);
-            self.put(enc_ldp_stp(false, is_fpr(a), 3, hw(lo), hw(hi), 31, -((16 + cs + fr.varargs_home) as i32)));
+            self.put(enc_ldp_stp(false, is_fpr(a), 3, hw(lo), hw(hi), 31, -((16 + cs) as i32)));
             for (k, &pair) in fr.pairs[..n - 1].iter().enumerate() {
                 let (a, _) = pair;
                 let (lo, hi) = order(pair);
@@ -6056,21 +6015,14 @@ impl Emitter<'_> {
         }
         // add x29, sp, #cs
         self.put(enc_alu_imm12(AluOp::Add, Size::X, 29, 31, cs as u16, false));
-        // The save area is immediately below the caller's stack arguments.
-        // x0-x7 are volatile, so these stores need no unwind operations.
-        if fr.varargs_home != 0 {
-            for reg in (0..8).step_by(2) {
-                self.put(enc_ldp_stp(false, false, 2, reg, reg + 1, 29, (16 + 8 * reg) as i32));
-            }
-        }
         // Stack-clash protection (the inline form of `___chkstk_darwin` /
         // `-fstack-clash-protection`): sp never moves more than a page below
         // the last address touched, so a large frame cannot jump over the
         // guard page into another mapping. The `stp` above writes at the new
         // sp; the probes leave at most `STACK_PROBE_MAX_UNPROBED` bytes
-        // untouched below it, so the next callee's `stp` (at most 16 + 160 +
-        // 64 bytes further down) stays within a page of a touched address.
-        // Darwin uses 16 KiB hardware guard pages; Linux and Windows use 4 KiB.
+        // untouched below it, so the next callee's `stp` (at most 16 + 160
+        // bytes further down) stays within a page of a touched address.
+        // Darwin uses 16 KiB hardware guard pages; Linux uses 4 KiB.
         let probe_page = u64::from(fr.probe_page);
         let probe_step = (fr.probe_page >> 12) as u16;
         let mut l = fr.locals;
@@ -6141,8 +6093,7 @@ impl Emitter<'_> {
     /// frame itself, or NONE: one emitted before, when the copy saved is
     /// long, or the return is cold, or the function has many hot returns
     /// (a big `match` whose arms each return). A hot return only goes to a
-    /// hot copy. The branch is a body instruction, so the unwind
-    /// information (the Windows epilogue list) only knows the copies.
+    /// hot copy.
     fn shared_epilogue(&self) -> u32 {
         let fr = self.frame;
         let len = if fr.needs_frame { 2 + fr.pairs.len() as u32 + (fr.locals > 0 || fr.realign > 0) as u32 } else { 1 };
@@ -6168,9 +6119,6 @@ impl Emitter<'_> {
         if !fr.needs_frame {
             return;
         }
-        if fr.ms {
-            self.win_epilogues.push(self.pos());
-        }
         let cs = fr.cs_size;
         if fr.locals > 0 || fr.realign > 0 {
             // sub sp, x29, #cs
@@ -6178,10 +6126,10 @@ impl Emitter<'_> {
         }
         let n = fr.pairs.len();
         if n == 0 {
-            self.put(enc_ldp_stp(true, false, 1, 29, 30, 31, (16 + fr.varargs_home) as i32));
+            self.put(enc_ldp_stp(true, false, 1, 29, 30, 31, 16));
         } else {
             self.put(enc_ldp_stp(true, false, 2, 29, 30, 31, cs as i32));
-            let order = |(a, b): (PReg, PReg)| if fr.ms { (a, b) } else { (b, a) };
+            let order = |(a, b): (PReg, PReg)| (b, a);
             for (k, &pair) in fr.pairs[..n - 1].iter().enumerate() {
                 let (a, _) = pair;
                 let (lo, hi) = order(pair);
@@ -6189,7 +6137,7 @@ impl Emitter<'_> {
             }
             let (a, _) = fr.pairs[n - 1];
             let (lo, hi) = order(fr.pairs[n - 1]);
-            self.put(enc_ldp_stp(true, is_fpr(a), 1, hw(lo), hw(hi), 31, (16 + cs + fr.varargs_home) as i32));
+            self.put(enc_ldp_stp(true, is_fpr(a), 1, hw(lo), hw(hi), 31, (16 + cs) as i32));
         }
     }
 
@@ -6852,7 +6800,7 @@ impl Emitter<'_> {
                 self.access(base_word, log2, rt, 31, o)
             }
             AMode::OutArg { off } => self.access(base_word, log2, rt, 31, off),
-            AMode::InArg { off } => self.access(base_word, log2, rt, 29, 16 + i64::from(self.frame.varargs_home) + off),
+            AMode::InArg { off } => self.access(base_word, log2, rt, 29, 16 + off),
             AMode::RegReg { rn, rm, scaled } => {
                 self.put(enc_ldst_reg(base_word, rt, hw(rn.to_preg()), hw(rm.to_preg()), 3, scaled && log2 > 0));
                 Ok(())
@@ -6873,7 +6821,7 @@ impl Emitter<'_> {
             AMode::RegOff { rn, off } => (hw(rn.to_preg()), off),
             AMode::Slot { slot, off } => (31, self.slot_off[slot as usize] as i64 + off),
             AMode::OutArg { off } => (31, off),
-            AMode::InArg { off } => (29, 16 + i64::from(self.frame.varargs_home) + off),
+            AMode::InArg { off } => (29, 16 + off),
             _ => return err("internal: register-offset load/store pair"),
         };
         let size = 1i64 << log2;
@@ -7297,22 +7245,6 @@ impl Emitter<'_> {
                         self.add_imm(d, d, offset);
                     }
                 }
-            }
-            MInst::TlsAddr { target, model: TlsModel::WinTeb, .. } => {
-                // x16 = the thread's TLS array (TEB + 0x58), indexed by the
-                // module's `_tls_index`; the variable sits at its section
-                // offset in that block.
-                let index = RelocTarget::LibCall(forge_codegen::LibCall::WinTlsIndex);
-                self.put(enc_ldst_uimm(ldst_base_load(LoadOp::X64), 16, 18, 0x58 / 8));
-                self.reloc(RelocKind::Arm64Page21, index, 0);
-                self.put(enc_adrp(17));
-                self.reloc(RelocKind::Arm64PageOff12, index, 0);
-                self.put(enc_ldst_uimm(ldst_base_load(LoadOp::U32), 17, 17, 0));
-                self.put(enc_ldst_reg(ldst_base_load(LoadOp::X64), 16, 16, 17, 3, true));
-                self.reloc(RelocKind::Arm64SecRelHigh12A, target, 0);
-                self.put(enc_alu_imm12(AluOp::Add, Size::X, 0, 16, 0, true));
-                self.reloc(RelocKind::Arm64SecRelLow12A, target, 0);
-                self.put(enc_alu_imm12(AluOp::Add, Size::X, 0, 0, 0, false));
             }
             MInst::TlsAddr { target, model: TlsModel::Desc, .. } => {
                 // ELF TLS descriptor call. The linker relaxes these four
@@ -8081,7 +8013,7 @@ mod post_alloc_tests {
         slot_off: &[u64],
         f: impl FnOnce(&mut Emitter) -> T,
     ) -> (T, Vec<u32>) {
-        let (mut lines, mut win_epilogues, mut code, mut fixups, mut relocs) = Default::default();
+        let (mut lines, mut code, mut fixups, mut relocs) = Default::default();
         let (mut pool, mut pool_fix, mut call_sites, mut block_cold, mut dead_ends) = Default::default();
         let mut raw_branch_reg = false;
         let n = lc.num_mblock_ids as usize;
@@ -8092,7 +8024,6 @@ mod post_alloc_tests {
             inst_locs: &lc.inst_locs,
             cur_row: 0,
             lines: &mut lines,
-            win_epilogues: &mut win_epilogues,
             remat_def,
             arg_only: &[],
             copies: [NO_COPY; 64],
@@ -8142,7 +8073,7 @@ mod post_alloc_tests {
 
     /// A frame without x29 (so nothing is addressed from it).
     fn no_frame() -> Frame {
-        Frame { ms: false, probe_page: STACK_PROBE_PAGE, varargs_home: 0, needs_frame: false, pairs: Vec::new(), cs_size: 0, locals: 0, realign: 0, spill_base: 0 }
+        Frame { probe_page: STACK_PROBE_PAGE, needs_frame: false, pairs: Vec::new(), cs_size: 0, locals: 0, realign: 0, spill_base: 0 }
     }
 
     /// `emit_body` of a function with no frame and no forwarding: the code
@@ -8183,46 +8114,35 @@ mod post_alloc_tests {
     #[test]
     fn reordered_slots_that_overflow_the_frame_keep_their_order() {
         // Slot 0: Q pairs (align 16); slot 1: X pairs; slot 2 fills the
-        // rest of a 0xFFFFFFE0-byte Windows SEH frame (FP/LR take the last 16 bytes).
+        // rest of the 1 TiB frame limit (FP/LR take the last 16 bytes).
         // Moving slot 1 first pads slot 0 past u32.
         let qpair = MInst::LoadPair { op: LoadOp::Q128, rd1: vr(0), rd2: vr(1), mem: AMode::Slot { slot: 0, off: 0 } };
         let xpair = MInst::LoadPair { op: LoadOp::X64, rd1: xr(9), rd2: xr(10), mem: AMode::Slot { slot: 1, off: 0 } };
-        let mut lc = build_blocks(&[&[qpair, xpair, MInst::Ret { info: 0 }]]);
-        lc.ms_frame = true;
-        let f = Function {
-            slots: vec![
-                forge_ir::StackSlotData { size: 32, align: 16 },
-                forge_ir::StackSlotData { size: 24, align: 8 },
-                forge_ir::StackSlotData { size: 0xFFFF_FFA8, align: 8 },
-            ],
-            ..Default::default()
-        };
+        let lc = build_blocks(&[&[qpair, xpair, MInst::Ret { info: 0 }]]);
+        let mut slots = vec![
+            forge_ir::StackSlotData { size: 32, align: 16 },
+            forge_ir::StackSlotData { size: 24, align: 8 },
+        ];
+        slots.extend([forge_ir::StackSlotData { size: 0xFFFF_FFF8, align: 8 }; 256]);
+        slots.push(forge_ir::StackSlotData { size: 1976, align: 8 });
+        let f = Function { slots, ..Default::default() };
         let mut ec = EmitCtx::default();
         let decls = forge_ir::ModuleDecls::default();
         let fr = layout_frame(&lc, &mut ec, &f, &decls).unwrap();
-        assert_eq!(fr.locals, 0xFFFF_FFE0);
-        assert_eq!(ec.slot_off, [0, 32, 56]);
+        assert_eq!(fr.locals, (1 << 40) - 16);
+        assert_eq!(ec.slot_off[..3], [0, 32, 56]);
     }
 
     #[test]
-    fn frames_past_u32_are_rejected() {
-        // Windows ARM64 SEH caps frames at 4 GiB: two 3 GiB slots are rejected.
-        let mut lc = LowerCtx::default();
-        lc.ms_frame = true;
-        let mut f = Function { slots: vec![forge_ir::StackSlotData { size: 3 << 30, align: 8 }; 2], ..Default::default() };
+    fn frames_past_u32_are_supported_up_to_the_limit() {
+        let lc = LowerCtx::default();
+        let mut f = Function { slots: vec![forge_ir::StackSlotData { size: u32::MAX, align: 1 }], ..Default::default() };
         let mut ec = EmitCtx::default();
         let decls = forge_ir::ModuleDecls::default();
-        assert!(layout_frame(&lc, &mut ec, &f, &decls).is_err());
-        // One 3 GiB slot still fits.
-        f.slots.pop();
-        assert_eq!(layout_frame(&lc, &mut ec, &f, &decls).unwrap().locals, 3 << 30);
-        // Locals that fit u32 alone but not with the FP/LR pair on Windows SEH.
-        f.slots = vec![forge_ir::StackSlotData { size: 0xFFFF_FFF0, align: 8 }];
-        assert!(layout_frame(&lc, &mut ec, &f, &decls).is_err());
-        // Unix/Darwin frames support 4 GiB stack slots (e.g. `[u8; u32::MAX]`).
-        lc.ms_frame = false;
-        f.slots = vec![forge_ir::StackSlotData { size: u32::MAX, align: 1 }];
+        // Frames support 4 GiB stack slots (e.g. `[u8; u32::MAX]`).
         assert_eq!(layout_frame(&lc, &mut ec, &f, &decls).unwrap().locals, 1u64 << 32);
+        f.slots = vec![forge_ir::StackSlotData { size: u32::MAX, align: 1 }; 257];
+        assert!(layout_frame(&lc, &mut ec, &f, &decls).is_err());
     }
 
     #[test]
@@ -8861,7 +8781,7 @@ mod loop_align_and_large_fn_tests {
     fn align_loops_inserts_nops_and_shifts_all_metadata() {
         // Prologue / preheader at 0..4 (1 word), tight call-free inner loop
         // at 4..20 (4 words = 16 B <= 32 B -> align to 32 B, inserts 7 NOPs = 28 B),
-        // followed by a jump table, reloc, pool_fix, call_site, line, and win_epilogue.
+        // followed by a jump table, reloc, pool_fix, call_site and line.
         let mut lc = LowerCtx::default();
         lc.loop_parent = vec![NONE];
         lc.loop_of = vec![0];
@@ -8884,7 +8804,7 @@ mod loop_align_and_large_fn_tests {
         //  8 (32): add x16, x16, x17, lsl #2
         //  9 (36): br x16
         // 10 (40): jt8 entry -> lbl 1 (at 44)
-        // 11 (44): ret               (lbl 1 & win_epilogue)
+        // 11 (44): ret               (lbl 1)
         // 12 (48): ret               (lbl 2 = landing pad)
         let add_w = enc_alu_imm12(AluOp::Add, Size::X, 0, 0, 1, false);
         let subs_w = enc_alu_imm12(AluOp::Subs, Size::X, 0, 0, 1, false);
@@ -8915,8 +8835,6 @@ mod loop_align_and_large_fn_tests {
         ec.call_sites.push((16, 2, false));
         ec.lines.push((4, 100));
         ec.lines.push((16, 101));
-        ec.win_epilogues.push(44);
-        ec.win_epilogue_words = 1;
 
         let (align, added) = align_loops(&lc, &mut ec, 0);
         assert_eq!(align, 16);
@@ -8929,7 +8847,6 @@ mod loop_align_and_large_fn_tests {
         assert_eq!(ec.pool_fix[0].0, 32);
         assert_eq!(ec.call_sites[0].0, 28);
         assert_eq!(ec.lines, [(16, 100), (28, 101)]);
-        assert_eq!(ec.win_epilogues, [56]);
         // Preheader stays at 0, NOPs fill 4..16, loop header starts at 16.
         assert_eq!(word_at(&ec.code, 0), Some(add_w));
         for off in (4..16).step_by(4) {
@@ -9267,11 +9184,6 @@ block2(res: i64):
         let linux_12k = compile_words(12288, "aarch64-unknown-linux-gnu");
         assert_eq!(linux_12k.iter().filter(|&&w| w == sub_4k).count(), 3);
         assert_eq!(linux_12k.iter().filter(|&&w| w == STR_XZR_SP).count(), 3);
-
-        // Armv8.0 iOS device targets keep 4 KiB probes (A7/A8 have 4 KiB pages).
-        let ios_12k = compile_words(12288, "aarch64-apple-ios");
-        assert_eq!(ios_12k.iter().filter(|&&w| w == sub_4k).count(), 3);
-        assert_eq!(ios_12k.iter().filter(|&&w| w == STR_XZR_SP).count(), 3);
 
         // 12 KiB + 256 B residual on Darwin: split into `sub #3, lsl #12` + `sub #256` + 1 probe.
         let darwin_12k_256 = compile_words(12288 + 256, "aarch64-apple-darwin");

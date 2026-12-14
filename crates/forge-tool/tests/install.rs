@@ -36,7 +36,7 @@ exclude = ['old']
         .env("FORGE_HOME", dir.join("home")).env_remove("FORGE_CARGO_INSTALL")
         .env("CARGO_TARGET_DIR", dir.join("target")).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let exe = dir.join("installed/bin").join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let exe = dir.join("installed/bin").join("app");
     assert_eq!(String::from_utf8(Command::new(exe).output().unwrap().stdout).unwrap().trim(), "root");
     fs::remove_dir_all(dir).unwrap();
 }

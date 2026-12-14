@@ -735,7 +735,6 @@ const DW_CFA_ADVANCE_LOC: u8 = 0x40;
 const DW_CFA_OFFSET: u8 = 0x80;
 const DW_CFA_OFFSET_EXTENDED: u8 = 0x05;
 const DW_CFA_DEF_CFA: u8 = 0x0c;
-const DW_CFA_DEF_CFA_REGISTER: u8 = 0x0d;
 const DW_CFA_DEF_CFA_OFFSET: u8 = 0x0e;
 /// DW_EH_PE_pcrel | DW_EH_PE_sdata4
 const PTR_ENC: u8 = 0x1b;
@@ -860,60 +859,8 @@ fn aarch64_cfi(enc: u32, prologue_offset: u32) -> Option<Vec<u8>> {
 }
 
 /// x86-64 DWARF register numbers.
-const DW_X86_RBP: u8 = 6;
 const DW_X86_RSP: u8 = 7;
 const DW_X86_RA: u8 = 16;
-
-/// The call frame instructions of an x86-64 function, from its compact
-/// unwind encoding (`forge-x86_64/src/emit.rs`: the frames have one shape,
-/// which Mach-O's RBP_FRAME mode describes):
-///
-/// ```text
-///   push rbp                 // 1 byte
-///   mov  rbp, rsp            // 3 bytes; CFA = rbp + 16 from here on
-///   push r_0 ... push r_n-1  // callee-saved: rbx (1 byte), r12..r15 (2 bytes)
-/// ```
-///
-/// `r_j` is saved at rbp - 8(j + 1). The encoding lists the registers last
-/// pushed first. Each prologue instruction gets its own row; the epilogue
-/// is not described (as in compact unwind).
-fn x86_64_cfi(enc: u32, prologue_offset: u32) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    match enc & 0x0f00_0000 {
-        // Frameless, nothing but the return address on the stack: the
-        // CIE's `CFA = rsp + 8` holds throughout.
-        0x0200_0000 if enc & 0x00ff_ffff == 0x0001_0000 => return Some(out),
-        0x0100_0000 => {}
-        _ => return None,
-    }
-    cfa_advance_loc(&mut out, prologue_offset);
-    // After `push rbp`.
-    out.push(DW_CFA_ADVANCE_LOC | 1);
-    out.push(DW_CFA_DEF_CFA_OFFSET);
-    uleb(&mut out, 16);
-    cfa_offset(&mut out, DW_X86_RBP, 16);
-    // After `mov rbp, rsp`.
-    out.push(DW_CFA_ADVANCE_LOC | 3);
-    out.push(DW_CFA_DEF_CFA_REGISTER);
-    uleb(&mut out, DW_X86_RBP as u64);
-    let n = (enc >> 16) & 0xff;
-    if n > 5 {
-        return None;
-    }
-    for j in 0..n {
-        let (reg, push_len) = match (enc >> (3 * (n - 1 - j))) & 7 {
-            1 => (3, 1),
-            2 => (12, 2),
-            3 => (13, 2),
-            4 => (14, 2),
-            5 => (15, 2),
-            _ => return None,
-        };
-        out.push(DW_CFA_ADVANCE_LOC | push_len);
-        cfa_offset(&mut out, reg, 16 + 8 * (j + 1));
-    }
-    Some(out)
-}
 
 fn pad8(out: &mut Vec<u8>, start: usize) {
     while (out.len() - start) % 8 != 0 {
@@ -1003,7 +950,7 @@ fn eh_frame<'a>(
             UnwindInfo::DwarfCfi(bytes) => Cow::Borrowed(bytes.as_slice()),
             _ => {
                 let Some((enc, prologue_offset)) = cf.unwind.compact_unwind() else { continue };
-                let Some(cfi) = (if x86 { x86_64_cfi(enc, prologue_offset) } else { aarch64_cfi(enc, prologue_offset) }) else {
+                let Some(cfi) = (!x86).then(|| aarch64_cfi(enc, prologue_offset)).flatten() else {
                     return Err(ObjectError(format!("unwind encoding {enc:#x} has no DWARF form")));
                 };
                 Cow::Owned(cfi)
@@ -1684,7 +1631,7 @@ block0(v0: i64):
         let empty = forge_ir::parse::parse_module("").unwrap();
         let full = build();
         let mut objects = vec![full];
-        for target in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-linux-android"] {
+        for target in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
             let triple = Triple::parse(target).unwrap();
             for decls in [&m.decls, &empty.decls] {
                 for unwind_info in [false, true] {
@@ -1729,7 +1676,7 @@ block0(v0: i64):
             (f, with(0, RelocKind::Arm64Page21, RelocTarget::Data(forge_ir::DataId::new(9999)))),
             (FuncId::new(9999), ret.clone()),
         ];
-        for target in ["aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "aarch64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"] {
+        for target in ["aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
             let triple = Triple::parse(target).unwrap();
             for (id, cf) in &bad_cases {
                 let r = std::panic::catch_unwind(|| crate::write_object(&triple, d, &[(*id, cf.clone())], &ObjectOptions::default()));
@@ -1754,7 +1701,7 @@ data @optional_data weak_import data align 1 = ""
 data @unused weak_import data align 1 = ""
 data @cells local data align 8 = "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00" reloc 0 @optional_fn reloc 8 @optional_data
 "#).unwrap();
-        for (target, abs) in [("aarch64-linux-android", elf::R_AARCH64_ABS64), ("x86_64-unknown-linux-gnu", elf::R_X86_64_64)] {
+        for (target, abs) in [("aarch64-unknown-linux-musl", elf::R_AARCH64_ABS64), ("x86_64-unknown-linux-gnu", elf::R_X86_64_64)] {
             let triple = Triple::parse(target).unwrap();
             let bytes = crate::write_object(&triple, &m.decls, &[], &ObjectOptions::default()).unwrap();
             let obj = ElfFile64::<object::Endianness>::parse(&*bytes).unwrap();
@@ -1769,10 +1716,8 @@ data @cells local data align 8 = "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\
             }).collect();
             assert_eq!(relocs, [(0, "optional_fn", 0), (8, "optional_data", 0)]);
         }
-        for target in ["aarch64-apple-darwin", "aarch64-pc-windows-msvc"] {
-            let err = crate::write_object(&Triple::parse(target).unwrap(), &m.decls, &[], &ObjectOptions::default()).unwrap_err();
-            assert!(err.0.contains("weak imports require ELF"));
-        }
+        let err = crate::write_object(&Triple::parse("aarch64-apple-darwin").unwrap(), &m.decls, &[], &ObjectOptions::default()).unwrap_err();
+        assert!(err.0.contains("weak imports require ELF"));
     }
 
     /// x86-64: relocation types (the 32-bit fields are relative to the end
@@ -1808,7 +1753,7 @@ data @cells local data align 8 = "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\
             ],
             align: 16,
             // rbp frame, rbx then r12 pushed.
-            unwind: UnwindInfo::CompactUnwind(0x0102_000A),
+            unwind: UnwindInfo::DwarfCfi(vec![0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x41, 0x83, 3, 0x42, 0x8c, 4]),
             num_insts: 9,
             lsda: Vec::new(),
             cold: false,
@@ -1854,19 +1799,7 @@ data @cells local data align 8 = "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\
         assert_eq!(&fde[17..31], [0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x41, 0x83, 3, 0x42, 0x8c, 4]);
         let (off, r) = sec.relocations().next().unwrap();
         assert_eq!((off as usize, r.flags()), (4 + cie_len + 8, RF::Elf { r_type: elf::R_X86_64_PC32 }));
-        // Frameless: no instructions; an unknown encoding is refused.
-        assert_eq!(x86_64_cfi(0x0201_0000, 0), Some(vec![]));
-        assert_eq!(x86_64_cfi(0x0301_0000, 0), None);
-        // Deferred prologue advances loc before prologue CFI.
-        assert_eq!(
-            x86_64_cfi(0x0102_000A, 6),
-            Some(vec![0x46, 0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x41, 0x83, 3, 0x42, 0x8c, 4])
-        );
         assert_eq!(aarch64_cfi(0x0400_0001, 8).unwrap()[0], DW_CFA_ADVANCE_LOC | 2);
-        // Compact unwind only supports up to 5 GPRs from {rbx, r12..r15};
-        // codes 6/7 (or >5 regs) are invalid compact unwind and must use DwarfCfi.
-        assert_eq!(x86_64_cfi(0x0102_0067, 0), None);
-        assert_eq!(x86_64_cfi(0x0106_0000, 0), None);
     }
 
     #[test]
@@ -2038,7 +1971,7 @@ data @cells local data align 8 = "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\
             code: vec![0xC3],
             relocs: vec![],
             align: 16,
-            unwind: UnwindInfo::CompactUnwind(0x0102_000A),
+            unwind: UnwindInfo::DwarfCfi(vec![0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x41, 0x83, 3, 0x42, 0x8c, 4]),
             num_insts: 1,
             lsda: lsda.to_vec(),
             cold: false,
@@ -2669,11 +2602,11 @@ block0:
     fn x86_64_dwarf_cfi_emits_eh_frame_fde() {
         let m = forge_ir::parse::parse_module(
             r#"
-func @win_plain() win64cc export {
+func @plain() export {
 block0:
   return
 }
-func @win_lsda() win64cc export {
+func @with_lsda() export {
 block0:
   return
 }
@@ -2683,7 +2616,7 @@ block0:
         let cfi = vec![0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x41, 0x84, 3, 0x41, 0x85, 4];
         let funcs = vec![
             (
-                m.decls.func_by_name("win_plain").unwrap(),
+                m.decls.func_by_name("plain").unwrap(),
                 CompiledFunction {
                     code: vec![0x55, 0x48, 0x89, 0xe5, 0x56, 0x57, 0x5f, 0x5e, 0x5d, 0xc3],
                     relocs: vec![],
@@ -2696,7 +2629,7 @@ block0:
                 },
             ),
             (
-                m.decls.func_by_name("win_lsda").unwrap(),
+                m.decls.func_by_name("with_lsda").unwrap(),
                 CompiledFunction {
                     code: vec![0x55, 0x48, 0x89, 0xe5, 0x56, 0x57, 0x5f, 0x5e, 0x5d, 0xc3],
                     relocs: vec![],

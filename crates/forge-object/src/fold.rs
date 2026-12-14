@@ -1,5 +1,5 @@
-//! Identical code folding, shared by the Mach-O, ELF, AMD64 COFF and
-//! WebAssembly writers.
+//! Identical code folding, shared by the Mach-O and ELF
+//! writers.
 
 use forge_codegen::{CompiledFunction, RelocTarget, UnwindInfo};
 use forge_ir::{DataId, DataKind, FuncId, Linkage, ModuleDecls, Symbol as IrSymbol};
@@ -41,7 +41,7 @@ impl<I: ExactSizeIterator + Clone> Eq for RelocList<I> where I::Item: Eq {}
 /// is not significant, so identical ones are merged, and their symbols are
 /// not in the linked symbol table: linker-private (`l` prefix) on Mach-O,
 /// where the linker still sees one atom per allocation (dead stripping);
-/// the section symbol on ELF or a short local COMDAT key on AMD64 COFF.
+/// the section symbol on ELF.
 pub(crate) const ANON_DATA_PREFIX: &str = "__forge_alloc.";
 
 /// Identical code folding. Returns, per entry of `funcs` and per data
@@ -63,8 +63,7 @@ pub(crate) fn fold_identical(decls: &ModuleDecls, funcs: &[(FuncId, CompiledFunc
 }
 
 /// [`fold_identical`] where functions also fold only when their `tags`
-/// are equal (the WebAssembly function type, which the code does not
-/// encode). An empty `tags` tags every function 0.
+/// are equal. An empty `tags` tags every function 0.
 pub(crate) fn fold_identical_tagged(
     decls: &ModuleDecls,
     funcs: &[(FuncId, CompiledFunction)],

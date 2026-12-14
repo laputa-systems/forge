@@ -696,7 +696,6 @@ pub enum MInst {
     /// (32-bit results zero the upper half).
     Ext { signed: bool, from: Sz, to: Sz, rd: Reg, rn: Reg },
     Load { op: LoadOp, rd: Reg, mem: AMode },
-    LoadSymbol { op: LoadOp, rd: Reg, target: RelocTarget, offset: i32 },
     /// `mov rd, qword ptr fs:[disp]` (the stack-protector guard of the
     /// Linux thread control block).
     LoadFs { rd: Reg, disp: i32 },
@@ -902,9 +901,8 @@ pub enum MInst {
     // ---------------------------------------------------------- control
     Call { target: RelocTarget, info: u32 },
     /// An instruction with the register interface of a call (see
-    /// `X86_INTRINSIC_PREFIX`): 0 = `cpuid`, 1 = `xgetbv`. `win64_args`:
-    /// the call arguments use the Win64 ABI registers.
-    RawCall { kind: u8, win64_args: bool, info: u32 },
+    /// `X86_INTRINSIC_PREFIX`): 0 = `cpuid`, 1 = `xgetbv`.
+    RawCall { kind: u8, info: u32 },
     /// Inline `asm!` code `LowerCtx::asm[idx]` with the register interface of `info`.
     Asm { idx: u32, info: u32 },
     CallInd { rn: Reg, info: u32 },
@@ -976,7 +974,6 @@ impl MInst {
             | MInst::VConst { rd, .. }
             | MInst::VConst256 { rd, .. }
             | MInst::VConst512 { rd, .. }
-            | MInst::LoadSymbol { rd, .. }
             | MInst::LoadFs { rd, .. }
             | MInst::TlsLoad { rd, .. }
             | MInst::SymbolAddr { rd, .. }
@@ -1317,7 +1314,6 @@ impl MInst {
                 | MInst::MovImm { .. }
                 | MInst::Lea { .. }
                 | MInst::Ext { .. }
-                | MInst::LoadSymbol { .. }
                 | MInst::LoadFs { .. }
                 | MInst::TlsLoad { .. }
                 | MInst::TlsStore { .. }

@@ -1,9 +1,8 @@
 //! Widen, compute and narrow chains of the generic `simd_*` intrinsics as
 //! one packed x86 instruction.
 //!
-//! In rustc 1.99 and 1.100, `core::arch` computes the high half of 16-bit
-//! products and the rounded unsigned average in lanes twice as wide, where
-//! later releases call `llvm.x86.*.pmulhu.w` and friends:
+//! Portable SIMD code computes the high half of 16-bit products and the
+//! rounded unsigned average in lanes twice as wide:
 //!
 //! ```text
 //! _mm*_mulhi_ep{i,u}16  simd_cast(simd_shr(simd_mul(simd_cast(a), simd_cast(b)), splat(16)))

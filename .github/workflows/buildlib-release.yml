@@ -3,9 +3,6 @@
 # .manifest.json per target, and SHA256SUMS over the rest. Consumers pin it
 # with `buildlib tools lock forge release-<sha>`. scripts/release/buildlib.sh
 # builds, smoke-tests and packages each archive.
-#
-# This is separate from release.yml, which publishes the upstream project's
-# signed releases.
 name: buildlib release
 
 on:

@@ -9,7 +9,6 @@
 #![allow(dead_code)]
 
 pub mod reference;
-pub mod win64;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -33,18 +32,6 @@ pub fn have_cc() -> bool {
     env_command("FORGE_TEST_CC", "cc").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
-/// True when the C compiler is GCC rather than Clang: on Win64 the two pass
-/// `_Float16` differently (see `win64`).
-pub fn cc_is_gcc() -> bool {
-    static GCC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *GCC.get_or_init(|| {
-        env_command("FORGE_TEST_CC", "cc")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("clang"))
-    })
-}
-
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 pub fn tmpdir() -> PathBuf {
@@ -53,8 +40,7 @@ pub fn tmpdir() -> PathBuf {
     d
 }
 
-/// `FORGE_TEST_TRIPLE=x86_64-apple-darwin` runs the end-to-end tests for
-/// another target of this machine (x86-64 binaries run under Rosetta 2).
+/// `FORGE_TEST_TRIPLE` runs the end-to-end tests for another target.
 pub fn test_triple_override() -> Option<String> {
     std::env::var("FORGE_TEST_TRIPLE").ok().filter(|s| !s.is_empty())
 }
@@ -77,14 +63,6 @@ pub fn native() -> bool {
 pub fn aarch64() -> bool {
     let t = test_triple();
     t.starts_with("aarch64") || t.starts_with("arm64")
-}
-
-/// Extra C compiler arguments selecting the test target.
-pub fn cc_target_args() -> Vec<String> {
-    match test_triple_override() {
-        Some(t) if t.starts_with("x86_64") && t.contains("apple") => vec!["-arch".into(), "x86_64".into()],
-        _ => vec![],
-    }
 }
 
 /// The NEON subset the C drivers use, on SSE (so the same drivers test the
@@ -194,24 +172,19 @@ pub fn link_objects(name: &str, objects: Vec<Vec<u8>>, c_src: &str, ext: &str) -
     let tag = format!("{name}-{}-{n}", std::process::id());
     let objs: Vec<PathBuf> = (0..objects.len()).map(|i| dir.join(format!("{tag}-{i}.o"))).collect();
     let csrc = dir.join(format!("{tag}.{ext}"));
-    let exe = dir.join(format!("{tag}.exe"));
+    let exe = dir.join(&tag);
     for (path, object) in objs.iter().zip(objects) {
         std::fs::write(path, object).unwrap();
     }
     std::fs::write(&csrc, port_c(c_src)).unwrap();
     let mut cc = if ext == "c" { env_command("FORGE_TEST_CC", "cc") } else { env_command("FORGE_TEST_CXX", "c++") };
-    if ext == "cpp" && test_triple() == "x86_64-pc-windows-gnu" {
-        // Keep the driver's GCC personality and unwinder from the same toolchain.
-        cc.args(["-static-libstdc++", "-static-libgcc"]);
-    }
     cc.arg("-I")
         .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common"))
-        .args(cc_target_args())
         .args(["-O1", "-w", "-o"])
         .arg(&exe)
         .arg(&csrc)
         .args(&objs);
-    if !test_triple().contains("apple") && !test_triple().contains("windows") {
+    if !test_triple().contains("apple") {
         cc.arg("-lm");
     }
     let out = cc.output().expect("running cc");
@@ -241,12 +214,7 @@ impl Driver {
                 disasm_all(&self.objs)
             );
         }
-        let out = String::from_utf8(res.stdout).unwrap();
-        if test_triple().contains("-windows-") {
-            out.replace("\r\n", "\n")
-        } else {
-            out
-        }
+        String::from_utf8(res.stdout).unwrap()
     }
 }
 
@@ -264,9 +232,9 @@ fn sysroot_objdump() -> Option<PathBuf> {
         return None;
     }
     let sysroot = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
-    let exe = format!("llvm-objdump{}", std::env::consts::EXE_SUFFIX);
+    let exe = "llvm-objdump";
     // Only the host's directory has a `bin`.
-    std::fs::read_dir(sysroot.join("lib/rustlib")).ok()?.filter_map(|e| Some(e.ok()?.path().join("bin").join(&exe))).find(|p| p.is_file())
+    std::fs::read_dir(sysroot.join("lib/rustlib")).ok()?.filter_map(|e| Some(e.ok()?.path().join("bin").join(exe))).find(|p| p.is_file())
 }
 
 fn nightly_objdump() -> Option<PathBuf> {

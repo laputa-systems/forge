@@ -1,14 +1,13 @@
 //! Variadic `v128` arguments: AAPCS64 passes them like named ones (a vector
 //! register, then 16-byte aligned stack slots) and DarwinPCS places them in
 //! 16-byte aligned stack slots (LLVM assigns `v2i64` to `CCAssignToStack<16,
-//! 16>` there). Windows ARM64 keeps rejecting them: its variadic home area
-//! saves only x0-x7, so `va_arg` could not read a vector register.
+//! 16>` there).
 
 use forge_aarch64::abi::{classify, ArgLoc, Platform};
 use forge_aarch64::encode::{enc_alu_imm12, enc_ldst_uimm, ldst_base_store};
 use forge_aarch64::inst::{AluOp, Size, StoreOp};
 use forge_aarch64::regs::{v, x};
-use forge_codegen::{CodegenError, CompiledFunction, Triple};
+use forge_codegen::{CompiledFunction, Triple};
 use forge_ir::{AbiParam, Signature, Type};
 
 fn sig(params: &[AbiParam]) -> Signature {
@@ -52,13 +51,6 @@ fn aapcs64_passes_variadic_v128_in_a_vector_register() {
     let abi = classify(&full, &[Type::V128], Platform::Linux).unwrap();
     assert_eq!(abi.args.last(), Some(&ArgLoc::Stack(0)));
     assert_eq!(abi.stack_size, 16);
-}
-
-#[test]
-fn windows_keeps_rejecting_variadic_v128() {
-    let e = classify(&sig(&[AbiParam::new(Type::I64)]), &[Type::V128], Platform::Windows).unwrap_err();
-    assert!(matches!(e, CodegenError::Unsupported(_)), "{e:?}");
-    assert!(e.to_string().contains("v128"), "{e}");
 }
 
 #[test]

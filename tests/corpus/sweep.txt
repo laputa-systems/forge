@@ -1,4 +1,4 @@
-# Crates compiled whole by tests/corpus/run.py (compile coverage). One per
+# Crates compiled whole by tests/corpus/run.xsh (compile coverage). One per
 # line: `name` (newest cached version, default features) or `name = <toml>`.
 
 # data structures

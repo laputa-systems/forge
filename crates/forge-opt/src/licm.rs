@@ -368,7 +368,7 @@ pub fn licm(f: &mut Function, cx: &PassCtx) -> bool {
                     let l = crate::alias::loc(f, addr, offset as i64, ty.bytes() as u64);
                     // Reject loads that obviously overlap a same-base write or fail the
                     // speculation / slot-alignment checks before computing full AliasInfo.
-                    if writes.iter().any(|&(w, _, _)| w.base == l.base && w.base != crate::alias::Base::Unknown && w.overlaps(&l, f.ptr_32)) {
+                    if writes.iter().any(|&(w, _, _)| w.base == l.base && w.base != crate::alias::Base::Unknown && w.overlaps(&l)) {
                         continue;
                     }
                     let in_arg = matches!(l.base, crate::alias::Base::Val(v) if !ty.is_vector()

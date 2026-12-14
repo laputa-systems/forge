@@ -1,6 +1,5 @@
 //! `forge watch`, driven like a user does: files change, the commands run
 //! again, Ctrl-C stops everything.
-#![cfg(unix)]
 
 use std::fs;
 use std::io::Read;

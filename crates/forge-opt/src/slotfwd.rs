@@ -843,17 +843,16 @@ block0:
     }
 
     #[test]
-    fn negative_pointer_offsets_are_sign_extended_on_32_bit_addresses() {
+    fn negative_pointer_offsets_are_sign_extended() {
         // `q = p - 8`, then `load q+16` reads `p+8`, where 42 was stored.
         let mut module = forge_ir::parse::parse_module(r#"
-ptr32
 func @f() -> i32 export {
   ss0 = slot 16 align 4
 block0:
   p = stack_addr ss0
   c = iconst.i32 42
   store c, p+8
-  k = iconst.i32 -8
+  k = iconst.i64 -8
   q = iadd p, k
   v = load.i32 notrap q+16
   return v

@@ -16,9 +16,7 @@
 //! caller-saved source register directly.
 //!
 //! Soundness invariants:
-//! * Disabled on Windows ARM64 (`frame.ms`), variadic functions with register
-//!   save homes (`frame.varargs_home != 0`), and stack-protector functions
-//!   (`lc.canary_slot.is_some()`).
+//! * Disabled on stack-protector functions (`lc.canary_slot.is_some()`).
 //! * Every non-sunk instruction, allocator edit, rematerialized value, and
 //!   hoisted select in pre-prologue blocks touches neither callee-saved
 //!   registers (`x19..=x28`, `v8..=v15`) nor `sp`/`fp`/`lr` nor any stack
@@ -747,7 +745,7 @@ pub(super) fn plan(
     selects: &[edge_csel::Select],
     live: &[usize],
 ) -> Option<ShrinkWrapPlan> {
-    if !enabled() || !frame.needs_frame || frame.ms || frame.varargs_home != 0 || lc.canary_slot.is_some() || live.len() < 2 {
+    if !enabled() || !frame.needs_frame || lc.canary_slot.is_some() || live.len() < 2 {
         return None;
     }
     let callee_saved = regs::callee_saved();
@@ -1183,9 +1181,7 @@ mod tests {
 
     fn test_frame() -> Frame {
         Frame {
-            ms: false,
             probe_page: 16384,
-            varargs_home: 0,
             needs_frame: true,
             pairs: vec![(regs::x(19), regs::x(20))],
             cs_size: 16,

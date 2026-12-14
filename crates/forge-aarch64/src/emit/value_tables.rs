@@ -92,7 +92,6 @@ impl Sites {
             metadata.push(pc);
         }
         metadata.extend(ec.relocs.iter().map(|r| r.offset));
-        metadata.extend_from_slice(&ec.win_epilogues);
         let literals = ec.pool_fix.iter().enumerate().map(|(i, &(at, _))| (at, i)).collect();
         metadata.extend(ec.pool_fix.iter().map(|&(at, _)| at));
         entries.sort_unstable();
@@ -762,9 +761,6 @@ mod tests {
         ec.relocs.push(Reloc { offset: 24, kind: RelocKind::Arm64Call26, target: RelocTarget::Func(forge_ir::FuncId(0)), addend: 0 });
         assert_eq!(fold(&mut ec, false, true), 0);
         let mut ec = four_cases();
-        ec.win_epilogues.push(24);
-        assert_eq!(fold(&mut ec, false, true), 0);
-        let mut ec = four_cases();
         ec.pool_fix.push((24, 0));
         assert_eq!(fold(&mut ec, false, true), 0);
     }
@@ -781,7 +777,7 @@ mod tests {
     fn detached_cases_keep_fallthrough_long_hops_and_unwind_positions() {
         let side = enc_bit(BitOp::Clz, Size::X, 0, 1);
         let value = enc_movwide(2, Size::W, 0, 8, 0);
-        for path in 0..3 {
+        for path in 0..2 {
             let mut ec = four_cases();
             ec.code[28..32].copy_from_slice(&side.to_le_bytes());
             match path {
@@ -789,16 +785,11 @@ mod tests {
                     ec.code[32..36].copy_from_slice(&0xd503201fu32.to_le_bytes()); // nop
                     ec.fixups[5].kind = FixKind::Gone;
                 }
-                1 => ec.code[28..32].copy_from_slice(&enc_cbz(false, Size::X, 0, 8).to_le_bytes()),
-                _ => ec.win_epilogues.push(40),
+                _ => ec.code[28..32].copy_from_slice(&enc_cbz(false, Size::X, 0, 8).to_le_bytes()),
             }
             assert!(fold(&mut ec, false, true) > 0);
             assert_eq!(word_at(&ec.code, ec.label_off[2]), Some(value));
-            if path < 2 {
-                assert_eq!(ec.label_off[1] + 8, ec.label_off[2]);
-            } else {
-                assert_eq!(ec.win_epilogues, [ec.label_off[2] + 4]);
-            }
+            assert_eq!(ec.label_off[1] + 8, ec.label_off[2]);
         }
     }
 

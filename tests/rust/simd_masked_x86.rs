@@ -282,7 +282,6 @@ mod x86 {
         assert_eq!(dstq2, [src64[0], 67890], "maskstore_i64x2");
     }
 
-    #[cfg(unix)]
     fn test_guard_page(run_avx2: bool, hash: &mut u64) {
         use std::ffi::c_void;
         const PROT_NONE: i32 = 0;
@@ -365,7 +364,6 @@ mod x86 {
         let mut hash = 0u64;
         if run_avx {
             test_avx(&mut hash);
-            #[cfg(unix)]
             test_guard_page(run_avx2, &mut hash);
         }
         if run_avx2 {

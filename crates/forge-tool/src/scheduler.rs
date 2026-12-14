@@ -10,9 +10,7 @@
 //!
 //! The compiler that uses a slot holds it too: it inherits the locked
 //! descriptors, so that a wrapper killed without its rustc does not free a
-//! slot that is in use. (Windows does not share locks with children: there,
-//! the compiler is in a job that ends with its wrapper, and cargo in one that
-//! ends with the front-end.)
+//! slot that is in use.
 //!
 //! A build uses the first `slots` files, as many as its power mode gives the
 //! machine (`power.rs`). They are taken from the last one down, so that a
@@ -38,7 +36,6 @@
 //! Anything that fails here costs the scheduling, not the build.
 
 // What only the brokers use.
-#![cfg_attr(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")), allow(dead_code))]
 
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Seek, Write};
@@ -69,7 +66,6 @@ const SUSPICION: Duration = Duration::from_secs(3);
 fn open(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.create(true).truncate(false).read(true).write(true);
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)
 }
@@ -79,7 +75,6 @@ fn open(path: &Path) -> io::Result<File> {
 fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut options = File::options();
     options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)?.write_all(data)
 }
@@ -92,17 +87,14 @@ fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
 /// whoever can open a slot file can lock it.
 fn create_root(root: &Path) -> io::Result<()> {
     crate::store::create_private_dir_all(root)?;
-    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    if let Ok(dir) = File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(root)
+        && let Ok(md) = dir.metadata()
+        // SAFETY: `geteuid` cannot fail.
+        && md.uid() == unsafe { libc::geteuid() }
+        && md.mode() & 0o077 != 0
     {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-        if let Ok(dir) = File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(root)
-            && let Ok(md) = dir.metadata()
-            // SAFETY: `geteuid` cannot fail.
-            && md.uid() == unsafe { libc::geteuid() }
-            && md.mode() & 0o077 != 0
-        {
-            let _ = dir.set_permissions(fs::Permissions::from_mode(0o700));
-        }
+        let _ = dir.set_permissions(fs::Permissions::from_mode(0o700));
     }
     Ok(())
 }
@@ -127,15 +119,11 @@ fn is_locked(path: &Path) -> bool {
 /// Lets the programs this process starts from now on have `file`, and with it
 /// the locks on it (they belong to the open file, not to the process). On
 /// purpose, rustc's linker too: it uses the slot's CPU until the link is done.
-#[cfg(unix)]
 fn share_with_children(file: &File) {
     use std::os::fd::AsRawFd;
     // SAFETY: a descriptor of ours. (A failure only costs the sharing.)
     unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) };
 }
-
-#[cfg(not(unix))]
-fn share_with_children(_: &File) {}
 
 /// An open lock file.
 #[derive(Debug)]
@@ -194,15 +182,7 @@ impl Drop for Slot {
 }
 
 fn is_fd_limit(err: &io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        matches!(err.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = err;
-        false
-    }
+    matches!(err.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
 }
 
 /// A set of `n` locks: the files `0..n` of a directory.
@@ -444,7 +424,7 @@ fn proc_stat_stopped(stat: &str) -> bool {
     stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with(['T', 't']))
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn stopped(pids: &[u32]) -> bool {
     let list: Vec<String> = pids.iter().map(u32::to_string).collect();
     !list.is_empty()
@@ -452,11 +432,6 @@ pub(crate) fn stopped(pids: &[u32]) -> bool {
             .args(["-o", "stat=", "-p", &list.join(",")])
             .output()
             .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim_start().starts_with(['T', 't'])))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn stopped(_: &[u32]) -> bool {
-    false
 }
 
 /// Identifies a crate and build profile for per-crate peak RSS weight tracking.
@@ -480,7 +455,6 @@ impl JobProfile {
 /// The slot, memory reservation, and extra threads of one rustc. Dropped once it ended.
 #[derive(Debug, Default)]
 pub struct Lease {
-    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
     broker: Option<Broker>,
     permit: Option<Permit>,
     mem: Option<MemoryReservation>,
@@ -488,8 +462,6 @@ pub struct Lease {
     scheduler_root: Option<PathBuf>,
     job: Option<JobProfile>,
     record_rss: bool,
-    #[cfg(windows)]
-    job_obj: Option<job::Job>,
 }
 
 impl Lease {
@@ -541,12 +513,8 @@ impl Lease {
         }
         // Targets where rustc's FIFO is known to behave; elsewhere, rustc
         // keeps the jobserver of cargo.
-        #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
         let broker = if jobserver { None } else { Broker::start(scheduler) };
-        #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
-        let _ = jobserver;
         Lease {
-            #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
             broker,
             permit: Some(permit),
             mem,
@@ -554,8 +522,6 @@ impl Lease {
             scheduler_root: Some(scheduler.root.clone()),
             job,
             record_rss,
-            #[cfg(windows)]
-            job_obj: None,
         }
     }
 
@@ -570,24 +536,10 @@ impl Lease {
         if let Some(mem) = &self.mem {
             mem.share_with_children();
         }
-        #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
         if let Some(broker) = &self.broker {
             broker.scheduler.share_with_children();
             cmd.env("CARGO_MAKEFLAGS", format!("-j --jobserver-auth=fifo:{}", broker.fifo.display()));
         }
-        #[cfg(windows)]
-        let child = match job::spawn(cmd) {
-            Ok((child, job)) => {
-                self.job_obj = Some(job);
-                child
-            }
-            // Nothing would end it with this wrapper: it has no slot.
-            Err(_) => {
-                *self = Lease::default();
-                return cmd.env_remove(HELD).spawn();
-            }
-        };
-        #[cfg(not(windows))]
         let child = cmd.spawn()?;
         permit.machine.note(child.id());
         Ok(child)
@@ -715,8 +667,7 @@ mod mem {
     /// Takes `mem.lock` within `timeout`, and leaves a mark of its own in
     /// `mem.mark`: a job that does not get it can tell a lock that others
     /// take in turn, whose mark changes, from one a stopped holder keeps
-    /// ([`Gate::poll`]). None: somebody else has it. (Not in `mem.lock`
-    /// itself: on Windows, nobody else can read a locked file.)
+    /// ([`Gate::poll`]). None: somebody else has it.
     fn lock_mem(root: &Path, timeout: Duration) -> io::Result<Option<File>> {
         let lock = open(&root.join("mem.lock"))?;
         if !try_lock_with_timeout(&lock, timeout)? {
@@ -1154,53 +1105,18 @@ mod mem {
         free.saturating_sub(speculative).saturating_add(idle.max(droppable))
     }
 
-    #[cfg(windows)]
-    pub(super) fn system_memory() -> Option<MemorySnapshot> {
-        #[repr(C)]
-        #[derive(Default)]
-        struct MemoryStatusEx {
-            length: u32,
-            memory_load: u32,
-            total_phys: u64,
-            avail_phys: u64,
-            total_page_file: u64,
-            avail_page_file: u64,
-            total_virtual: u64,
-            avail_virtual: u64,
-            avail_extended_virtual: u64,
-        }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
-        }
-        let mut status = MemoryStatusEx { length: size_of::<MemoryStatusEx>() as u32, ..Default::default() };
-        // SAFETY: `status.length` equals `size_of::<MemoryStatusEx>()` and the API only writes to `status`.
-        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
-        (ok != 0 && status.total_phys > 0).then_some(MemorySnapshot {
-            total_bytes: status.total_phys,
-            available_bytes: status.avail_phys.min(status.total_phys),
-        })
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    pub(super) fn system_memory() -> Option<MemorySnapshot> {
-        None
-    }
-
     /// Converts a platform `rusage.ru_maxrss` value to bytes.
-    /// Apple platforms report bytes; Linux/Android/BSD report KiB.
+    /// Apple platforms report bytes; Linux reports KiB.
     pub(super) fn ru_maxrss_to_bytes_for(raw: i64, is_bytes: bool) -> Option<u64> {
         let val = u64::try_from(raw).ok().filter(|&v| v > 0)?;
         Some(if is_bytes { val } else { val.saturating_mul(1024) })
     }
 
-    #[cfg(unix)]
     pub(super) fn ru_maxrss_to_bytes(raw: i64) -> Option<u64> {
         ru_maxrss_to_bytes_for(raw, cfg!(target_vendor = "apple"))
     }
 
     /// Waits for `child` and returns its exit status together with its peak RSS in bytes.
-    #[cfg(unix)]
     pub(super) fn wait_with_rusage(child: Child) -> io::Result<(ExitStatus, Option<u64>)> {
         use std::os::unix::process::ExitStatusExt;
         let pid = child.id() as libc::pid_t;
@@ -1221,43 +1137,6 @@ mod mem {
         // `child` has no Unix Drop that reaps; dropping it closes any remaining stdio pipes.
         drop(child);
         Ok((ExitStatus::from_raw(status), ru_maxrss_to_bytes(usage.ru_maxrss as i64)))
-    }
-
-    #[cfg(windows)]
-    pub(super) fn wait_with_rusage(mut child: Child) -> io::Result<(ExitStatus, Option<u64>)> {
-        use std::ffi::c_void;
-        use std::os::windows::io::AsRawHandle;
-
-        #[repr(C)]
-        #[derive(Default)]
-        struct ProcessMemoryCounters {
-            cb: u32,
-            page_fault_count: u32,
-            peak_working_set_size: usize,
-            working_set_size: usize,
-            quota_peak_paged_pool_usage: usize,
-            quota_paged_pool_usage: usize,
-            quota_peak_non_paged_pool_usage: usize,
-            quota_non_paged_pool_usage: usize,
-            pagefile_usage: usize,
-            peak_pagefile_usage: usize,
-        }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
-        }
-
-        let status = child.wait()?;
-        let mut counters = ProcessMemoryCounters { cb: size_of::<ProcessMemoryCounters>() as u32, ..Default::default() };
-        // SAFETY: `child` holds an open process handle until dropped; `cb` matches struct size.
-        let ok = unsafe { K32GetProcessMemoryInfo(child.as_raw_handle(), &mut counters, counters.cb) };
-        let peak = (ok != 0 && counters.peak_working_set_size > 0).then_some(counters.peak_working_set_size as u64);
-        Ok((status, peak))
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    pub(super) fn wait_with_rusage(mut child: Child) -> io::Result<(ExitStatus, Option<u64>)> {
-        Ok((child.wait()?, None))
     }
 
     /// Smooths a newly measured peak RSS against the prior estimate: reacts
@@ -1753,183 +1632,8 @@ mod mem {
             Refusal::Budget(budget) => (budget, "budget"),
         };
         let line = format!("{SESSION_KIND}\t{crate_name}\t{bytes}\t{}\t{why}\n", held.waited.as_millis());
-        if let Ok(mut f) = File::options().create(!cfg!(windows)).append(true).open(session) {
+        if let Ok(mut f) = File::options().create(true).append(true).open(session) {
             let _ = f.write_all(line.as_bytes());
-        }
-    }
-}
-
-/// A process that ends with this one.
-#[cfg(windows)]
-mod job {
-    use std::ffi::c_void;
-    use std::io;
-    use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::os::windows::process::CommandExt;
-    use std::process::{Child, Command};
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct Limits {
-        times: [i64; 2],
-        flags: u32,
-        working_set: [usize; 2],
-        active_processes: u32,
-        affinity: usize,
-        priority_class: u32,
-        scheduling_class: u32,
-        io: [u64; 6],
-        memory: [usize; 4],
-    }
-
-    const EXTENDED_LIMIT_INFORMATION: i32 = 9;
-    const KILL_ON_JOB_CLOSE: u32 = 0x2000;
-    const CREATE_SUSPENDED: u32 = 0x4;
-    const SNAPSHOT_THREADS: u32 = 0x4;
-    const THREAD_SUSPEND_RESUME: u32 = 0x2;
-
-    /// `THREADENTRY32`.
-    #[repr(C)]
-    #[derive(Default)]
-    struct Thread {
-        size: u32,
-        usage: u32,
-        id: u32,
-        process: u32,
-        priority: [i32; 2],
-        flags: u32,
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
-        fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, len: u32) -> i32;
-        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
-        fn CreateToolhelp32Snapshot(flags: u32, process: u32) -> *mut c_void;
-        fn Thread32First(snapshot: *mut c_void, thread: *mut Thread) -> i32;
-        fn Thread32Next(snapshot: *mut c_void, thread: *mut Thread) -> i32;
-        fn OpenThread(access: u32, inherit: i32, id: u32) -> *mut c_void;
-        fn ResumeThread(thread: *mut c_void) -> u32;
-        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
-    }
-
-    /// Starts `cmd` in a job of its own, which it is in before it runs: it is
-    /// suspended until then. It does not run at all when this fails.
-    pub fn spawn(cmd: &mut Command) -> io::Result<(Child, Job)> {
-        let handle = create()?;
-        limit(&handle, KILL_ON_JOB_CLOSE)?;
-        let child = cmd.creation_flags(CREATE_SUSPENDED).spawn();
-        cmd.creation_flags(0);
-        let mut child = child?;
-        match assign(&handle, &child).and_then(|process| resume(child.id()).map(|()| process)) {
-            Ok(process) => Ok((child, Job { handle, process })),
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                Err(e)
-            }
-        }
-    }
-
-    fn create() -> io::Result<OwnedHandle> {
-        // SAFETY: no attributes (no child inherits it), no name.
-        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if handle.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: a handle that is ours.
-        Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
-    }
-
-    fn limit(job: &OwnedHandle, flags: u32) -> io::Result<()> {
-        let limits = Limits { flags, ..Limits::default() };
-        // SAFETY: a valid handle, and the structure of this class.
-        let set = unsafe { SetInformationJobObject(job.as_raw_handle(), EXTENDED_LIMIT_INFORMATION, (&raw const limits).cast(), size_of::<Limits>() as u32) };
-        if set == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
-    }
-
-    fn assign(job: &OwnedHandle, child: &Child) -> io::Result<OwnedHandle> {
-        let process = child.as_handle().try_clone_to_owned()?;
-        // SAFETY: two valid handles.
-        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(process)
-    }
-
-    /// Resumes the first thread of a process. (std keeps its handle to itself.)
-    fn resume(process: u32) -> io::Result<()> {
-        // SAFETY: every thread of the system; a handle that is ours.
-        let snapshot = unsafe { CreateToolhelp32Snapshot(SNAPSHOT_THREADS, 0) };
-        if snapshot as isize == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
-        let mut thread = Thread { size: size_of::<Thread>() as u32, ..Thread::default() };
-        // SAFETY (the loop): a valid snapshot, and a structure that says its size.
-        let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut thread) };
-        while more != 0 {
-            if thread.process == process {
-                // SAFETY: the process is not over, nor is its first thread.
-                let handle = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, thread.id) };
-                if handle.is_null() {
-                    return Err(io::Error::last_os_error());
-                }
-                let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-                // SAFETY: a valid handle.
-                match unsafe { ResumeThread(handle.as_raw_handle()) } {
-                    u32::MAX => return Err(io::Error::last_os_error()),
-                    // One that something else (an antivirus) started.
-                    0 => {}
-                    _ => return Ok(()),
-                }
-            }
-            thread.size = size_of::<Thread>() as u32;
-            more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut thread) };
-        }
-        Err(io::Error::other("the process has no suspended thread"))
-    }
-
-    /// What is in it ends with this process, or when this is dropped while
-    /// the process it was made for runs.
-    #[derive(Debug)]
-    pub struct Job {
-        handle: OwnedHandle,
-        process: OwnedHandle,
-    }
-
-    impl Drop for Job {
-        fn drop(&mut self) {
-            // SAFETY: a valid handle.
-            if unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } == 0 {
-                // It ended. The servers of the linker live on.
-                let _ = limit(&self.handle, 0);
-            }
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::time::{Duration, Instant};
-
-        #[test]
-        fn a_process_runs_once_it_is_in_its_job_and_ends_with_it() {
-            let mut cmd = Command::new("cmd");
-            cmd.args(["/c", "exit 7"]);
-            let (mut child, job) = spawn(&mut cmd).unwrap();
-            assert_eq!(child.wait().unwrap().code(), Some(7));
-            drop(job);
-            // The command is not left suspending what it starts.
-            assert_eq!(cmd.status().unwrap().code(), Some(7));
-            let mut cmd = Command::new("ping");
-            let (mut child, job) = spawn(cmd.args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null())).unwrap();
-            std::thread::sleep(Duration::from_millis(100));
-            assert!(child.try_wait().unwrap().is_none());
-            let t = Instant::now();
-            drop(job);
-            child.wait().unwrap();
-            assert!(t.elapsed() < Duration::from_secs(20));
         }
     }
 }
@@ -1937,14 +1641,10 @@ mod job {
 /// Cargo, started by [`Build::spawn`].
 pub struct Cargo {
     pub child: Child,
-    #[cfg(windows)]
-    _job: Option<job::Job>,
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
 use broker::Broker;
 
-#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
 mod broker {
     use super::*;
     use std::io::Read;
@@ -2225,9 +1925,7 @@ impl Build {
         }
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let dir = builds.join(format!("{}-{nanos}", std::process::id()));
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut private = fs::DirBuilder::new();
-        #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
         private.create(&dir)?;
         let owner = Handle::new(open(&dir.join("owner"))?).lock_shared()?;
@@ -2260,19 +1958,9 @@ impl Build {
     /// Starts cargo. `build`: `cmd` is configured for it. Where cargo cannot
     /// hold the lock on the build's directory, it ends with this process.
     pub fn spawn(build: Option<&Build>, cmd: &mut Command) -> io::Result<Cargo> {
-        #[cfg(windows)]
-        if build.is_some() {
-            match job::spawn(cmd) {
-                Ok((child, job)) => return Ok(Cargo { child, _job: Some(job) }),
-                // It could outlive the lock: it does not use the directory.
-                Err(_) => disable(cmd),
-            }
-        }
         let _ = build;
         Ok(Cargo {
             child: cmd.spawn()?,
-            #[cfg(windows)]
-            _job: None,
         })
     }
 
@@ -2363,14 +2051,11 @@ mod tests {
     fn helper_compiles_until_told() {
         let Some(dir) = std::env::var_os(ORPHAN) else { return };
         // It has a second thread, where it can be given a token for one.
-        #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
-        {
-            use std::io::Read;
-            let flags = std::env::var("CARGO_MAKEFLAGS").unwrap();
-            let mut fifo = File::options().read(true).write(true).open(flags.split("fifo:").nth(1).unwrap()).unwrap();
-            fifo.read_exact(&mut [0]).unwrap();
-            fs::write(Path::new(&dir).join("token"), b"").unwrap();
-        }
+        use std::io::Read;
+        let flags = std::env::var("CARGO_MAKEFLAGS").unwrap();
+        let mut fifo = File::options().read(true).write(true).open(flags.split("fifo:").nth(1).unwrap()).unwrap();
+        fifo.read_exact(&mut [0]).unwrap();
+        fs::write(Path::new(&dir).join("token"), b"").unwrap();
         let t = Instant::now();
         while !Path::new(&dir).join("end").exists() && t.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(5));
@@ -2385,7 +2070,7 @@ mod tests {
         let build = Build::start(dir, 2, 2).unwrap();
         let mut lease = Lease::of(&build.scheduler(), keep(&build.dir), false);
         let mut compiler = lease.spawn(this_test_binary("helper_compiles_until_told").env(ORPHAN, dir)).unwrap();
-        while cfg!(any(target_vendor = "apple", target_os = "linux", target_os = "android")) && !dir.join("token").exists() {
+        while cfg!(any(target_vendor = "apple", target_os = "linux")) && !dir.join("token").exists() {
             std::thread::sleep(Duration::from_millis(5));
         }
         fs::write(dir.join("held.tmp"), compiler.id().to_string()).unwrap();
@@ -2404,18 +2089,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         // (Elsewhere, the compiler has one slot and the other is free.)
-        let extra = cfg!(any(target_vendor = "apple", target_os = "linux", target_os = "android"));
+        let extra = cfg!(any(target_vendor = "apple", target_os = "linux"));
         let scheduler = Scheduler::new(&dir, 2, None);
         let _other = if extra { None } else { scheduler.try_acquire().unwrap() };
         assert!(scheduler.try_acquire().unwrap().is_none());
-        // (On Windows, a locked file cannot be read.)
-        #[cfg(unix)]
-        {
-            let compiler: u32 = fs::read_to_string(dir.join("held")).unwrap().parse().unwrap();
-            let holders = scheduler.machine.holders();
-            assert!(holders.contains(&child.id()) && holders.contains(&compiler), "{holders:?}");
-            assert!(!stopped(&holders));
-        }
+        let compiler: u32 = fs::read_to_string(dir.join("held")).unwrap().parse().unwrap();
+        let holders = scheduler.machine.holders();
+        assert!(holders.contains(&child.id()) && holders.contains(&compiler), "{holders:?}");
+        assert!(!stopped(&holders));
         let builds = || fs::read_dir(dir.join("builds")).unwrap().count();
         // A build that starts meanwhile leaves it alone.
         drop(Build::start(&dir, 2, 2).unwrap());
@@ -2433,23 +2114,20 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             assert_eq!(got.load(Ordering::SeqCst), 0);
             assert!(scheduler.contended());
-            // ...also once it is dead (SIGKILL on Unix), while its compiler
-            // runs. (On Windows, that one is dead too.)
+            // ...also once it is dead (SIGKILL), while its compiler
+            // runs.
             child.kill().unwrap();
             child.wait().unwrap();
-            if cfg!(unix) {
-                std::thread::sleep(Duration::from_millis(100));
-                assert_eq!(got.load(Ordering::SeqCst), 0);
-                drop(Build::start(&dir, 2, 2).unwrap());
-                assert_eq!(builds(), 1);
-                fs::write(dir.join("end"), b"").unwrap();
-            }
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(got.load(Ordering::SeqCst), 0);
+            drop(Build::start(&dir, 2, 2).unwrap());
+            assert_eq!(builds(), 1);
+            fs::write(dir.join("end"), b"").unwrap();
         });
         assert_eq!(got.into_inner(), 3);
         assert!(!scheduler.contended());
         // The dead processes' ids were in the file; the new holder's is now.
         let _permit = scheduler.try_acquire().unwrap().unwrap();
-        #[cfg(unix)]
         assert_eq!(scheduler.machine.holders(), [std::process::id()]);
         let build = Build::start(&dir, 2, 2).unwrap();
         assert_eq!(builds(), 1);
@@ -2490,7 +2168,6 @@ mod tests {
         slot.note(1);
         drop(slot);
         let _slot = scheduler.machine.try_acquire().unwrap().unwrap();
-        #[cfg(unix)]
         assert_eq!(scheduler.machine.holders(), [std::process::id()]);
         drop((_slot, build));
         fs::remove_dir_all(dir).unwrap();
@@ -2527,7 +2204,6 @@ mod tests {
         assert!(!proc_stat_stopped("garbage"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_stopped_process_is_noticed() {
         let mut child = Command::new("sleep").arg("60").spawn().unwrap();
@@ -2740,7 +2416,6 @@ Cached:          8000000 kB
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_scheduler_and_a_forge_home_it_creates_are_private() {
         use std::os::unix::fs::PermissionsExt;
@@ -2958,7 +2633,6 @@ Cached:          8000000 kB
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn memory_gating_disabled_skips_rss_weight_recording() {
         let dir = crate::store::test_dir("scheduler-mem-disabled");
@@ -3020,7 +2694,6 @@ Cached:          8000000 kB
         assert!(snap.available_bytes <= snap.total_bytes);
     }
 
-    #[cfg(unix)]
     #[test]
     fn wait_with_rusage_measures_child_rss() {
         let child = Command::new("true").spawn().unwrap();

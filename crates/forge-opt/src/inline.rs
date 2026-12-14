@@ -725,10 +725,6 @@ struct Done {
     /// Every path from the entry to a `return` passes cold code (see
     /// [`returns_through_cold`]): an error constructor.
     error_path: bool,
-    /// `true` when the function is `#[cold]` or every path from entry to
-    /// `return` passes through cold code (including calls to other `cold_return`
-    /// callees).
-    cold_return: bool,
     /// What a caller may remove of the body (see [`Specializes`]).
     specializes: Specializes,
     /// The body calls `__rust_alloc` itself.
@@ -1822,22 +1818,7 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
         } else {
             Specializes::default()
         };
-        let cold_return = if decls.ptr_32 && level >= OptLevel::O3 {
-            let is_cold_callee = |g: FuncId| {
-                let gd = decls.func(g);
-                gd.cold || gd.noreturn || done.get(g.index()).and_then(|d| d.get()).is_some_and(|d| d.cold_return)
-            };
-            decls.func(fid).cold || returns_through_cold_with(&body, decls, &is_cold_callee)
-        } else {
-            false
-        };
-        let error_path = info.benefit
-            && cost > BENEFIT_COST
-            && if decls.ptr_32 && level >= OptLevel::O3 {
-                cold_return
-            } else {
-                returns_through_cold(&body, decls)
-            };
+        let error_path = info.benefit && cost > BENEFIT_COST && returns_through_cold(&body, decls);
         let is_simd_leaf = fid_decl.target_features.is_some()
             && !has_loop
             && calls_only_backend_intrinsics_or_panics(&body, decls)
@@ -1851,7 +1832,6 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
             predicate_path,
             costly_to_duplicate,
             error_path,
-            cold_return,
             specializes,
             allocs,
             frees,
@@ -2531,14 +2511,6 @@ fn inline_late_calls<'a>(m: &mut Module, lates: &[(FuncId, SmallVec<[FuncId; 2]>
     }
 }
 
-/// With MSVC C++ EH ([`ModuleDecls::msvc_eh`]), a body that catches is not
-/// copied into code that only an unwind edge reaches: inside cleanup code,
-/// its catch would need a catch funclet within a cleanup funclet, which
-/// `forge_codegen::wineh` does not build. Its own frame catches there.
-fn catches_in_pad(f: &Function, b: Block, body: &Function, decls: &ModuleDecls) -> bool {
-    decls.msvc_eh && forge_ir::unwind::catches(body) && forge_ir::unwind::cleanup_blocks(f).get(b.index()).copied().unwrap_or(false)
-}
-
 /// Inlines every call in `f` of a function `body_of` gives a body for (and,
 /// up to `max_depth` levels, such calls in the inlined bodies), except in
 /// cold blocks when `skip_cold`. Returns whether `f` changed.
@@ -2593,7 +2565,6 @@ fn inline_calls_of<'a>(
                     .filter(|body| {
                         target_features_compatible(caller_decl, f, decls.func(callee), body)
                             && call_matches_signature(f, i, args, &body.sig)
-                            && !catches_in_pad(f, b, body, decls)
                     })
                     .map(|body| (pos, i, body))
             }
@@ -2645,9 +2616,7 @@ fn inline_calls_of<'a>(
 /// All the inlining `OptLevel::O0` does, as LLVM's always-inliner at
 /// `-O0`: every call of an [`InlineHint::Always`] function takes its
 /// unoptimized body (callees first, so a body carries the ones it calls).
-/// `wasm-bindgen` reads the descriptor of a `#[inline(always)]` helper
-/// only in the function it is inlined into. A call within a recursive
-/// cycle of such functions stays.
+/// A call within a recursive cycle of such functions stays.
 ///
 /// A local function whose every call took its body goes, as LLVM's
 /// always-inliner removes it (see [`remove_inlined_bodies`]): the module
@@ -2899,21 +2868,13 @@ const LOOP_COND_SLOT_BYTES: u32 = 128;
 /// Under `-Copt-level=s` and `z`, a callee with at most this many call
 /// sites keeps the O2 threshold: two copies of a body hardly cost more
 /// than the function, and taking it is what lets the callers' constants
-/// and unused results delete paths (a `cdylib` whose exports parse a few
-/// numbers: 4,926 bytes of wasm32 with this, 27,185 without, the parsing
-/// helpers out of line keeping `fmt` and the allocator alive).
+/// and unused results delete paths.
 const SIZE_FEW_SITES: u32 = 2;
 /// The O2 threshold under [`InlinePolicy::Size`] (`-Copt-level=s`), for
 /// callees with more than [`SIZE_FEW_SITES`] call sites.
 const SIZE_THRESHOLD: usize = 20;
 /// The O2 threshold under [`InlinePolicy::MinSize`] (`-Copt-level=z`), for
-/// callees with more than [`SIZE_FEW_SITES`] call sites. Measured on
-/// wasm32-wasip1 (code section), with `SIZE_FEW_SITES` at 2: the 17
-/// programs of `tests/run_wasm.sh` total 1,170,964 bytes at the O2
-/// threshold, 1,161,838 at 6, 1,163,265 at 10, 1,169,679 at 14; a
-/// serde_json program linked whole (`lto = true`) has 148,604 at the O2
-/// threshold, 134,226 at 6 and 135,782 at 10 (4 sites at 10: 1,164,282 and
-/// 140,223).
+/// callees with more than [`SIZE_FEW_SITES`] call sites.
 const MIN_SIZE_THRESHOLD: usize = 6;
 /// Under `-Copt-level=s` and `z`, a local callee with one call site moves
 /// into its caller up to this cost, instead of the 1,000 of O2 and O3.
@@ -3201,21 +3162,16 @@ fn ends_meet(callee: &Done, caller: &CallerInfo) -> bool {
 
 #[inline]
 fn is_cold_block(f: &Function, b: Block, decls: &ModuleDecls) -> bool {
-    is_cold_block_with(f, b, decls, &|g| {
-        let d = decls.func(g);
-        d.noreturn || d.cold
-    })
-}
-
-#[inline]
-fn is_cold_block_with(f: &Function, b: Block, _decls: &ModuleDecls, is_cold_callee: &impl Fn(FuncId) -> bool) -> bool {
     if f.blocks[b.index()].cold {
         return true;
     }
     let insts = f.block_insts(b);
     if let Some(InstData::Trap { .. }) = insts.last().map(|&i| f.inst(i)) { return true }
     insts.iter().any(|&i| match f.inst(i) {
-        InstData::Call { callee, .. } => is_cold_callee(*callee),
+        InstData::Call { callee, .. } => {
+            let d = decls.func(*callee);
+            d.noreturn || d.cold
+        }
         _ => false,
     })
 }
@@ -3294,10 +3250,8 @@ fn inline_body_eligible(d: &FuncDecl, body: &Function) -> bool {
 /// Whether the call `i` passes what `sig` takes and expects what it
 /// returns. Not always so: a runtime helper declared with the IR's types
 /// (`__udivti3(i128, i128) -> i128`) can meet a definition with the C
-/// ABI's `sret` pointer instead (compiler_builtins on wasm32; the linker
-/// matches the two, and a copy of the body would read parameters the call
-/// does not pass). The frontend no longer emits that call on wasm32; this
-/// stays for IR from elsewhere.
+/// ABI's `sret` pointer instead, and a copy of the body would read
+/// parameters the call does not pass.
 fn call_matches_signature(f: &Function, i: Inst, args: ValueList, sig: &Signature) -> bool {
     let args = f.list(args);
     args.len() == sig.params.len()
@@ -3359,7 +3313,7 @@ fn should_inline(
     let single_site = d.linkage == Linkage::Local
         && info.call_sites[callee.index()] == 1
         && !info.addr_taken.contains(callee.index());
-    if cold_site || d.cold || d.noreturn || (decls.ptr_32 && level >= OptLevel::O3 && cd.cold_return && !single_site && (cd.has_loop || cd.cost > SIZE_THRESHOLD)) {
+    if cold_site || d.cold || d.noreturn {
         return None;
     }
     let in_loop_caller = loop_depth > 0 || info.loop_called.contains(caller.index()) || pgo_site.is_hot();
@@ -3371,7 +3325,6 @@ fn should_inline(
     // a shared helper below `O3_THRESHOLD` and fanning it out to its callers.
     let nonwrapper = caller_size == 0 && info.few_limit && info.benefit && caller_orig_size >= NONHOT_WRAPPER;
     let nonhot_few_caller = nonwrapper && !hot_caller && info.call_sites[caller.index()] <= O3_FEW_SITES;
-    let wasm32 = decls.ptr_32;
     let o1_hint_leaf = level == OptLevel::O1
         && d.inline == InlineHint::Hint
         && !cd.has_loop
@@ -3390,12 +3343,7 @@ fn should_inline(
         // Cold and large callers still use the separate limits below.
         OptLevel::O3 if info.call_sites[callee.index()] > if info.few_limit { O3_FEW_SITES } else { O3_FEW_SITES_WIDE } => O3_THRESHOLD,
         OptLevel::O3 if loop_depth == 0 => {
-            if wasm32 {
-                // On wasm32, non-loop calls have no prologue/callee-save cost,
-                // while duplicating large multi-site `#[inline]` bodies across
-                // monomorphizations bloats module size past runtime caps.
-                O3_THRESHOLD
-            } else if nonwrapper && !in_loop_caller && d.inline == InlineHint::None {
+            if nonwrapper && !in_loop_caller && d.inline == InlineHint::None {
                 if nonhot_few_caller { O3_FEW_NONHOT_THRESHOLD } else { O3_FEW_NOLOOP_THRESHOLD }
             } else {
                 O3_FEW_THRESHOLD
@@ -3437,28 +3385,6 @@ fn should_inline(
         }
     } else if d.drop_glue && !single_site {
         threshold = threshold.min(GLUE_THRESHOLD);
-    }
-    if wasm32
-        && level >= OptLevel::O3
-        && !single_site
-        && !pgo_site.is_hot()
-        && !(resolved_callback && caller_size == 0)
-        && crate::options().inline_threshold.is_none()
-    {
-        // On wasm32, direct calls have no prologue or callee-save overhead,
-        // while duplicating multi-site non-leaf or outside-loop looping bodies
-        // bloats module size (especially inside loops and for `#[inline]`
-        // helpers, whose doubled + loop-boosted thresholds otherwise reach
-        // 220..495). Outside loops, multi-site non-leaf looping helpers
-        // amortize their call across loop iterations and still make calls of
-        // their own, so keep them at `O2_THRESHOLD`. Acyclic leaf helpers and
-        // in-loop looping leaf scanners stay uncapped so hot byte/getter/scan
-        // loops continue to inline freely.
-        if loop_depth == 0 && cd.has_loop && !cd.is_leaf() {
-            threshold = threshold.min(O2_THRESHOLD);
-        } else if !cd.is_leaf() || (cd.has_loop && loop_depth == 0) {
-            threshold = threshold.min(O3_THRESHOLD);
-        }
     }
     threshold += 4 * nconst_args;
     if level >= OptLevel::O2 && caller_size == 0 && crate::options().inline_threshold.is_none() {
@@ -3796,13 +3722,6 @@ const BENEFIT_COST: usize = O3_THRESHOLD;
 /// without such a path (a function that loops, or whose only `return` is
 /// unreachable).
 pub(crate) fn returns_through_cold(f: &Function, decls: &ModuleDecls) -> bool {
-    returns_through_cold_with(f, decls, &|g| {
-        let d = decls.func(g);
-        d.noreturn || d.cold
-    })
-}
-
-fn returns_through_cold_with(f: &Function, decls: &ModuleDecls, is_cold_callee: &impl Fn(FuncId) -> bool) -> bool {
     let Some(entry) = f.entry_block() else { return false };
     let is_return = |b: Block| f.terminator(b).is_some_and(|t| matches!(f.inst(t), InstData::Return { .. }));
     let mut seen = vec![false; f.blocks.len()];
@@ -3810,7 +3729,7 @@ fn returns_through_cold_with(f: &Function, decls: &ModuleDecls, is_cold_callee: 
     let mut cold = Vec::new();
     seen[entry.index()] = true;
     while let Some(b) = stack.pop() {
-        if is_cold_block_with(f, b, decls, is_cold_callee) {
+        if is_cold_block(f, b, decls) {
             cold.push(b);
             continue;
         }
@@ -4491,12 +4410,6 @@ fn inline_into(
     let mut copies = 0usize;
     // What the footprint budget has been charged (see `FOOTPRINT_MIN`).
     let mut footprint_copies = 0usize;
-    let cold_wasm_o3 = decls.ptr_32 && level >= OptLevel::O3;
-    let is_cold_callee = |g: FuncId| {
-        let gd = decls.func(g);
-        gd.cold || gd.noreturn || (cold_wasm_o3 && done.get(g.index()).and_then(|d| d.get()).is_some_and(|d| d.cold_return))
-    };
-    let cold_caller = cold_wasm_o3 && (decls.func(fid).cold || returns_through_cold_with(f, decls, &is_cold_callee));
     // Error blocks (see `error_blocks`); the blocks inlined there are
     // error blocks too.
     let mut errs: Vec<bool> = if caller_size == 0 && info.benefit { error_blocks(f, decls) } else { Vec::new() };
@@ -4532,7 +4445,7 @@ fn inline_into(
         }
         let pgo_site = classify_pgo_site(f, b, info);
         let pgo_hot = pgo_site.is_hot();
-        let cold_block = is_cold_block_with(f, b, decls, &is_cold_callee);
+        let cold_block = is_cold_block(f, b, decls);
         let only = dropped_only.contains(&b);
         let block_ponly = pruned_only.contains(&b);
         let block_freopen = feature_reopened.contains(&b);
@@ -4560,24 +4473,14 @@ fn inline_into(
                 if ponly && consts.is_empty() {
                     continue;
                 }
-                // Inside a cold/error-only caller on wasm32, allow single-site
-                // non-looping helpers (which eliminate the callee) and tiny
-                // wrappers, but never duplicate multi-site or looping bodies.
-                let cold = cold_block
-                    || (cold_caller
-                        && !(d.linkage == Linkage::Local
-                            && info.call_sites[callee.index()] == 1
-                            && !info.addr_taken.contains(callee.index())
-                            && !candidate.has_loop)
-                        && (candidate.has_loop || candidate.cost > SIZE_THRESHOLD));
                 let resolved_callback = resolves_callback(f, f.list(args), &candidate.specializes);
-                let mut choice = if only { None } else { should_inline(fid, callee, decls, info, candidate, level, caller_size, orig_size, cold && !pad, lvl_depth, nconst, &consts, ponly, false, pgo_site, resolved_callback) };
+                let mut choice = if only { None } else { should_inline(fid, callee, decls, info, candidate, level, caller_size, orig_size, cold_block && !pad, lvl_depth, nconst, &consts, ponly, false, pgo_site, resolved_callback) };
                 // Whether `choice` takes a SIMD feature leaf: judged by what
                 // this site keeps of the body (see `Done::is_simd_feature_leaf_at`).
                 let feature_leaf_site = |choice: Option<(usize, bool)>| choice.is_some_and(|(cost, partial)| candidate.is_simd_feature_leaf_site(d, cost, partial));
                 // The partial plan in `choice` is the callee's `cold_tail`.
                 let mut cold_tail = false;
-                if choice.is_none() && pgo_site != PgoSite::Cold && !only && !ponly && lvl_depth == 0 && nonhot_few && !cold && !pad
+                if choice.is_none() && pgo_site != PgoSite::Cold && !only && !ponly && lvl_depth == 0 && nonhot_few && !cold_block && !pad
                     && !d.cold && !d.noreturn
                     && candidate.partial.is_none()
                     && (!xcrate(callee) || candidate.cost <= COLD_TAIL_MAX)
@@ -4639,7 +4542,7 @@ fn inline_into(
                 if level >= OptLevel::O2
                     && lvl_depth > 0
                     && !pgo_hot
-                    && !cold
+                    && !cold_block
                     && !pad
                     && !ponly
                     && crate::options().inline_threshold.is_none()
@@ -4810,20 +4713,6 @@ fn inline_into(
                         };
                     }
                 }
-                // On wasm32, outside loops and in callers never invoked from a
-                // loop, duplicating an unhinted looping helper across many call
-                // sites bloats code size without loop payoff.
-                if decls.ptr_32
-                    && level >= OptLevel::O3
-                    && lvl_depth == 0
-                    && !info.loop_called.contains(fid.index())
-                    && choice.is_some_and(|(cost, partial)| !partial && cost > 12)
-                    && info.call_sites[callee.index()] >= MANY_SITES
-                    && decls.func(callee).inline == InlineHint::None
-                    && done.get(callee.index()).and_then(|d| d.get()).is_some_and(|dn| dn.has_loop)
-                {
-                    choice = None;
-                }
                 // A callee with many call sites (see `MANY_SITES`).
                 if lvl_depth == 0
                     && !pgo_hot
@@ -4891,7 +4780,7 @@ fn inline_into(
                 // A large shared copy needs a benefit (see `BENEFIT_COST`).
                 let mut gated = false;
                 if info.benefit
-                    && !cold
+                    && !cold_block
                     && !pad
                     && !ponly
                     && choice.is_some_and(|(cost, partial)| !partial && cost > BENEFIT_COST)
@@ -4951,7 +4840,7 @@ fn inline_into(
                     && info.few_limit
                     && lvl_depth == 0
                     && !pgo_hot
-                    && !cold
+                    && !cold_block
                     && !pad
                     && !ponly
                     && info.call_sites[fid.index()] <= O3_FEW_SITES
@@ -5009,7 +4898,7 @@ fn inline_into(
                 if info.few_gate
                     && !gated
                     && !pgo_hot
-                    && !cold
+                    && !cold_block
                     && !pad
                     && !ponly
                     && lvl_depth == 0
@@ -5046,7 +4935,7 @@ fn inline_into(
                 // original body is only needed on its diverging cold side.
                 // Leave loops, known arguments and stack scalarization to
                 // full inlining.
-                if level >= OptLevel::O2 && lvl_depth == 0 && !cold && !pad && !xcrate(callee) && nconst == 0 && f.slots.is_empty()
+                if level >= OptLevel::O2 && lvl_depth == 0 && !cold_block && !pad && !xcrate(callee) && nconst == 0 && f.slots.is_empty()
                     && info.call_sites[callee.index()] >= 3
                     && decls.func(callee).inline != InlineHint::Always
                     && choice.is_some_and(|(_, partial)| !partial)
@@ -5068,11 +4957,11 @@ fn inline_into(
                 // (A call that `SHARED_THRESHOLD` or a benefit gate cut down to
                 // its fast side still takes the whole body of a result that is
                 // dropped at once.)
-                if (choice.is_none() || capped || gated) && choice.is_none_or(|(_, partial)| partial) && pgo_site != PgoSite::Cold && !ponly && level >= OptLevel::O2 && caller_size == 0 && !cold && fits && f.list(args).iter().any(|&a| slot_of(f, a).is_some()) {
+                if (choice.is_none() || capped || gated) && choice.is_none_or(|(_, partial)| partial) && pgo_site != PgoSite::Cold && !ponly && level >= OptLevel::O2 && caller_size == 0 && !cold_block && fits && f.list(args).iter().any(|&a| slot_of(f, a).is_some()) {
                     let di = dinfo.get_or_insert_with(|| drop_info(f, decls));
                     let hit = dropped_at_once(f, decls, di, b, pos, i);
                     if hit {
-                        let whole = should_inline(fid, callee, decls, info, candidate, level, caller_size, orig_size, cold, lvl_depth, nconst, &consts, false, true, pgo_site, resolved_callback).filter(|&(_, partial)| !partial);
+                        let whole = should_inline(fid, callee, decls, info, candidate, level, caller_size, orig_size, cold_block, lvl_depth, nconst, &consts, false, true, pgo_site, resolved_callback).filter(|&(_, partial)| !partial);
                         dropped = whole.is_some();
                         if dropped {
                             choice = whole;
@@ -5081,7 +4970,7 @@ fn inline_into(
                 }
                 let feature_leaf = feature_leaf_site(choice);
                 if let Some((cost, _)) = choice {
-                    let rep_cost = if (lvl_depth == 0 && !info.loop_called.contains(fid.index())) || (decls.ptr_32 && candidate.has_loop) {
+                    let rep_cost = if lvl_depth == 0 && !info.loop_called.contains(fid.index()) {
                         REPEAT_NOLOOP_COST
                     } else {
                         REPEAT_COST
@@ -5096,9 +4985,6 @@ fn inline_into(
                             capped_out.push(callee);
                         }
                     }
-                }
-                if choice.is_some() && catches_in_pad(f, b, &candidate.body, decls) {
-                    choice = None;
                 }
                 if let Some((cost, partial)) = choice {
                     let always = decls.func(callee).inline == InlineHint::Always;
@@ -5129,7 +5015,7 @@ fn inline_into(
         let dn = done[callee.index()].get().unwrap();
         let body = &dn.body;
         let slow = if partial { (if cold_tail { &dn.cold_tail } else { &dn.partial }).as_ref().map(|p| (p, callee)) } else { None };
-        let rep_cost = if (site_depth == 0 && !info.loop_called.contains(fid.index())) || (decls.ptr_32 && dn.has_loop) {
+        let rep_cost = if site_depth == 0 && !info.loop_called.contains(fid.index()) {
             REPEAT_NOLOOP_COST
         } else {
             REPEAT_COST
@@ -5235,7 +5121,6 @@ fn inline_into(
                 for &g in &dn.repeat_capped {
                     if let Some(gd) = done.get(g.index()).and_then(|x| x.get())
                         && gd.cost <= REPEAT_COST
-                        && !(decls.ptr_32 && gd.has_loop)
                     {
                         reopen_loop = true;
                         match reopened.iter_mut().find(|r| r.0 == g) {
@@ -5522,7 +5407,7 @@ fn inline_call_ex(
                 scoped_here.push(slot);
             }
             let copy = builder.stack_addr(slot, 0);
-            let ptr_ty = builder.func.ptr_ty();
+            let ptr_ty = Type::I64;
             let len = builder.iconst(ptr_ty, i64::from(size));
             builder.memop(MemOpKind::Copy, copy, a, len);
             copy
@@ -6059,9 +5944,8 @@ mod tests {
 
     use super::*;
 
-    /// On wasm32, 128-bit division lowers to `__udivti3(i128, i128) -> i128`
-    /// while compiler_builtins defines it with an `sret` pointer: the call
-    /// stays (the linker matches the two), and the inliner does not read
+    /// A `__udivti3(i128, i128) -> i128` call can meet a definition with an
+    /// `sret` pointer: the call stays, and the inliner does not read
     /// parameters it is not passed.
     #[test]
     fn a_call_that_does_not_match_the_body_signature_is_not_inlined() {
@@ -9311,149 +9195,7 @@ block1:
     }
 
     #[test]
-    fn ptr32_o3_cold_return_and_nonloop_many_sites_looping_discipline() {
-        if crate::options().inline_threshold.is_some() {
-            return;
-        }
-        // Part 1: On ptr32 at O3, a cold error constructor (`err_ctor`) that
-        // calls a `#[cold]` function does not inline a multi-site looping helper
-        // (`scan_pos`), and hot callers do not duplicate multi-site `err_ctor`.
-        let src_cold = r#"
-ptr32
-decl @make_err(i32) -> i32 import cold nounwind
-func @scan_pos(i32) -> i32 local {
-block0(n: i32):
-  zero = iconst.i32 0
-  one = iconst.i32 1
-  jump block1(n, zero)
-block1(i: i32, acc: i32):
-  done = icmp eq i, zero
-  brif done, block3, block2
-block2:
-  i2 = isub i, one
-  acc2 = iadd acc, i
-  jump block1(i2, acc2)
-block3:
-  return acc
-}
-func @err_ctor(i32) -> i32 local {
-block0(n: i32):
-  pos = call @scan_pos(n)
-  e = call @make_err(pos)
-  return e
-}
-func @err_ctor2(i32) -> i32 local {
-block0(n: i32):
-  pos = call @scan_pos(n)
-  e = call @make_err(pos)
-  return e
-}
-func @hot1(i32) -> i32 export {
-block0(n: i32):
-  z = iconst.i32 0
-  c = icmp eq n, z
-  brif c, block1, block2
-block1:
-  e = call @err_ctor(n)
-  return e
-block2:
-  return n
-}
-func @hot2(i32) -> i32 export {
-block0(n: i32):
-  z = iconst.i32 0
-  c = icmp eq n, z
-  brif c, block1, block2
-block1:
-  e = call @err_ctor(n)
-  return e
-block2:
-  e2 = call @err_ctor2(n)
-  return e2
-}
-"#;
-        let orig_c = parse_module(src_cold).unwrap();
-        verify_module(&orig_c).unwrap();
-        let mut opt_c = orig_c.clone();
-        optimize_module_staged(&mut opt_c, OptLevel::O3, Some(&mut |_: &Module| {}), true, InlinePolicy::Default);
-        verify_module(&opt_c).unwrap();
-        assert!(calls(&opt_c, "err_ctor", "scan_pos"), "ptr32 O3 cold_return caller must not inline looping multi-site helper:\n{opt_c}");
-
-        // Part 2: On ptr32 at O3, an unhinted looping helper called at >= 16 sites
-        // is not inlined into non-loop callers never called from loops, while
-        // loop callers and loop-called wrappers still inline it.
-        let mut src_loop = String::from(
-            "ptr32\n\
-             decl @step(i32) -> i32 import nounwind\n\
-             func @skip_ws(i32) -> i32 local {\n\
-             block0(n: i32):\n\
-               zero = iconst.i32 0\n\
-               one = iconst.i32 1\n\
-               two = iconst.i32 2\n\
-               three = iconst.i32 3\n\
-               jump block1(n, zero)\n\
-             block1(i: i32, acc: i32):\n\
-               done = icmp eq i, zero\n\
-               brif done, block3, block2\n\
-             block2:\n\
-               i2 = isub i, one\n\
-               s0 = call @step(i)\n\
-               t0 = iadd s0, acc\n\
-               t1 = imul t0, three\n\
-               t2 = bxor t1, i\n\
-               t3 = iadd t2, two\n\
-               s1 = call @step(t3)\n\
-               t4 = bxor s1, t2\n\
-               t5 = iadd t4, one\n\
-               t6 = imul t5, three\n\
-               acc2 = bxor t6, acc\n\
-               jump block1(i2, acc2)\n\
-             block3:\n\
-               return acc\n\
-             }\n",
-        );
-        for k in 0..16 {
-            src_loop += &format!(
-                "func @nonloop_{k}(i32) -> i32 export {{\nblock0(x: i32):\n  r = call @skip_ws(x)\n  return r\n}}\n"
-            );
-        }
-        src_loop += r#"
-func @loop_called_wrap(i32) -> i32 local {
-block0(x: i32):
-  r = call @skip_ws(x)
-  one = iconst.i32 1
-  out = iadd r, one
-  return out
-}
-func @hot_loop(i32) -> i32 export {
-block0(n: i32):
-  zero = iconst.i32 0
-  one = iconst.i32 1
-  jump block1(n, zero)
-block1(i: i32, acc: i32):
-  done = icmp eq i, zero
-  brif done, block3, block2
-block2:
-  a = call @skip_ws(i)
-  b = call @loop_called_wrap(a)
-  acc2 = iadd acc, b
-  i2 = isub i, one
-  jump block1(i2, acc2)
-block3:
-  return acc
-}
-"#;
-        let orig_l = parse_module(&src_loop).unwrap();
-        verify_module(&orig_l).unwrap();
-        let mut opt_l = orig_l.clone();
-        optimize_module_staged(&mut opt_l, OptLevel::O3, Some(&mut |_: &Module| {}), true, InlinePolicy::Default);
-        verify_module(&opt_l).unwrap();
-        assert!(calls(&opt_l, "nonloop_0", "skip_ws"), "ptr32 O3 non-loop caller not called from loops must not inline 16-site looping helper:\n{opt_l}");
-        assert!(!calls(&opt_l, "hot_loop", "skip_ws"), "ptr32 O3 loop caller must still inline looping helper:\n{opt_l}");
-    }
-
-    #[test]
-    fn native_o3_does_not_inherit_ptr32_transitive_cold_return() {
+    fn o3_inlines_a_hinted_body_that_reaches_a_cold_call_through_a_callee() {
         let body = chain("v", "x", "y", 65);
         let src = format!(
             "decl @cold_imp(i64) -> i64 import cold nounwind\n\
@@ -9483,8 +9225,8 @@ block3:
         let mut opt = orig.clone();
         optimize_module_staged(&mut opt, OptLevel::O3, Some(&mut |_: &Module| {}), true, InlinePolicy::Default);
         verify_module(&opt).unwrap();
-        assert!(!calls(&opt, "h1", "f"), "64-bit O3 must not inherit ptr32 transitive cold_return:\n{opt}");
-        assert!(!calls(&opt, "h2", "f"), "64-bit O3 must not inherit ptr32 transitive cold_return:\n{opt}");
+        assert!(!calls(&opt, "h1", "f"), "a cold call two levels down must not keep @f out of line:\n{opt}");
+        assert!(!calls(&opt, "h2", "f"), "a cold call two levels down must not keep @f out of line:\n{opt}");
     }
 
     #[test]
@@ -9541,22 +9283,16 @@ block3:
     }
 
     #[test]
-    fn ptr32_o3_caps_multisite_nonleaf_and_looping_callees_without_affecting_native() {
+    fn o3_inlines_multisite_nonleaf_and_looping_helpers() {
         if crate::options().inline_threshold.is_some() {
             return;
         }
-        // Build identical modules with and without `ptr32` to verify that
-        // wasm32 O3 caps multi-site non-leaf and looping helpers while leaving
-        // acyclic leaf helpers, single-site callees, and 64-bit targets intact.
         let body_130 = chain("v", "x", "y", 63); // cost ~127 (> O3_THRESHOLD=110)
         let body_60 = chain("u", "acc", "i", 26); // cost ~53 (> O2_THRESHOLD=45, <= O3_THRESHOLD=110)
         let leaf_120 = chain("w", "x", "y", 58); // acyclic leaf, cost ~117 (> O3_THRESHOLD=110, <= 2*O3_THRESHOLD)
 
-        let make_src = |ptr32: bool| -> String {
-            let hdr = if ptr32 { "ptr32\n" } else { "" };
-            format!(
-                "{hdr}\
-                 decl @ext(i64) -> i64 import nounwind\n\
+        let src = format!(
+                "decl @ext(i64) -> i64 import nounwind\n\
                  func @nonleaf_hint(i64, i64) -> i64 local inlinehint {{\n\
                  block0(x: i64, y: i64):\n\
                  {body_130}  r = call @ext(v63)\n\
@@ -9673,175 +9409,23 @@ block3:
                    b = call @nonleaf_loop(a, y)\n\
                    return b\n\
                  }}\n"
-            )
-        };
-
-        let mut opt_w = parse_module(&make_src(true)).unwrap();
-        verify_module(&opt_w).unwrap();
-        optimize_module_staged(&mut opt_w, OptLevel::O3, Some(&mut |_: &Module| {}), true, InlinePolicy::Default);
-        verify_module(&opt_w).unwrap();
-        assert!(
-            calls(&opt_w, "loop_caller_a", "nonleaf_hint"),
-            "ptr32 O3 must cap multi-site non-leaf #[inline] helper in loops at O3_THRESHOLD:\n{opt_w}"
-        );
-        assert!(
-            calls(&opt_w, "noloop_a", "loop_hint"),
-            "ptr32 O3 must cap multi-site looping #[inline] helper outside loops at O3_THRESHOLD:\n{opt_w}"
-        );
-        assert!(
-            calls(&opt_w, "noloop_a", "nonleaf_loop"),
-            "ptr32 O3 must cap multi-site non-leaf looping helper outside loops at O2_THRESHOLD:\n{opt_w}"
-        );
-        assert!(
-            !calls(&opt_w, "loop_caller_a", "acyclic_leaf_hint"),
-            "ptr32 O3 must keep inlining acyclic leaf #[inline] helpers in loops:\n{opt_w}"
-        );
-        assert!(
-            !calls(&opt_w, "loop_caller_a", "loop_leaf"),
-            "ptr32 O3 must keep inlining looping leaf scanners inside loops:\n{opt_w}"
-        );
-        assert!(
-            !calls(&opt_w, "noloop_a", "single_nonleaf_loop"),
-            "ptr32 O3 must still move single-site local non-leaf looping helpers:\n{opt_w}"
         );
 
-        let mut opt_n = parse_module(&make_src(false)).unwrap();
+        let mut opt_n = parse_module(&src).unwrap();
         verify_module(&opt_n).unwrap();
         optimize_module_staged(&mut opt_n, OptLevel::O3, Some(&mut |_: &Module| {}), true, InlinePolicy::Default);
         verify_module(&opt_n).unwrap();
         assert!(
             !calls(&opt_n, "loop_caller_a", "nonleaf_hint"),
-            "64-bit native O3 must remain unaffected for multi-site non-leaf #[inline] helper in loops:\n{opt_n}"
+            "O3 must inline a multi-site non-leaf #[inline] helper in loops:\n{opt_n}"
         );
         assert!(
             !calls(&opt_n, "noloop_a", "loop_hint"),
-            "64-bit native O3 must remain unaffected for multi-site looping #[inline] helper outside loops:\n{opt_n}"
+            "O3 must inline a multi-site looping #[inline] helper outside loops:\n{opt_n}"
         );
         assert!(
             !calls(&opt_n, "noloop_a", "nonleaf_loop"),
-            "64-bit native O3 must remain unaffected for multi-site non-leaf looping helper outside loops:\n{opt_n}"
-        );
-    }
-
-    #[test]
-    fn ptr32_o3_preserves_resolved_callback_devirtualization_for_looping_walker() {
-        if crate::options().inline_threshold.is_some() {
-            return;
-        }
-        // Under `ptr32` at O3, multi-site looping walkers with `call_indirect`
-        // must stay capped for dynamic fn pointers (O2_THRESHOLD outside loops,
-        // O3_THRESHOLD inside loops), while callers passing a known `symbol_addr`
-        // retain the callback devirtualization bonus both outside and inside loops.
-        let body_noloop = chain("v", "a", "b", 60); // walker total cost ~130 (in 106..=170)
-        let body_inloop = chain("w", "a", "b", 88); // walker total cost ~186 (in 171..=220)
-        let mut dyn_callers = String::new();
-        for k in 0..5 {
-            dyn_callers.push_str(&format!(
-                "func @dyn_noloop_{k}(i64, i64, i32) -> i64 export {{\n\
-                 block0(a: i64, b: i64, dyn_cb: i32):\n\
-                   r = call @walk_noloop(a, b, dyn_cb)\n\
-                   return r\n\
-                 }}\n\
-                 func @dyn_inloop_{k}(i64, i64, i32) -> i64 export {{\n\
-                 block0(a: i64, n: i64, dyn_cb: i32):\n\
-                   zero = iconst.i64 0\n\
-                   one = iconst.i64 1\n\
-                   jump block1(a, n)\n\
-                 block1(acc: i64, i: i64):\n\
-                   done = icmp eq i, zero\n\
-                   brif done, block3, block2\n\
-                 block2:\n\
-                   next = call @walk_inloop(acc, i, dyn_cb)\n\
-                   i2 = isub i, one\n\
-                   jump block1(next, i2)\n\
-                 block3:\n\
-                   return acc\n\
-                 }}\n"
-            ));
-        }
-        let src = format!(
-            "ptr32\n\
-             func @cb(i64) -> i64 local {{\n\
-             block0(x: i64):\n\
-               k1 = iconst.i64 1\n\
-               r = iadd x, k1\n\
-               return r\n\
-             }}\n\
-             func @walk_noloop(i64, i64, i32) -> i64 local {{\n\
-               sig0 = (i64) -> i64\n\
-             block0(a: i64, b: i64, fn_ptr: i32):\n\
-             {body_noloop}  zero = iconst.i64 0\n\
-               one = iconst.i64 1\n\
-               jump block1(a, v60)\n\
-             block1(i: i64, acc: i64):\n\
-               done = icmp eq i, zero\n\
-               brif done, block3, block2\n\
-             block2:\n\
-               acc2 = call_indirect sig0, fn_ptr(acc)\n\
-               i2 = isub i, one\n\
-               jump block1(i2, acc2)\n\
-             block3:\n\
-               return acc\n\
-             }}\n\
-             func @walk_inloop(i64, i64, i32) -> i64 local {{\n\
-               sig0 = (i64) -> i64\n\
-             block0(a: i64, b: i64, fn_ptr: i32):\n\
-             {body_inloop}  zero = iconst.i64 0\n\
-               one = iconst.i64 1\n\
-               jump block1(a, w88)\n\
-             block1(i: i64, acc: i64):\n\
-               done = icmp eq i, zero\n\
-               brif done, block3, block2\n\
-             block2:\n\
-               acc2 = call_indirect sig0, fn_ptr(acc)\n\
-               i2 = isub i, one\n\
-               jump block1(i2, acc2)\n\
-             block3:\n\
-               return acc\n\
-             }}\n\
-             {dyn_callers}\
-             func @known_noloop(i64, i64) -> i64 export {{\n\
-             block0(a: i64, b: i64):\n\
-               fp = symbol_addr @cb\n\
-               r = call @walk_noloop(a, b, fp)\n\
-               return r\n\
-             }}\n\
-             func @known_inloop(i64, i64) -> i64 export {{\n\
-             block0(a: i64, n: i64):\n\
-               fp = symbol_addr @cb\n\
-               zero = iconst.i64 0\n\
-               one = iconst.i64 1\n\
-               jump block1(a, n)\n\
-             block1(acc: i64, i: i64):\n\
-               done = icmp eq i, zero\n\
-               brif done, block3, block2\n\
-             block2:\n\
-               next = call @walk_inloop(acc, i, fp)\n\
-               i2 = isub i, one\n\
-               jump block1(next, i2)\n\
-             block3:\n\
-               return acc\n\
-             }}\n"
-        );
-        let mut opt = parse_module(&src).unwrap();
-        verify_module(&opt).unwrap();
-        optimize_module_staged(&mut opt, OptLevel::O3, Some(&mut |_: &Module| {}), true, InlinePolicy::Default);
-        verify_module(&opt).unwrap();
-        assert!(
-            !calls(&opt, "known_noloop", "walk_noloop"),
-            "ptr32 O3 outside loop must inline looping walker called with known symbol_addr:\n{opt}"
-        );
-        assert!(
-            calls(&opt, "dyn_noloop_0", "walk_noloop"),
-            "ptr32 O3 outside loop must cap looping walker called with dynamic fn pointer:\n{opt}"
-        );
-        assert!(
-            !calls(&opt, "known_inloop", "walk_inloop"),
-            "ptr32 O3 inside loop must inline looping walker called with known symbol_addr:\n{opt}"
-        );
-        assert!(
-            calls(&opt, "dyn_inloop_0", "walk_inloop"),
-            "ptr32 O3 inside loop must cap looping walker called with dynamic fn pointer:\n{opt}"
+            "O3 must inline a multi-site non-leaf looping helper outside loops:\n{opt_n}"
         );
     }
 

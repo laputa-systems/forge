@@ -163,7 +163,7 @@ impl CopyLoop<'_> {
             InstData::Binary { op: BinaryOp::Isub, args: [x, y] } => Some(self.delta(f, x, fuel)?.wrapping_sub(self.delta(f, y, fuel)?)),
             InstData::Binary { op: BinaryOp::Ishl, args: [x, c] } => {
                 let c = iconst_of(f, f.resolve(c))?.1;
-                (c < u128::from(f.ptr_ty().bits())).then_some(())?;
+                (c < u128::from(Type::I64.bits())).then_some(())?;
                 Some(self.delta(f, x, fuel)?.wrapping_shl(c as u32))
             }
             _ => None,
@@ -209,7 +209,7 @@ fn apart(f: &Function, cfg: &Cfg, a: &Loc, b: &Loc) -> bool {
 /// first, the latch last).
 fn try_copy(f: &mut Function, cx: &PassCtx, cfg: &Cfg, chain: &[Block]) -> bool {
     let (h, latch) = (chain[0], chain[chain.len() - 1]);
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     let params = f.block_params(h).to_vec();
     if params.iter().any(|&p| f.value_type(p) != pty)
         || chain.iter().any(|&b| f.entry_block() == Some(b))
@@ -223,13 +223,12 @@ fn try_copy(f: &mut Function, cx: &PassCtx, cfg: &Cfg, chain: &[Block]) -> bool 
     if body.len() > MAX_COPY_BODY {
         return false;
     }
-    let norm = |x: i64| if f.ptr_32 { i64::from(x as i32) } else { x };
     // Latch: jump H(p + step, ..).
     let Some(InstData::Jump { dest }) = f.terminator(latch).map(|t| *f.inst(t)) else { return false };
     if dest.block != h || f.list(dest.args).len() != params.len() {
         return false;
     }
-    let Some(steps) = params.iter().zip(f.list(dest.args)).map(|(&p, &next)| step_from(f, next, p).map(norm)).collect::<Option<Vec<i64>>>() else {
+    let Some(steps) = params.iter().zip(f.list(dest.args)).map(|(&p, &next)| step_from(f, next, p)).collect::<Option<Vec<i64>>>() else {
         return false;
     };
     let lp = CopyLoop { chain, body, params, steps };
@@ -288,11 +287,9 @@ fn try_copy(f: &mut Function, cx: &PassCtx, cfg: &Cfg, chain: &[Block]) -> bool 
     let (Some(load), Some(store)) = (load, store) else { return false };
     let InstData::Load { ty, flags: lf, addr: la, offset: lo } = *f.inst(load) else { return false };
     let InstData::Store { flags: sf, value, addr: sa, offset: so } = *f.inst(store) else { return false };
-    // As for a fill: with 32-bit addresses the accesses must not trap, or
-    // the byte count could be the one that wraps around.
     if f.resolve(value) != f.first_result(load)
         || !matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
-        || [lf, sf].iter().any(|fl| fl.contains(MemFlags::VOLATILE) || (f.ptr_32 && !fl.contains(MemFlags::NOTRAP)))
+        || [lf, sf].iter().any(|fl| fl.contains(MemFlags::VOLATILE))
     {
         return false;
     }
@@ -300,7 +297,7 @@ fn try_copy(f: &mut Function, cx: &PassCtx, cfg: &Cfg, chain: &[Block]) -> bool 
     let size = ty.bytes();
     let mut fuel = 64;
     for addr in [la, sa] {
-        if lp.delta(f, addr, &mut fuel).map(norm) != Some(i64::from(size)) {
+        if lp.delta(f, addr, &mut fuel) != Some(i64::from(size)) {
             return false;
         }
     }
@@ -472,7 +469,7 @@ fn try_memset(f: &mut Function, h: Block, b: Block) -> bool {
         return false;
     }
     let p = hp[0];
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     if f.value_type(p) != pty {
         return false;
     }
@@ -561,13 +558,9 @@ fn try_memset(f: &mut Function, h: Block, b: Block) -> bool {
     if defs.len() != 2 + shi.is_some() as usize || in_loop(f, base) {
         return false;
     }
-    // Every store writes the same byte, and the stores are adjacent. With
-    // 32-bit addresses they must not trap either: `(n - p0) << s` bytes
-    // (modulo 2^32) are the ones the loop writes unless it covers the whole
-    // address space, address 0 included, which is in no object.
+    // Every store writes the same byte, and the stores are adjacent.
     let vty = f.value_type(value);
     if flags.contains(MemFlags::VOLATILE)
-        || (f.ptr_32 && !flags.contains(MemFlags::NOTRAP))
         || !matches!(vty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
         || vty.bytes() != 1 << shift
     {
@@ -652,7 +645,7 @@ fn try_memset(f: &mut Function, h: Block, b: Block) -> bool {
 /// `c`, `B` decrements it.
 fn try_memset_countdown(f: &mut Function, h: Block, b: Block) -> bool {
     let hp = f.block_params(h).to_vec();
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     if hp.len() != 2 || hp.iter().any(|&p| f.value_type(p) != pty) || matches!(f.entry_block(), Some(e) if e == h || e == b) {
         return false;
     }
@@ -942,69 +935,17 @@ block3:
         assert_eq!(vm.call("fill", &[Val::ptr(base), Val::u64(7)]).unwrap()[0].as_u64(), 8);
         assert_eq!(vm.mem.slice(base, 9).unwrap(), &[0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0]);
     }
-}
-
-#[cfg(test)]
-mod fill_tests_32 {
-    use super::*;
-
-    const FILL_32: &str = "ptr32
-func @fill(i32, i32, i32) export {
-block0(base: i32, start: i32, end: i32):
-  zero = iconst.i32 0
-  one = iconst.i32 1
-  k = iconst.i16 0x0707
-  jump block1(start)
-block1(i: i32):
-  more = icmp ult i, end
-  brif more, block2, block3
-block2:
-  two = iconst.i32 1
-  idx = ishl i, two
-  addr = iadd base, idx
-  store notrap k, addr-2
-  next = iadd i, one
-  jump block1(next)
-block3:
-  return
-}";
-
-    fn pass(src: &str) -> (bool, Module) {
-        let mut m = forge_ir::parse::parse_module(src).unwrap();
-        let f = m.bodies[0].as_mut().unwrap();
-        let changed = run(f, &PassCtx { decls: &m.decls, level: crate::OptLevel::O3, attrs: None });
-        forge_ir::verify::verify_module(&m).unwrap();
-        (changed, m)
-    }
 
     #[test]
-    fn ptr32_fills_become_memsets_of_i32_lengths() {
-        let (changed, m) = pass(FILL_32);
-        assert!(changed);
-        let f = m.bodies[0].as_ref().unwrap();
-        let ms = f.layout_insts().find_map(|(_, i)| match *f.inst(i) {
-            InstData::MemOp { kind: MemOpKind::Set, args, .. } => Some(args),
-            _ => None,
-        });
-        let [dst, _, len] = ms.unwrap_or_else(|| panic!("{f}"));
-        assert_eq!((f.value_type(dst), f.value_type(len)), (Type::I32, Type::I32));
-        // The negative offset stays an `i32` constant (-2).
-        assert!(f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Iconst { ty: Type::I32, imm: 0xffff_fffe })), "{f}");
-        // A store that may trap could be the one that wraps around: no fill.
-        assert!(!pass(&FILL_32.replace("store notrap", "store")).0);
-    }
-
-    #[test]
-    fn ptr32_countdown_fills_step_down_by_an_i32_minus_one() {
-        let src = "ptr32
-func @fill(i32, i32) -> i32 export {
-block0(base: i32, n: i32):
+    fn countdown_fills_step_down_by_an_added_minus_one() {
+        let src = "func @fill(ptr, i64) -> i64 export {
+block0(base: ptr, n: i64):
   byte = load.i8 base+1
-  zero = iconst.i32 0
-  one = iconst.i32 1
-  minus = iconst.i32 0xffffffff
+  zero = iconst.i64 0
+  one = iconst.i64 1
+  minus = iconst.i64 -1
   jump block1(zero, n)
-block1(i: i32, remaining: i32):
+block1(i: i64, remaining: i64):
   addr = iadd base, i
   store notrap byte, addr
   next = iadd i, one
@@ -1015,8 +956,7 @@ block2:
 block3:
   return next
 }";
-        let (changed, m) = pass(src);
-        assert!(changed);
+        let m = fill_pass(src, true);
         let f = m.bodies[0].as_ref().unwrap();
         assert!(f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::MemOp { kind: MemOpKind::Set, .. })), "{f}");
     }
@@ -1265,19 +1205,6 @@ block3:
         }
     }
 
-    #[test]
-    fn ptr32_copies_need_accesses_that_cannot_trap() {
-        let src = indexed(4, "ult", true).replace("func @copy", "ptr32\nfunc @copy").replace("i64", "i32").replace("ptr,", "i32,").replace(": ptr", ": i32");
-        kept(&src);
-        let (changed, m) = pass(&src.replace("load.i32 from", "load.i32 notrap from").replace("store x", "store notrap x"));
-        assert!(changed);
-        let f = m.bodies[0].as_ref().unwrap();
-        let args = f.layout_insts().find_map(|(_, i)| match *f.inst(i) {
-            InstData::MemOp { kind: MemOpKind::Copy, args } => Some(args),
-            _ => None,
-        });
-        assert_eq!(args.unwrap_or_else(|| panic!("{f}")).map(|v| f.value_type(v)), [Type::I32; 3]);
-    }
 }
 
 /// The destination only is `trap 1`: the front end says it is never
@@ -1341,7 +1268,7 @@ fn unreachable_default(f: &mut Function, t: Inst, table: SwitchRef) -> bool {
 /// ```
 /// A set fitting in one word needs no selection.
 #[allow(clippy::too_many_arguments)]
-fn bit_test(f: &mut Function, b: Block, t: Inst, x: Value, base: u64, top: u64, set: u128, hit: BlockCall, miss: BlockCall, word32: bool) {
+fn bit_test(f: &mut Function, b: Block, t: Inst, x: Value, base: u64, top: u64, set: u128, hit: BlockCall, miss: BlockCall) {
     let ty = f.value_type(x);
     let mut new: Vec<Inst> = Vec::new();
     let d = if base == 0 {
@@ -1364,16 +1291,14 @@ fn bit_test(f: &mut Function, b: Block, t: Inst, x: Value, base: u64, top: u64, 
     let br = f.make_inst(InstData::Brif { cond: qv, then_dest: tc, else_dest: mc }, &[]);
     let p = f.block_insts(b).iter().position(|&i| i == t).unwrap();
     f.blocks[b.index()].insts.splice(p..p + 1, new.into_iter().chain(std::iter::once(br)));
-    // A set of 32 bits fits an `i32` word; wasm32 then needs no `i64`.
-    let wty = if word32 && top < 32 && ty != Type::I64 { Type::I32 } else { Type::I64 };
-    let d64 = if ty == wty {
+    let d64 = if ty == Type::I64 {
         d
     } else {
-        let (i, v) = make1(f, InstData::Unary { op: UnaryOp::Uext, ty: wty, arg: d }, wty);
+        let (i, v) = make1(f, InstData::Unary { op: UnaryOp::Uext, ty: Type::I64, arg: d }, Type::I64);
         f.append_inst(tb, i);
         v
     };
-    let (si, low) = make_const(f, wty, (set as u64 & wty.mask()) as u128).unwrap();
+    let (si, low) = make_const(f, Type::I64, (set as u64 & Type::I64.mask()) as u128).unwrap();
     f.append_inst(tb, si);
     let word = if top < 64 {
         low
@@ -1388,9 +1313,9 @@ fn bit_test(f: &mut Function, b: Block, t: Inst, x: Value, base: u64, top: u64, 
         word
     };
     // Integer shifts in Forge reduce the count modulo the word width.
-    let (hi, hv) = make1(f, InstData::Binary { op: BinaryOp::Ushr, args: [word, d64] }, wty);
-    let (oi, ov) = make_const(f, wty, 1).unwrap();
-    let (bi, bv) = make1(f, InstData::Binary { op: BinaryOp::Band, args: [hv, ov] }, wty);
+    let (hi, hv) = make1(f, InstData::Binary { op: BinaryOp::Ushr, args: [word, d64] }, Type::I64);
+    let (oi, ov) = make_const(f, Type::I64, 1).unwrap();
+    let (bi, bv) = make1(f, InstData::Binary { op: BinaryOp::Band, args: [hv, ov] }, Type::I64);
     for i in [hi, oi, bi] {
         f.append_inst(tb, i);
     }
@@ -1602,18 +1527,12 @@ pub fn switch_to_branches(f: &mut Function, cx: &PassCtx) -> bool {
             let base = if max < 64 || (two_words && max < 128) { 0 } else { min };
             if max <= ty.mask() && (max - base < 64 || two_words) {
                 let set = cases.iter().fold(0u128, |s, c| s | 1 << (c.0 - base));
-                bit_test(f, b, t, arg, base, max - base, set, clusters[0].2, data.default, cx.decls.ptr_32);
+                bit_test(f, b, t, arg, base, max - base, set, clusters[0].2, data.default);
                 changed = true;
                 continue;
             }
         }
         if clusters.len() > 3 {
-            continue;
-        }
-        // wasm32 (the only target with 32-bit pointers) lowers a dense
-        // switch to one `br_table`: smaller and faster than the chain.
-        let (min, max) = (cases[0].0, cases[cases.len() - 1].0);
-        if cx.decls.ptr_32 && clusters.len() >= 2 && max - min < 8 * cases.len() as u64 + 8 {
             continue;
         }
         // Build the chain: block b tests cluster 0, new blocks the others.

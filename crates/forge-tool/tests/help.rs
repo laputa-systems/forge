@@ -82,8 +82,8 @@ fn help_for_a_forge_command_prints_its_usage() {
         forge(&home).args(args).current_dir(&home).env("FORGE_CARGO", "forge-test-no-such-cargo").output().unwrap()
     };
     for cmd in [
-        "store", "worktree", "du", "dist", "cross", "setup", "doctor", "self-update", "audit", "unused", "outdated", "size",
-        "bloat", "timings", "watch", "docker",
+        "store", "worktree", "du", "setup", "doctor", "audit", "unused", "outdated", "size",
+        "bloat", "timings", "watch",
     ] {
         let help = call(&["help", cmd]);
         let flag = call(&[cmd, "--help"]);
@@ -118,38 +118,9 @@ fn store_subcommands_print_their_usage_for_help() {
     }
 }
 
-/// `forge store s3 check --help` prints the usage and contacts nothing, as
-/// `forge store s3 --help` does; other extra arguments are still an error.
-#[test]
-fn s3_check_help_prints_the_usage() {
-    let home = Home::new("s3");
-    let call = |args: &[&str]| {
-        let mut cmd = forge(&home);
-        cmd.args(args).env("FORGE_OFFLINE", "1");
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("FORGE_STORE_S3") {
-                cmd.env_remove(name);
-            }
-        }
-        cmd.output().unwrap()
-    };
-    for args in [&["store", "s3", "check", "--help"][..], &["store", "s3", "check", "-h"], &["store", "s3", "--help"]] {
-        let out = call(args);
-        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
-        assert_eq!(stdout, "usage: forge store s3 check\n", "{args:?}: {stderr}");
-        assert_eq!(stderr, "", "{args:?}");
-    }
-    let out = call(&["store", "s3", "check", "--bogus"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(text(&out.stdout), "");
-    assert_eq!(text(&out.stderr), "usage: forge store s3 check\n");
-}
-
 /// `forge worktree --help` prints the usage to stdout and exits 0, as
 /// `forge worktree seed --help` does; a missing or unknown subcommand is
 /// still an error.
-#[cfg(unix)]
 #[test]
 fn worktree_help_goes_to_stdout() {
     let home = Home::new("worktree");
@@ -215,24 +186,4 @@ fn timings_help_goes_to_stdout() {
         assert!(stdout.starts_with("usage: forge timings"), "{args:?}\nstdout: {stdout}\nstderr: {stderr}");
         assert_eq!(stderr, "", "{args:?}");
     }
-}
-
-/// `forge self-update --help` prints the usage to stdout; a bad argument
-/// still goes to stderr.
-#[test]
-fn self_update_help_goes_to_stdout() {
-    let home = Home::new("self-update");
-    let call = |args: &[&str]| forge(&home).args(args).env("FORGE_OFFLINE", "1").output().unwrap();
-    for args in [["self-update", "--help"], ["self-update", "-h"]] {
-        let out = call(&args);
-        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
-        assert!(stdout.starts_with("usage: forge self-update"), "{args:?}\nstdout: {stdout}\nstderr: {stderr}");
-        assert_eq!(stderr, "", "{args:?}");
-    }
-    let out = call(&["self-update", "--bogus"]);
-    let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(text(&out.stdout), "");
-    assert!(stderr.contains("unknown argument: --bogus") && stderr.contains("usage: forge self-update"), "{stderr}");
 }

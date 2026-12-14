@@ -14,7 +14,6 @@ CLANG_ARCH=""
 if [ -n "$TARGET" ]; then
     TARGET_ARG="--target=$TARGET"
     case "$TARGET" in
-        x86_64-apple-darwin) CLANG_ARCH="-arch x86_64" ;;
         aarch64-apple-darwin) CLANG_ARCH="-arch arm64" ;;
     esac
 fi

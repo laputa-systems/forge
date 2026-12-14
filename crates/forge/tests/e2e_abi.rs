@@ -237,7 +237,7 @@ int main(void) {
   return 0;
 }
 "#;
-    let out = common::run("abi2", &common::win64::c_fixture(ir), c);
+    let out = common::run("abi2", ir, c);
     assert_eq!(out, "44 -56 22136 7 8 9 14 42 247 1009 50700 75025 6765\n");
 }
 
@@ -278,35 +278,15 @@ block0:
     let c = r#"
 #include <stdio.h>
 #include <stdint.h>
-#ifdef _WIN32
-#include <stdlib.h>
-#ifdef _MSC_VER
-#pragma comment(lib, "legacy_stdio_definitions.lib")
-#endif
-char **test_environment;
-#endif
 int64_t fmt_it(int64_t, int64_t);
 int64_t env_nonnull(void);
 int main(void) {
-#ifdef _WIN32
-  test_environment = _environ;
-#endif
   int64_t n = fmt_it(-42, 0);
   fflush(stdout);
   printf("%lld %lld\n", n, env_nonnull());
   return 0;
 }
 "#;
-    // The UCRT exposes the environment through an accessor. Use a C
-    // global initialized from that runtime to exercise the same cross-object
-    // data reference as the POSIX environ symbol.
-    let windows_ir;
-    let ir = if common::test_triple().contains("-windows-") {
-        windows_ir = ir.replace("@environ", "@test_environment");
-        &windows_ir
-    } else {
-        ir
-    };
     let out = common::run("vararg", ir, c);
     assert_eq!(out, "-42|3.142|-17|hello from forge\n30 1\n");
 }
@@ -468,8 +448,7 @@ int main(void) {
 
 /// Indirect sibling tail calls (`call_indirect` right before `return`),
 /// including a direct-threaded bytecode interpreter chain using 4 register
-/// arguments (so Win64 exercises sibling tail calls alongside SysV x86-64 and
-/// AArch64) running 300k+ hops on a small thread stack (guaranteed stack
+/// arguments running 300k+ hops on a small thread stack (guaranteed stack
 /// overflow if indirect TCO regresses), `nonnull` return pass-through, callee
 /// pointer aliasing with argument registers, callee-saved register preservation
 /// across a large frame epilogue, non-escaping vs escaping `stack_addr`, and
@@ -627,9 +606,7 @@ block0(fp: i64, x: i64):
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
-#ifndef _WIN32
 #include <pthread.h>
-#endif
 
 typedef uint8_t (*handler_t)(int64_t, int64_t, int64_t, int64_t);
 uint8_t op_add(int64_t, int64_t, int64_t, int64_t);
@@ -688,7 +665,6 @@ static void *run_on_small_stack(void *arg) {
 
 int main(void) {
   struct thread_res res = {0};
-#ifndef _WIN32
   pthread_attr_t attr;
   pthread_t t;
   pthread_attr_init(&attr);
@@ -696,9 +672,6 @@ int main(void) {
   if (pthread_create(&t, &attr, run_on_small_stack, &res) != 0) abort();
   pthread_join(t, 0);
   pthread_attr_destroy(&attr);
-#else
-  run_on_small_stack(&res);
-#endif
   int64_t saved = saved_callee_large_frame((int64_t)(uintptr_t)target_sum, 4, 5);
   int64_t esc = escaping_ind((int64_t)(uintptr_t)c_read_ptr, 35);
   printf("%u %u %lld %lld %lld %lld %lld\n",
@@ -757,13 +730,9 @@ int main(void) {
 
 /// `wasmi`-shaped 7-argument `(i64, i64, i64, i64, i64, i64, f64) -> i8 zext`
 /// indirect sibling tail-call chain saturating all 6 GPR + 1 FP argument
-/// registers on SysV x86-64 and AArch64. Gated off on Win64, which only passes
-/// 4 arguments in registers and spills the remaining 3 to the stack.
+/// registers on SysV x86-64 and AArch64.
 #[test]
 fn indirect_tail_calls_wide_regs() {
-    if cfg!(target_os = "windows") || common::test_triple().contains("windows") {
-        return;
-    }
     require_cc!();
     let ir = r#"
 decl @c_read_ptr(i64) -> i64 import
@@ -1377,9 +1346,6 @@ int main(void) {
 #[test]
 fn the_fast_way_out_tail_calls_the_rest() {
     require_cc!();
-    if common::test_triple().contains("windows") {
-        return;
-    }
     let ir = r#"
 decl @c_slow(i64) -> i64 import
 func @lookup(i64, i64) -> i64 export {
@@ -1601,184 +1567,6 @@ int main(void) {
     }
 }
 
-#[test]
-fn win64_preserves_nonvolatile_registers_across_sysv_calls() {
-    if common::test_triple() != "x86_64-pc-windows-gnu" { return; }
-    require_cc!();
-    let ir = r#"
-decl @clobber() sysv64 import
-func @bridge() export {
-block0:
-  call @clobber()
-  return
-}
-"#;
-    let c = r#"
-#include <stdio.h>
-#include <stdint.h>
-#include <emmintrin.h>
-extern void bridge(void);
-__attribute__((sysv_abi, noinline)) void clobber(void) {
-    __asm__ volatile("xor %%esi, %%esi; xor %%edi, %%edi; pxor %%xmm6, %%xmm6; pxor %%xmm15, %%xmm15"
-                     ::: "rsi", "rdi", "xmm6", "xmm15");
-}
-int main(void) {
-    register uint64_t a __asm__("rsi") = 41, b __asm__("rdi") = 42;
-    register __m128i x __asm__("xmm6") = _mm_set1_epi32(43), y __asm__("xmm15") = _mm_set1_epi32(44);
-    __asm__ volatile("" : "+r"(a), "+r"(b), "+x"(x), "+x"(y));
-    bridge();
-    __asm__ volatile("" : "+r"(a), "+r"(b), "+x"(x), "+x"(y));
-    printf("%d\n", a == 41 && b == 42 && _mm_cvtsi128_si32(x) == 43 && _mm_cvtsi128_si32(y) == 44);
-}
-"#;
-    assert_eq!(common::run("mixed_sysv_clobbers", ir, c).trim(), "1");
-}
-
-#[test]
-fn off_windows_win64_preserves_nonvolatile_registers_across_sysv_calls() {
-    require_cc!();
-    let triple = forge::Triple::parse(&common::test_triple()).unwrap();
-    if triple.arch != forge_codegen::Arch::X86_64 || triple.format == forge_codegen::BinaryFormat::Coff {
-        return;
-    }
-    let ir = r#"
-decl @sysv_clobber(i64, i64) -> i64 import
-func @win_bridge(i64, f64, i64, f64, i64) -> i64 win64cc export {
-block0(a: i64, b: f64, c: i64, d: f64, e: i64):
-  k1 = iconst.i64 3
-  k2 = iconst.i64 5
-  k3 = iconst.i64 7
-  k4 = iconst.i64 11
-  k5 = iconst.i64 13
-  k6 = iconst.i64 17
-  k7 = iconst.i64 19
-  x1 = imul a, k1
-  x2 = imul c, k2
-  x3 = imul e, k3
-  x4 = iadd a, k4
-  x5 = iadd c, k5
-  x6 = iadd e, k6
-  x7 = iadd x1, k7
-  r = call @sysv_clobber(a, e)
-  fb = ftos_sat.i64 b
-  fd = ftos_sat.i64 d
-  s0 = iadd r, fb
-  s1 = iadd s0, fd
-  s2 = iadd s1, x1
-  s3 = iadd s2, x2
-  s4 = iadd s3, x3
-  s5 = iadd s4, x4
-  s6 = iadd s5, x5
-  s7 = iadd s6, x6
-  s8 = iadd s7, x7
-  return s8
-}
-func @win_float_pressure(f64, f64, f64, f64) -> f64 win64cc export {
-block0(a: f64, b: f64, c: f64, d: f64):
-  e = fadd a, b
-  f = fadd c, d
-  g = fmul a, c
-  h = fmul b, d
-  m1 = fmin e, f
-  m2 = fmin g, h
-  s1 = fadd e, f
-  s2 = fadd g, h
-  s3 = fadd s1, s2
-  s4 = fadd s3, m1
-  s5 = fadd s4, m2
-  return s5
-}
-func @win_overaligned(i64) -> i64 win64cc export {
-  ss0 = slot 32 align 32
-block0(a: i64):
-  p = stack_addr ss0
-  store a, p
-  r = call @sysv_clobber(a, a)
-  v = load.i64 p
-  m = iconst.i64 31
-  al = band p, m
-  s = iadd r, v
-  t = iadd s, al
-  return t
-}
-"#;
-    let c = r#"
-#include <stdio.h>
-#include <stdint.h>
-#include <emmintrin.h>
-
-typedef int64_t (__attribute__((ms_abi)) *bridge_fn)(int64_t, double, int64_t, double, int64_t);
-typedef double (__attribute__((ms_abi)) *float_fn)(double, double, double, double);
-typedef int64_t (__attribute__((ms_abi)) *align_fn)(int64_t);
-
-extern int64_t __attribute__((ms_abi)) win_bridge(int64_t, double, int64_t, double, int64_t);
-extern double __attribute__((ms_abi)) win_float_pressure(double, double, double, double);
-extern int64_t __attribute__((ms_abi)) win_overaligned(int64_t);
-
-__attribute__((noinline)) int64_t sysv_clobber(int64_t a, int64_t e) {
-    __asm__ volatile(
-        "xor %%esi, %%esi\n\t"
-        "xor %%edi, %%edi\n\t"
-        "pxor %%xmm6, %%xmm6\n\t"
-        "pxor %%xmm7, %%xmm7\n\t"
-        "pxor %%xmm8, %%xmm8\n\t"
-        "pxor %%xmm9, %%xmm9\n\t"
-        "pxor %%xmm10, %%xmm10\n\t"
-        "pxor %%xmm11, %%xmm11\n\t"
-        "pxor %%xmm12, %%xmm12\n\t"
-        "pxor %%xmm13, %%xmm13\n\t"
-        "pxor %%xmm14, %%xmm14\n\t"
-        "pxor %%xmm15, %%xmm15\n\t"
-        ::: "rsi", "rdi", "xmm6", "xmm7", "xmm8", "xmm9",
-            "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"
-    );
-    return a * 100 + e;
-}
-
-__attribute__((ms_abi, noinline))
-static int check_win64_caller(bridge_fn bf, float_fn ff, align_fn af) {
-    register uint64_t s_rsi __asm__("rsi") = 0x1111222233334444ULL;
-    register uint64_t s_rdi __asm__("rdi") = 0x5555666677778888ULL;
-    register __m128i x6 __asm__("xmm6") = _mm_set_epi64x(0x0606060606060606LL, 0x6060606060606060LL);
-    register __m128i x7 __asm__("xmm7") = _mm_set_epi64x(0x0707070707070707LL, 0x7070707070707070LL);
-    register __m128i x15 __asm__("xmm15") = _mm_set_epi64x(0x1515151515151515LL, 0x5151515151515151LL);
-    __asm__ volatile("" : "+r"(s_rsi), "+r"(s_rdi), "+x"(x6), "+x"(x7), "+x"(x15));
-
-    int64_t r1 = bf(2, 10.0, 3, 20.0, 4);
-    double r2 = ff(1.0, 2.0, 3.0, 4.0);
-    int64_t r3 = af(9);
-
-    __asm__ volatile("" : "+r"(s_rsi), "+r"(s_rdi), "+x"(x6), "+x"(x7), "+x"(x15));
-
-    int ok = 1;
-    ok &= (s_rsi == 0x1111222233334444ULL);
-    ok &= (s_rdi == 0x5555666677778888ULL);
-    ok &= (_mm_cvtsi128_si64(x6) == 0x6060606060606060LL);
-    ok &= (_mm_cvtsi128_si64(_mm_srli_si128(x6, 8)) == 0x0606060606060606LL);
-    ok &= (_mm_cvtsi128_si64(x7) == 0x7070707070707070LL);
-    ok &= (_mm_cvtsi128_si64(x15) == 0x5151515151515151LL);
-    ok &= (_mm_cvtsi128_si64(_mm_srli_si128(x15, 8)) == 0x1515151515151515LL);
-    // win_bridge(2, 10, 3, 20, 4):
-    // r=204, fb=10, fd=20, x1=6, x2=15, x3=28, x4=13, x5=16, x6=21, x7=25 -> sum = 358
-    ok &= (r1 == 358);
-    // win_float_pressure(1, 2, 3, 4):
-    // e=3, f=7, g=3, h=8, m1=3, m2=3, sum = 3+7+3+8+3+3 = 27.0
-    ok &= (r2 == 27.0);
-    // win_overaligned(9): r=909, v=9, al=0 -> 918
-    ok &= (r3 == 918);
-    return ok;
-}
-
-int main(void) {
-    printf("%d\n", check_win64_caller(win_bridge, win_float_pressure, win_overaligned));
-    return 0;
-}
-"#;
-    for opt in [forge::OptLevel::O0, forge::OptLevel::O2] {
-        assert_eq!(common::run_opt("off_win64_abi", ir, c, opt).trim(), "1", "{opt:?}");
-    }
-}
-
 /// A three-way comparison against a constant that `emit_icmp` would turn
 /// into another test (`x >u 0xffff` as `tst x, #~0xffff`; `x >u i64::MAX`
 /// as the sign of `x`) still reads `<` off the flags of a plain `cmp`:
@@ -1860,9 +1648,6 @@ int main(void) {
 fn verbatim_x01_cpp_mangled_symbols_link_and_run() {
     require_cc!();
     let triple = forge::Triple::parse(&common::test_triple()).unwrap();
-    if triple.format == forge_codegen::BinaryFormat::Coff {
-        return;
-    }
     let prefix = if triple.format == forge_codegen::BinaryFormat::MachO { "_" } else { "" };
     let sym_fn = format!("\x01{prefix}_ZN10ForgePaint8setColorEj");
     let sym_data = format!("\x01{prefix}_ZN10ForgePaint10kInitColorE");
@@ -1906,67 +1691,6 @@ int main() {
     assert_eq!(common::run_cpp("verbatim_cpp_x01", &ir, cxx), "12345671 12345671\n");
 }
 
-/// `va_start` of a Win64 variadic function points at the first variadic
-/// argument's home slot. Each argument position is one 8-byte slot and an
-/// `i128` fixed argument takes two (RCX and RDX), so the cursor must start at
-/// R8, not at RDX. C cannot express the two-register `i128` of the Rust ABI on
-/// Win64 (clang passes `__int128` indirectly and returns a 16-byte `__int128`
-/// through a hidden sret pointer in RCX), so on Windows the interpreter is the
-/// oracle: the same module is checked against the interpreter only. Elsewhere
-/// the SysV ABI happens to pass `__int128` in registers and return the pair in
-/// RAX:RDX, so the C driver can also be compared against it.
-#[test]
-fn win64_va_start_counts_i128_argument_slots() {
-    require_cc!();
-    if common::aarch64() {
-        return; // the Win64 ABI is x86-64 only
-    }
-    if common::test_triple().contains("windows") {
-        // The C driver cannot call `t0` correctly on Windows: under the MS
-        // ABI (GNU and MSVC alike) a 16-byte `__int128` return uses a hidden
-        // sret pointer in RCX and `__int128` is passed by address, while
-        // Forge's Win64 ABI takes the i128 in RCX:RDX and returns two i64 in
-        // RAX:RDX, so the driver would read an unwritten buffer. The
-        // interpreter result above is the oracle there.
-        return;
-    }
-    let ir = r#"
-func @va_first(i128, ...) -> i64 win64cc local {
-block0(x: i128):
-  p = variadic_start
-  a = load.i64 p
-  return a
-}
-func @t0(i128) -> i64, i64 export {
-  sig0 = (i128, ... i64) -> i64 win64cc
-block0(x: i128):
-  y = iconst.i64 0x55aa
-  fp = symbol_addr @va_first
-  r = call_indirect sig0, fp(x, y)
-  return r, y
-}
-"#;
-    let m = forge::ir::parse::parse_module(ir).unwrap();
-    let id = m.decls.func_by_name("t0").unwrap();
-    let x = 0x1234_5678_90ab_cdef_1122_3344_5566_7788u128;
-    let vals = forge_interp::run_outcome(&m, id, &[forge_interp::Val::new(forge::ir::Type::I128, x)], 100_000)
-        .result
-        .unwrap();
-    let expected = format!("{} {}\n", vals[0].bits as i64, vals[1].bits as i64);
-    let c = r#"
-#include <stdio.h>
-#include <stdint.h>
-typedef struct { int64_t a, b; } R2;
-R2 t0(__int128 x);
-int main(void) {
-  R2 r = t0((__int128)(((unsigned __int128)0x1234567890abcdefULL << 64) | 0x1122334455667788ULL));
-  printf("%lld %lld\n", (long long)r.a, (long long)r.b);
-  return 0;
-}
-"#;
-    assert_eq!(expected, common::run("win64_va_i128", ir, c));
-}
-
 /// A System V x86-64 variadic definition: `variadic_start` is the address
 /// of a `va_list` whose offsets skip the registers of the named parameters,
 /// with every free argument register in the register save area and the
@@ -1976,7 +1700,7 @@ int main(void) {
 fn sysv_variadic_definition_reads_registers_and_stack() {
     require_cc!();
     let triple = common::test_triple();
-    if !triple.starts_with("x86_64") || triple.contains("-windows-") {
+    if !triple.starts_with("x86_64") {
         eprintln!("skipping: not a System V x86-64 target");
         return;
     }

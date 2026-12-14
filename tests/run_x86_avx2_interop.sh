@@ -1,17 +1,14 @@
 #!/bin/sh
 # Bidirectional clang -mavx2 -mfma <-> Rust (Forge vs LLVM) ABI interop test
-# for __m256 / __m256d / __m256i across extern "C", "sysv64", and "win64".
+# for __m256 / __m256d / __m256i across extern "C" and "sysv64".
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOOLCHAIN=${FORGE_TOOLCHAIN:-$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")}
-PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.dylib}
+PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.so}
 OUT=${OUT:-$ROOT/target-tests/x86-avx2-interop}
-TARGET=${TARGET:-x86_64-apple-darwin}
+TARGET=${TARGET:-x86_64-unknown-linux-musl}
 RUSTC=${RUSTC:-$(command -v rustc || printf '%s/.cargo/bin/rustc' "$HOME")}
 CLANG=${CLANG:-clang}
-if [ "$(uname -m)" = "arm64" ]; then
-    export ROSETTA_ADVERTISE_AVX=1
-fi
 mkdir -p "$OUT"
 
 "$CLANG" --target="$TARGET" -mavx2 -mfma -O2 -c "$ROOT/tests/interop/avx2_clang.c" -o "$OUT/avx2_clang.o"

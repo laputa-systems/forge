@@ -182,7 +182,7 @@ fn candidate(fid: FuncId, f: &Function, b: Block, call_pos: usize, callee: FuncI
             private_slots.clear();
         }
     }
-    let mut helper = Function::new_with_ptr("", Signature::default(), f.ptr_32);
+    let mut helper = Function::new("", Signature::default());
     helper.aarch64_fp16 = f.aarch64_fp16;
     helper.stack_protector = f.stack_protector;
     helper.stack_protector = f.stack_protector;

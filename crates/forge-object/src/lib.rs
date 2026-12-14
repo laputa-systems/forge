@@ -2,7 +2,7 @@
 //!
 //! Writes relocatable object files from compiled functions and data
 //! declarations. The entry point ([`write_object`]) is format-agnostic;
-//! each binary format has its own module (Mach-O, ELF, COFF).
+//! each binary format has its own module (Mach-O, ELF).
 //!
 //! Symbol names in Forge IR are C-level names (what rustc's `symbol_name`
 //! returns); the writer adds the platform prefix (`_` on Mach-O), except
@@ -12,8 +12,6 @@
 use forge_codegen::{BinaryFormat, CompiledFunction, RelocKind, RelocTarget, Triple};
 use forge_ir::{FuncId, ModuleDecls};
 
-mod codeview;
-mod coff;
 mod dwarf;
 mod elf;
 pub use elf::neutralize_unlinked_addrsig as neutralize_unlinked_elf_addrsig;
@@ -48,13 +46,12 @@ impl std::error::Error for ObjectError {}
 
 #[derive(Clone, Debug)]
 pub struct ObjectOptions {
-    /// Emit unwind tables (compact unwind on Mach-O, `.eh_frame` on ELF,
-    /// `.pdata` / `.xdata` on COFF).
+    /// Emit unwind tables (compact unwind on Mach-O, `.eh_frame` on ELF).
     pub unwind_info: bool,
     /// Identical code folding: functions with the same machine code share
-    /// one body, and identical anonymous constants one copy (Mach-O,
-    /// ELF, AMD64 COFF and WebAssembly; off for unoptimized builds, where
-    /// every function keeps its own code).
+    /// one body, and identical anonymous constants one copy (Mach-O
+    /// and ELF; off for unoptimized builds, where every function keeps
+    /// its own code).
     pub fold_identical: bool,
     /// Static relocation model (`-Crelocation-model=static`): relocated
     /// read-only data on ELF lives in `.rodata` rather than `.data.rel.ro`,
@@ -102,29 +99,16 @@ pub fn write_object(
     funcs: &[(FuncId, CompiledFunction)],
     opts: &ObjectOptions,
 ) -> Result<Vec<u8>, ObjectError> {
-    if !matches!(triple.format, BinaryFormat::Elf | BinaryFormat::Wasm)
+    if triple.format != BinaryFormat::Elf
         && (decls.funcs.iter().any(|f| f.linkage == forge_ir::Linkage::WeakImport)
             || decls.datas.iter().any(|d| d.linkage == forge_ir::Linkage::WeakImport))
     {
-        return Err(ObjectError(format!("weak imports require ELF or Wasm (target format {:?})", triple.format)));
+        return Err(ObjectError(format!("weak imports require ELF (target format {:?})", triple.format)));
     }
-    if triple.format != BinaryFormat::Wasm {
-        check_bounds(decls, funcs)?;
-    }
+    check_bounds(decls, funcs)?;
     match triple.format {
         BinaryFormat::MachO => macho::write(triple, decls, funcs, opts),
         BinaryFormat::Elf => elf::write(triple, decls, funcs, opts),
-        BinaryFormat::Coff => coff::write(triple, decls, funcs, opts),
-        BinaryFormat::Wasm => {
-            let (fcanon, dcanon) = if opts.fold_identical {
-                let tags = forge_wasm::object::func_type_tags(decls, funcs).map_err(ObjectError)?;
-                fold::fold_identical_tagged(decls, funcs, true, &tags)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            let folding = opts.fold_identical.then_some(forge_wasm::object::Folding { funcs: &fcanon, datas: &dcanon });
-            forge_wasm::object::write(triple, decls, funcs, folding).map_err(ObjectError)
-        }
     }
 }
 
@@ -176,101 +160,4 @@ fn check_bounds(decls: &ModuleDecls, funcs: &[(FuncId, CompiledFunction)]) -> Re
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod wasm_tests {
-    use super::*;
-
-    /// (section id, payload) of every section of a Wasm module.
-    fn sections(b: &[u8]) -> Vec<(u8, &[u8])> {
-        let uleb = |i: &mut usize| {
-            let (mut v, mut shift) = (0u32, 0);
-            loop {
-                let byte = b[*i];
-                *i += 1;
-                v |= u32::from(byte & 0x7F) << shift;
-                if byte & 0x80 == 0 {
-                    return v as usize;
-                }
-                shift += 7;
-            }
-        };
-        let mut out = Vec::new();
-        let mut i = 8;
-        while i < b.len() {
-            let id = b[i];
-            i += 1;
-            let n = uleb(&mut i);
-            out.push((id, &b[i..i + n]));
-            i += n;
-        }
-        out
-    }
-
-    fn count(b: &[u8], id: u8) -> u8 {
-        sections(b).iter().find(|s| s.0 == id).map_or(0, |s| s.1[0])
-    }
-
-    #[test]
-    fn wasm_identical_functions_and_constants_fold() {
-        let ir = r#"ptr32
-data @__forge_alloc.0 local rodata align 1 = "hi\00"
-data @__forge_alloc.1 local rodata align 1 = "hi\00"
-func @a(i32) -> i32 local noinline {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.0
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  return r
-}
-func @b(i32) -> i32 local noinline {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.1
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  return r
-}
-func @c(i32) -> i32 export {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.1
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  return r
-}
-func @wide(i32) -> i64 local noinline {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.0
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  w = uext.i64 r
-  return w
-}
-func @main(i32) -> i32 export {
-block0(x: i32):
-  y = call @a(x)
-  z = call @b(y)
-  w = call @c(z)
-  v = call @wide(w)
-  t = trunc.i32 v
-  return t
-}
-"#;
-        let m = forge_ir::parse::parse_module(ir).unwrap();
-        let triple = Triple::parse("wasm32-unknown-unknown").unwrap();
-        let funcs: Vec<_> = m.defined_funcs().map(|(id, f)| (id, forge_wasm::lower::compile_function(&m.decls, f).unwrap())).collect();
-        let write = |fold| write_object(&triple, &m.decls, &funcs, &ObjectOptions { unwind_info: false, fold_identical: fold, ..Default::default() }).unwrap();
-        let (plain, folded) = (write(false), write(true));
-        // `a`, `b` and `c` are one body (`c` an alias symbol of it), and
-        // the two constants one segment; `wide` differs by its type only.
-        assert_eq!((count(&plain, 10), count(&plain, 11)), (5, 2));
-        assert_eq!((count(&folded, 10), count(&folded, 11)), (3, 1));
-        assert!(folded.len() < plain.len());
-        // The exported alias keeps its name.
-        assert!(folded.windows(2).any(|w| w == [1, b'c']));
-    }
 }

@@ -1,6 +1,3 @@
-#[cfg(all(windows, target_arch = "x86_64", target_env = "gnu"))]
-#[path = "build/windows_std.rs"]
-mod windows_std;
 
 fn rustc_minor_version() -> Option<(u32, u32)> {
     let rustc = std::env::var_os("RUSTC")?;
@@ -30,20 +27,10 @@ fn rustc_nightly_commit_date() -> Option<String> {
 }
 
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(forge_sectioned_std)");
     println!("cargo::rustc-check-cfg=cfg(forge_rustc_2026_11_09)");
-    println!("cargo::rustc-check-cfg=cfg(forge_rustc_1_100)");
-    println!("cargo::rustc-check-cfg=cfg(forge_rustc_1_102)");
     println!("cargo::rerun-if-changed=build.rs");
-    println!("cargo::rerun-if-changed=build/windows_std.rs");
     match rustc_minor_version() {
         Some(v) => {
-            if v >= (1, 100) {
-                println!("cargo::rustc-cfg=forge_rustc_1_100");
-            }
-            if v >= (1, 102) {
-                println!("cargo::rustc-cfg=forge_rustc_1_102");
-            }
             // Within 1.102 nightlies, `WriteBackendMethods::target_machine_factory`
             // lost its `OptLevel` and `StackProtector` lost `Basic` between
             // nightly-2026-11-09 (commit 2026-11-08, which XSH pins) and
@@ -60,14 +47,7 @@ fn main() {
             }
         }
         None => println!(
-            "cargo::warning=could not parse RUSTC version; falling back to Rust 1.99.x compatibility cfg"
+            "cargo::warning=could not parse RUSTC version; building for the nightly-2026-11-09 rustc API"
         ),
-    }
-    #[cfg(all(windows, target_arch = "x86_64", target_env = "gnu"))]
-    if std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-gnu") {
-        match windows_std::prepare() {
-            Ok(()) => println!("cargo::rustc-cfg=forge_sectioned_std"),
-            Err(e) => println!("cargo::warning=using the original Windows standard library ({e})"),
-        }
     }
 }

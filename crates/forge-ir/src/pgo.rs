@@ -530,26 +530,13 @@ impl PgoProfile {
 /// the hot/cold decisions FORGE_PGO_USE makes. `files` is sorted first, so the
 /// surviving name is deterministic.
 fn dedupe_profile_files(files: &mut Vec<PathBuf>) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let mut seen = FxHashSet::default();
-        files.retain(|path| match std::fs::metadata(path) {
-            Ok(meta) => seen.insert((meta.dev(), meta.ino())),
-            // Keep it: `load` reports it as unreadable and counts it ignored.
-            Err(_) => true,
-        });
-    }
-    #[cfg(not(unix))]
-    {
-        // Without a portable file identity, resolve the links instead: a
-        // symlinked profile still loads once (hard links load once per name).
-        let mut seen = FxHashSet::default();
-        files.retain(|path| match std::fs::canonicalize(path) {
-            Ok(real) => seen.insert(real),
-            Err(_) => true,
-        });
-    }
+    use std::os::unix::fs::MetadataExt;
+    let mut seen = FxHashSet::default();
+    files.retain(|path| match std::fs::metadata(path) {
+        Ok(meta) => seen.insert((meta.dev(), meta.ino())),
+        // Keep it: `load` reports it as unreadable and counts it ignored.
+        Err(_) => true,
+    });
 }
 
 fn collect_fprof_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -571,7 +558,7 @@ fn collect_fprof_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String>
         }
         // Recurse into real directories only: following a directory symlink can
         // read one profile file twice (inflating every counter) or never end on a
-        // symlink cycle. `scripts/release/merge-fprof.py` skips them too.
+        // symlink cycle.
         let is_dir = path.is_dir();
         if is_dir && !entry.file_type().is_ok_and(|t| t.is_symlink()) {
             collect_fprof_files(&path, out)?;
@@ -665,7 +652,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn directory_load_does_not_double_count_a_file_with_several_names() {
         use std::os::unix::fs::symlink;
@@ -698,7 +684,6 @@ mod tests {
         assert_eq!(merged.get("f", 0xfeed).unwrap().counters, vec![7]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn directory_load_does_not_double_count_symlinked_alias() {
         use std::os::unix::fs::symlink;
@@ -726,7 +711,6 @@ mod tests {
         assert_eq!(merged.get("f", 0xfeed).unwrap().counters, vec![7]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn directory_load_terminates_on_symlink_cycle() {
         use std::os::unix::fs::symlink;

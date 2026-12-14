@@ -121,14 +121,8 @@ use crate::explain;
 use crate::hash::{self, Hasher};
 use crate::store::{self, Manifest, Method, Output, Store};
 
-#[cfg(not(any(
-    all(windows, target_arch = "x86_64", any(target_env = "gnu", target_env = "msvc")),
-    all(target_os = "linux", any(target_env = "gnu", target_env = "musl"), any(target_arch = "aarch64", target_arch = "x86_64")),
-    all(target_os = "macos", target_arch = "x86_64"),
-)))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub const HOST_TARGET: &str = "aarch64-apple-darwin";
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-pub const HOST_TARGET: &str = "x86_64-apple-darwin";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"))]
 pub const HOST_TARGET: &str = "aarch64-unknown-linux-gnu";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
@@ -137,22 +131,12 @@ pub const HOST_TARGET: &str = "x86_64-unknown-linux-gnu";
 pub const HOST_TARGET: &str = "aarch64-unknown-linux-musl";
 #[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
 pub const HOST_TARGET: &str = "x86_64-unknown-linux-musl";
-#[cfg(all(windows, target_arch = "x86_64", target_env = "gnu"))]
-pub const HOST_TARGET: &str = "x86_64-pc-windows-gnu";
-#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-pub const HOST_TARGET: &str = "x86_64-pc-windows-msvc";
 
 /// Rust target names accepted by both the front-end and the per-crate wrapper.
 pub const FORGE_TARGETS: &[&str] = &[
-    "aarch64-apple-darwin", "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
     "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl",
-    "aarch64-linux-android",
-    "aarch64-apple-ios", "aarch64-apple-ios-sim", "aarch64-apple-ios-macabi",
-    "aarch64-apple-tvos", "aarch64-apple-tvos-sim",
-    "aarch64-apple-watchos", "aarch64-apple-watchos-sim",
-    "aarch64-apple-visionos", "aarch64-apple-visionos-sim",
-    "wasm32-unknown-unknown", "wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2",
 ];
 
 /// Linux musl targets that ship self-contained CRT/libc/libunwind in rustup
@@ -162,79 +146,11 @@ pub const LINUX_MUSL_TARGETS: &[&str] = &[
     "x86_64-unknown-linux-musl",
 ];
 
-/// Accepted with `FORGE_EXPERIMENTAL_WINDOWS=1` only.
-pub const WINDOWS_GNU: &str = "x86_64-pc-windows-gnu";
-pub const WINDOWS_MSVC: &str = "x86_64-pc-windows-msvc";
-pub const WINDOWS_OPT_IN: &str = "enable the experimental x64 Windows backend with FORGE_EXPERIMENTAL_WINDOWS=1";
-
-pub fn is_experimental_windows(target: &str) -> bool {
-    matches!(target, WINDOWS_GNU | WINDOWS_MSVC)
-}
-
-pub(super) fn is_wasm32(target: &str) -> bool {
-    target.starts_with("wasm32-")
-}
-
-/// May Forge compile a unit for `target` that panics this way? wasm32 code
-/// only unwinds with WebAssembly exception handling (`wasm_eh`,
-/// [`wasm_exception_handling`]): without the feature it is LLVM's.
-pub(super) fn allows_forge_unwind(target: &str, panic_abort: bool, wasm_eh: bool) -> bool {
-    panic_abort || !is_wasm32(target) || wasm_eh
-}
-
-/// Do the `-C target-cpu` and `-C target-feature` among `args` turn the
-/// `exception-handling` feature on for wasm32? `-C target-cpu=bleeding-edge`
-/// has it; the last `+exception-handling` or `-exception-handling` wins, as
-/// with LLVM. Forge then compiles the unit's landing pads to `try_table`s.
-pub(super) fn wasm_exception_handling<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
-    let mut cpu = "generic";
-    let mut flag = None;
-    for (key, value) in codegen_options(args) {
-        match key.as_ref() {
-            "target-cpu" => cpu = value.unwrap_or_default(),
-            "target-feature" => {
-                for feature in value.unwrap_or_default().split(',') {
-                    match feature.trim() {
-                        "+exception-handling" => flag = Some(true),
-                        "-exception-handling" => flag = Some(false),
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    flag.unwrap_or(cpu == "bleeding-edge")
-}
-
-/// The WebAssembly 2.0 feature Forge's wasm32 code always uses that the
-/// `-C target-cpu` and `-C target-feature` among `args` turn off, if any
-/// (`forge::wasm_features`): `-C target-cpu=mvp`, `lime1` or a name LLVM
-/// does not know (`native`), or a `-bulk-memory`, `-sign-ext`, ... that no
-/// later `+` brings back. rustc takes the last
-/// `-C target-cpu`, and the `-C target-feature` lists in order. Such a unit
-/// asks for WebAssembly 1.0 (MVP) code, which only LLVM generates. The
-/// wasm32 targets Forge compiles are `generic` with no features of their own.
-pub(super) fn wasm1_feature<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> Option<&'static str> {
-    let mut cpu = "generic";
-    let mut features = Vec::new();
-    for (key, value) in codegen_options(args) {
-        match key.as_ref() {
-            "target-cpu" => cpu = value.unwrap_or_default(),
-            "target-feature" => features.push(value.unwrap_or_default()),
-            _ => {}
-        }
-    }
-    forge::wasm_features::resolve(cpu, features).missing()
-}
-
 /// Hosts the Forge plugin runs on: rustc for that machine loads it.
-/// macOS and glibc or musl Linux (Arm64, x64) natively; x64 Windows behind
-/// `FORGE_EXPERIMENTAL_WINDOWS=1`. A musl host's rustc links musl
-/// dynamically, so the plugin is a shared library there too.
+/// macOS and glibc or musl Linux (Arm64, x64). A musl host's rustc links
+/// musl dynamically, so the plugin is a shared library there too.
 pub const NATIVE_HOSTS: &[&str] = &[
     "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
     "aarch64-unknown-linux-gnu",
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-musl",
@@ -243,7 +159,7 @@ pub const NATIVE_HOSTS: &[&str] = &[
 
 /// Can the plugin be loaded by a rustc whose host is `host`?
 pub fn host_supported(host: &str) -> bool {
-    NATIVE_HOSTS.contains(&host) || is_experimental_windows(host)
+    NATIVE_HOSTS.contains(&host)
 }
 
 /// Can a build with these `FORGE_LTO` and `FORGE_LAZY_LIBS` have libraries
@@ -263,7 +179,6 @@ pub fn is_linux_host(host: &str) -> bool {
 
 pub fn supported_target(target: &str) -> bool {
     FORGE_TARGETS.contains(&target)
-        || (is_experimental_windows(target) && std::env::var("FORGE_EXPERIMENTAL_WINDOWS").as_deref() == Ok("1"))
 }
 
 /// What the `forge` front-end decided, passed through the environment.
@@ -287,9 +202,7 @@ pub struct Ctx {
     /// `front::host_macros`): proc-macros and host libraries go through
     /// Forge too (see the module doc).
     pub host_macros: bool,
-    /// Value for `-Zthreads`, if the front-end wants the parallel frontend
-    /// (on a stable toolchain, for the units Forge compiles only:
-    /// [`Ctx::can_use_frontend_threads`]).
+    /// Value for `-Zthreads`, if the front-end wants the parallel frontend.
     pub threads: Option<String>,
     /// The same for a unit LLVM generates code for.
     pub llvm_threads: Option<String>,
@@ -311,12 +224,8 @@ pub struct Ctx {
     /// rebuilds, or unresolvable target/build dirs) forces fresh (`>= now`)
     /// output mtimes so downstream fingerprints are never left stale.
     pub fresh_profile: bool,
-    /// Set `RUSTC_BOOTSTRAP=1` ONLY on the wrapped `rustc` invocation that
-    /// passes `-Zcodegen-backend=...` (when compiling with a stable toolchain
-    /// that matches a Forge plugin).
-    pub rustc_bootstrap: bool,
     /// Active toolchain is a nightly / dev `rustc` (`__FORGE_RUSTC_NIGHTLY`),
-    /// which accepts `-Zremap-cwd-prefix` without `RUSTC_BOOTSTRAP=1`.
+    /// which accepts `-Zremap-cwd-prefix` and `-Zthreads`.
     pub rustc_nightly: bool,
     /// Front-end allows `-Zremap-cwd-prefix` for portable workspace incremental
     /// sessions (unset when `RUSTC_BOOTSTRAP=-1` or in unit-test fixtures).
@@ -371,22 +280,12 @@ pub(crate) fn store_incremental_enabled() -> bool {
 }
 
 impl Ctx {
-    /// Only allow `-Zremap-cwd-prefix` when `rustc` is nightly OR when Forge is
-    /// already enabling `RUSTC_BOOTSTRAP=1` for its own codegen backend.
-    /// Ordinary stable `--llvm` builds must never inject `RUSTC_BOOTSTRAP=1`.
-    fn can_use_remap_cwd_prefix(&self, uses_forge: bool) -> bool {
-        if rustc_bootstrap_disabled() || !self.allow_unstable_remap {
-            return false;
-        }
-        self.rustc_nightly || (uses_forge && self.rustc_bootstrap)
+    fn can_use_remap_cwd_prefix(&self) -> bool {
+        !rustc_bootstrap_disabled() && self.allow_unstable_remap && self.rustc_nightly
     }
 
-    /// May a unit get `-Zthreads`? On a nightly `rustc`, yes. On a stable
-    /// one only where Forge sets `RUSTC_BOOTSTRAP=1` anyway: the units its
-    /// backend compiles. LLVM's units and checks on stable never get it, and
-    /// `RUSTC_BOOTSTRAP=-1` turns it off everywhere.
-    fn can_use_frontend_threads(&self, uses_forge: bool) -> bool {
-        !rustc_bootstrap_disabled() && (self.rustc_nightly || (uses_forge && self.rustc_bootstrap))
+    fn can_use_frontend_threads(&self) -> bool {
+        !rustc_bootstrap_disabled() && self.rustc_nightly
     }
 
     pub fn from_env() -> Option<Ctx> {
@@ -409,7 +308,6 @@ impl Ctx {
             workspace_root: var("__FORGE_WORKSPACE_ROOT").map(PathBuf::from),
             cold: var("__FORGE_COLD_TARGET").is_some(),
             fresh_profile: var("__FORGE_FRESH_PROFILE").is_some(),
-            rustc_bootstrap: !bootstrap_disabled && var("__FORGE_RUSTC_BOOTSTRAP").is_some(),
             rustc_nightly: var("__FORGE_RUSTC_NIGHTLY").is_some(),
             allow_unstable_remap: !bootstrap_disabled && var("__FORGE_ALLOW_UNSTABLE_REMAP").is_some(),
             sysroot: var("__FORGE_SYSROOT").map(PathBuf::from),
@@ -679,31 +577,6 @@ impl<'a> Invocation<'a> {
         self.target.unwrap_or(HOST_TARGET)
     }
 
-    fn panic_allows_forge(&self) -> bool {
-        let target = self.effective_target();
-        let wasm_eh = is_wasm32(target) && wasm_exception_handling(self.hashed.iter().copied());
-        allows_forge_unwind(target, self.panic_abort, wasm_eh)
-    }
-
-    /// The feature that makes this wasm32 unit WebAssembly 1.0 (MVP) code,
-    /// which is LLVM's ([`wasm1_feature`]). `None` for any other target.
-    fn wasm1_feature(&self) -> Option<&'static str> {
-        is_wasm32(self.effective_target()).then(|| wasm1_feature(self.hashed.iter().copied())).flatten()
-    }
-
-    /// Returns `true` when the effective `-C target-cpu` option is `native`.
-    /// Such outputs depend on the host CPU model and must never be fetched from
-    /// or uploaded to a shared remote S3 cache.
-    pub fn is_target_cpu_native(&self) -> bool {
-        let mut last: Option<&str> = None;
-        for (key, value) in codegen_options(self.hashed.iter().copied()) {
-            if key.as_ref() == "target-cpu" {
-                last = value;
-            }
-        }
-        last == Some("native")
-    }
-
     /// Does this unit panic as the build's target code does? Any unit of an
     /// unwinding build does; in a `panic = "abort"` build, a unit with
     /// cargo's `-C panic=abort`, even when a `-C panic=unwind` from RUSTFLAGS
@@ -719,12 +592,9 @@ impl<'a> Invocation<'a> {
     }
 
     /// `--no-llvm-fallback`: why this unit of target code, which Forge would
-    /// compile but for how it panics, the WebAssembly features it turns off
-    /// or the backend its flags select, goes to another backend (completes
-    /// "`crate` ..."). The front-end refuses a build whose profile unwinds
-    /// on wasm32 before cargo runs, unless its flags may turn
-    /// `exception-handling` on; RUSTFLAGS (`-C panic=unwind`,
-    /// `-C target-cpu=mvp`, `-Zcodegen-backend`) only show here.
+    /// compile but for the backend its flags select, goes to another backend
+    /// (completes "`crate` ..."). RUSTFLAGS (`-Zcodegen-backend`) only show
+    /// here.
     /// The standard library's crates that [`Invocation::uses_forge`] leaves
     /// to LLVM under `-Zbuild-std` are not refused: the prebuilt standard
     /// library a build without it links is LLVM's too.
@@ -733,31 +603,8 @@ impl<'a> Invocation<'a> {
             return None;
         }
         let forge = ctx.backend.as_deref()?;
-        // A wasm32 unit whose own link arguments ask for a
-        // position-independent link is LLVM's ([`wasm_pic_link_arg`]).
-        if let (None, Some(arg)) = (self.explicit_codegen_backend(), self.wasm_pic_link_arg()) {
-            return Some(format!(
-                "would be compiled with LLVM, as its link arguments ask for a position-independent link (`{arg}`) and Forge compiles wasm32 code only for a static link"
-            ));
-        }
-        match self.explicit_codegen_backend() {
-            Some(backend) if backend != forge => {
-                Some(format!("would be compiled with the codegen backend its flags select (-Zcodegen-backend={backend})"))
-            }
-            // The user's own `-Zcodegen-backend=<Forge's plugin>`.
-            Some(_) => None,
-            // Only wasm32 code that unwinds without exception handling, or
-            // that is not WebAssembly 2.0, is LLVM's.
-            None if !self.panic_allows_forge() => Some(
-                "would be compiled with LLVM, as it unwinds (-C panic=unwind) and Forge compiles wasm32 code that unwinds only with -Ctarget-feature=+exception-handling"
-                    .into(),
-            ),
-            None => self.wasm1_feature().map(|feature| {
-                format!(
-                    "would be compiled with LLVM, as its flags turn `{feature}` off (-C target-cpu or -C target-feature) and Forge compiles wasm32 code only for WebAssembly 2.0"
-                )
-            }),
-        }
+        let backend = self.explicit_codegen_backend()?;
+        (backend != forge).then(|| format!("would be compiled with the codegen backend its flags select (-Zcodegen-backend={backend})"))
     }
 
     fn has_explicit_linker(&self) -> bool {
@@ -786,20 +633,6 @@ impl<'a> Invocation<'a> {
         })
     }
 
-    /// The link argument that makes this wasm32 unit's link
-    /// position-independent ([`wasm_pic_link_arg`]). `None` for any other
-    /// target.
-    fn wasm_pic_link_arg(&self) -> Option<&str> {
-        is_wasm32(self.effective_target()).then(|| wasm_pic_link_arg(self.hashed.iter().copied())).flatten()
-    }
-
-    fn link_cache_blocker(&self, lib: Option<&OsStr>) -> Option<&'static str> {
-        // The linker can use LIB to resolve both explicit inputs and
-        // /DEFAULTLIB directives embedded in objects or archives.
-        (self.effective_target() == WINDOWS_MSVC && self.is_link() && lib.is_some())
-            .then_some("MSVC LIB search paths are not tracked")
-    }
-
     /// Does this invocation pass flags that prevent Forge from remapping
     /// workspace paths across checkouts (so any stored entry is checkout-only)?
     fn blocks_workspace_relocation(&self) -> bool {
@@ -818,8 +651,7 @@ impl<'a> Invocation<'a> {
     /// unit can populate and hit the shared store?
     ///
     /// Keep `-C incremental` when the unit cannot produce a cross-checkout
-    /// store entry: links blocked from caching (e.g. MSVC with `LIB` set),
-    /// units with flags that block workspace relocation, or units that load a
+    /// store entry: units with flags that block workspace relocation, or units that load a
     /// manifest-reading proc-macro (`Unit::put` marks those checkout-only).
     ///
     /// Deliberate trade-off with checkout-scoped store reuse: in `dev` builds,
@@ -830,9 +662,8 @@ impl<'a> Invocation<'a> {
     /// unaffected (Cargo does not pass `-C incremental`), and all shareable
     /// workspace crates still strip cold incremental and hit the store across
     /// both second checkouts and `rm -rf target`.
-    fn strip_cold_incremental(&self, lib: Option<&OsStr>) -> bool {
-        self.link_cache_blocker(lib).is_none()
-            && !self.blocks_workspace_relocation()
+    fn strip_cold_incremental(&self) -> bool {
+        !self.blocks_workspace_relocation()
             && !self.loads_manifest_reader()
     }
 
@@ -933,19 +764,7 @@ impl<'a> Invocation<'a> {
             // rustc lets a later `-Zcodegen-backend` replace an earlier one.
             // Respect the unit's existing choice instead of overriding it.
             && !self.has_explicit_codegen_backend()
-            && self.panic_allows_forge()
-            // WebAssembly 1.0 (MVP) code is LLVM's: Forge would ignore the
-            // flags and emit WebAssembly 2.0 instructions.
-            && self.wasm1_feature().is_none()
             && (self.target_code(ctx) || (ctx.host_macros && self.host_code(ctx)))
-            // With `-Zbuild-std`: its build script enables the `f16` and
-            // `f128` routines from the cfgs of rustc's default backend;
-            // wasm32 does not have either type yet.
-            && !(self.crate_name == "compiler_builtins" && self.target.is_some_and(|t| t.starts_with("wasm32")))
-            // A position-independent wasm32 link (`-shared`, `--pie`,
-            // `--experimental-pic`) takes position-independent objects,
-            // and Forge's are for a static link: such a unit is LLVM's.
-            && self.wasm_pic_link_arg().is_none()
             // `proc_macro`, which `-Zbuild-std=std` always builds for the
             // target too: `Literal::f16_suffixed` takes an `f16`, which
             // Forge only has on AArch64. Nothing links it into the
@@ -999,7 +818,7 @@ impl<'a> Invocation<'a> {
     /// shared `target/<profile>/deps` directory from poisoning every workspace
     /// crate:
     /// - Direct `--extern` libraries (`.rlib`/`.rmeta`) and dylibs
-    ///   (`.so`/`.dylib`/`.dll`) are checked via their verified Forge
+    ///   (`.so`/`.dylib`) are checked via their verified Forge
     ///   `.manifest-reader` sidecar, which combines both direct `CARGO_MANIFEST_`
     ///   references (for dylibs) and transitive dependencies whenever Forge
     ///   compiles or restores an extern-able artifact.
@@ -1135,7 +954,7 @@ impl<'a> Invocation<'a> {
     }
 
     fn is_exec_hardlink_eligible_output_with_bin_name(&self, o: &Output, has_cargo_bin_name: bool) -> bool {
-        if !o.exec || o.rel.contains('/') || o.rel.contains('\\') {
+        if !o.exec || o.rel.contains('/') {
             return false;
         }
         if self.is_build_script(has_cargo_bin_name) {
@@ -1252,7 +1071,6 @@ impl Workspace {
 
     fn contains_root(data: &[u8], root: &str) -> bool {
         contains(data, root.as_bytes())
-            || (cfg!(windows) && root.contains('\\') && contains(data, root.replace('\\', r"\\").as_bytes()))
     }
 
     /// Does this output or text still hold the path of the checkout?
@@ -1432,50 +1250,32 @@ impl Paths {
     fn template_paths<'a>(&self, text: &'a str, expand: bool, kind: Text) -> Cow<'a, str> {
         let make_input = kind == Text::Inputs;
         let mut result = Cow::Borrowed(text);
-        // Replace narrower directories before the target root. Windows paths
-        // appear literally in dep-info and escaped in rustc's JSON messages.
-        let mut path = |real: &str, [raw, json, slash]: [&str; 3]| {
-            let mut replace = |spelling: &str, marker: &str| {
-                let spelling = if make_input { replace_if_present(spelling, " ", r"\ ") } else { Cow::Borrowed(spelling) };
-                let (from, to) = if expand { (marker, spelling.as_ref()) } else { (spelling.as_ref(), marker) };
-                if let Cow::Owned(replaced) = replace_if_present(&result, from, to) {
-                    result = Cow::Owned(replaced);
-                }
-            };
-            if cfg!(windows) && real.contains('\\') {
-                replace(&real.replace('\\', r"\\"), json);
-                replace(&real.replace('\\', "/"), slash);
+        // Replace narrower directories before the target root.
+        let mut path = |real: &str, marker: &str| {
+            let spelling = if make_input { replace_if_present(real, " ", r"\ ") } else { Cow::Borrowed(real) };
+            let (from, to) = if expand { (marker, spelling.as_ref()) } else { (spelling.as_ref(), marker) };
+            if let Cow::Owned(replaced) = replace_if_present(&result, from, to) {
+                result = Cow::Owned(replaced);
             }
-            replace(real, raw);
         };
-        path(&self.out_dir, ["$FORGE{OUT}", "$FORGE{OUT_JSON}", "$FORGE{OUT_SLASH}"]);
+        path(&self.out_dir, "$FORGE{OUT}");
         if let Some((real, _)) = &self.build_out {
-            path(real, ["$FORGE{BUILD_OUT}", "$FORGE{BUILD_OUT_JSON}", "$FORGE{BUILD_OUT_SLASH}"]);
+            path(real, "$FORGE{BUILD_OUT}");
         }
-        path(&self.target_dir, ["$FORGE{TARGET}", "$FORGE{TARGET_JSON}", "$FORGE{TARGET_SLASH}"]);
+        path(&self.target_dir, "$FORGE{TARGET}");
         // Last: the target directory is usually below the workspace.
         if let Some(ws) = &self.workspace {
             let escape = |root| if make_input { replace_if_present(root, " ", r"\ ") } else { Cow::Borrowed(root) };
-            let json_marker = |marker| if marker == "$FORGE{WORKSPACE}" { "$FORGE{WORKSPACE_JSON}" } else { "$FORGE{WORKSPACE_REAL_JSON}" };
             if expand {
                 // The checkout that stored the text may have had two
                 // spellings of the root where this one has one.
                 for (root, marker) in [(&ws.spelled, "$FORGE{WORKSPACE}"), (&ws.real, "$FORGE{WORKSPACE_REAL}")] {
-                    if cfg!(windows)
-                        && root.contains('\\')
-                        && let Cow::Owned(replaced) = replace_if_present(&result, json_marker(marker), &root.replace('\\', r"\\"))
-                    {
-                        result = Cow::Owned(replaced);
-                    }
                     if let Cow::Owned(replaced) = replace_if_present(&result, marker, &escape(root)) {
                         result = Cow::Owned(replaced);
                     }
                 }
             } else {
                 for (root, marker) in ws.spellings() {
-                    if cfg!(windows) && kind == Text::Message && root.contains('\\') {
-                        result = replace_path_in(result, &root.replace('\\', r"\\"), json_marker(marker), kind);
-                    }
                     result = replace_path_in(result, &escape(root), marker, kind);
                 }
             }
@@ -1518,7 +1318,7 @@ impl Text {
     /// Is a path complete, or at the end of a component, before `after`?
     fn ends_before(self, after: &str) -> bool {
         let Some(first) = after.chars().next() else { return true };
-        if std::path::is_separator(first) && !(first == '\\' && self == Text::Inputs && after.starts_with(r"\ ")) {
+        if std::path::is_separator(first) {
             return true;
         }
         match self {
@@ -1606,23 +1406,22 @@ fn untagged_target(out: &Path, cwd: &Path, manifest: &Path) -> Option<PathBuf> {
 /// Is `s` safe to substitute textually in dep-info (which escapes spaces)
 /// and JSON (which escapes quotes and backslashes)?
 fn template_safe_path(s: &str) -> bool {
-    !s.is_empty() && !s.contains(": ") && !s.chars().any(|c| (c.is_whitespace() && c != ' ') || c.is_control() || matches!(c, '"' | '$' | '#') || (c == '\\' && !cfg!(windows)))
+    !s.is_empty() && !s.contains(": ") && !s.chars().any(|c| (c.is_whitespace() && c != ' ') || c.is_control() || matches!(c, '"' | '$' | '#' | '\\'))
 }
 
 /// Inputs to Apple's object writer and linker. Cargo can set them via [env]
 /// after the Forge front-end starts.
 pub(super) const APPLE_TOOL_ENV: &[&str] = &[
-    "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "IPHONEOS_DEPLOYMENT_TARGET",
-    "TVOS_DEPLOYMENT_TARGET", "WATCHOS_DEPLOYMENT_TARGET", "XROS_DEPLOYMENT_TARGET",
+    "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET",
 ];
 
 /// Settings the front-end has already acted on before cargo runs the
 /// wrapper. The plugin does not know them, and they are not in the key.
-/// The rest only configure `forge` subcommands (watch, docker, self-update,
-/// deps, audit, install) and never reach a compilation.
+/// The rest only configure `forge` subcommands (watch, deps,
+/// audit, install) and never reach a compilation.
 const FRONT_END_ONLY_ENV: &[&str] = &[
     "FORGE_RELOCATE_WORKSPACE", "FORGE_HOST_MACROS", "FORGE_NO_LLD", "FORGE_NO_LLVM_FALLBACK", "FORGE_EXPLAIN_MISSES", "FORGE_OFFLINE",
-    "FORGE_WATCH_POLL", "FORGE_DOCKER", "FORGE_REPO", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL",
+    "FORGE_WATCH_POLL", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL",
     "__FORGE_FRESH_PROFILE",
 ];
 
@@ -1643,9 +1442,6 @@ pub(super) fn tracks_env(name: &str) -> bool {
           "FORGE_NO_LLVM_FALLBACK", "FORGE_STORE_VERIFY", "FORGE_ALLOW_UNTRUSTED_BACKEND",
           // Where `forge timings` collects events: what is built does not depend on it.
           crate::timings::ENV];
-    if crate::s3::is_s3_env(name) {
-        return false;
-    }
     (EXACT.contains(&name) || APPLE_TOOL_ENV.contains(&name) || PREFIX.iter().any(|p| name.starts_with(p)))
         && !NOT.contains(&name)
         && !FRONT_END_ONLY_ENV.contains(&name)
@@ -1729,12 +1525,12 @@ fn tree_entries(dir: &Path) -> Option<Vec<(String, TreeEntry)>> {
 }
 
 /// Hash of the names and contents of every file below `dir`.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 fn tree_hash(dir: &Path) -> Option<String> {
     memoized_tree_hash(dir, None)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 fn memoized_tree_hash(dir: &Path, memo: Option<&Path>) -> Option<String> {
     memoized_tree_state(dir, memo).and_then(|(d, ok)| ok.then_some(d))
 }
@@ -1777,7 +1573,6 @@ fn tree_state(dir: &Path, memo: Option<&Path>, out_dir: Option<&str>) -> Option<
     let dir = fs::canonicalize(dir).ok()?;
     let started = SystemTime::now();
     let entries = tree_entries(&dir)?;
-    let memo = memo.filter(|_| cfg!(unix));
     // The answer for an `OUT_DIR` also depends on how its path is spelled.
     let names = |entries: &[(String, TreeEntry)]| {
         let stamp = tree_stamp(&dir, entries);
@@ -1924,14 +1719,11 @@ fn tree_stamp(dir: &Path, entries: &[(String, TreeEntry)]) -> String {
             TreeEntry::File(path, md) => {
                 h.field(path.as_os_str().as_encoded_bytes());
                 h.field(stamp(md));
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    // Unlike the modification time, a program cannot set
-                    // the change time.
-                    for n in [md.dev(), md.ino(), md.ctime() as u64, md.ctime_nsec() as u64] {
-                        h.field(n.to_le_bytes());
-                    }
+                use std::os::unix::fs::MetadataExt;
+                // Unlike the modification time, a program cannot set
+                // the change time.
+                for n in [md.dev(), md.ino(), md.ctime() as u64, md.ctime_nsec() as u64] {
+                    h.field(n.to_le_bytes());
                 }
             }
             TreeEntry::Link(target) => h.field(target),
@@ -1948,7 +1740,6 @@ pub fn memo_dir(session: &Path) -> PathBuf {
 
 /// Standard Unix system library search directories that the linker searches by
 /// default (commonly emitted by `pkg-config`, e.g. `-L native=/usr/lib/x86_64-linux-gnu`).
-#[cfg_attr(not(unix), allow(dead_code))]
 fn is_system_lib_path(canon: &Path) -> bool {
     let Some(s) = canon.to_str() else { return false };
     matches!(s, "/usr/lib" | "/usr/lib64" | "/lib" | "/lib64")
@@ -1957,19 +1748,11 @@ fn is_system_lib_path(canon: &Path) -> bool {
 }
 
 fn is_system_lib_dir(dir: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        if !dir.is_absolute() {
-            return false;
-        }
-        let Ok(canon) = fs::canonicalize(dir) else { return false };
-        is_system_lib_path(&canon)
+    if !dir.is_absolute() {
+        return false;
     }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        false
-    }
+    let Ok(canon) = fs::canonicalize(dir) else { return false };
+    is_system_lib_path(&canon)
 }
 
 fn is_valid_dylib_magic(path: &Path, apple: bool) -> bool {
@@ -2179,20 +1962,13 @@ fn mentioned_files<'a>(value: &'a str, cwd: &'a Path) -> impl Iterator<Item = Pa
         .flat_map(|piece| piece.split_whitespace().chain(piece.contains(char::is_whitespace).then_some(piece)))
         .flat_map(|piece| [Some(piece), piece.strip_prefix("-T")])
         .flatten()
-        .filter(|piece| piece.contains(['/', '\\', '.']) && !piece.starts_with('-'))
+        .filter(|piece| piece.contains(['/', '.']) && !piece.starts_with('-'))
         .map(move |p| cwd.join(p))
         .filter(|p| p.is_file())
 }
 
 fn unquote(arg: &str) -> &str {
     arg.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(arg)
-}
-
-fn msvc_definition_file(arg: &str) -> Option<&str> {
-    let arg = unquote(arg);
-    let prefix = arg.get(..5)?;
-    (prefix.eq_ignore_ascii_case("/def:") || prefix.eq_ignore_ascii_case("-def:"))
-        .then(|| unquote(&arg[5..]))
 }
 
 fn id_file(artifact: &Path) -> PathBuf {
@@ -2215,7 +1991,7 @@ fn is_rlib_or_rmeta(path: &Path) -> bool {
 fn is_dylib_path(path: &Path) -> bool {
     path.extension()
         .and_then(|x| x.to_str())
-        .is_some_and(|x| x == "dylib" || x == "so" || x == "dll")
+        .is_some_and(|x| x == "dylib" || x == "so")
 }
 
 fn file_reads_manifest(path: &Path) -> bool {
@@ -2242,7 +2018,7 @@ fn is_own_output_dylib(path: &Path, own_stem: &str) -> bool {
 }
 
 /// Records whether a compiled or restored extern-able artifact (`.rlib`,
-/// `.rmeta`, or `.so`/`.dylib`/`.dll`) reads `CARGO_MANIFEST_*` directly or
+/// `.rmeta`, or `.so`/`.dylib`) reads `CARGO_MANIFEST_*` directly or
 /// transitively depends on a manifest-reading proc-macro.
 fn write_manifest_reader_with_stamp(
     artifact: &Path,
@@ -2269,7 +2045,7 @@ fn write_manifest_reader_with_stamp(
 }
 
 /// Reads the verified manifest-reader bit recorded by Forge for an extern-able
-/// artifact (`.rlib`, `.rmeta`, or `.so`/`.dylib`/`.dll`). Returns `None` when
+/// artifact (`.rlib`, `.rmeta`, or `.so`/`.dylib`). Returns `None` when
 /// absent or stale so callers fall back conservatively.
 fn cached_manifest_reader(artifact: &Path) -> Option<bool> {
     let started = SystemTime::now();
@@ -2289,7 +2065,7 @@ fn cached_manifest_reader(artifact: &Path) -> Option<bool> {
     if let Some(recorded_stamp) = recorded_stamp
         && let Ok(md) = fs::metadata(artifact)
         && store::settled(&md, started)
-        && extern_stamp(&md).as_deref() == Some(recorded_stamp)
+        && extern_stamp(&md) == recorded_stamp
     {
         return Some(flag);
     }
@@ -2303,41 +2079,33 @@ fn cached_manifest_reader(artifact: &Path) -> Option<bool> {
 /// that is read-only (`mode & 0o222 == 0`) or shared via hardlink (`nlink > 1`)
 /// before invoking `rustc`, preventing `EACCES` or in-place truncation.
 fn unlink_readonly_or_shared_outputs(out_dir: &Path, stem: &str) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let Ok(rd) = fs::read_dir(out_dir) else { return };
-        for entry in rd.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let rest = name
-                .strip_prefix("lib")
-                .and_then(|n| n.strip_prefix(stem))
-                .or_else(|| name.strip_prefix(stem));
-            let ours = rest.is_some_and(|r| r.is_empty() || r.starts_with('.'))
-                && !name.contains(".forge-tmp-");
-            if !ours {
-                continue;
-            }
-            let path = entry.path();
-            if let Ok(md) = fs::symlink_metadata(&path)
-                && md.is_file()
-                && (md.nlink() > 1 || (md.permissions().mode() & 0o222) == 0)
-            {
-                let _ = fs::remove_file(&path);
-            }
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Ok(rd) = fs::read_dir(out_dir) else { return };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let rest = name
+            .strip_prefix("lib")
+            .and_then(|n| n.strip_prefix(stem))
+            .or_else(|| name.strip_prefix(stem));
+        let ours = rest.is_some_and(|r| r.is_empty() || r.starts_with('.'))
+            && !name.contains(".forge-tmp-");
+        if !ours {
+            continue;
         }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (out_dir, stem);
+        let path = entry.path();
+        if let Ok(md) = fs::symlink_metadata(&path)
+            && md.is_file()
+            && (md.nlink() > 1 || (md.permissions().mode() & 0o222) == 0)
+        {
+            let _ = fs::remove_file(&path);
+        }
     }
 }
 
 /// Computes the newest `mtime` across all `--extern` dependency files and any
 /// sibling `.rmeta` files (Cargo tracks a library dependency's unit `mtime` as
 /// `max(rlib, rmeta)`).
-#[cfg(unix)]
 fn max_extern_mtime(externs: &[Extern<'_>]) -> Option<SystemTime> {
     let mut max_ts: Option<SystemTime> = None;
     let mut observe = |path: &Path| {
@@ -2373,9 +2141,8 @@ fn dylib_reads_manifest(path: &Path) -> bool {
         if let Some(rest) = trimmed.strip_prefix("1\t")
             && let Ok(md) = fs::metadata(path)
             && store::settled(&md, started)
-            && let Some(cur_stamp) = extern_stamp(&md)
             && let Some((flag, recorded_stamp)) = rest.split_once('\t')
-            && recorded_stamp == cur_stamp
+            && recorded_stamp == extern_stamp(&md)
         {
             match flag {
                 "0" => return false,
@@ -2424,28 +2191,21 @@ pub(crate) fn write_artifact_record(path: &Path, text: &str) -> io::Result<()> {
     result
 }
 
-/// Stable per-file identity stamp on Unix (including ctime, which user-space
-/// cannot reset when preserving mtime). Used only when [`store::settled`] holds.
-pub(crate) fn extern_stamp(md: &fs::Metadata) -> Option<String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some(format!(
-            "{}:{}:{}:{}:{}:{}:{}",
-            md.dev(),
-            md.ino(),
-            md.len(),
-            md.mtime(),
-            md.mtime_nsec(),
-            md.ctime(),
-            md.ctime_nsec(),
-        ))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = md;
-        None
-    }
+/// Stable per-file identity stamp (including ctime, which user-space cannot
+/// reset when preserving mtime): device, inode, length and times. Used only
+/// when [`store::settled`] holds. No tab or newline in it.
+pub(crate) fn extern_stamp(md: &fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!(
+        "{}:{}:{}:{}:{}:{}:{}",
+        md.dev(),
+        md.ino(),
+        md.len(),
+        md.mtime(),
+        md.mtime_nsec(),
+        md.ctime(),
+        md.ctime_nsec(),
+    )
 }
 
 /// Reads `path` and returns its bytes together with a verified stamp taken
@@ -2462,13 +2222,12 @@ fn read_with_stamp_and_metadata(path: &Path) -> io::Result<(Vec<u8>, Option<Stri
     let md = file.metadata()?;
     let mut data = Vec::with_capacity(md.len() as usize);
     file.read_to_end(&mut data)?;
-    let stamp = extern_stamp(&md).filter(|st| {
-        data.len() as u64 == md.len()
-            && fs::metadata(path).ok().and_then(|now| extern_stamp(&now)).as_deref() == Some(st.as_str())
+    let stamp = Some(extern_stamp(&md)).filter(|st| {
+        data.len() as u64 == md.len() && fs::metadata(path).is_ok_and(|now| extern_stamp(&now) == *st)
     });
     let expected_md = (stamp.is_some()
         && md.is_file()
-        && fs::symlink_metadata(path).is_ok_and(|now| now.is_file() && extern_stamp(&now) == stamp))
+        && fs::symlink_metadata(path).is_ok_and(|now| now.is_file() && Some(extern_stamp(&now)) == stamp))
         .then_some(md);
     Ok((data, stamp, expected_md))
 }
@@ -2476,7 +2235,7 @@ fn read_with_stamp_and_metadata(path: &Path) -> io::Result<(Vec<u8>, Option<Stri
 /// Records the identity of a test output file next to it.
 #[cfg(test)]
 fn write_id(artifact: &Path, k1: &str, sha: &str, complete: bool) {
-    let stamp = fs::metadata(artifact).ok().and_then(|md| extern_stamp(&md));
+    let stamp = fs::metadata(artifact).ok().map(|md| extern_stamp(&md));
     write_id_with_stamp(artifact, k1, sha, complete, stamp.as_deref());
 }
 
@@ -2506,7 +2265,7 @@ fn extern_id(artifact: &Path) -> (String, bool) {
         if let (Some(recorded), Some(k1), Some(complete), Some(recorded_stamp), None) =
             (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
             && store::settled(&md, started)
-            && extern_stamp(&md).as_deref() == Some(recorded_stamp)
+            && extern_stamp(&md) == recorded_stamp
         {
             return (unit_id(k1, recorded), complete == "1");
         }
@@ -2619,11 +2378,6 @@ fn key_with_items(
         // specification named by a flag is an input that no dep-info lists.
         if matches!(*flag, "-C" | "--codegen" | "-Z" | "--target") {
             let mut hash_argument = |arg: &str, linker: bool| {
-                if linker && let Some(def) = msvc_definition_file(arg) {
-                    linker_next = None;
-                    hash_inputs(&mut h, file_sha(&Path::new(cwd).join(def)));
-                    return;
-                }
                 for file in mentioned_files(arg, Path::new(cwd)) {
                     hash_inputs(&mut h, file_sha(&file));
                 }
@@ -2778,9 +2532,9 @@ fn explain_flag(flag: &str, value: &str) -> (&'static str, String, String) {
     let named = |dim, key: &str| (dim, key.to_owned(), String::new());
     // A value that may be a path (a target's JSON file, `-C ar=`,
     // `-C llvm-args=`) is a digest only.
-    let shown = |dim, key: &str, value: &str| (dim, key.to_owned(), if value.contains(['/', '\\']) { String::new() } else { value.to_owned() });
+    let shown = |dim, key: &str, value: &str| (dim, key.to_owned(), if value.contains('/') { String::new() } else { value.to_owned() });
     // A cfg's value may be a path too: then only its name names it.
-    let cfg = |dim, value: &str| named(dim, if value.contains(['/', '\\']) { value.split('=').next().unwrap_or("") } else { value });
+    let cfg = |dim, value: &str| named(dim, if value.contains('/') { value.split('=').next().unwrap_or("") } else { value });
     match flag {
         "input" => named("source path", "root source file"),
         "--target" => shown("target", flag, value),
@@ -2831,7 +2585,7 @@ fn explain_flag(flag: &str, value: &str) -> (&'static str, String, String) {
 fn explain_source(path: &str, manifest_dir: &str, paths: &Paths) -> String {
     let in_package = Path::new(path).strip_prefix(manifest_dir).ok().filter(|_| !manifest_dir.is_empty() && Path::new(path).is_absolute());
     if let Some(rest) = in_package.and_then(Path::to_str) {
-        return rest.replace('\\', "/");
+        return rest.to_owned();
     }
     let spelled = paths.norm_workspace(path);
     if !Path::new(spelled.as_ref()).is_absolute() || spelled.starts_with(WORKSPACE) {
@@ -2857,7 +2611,7 @@ fn explain_extra(arg: &str) -> (&'static str, String, String) {
         return ("clippy", "clippy-driver and its configuration".into(), String::new());
     }
     let (key, setting) = arg.split_once('=').unwrap_or((arg, ""));
-    if setting.contains(['/', '\\']) || key.contains("link-arg") {
+    if setting.contains('/') || key.contains("link-arg") {
         ("Forge settings", key.to_owned(), String::new())
     } else {
         ("Forge settings", key.to_owned(), setting.to_owned())
@@ -2874,7 +2628,7 @@ fn explain_env(name: &str, value: &str) -> (&'static str, String, String) {
         _ if name.starts_with("CARGO_PKG_") => ("package metadata", false),
         _ if name.starts_with("CARGO_FEATURE_") => ("features", false),
         _ if name.starts_with("CARGO_CFG_") => ("target cfg", false),
-        _ if name.starts_with("FORGE_") => ("Forge settings", !value.contains(['/', '\\'])),
+        _ if name.starts_with("FORGE_") => ("Forge settings", !value.contains('/')),
         _ => ("env", false),
     };
     (dim, name.to_owned(), if shown { value.to_owned() } else { String::new() })
@@ -3070,7 +2824,7 @@ fn reported_outputs(inv: &Invocation, stderr: &str) -> Option<HashSet<String>> {
     let depinfo = format!("{}.d", inv.output_stem());
     let mut reported = HashSet::new();
     for path in stderr.lines().filter_map(reported_artifact) {
-        let rel = path.strip_prefix(inv.out_dir).ok()?.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
+        let rel = path.strip_prefix(inv.out_dir).ok()?.to_str()?.to_owned();
         if rel != depinfo {
             reported.insert(rel);
         }
@@ -3096,7 +2850,7 @@ struct OutputFile {
     rel: String,
     path: PathBuf,
     exec: bool,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     modified: SystemTime,
 }
 
@@ -3115,11 +2869,8 @@ fn collect_outputs(inv: &Invocation<'_>, since: SystemTime, reported: &HashSet<S
         } else if md.is_file() {
             let modified = md.modified()?;
             if modified >= since || reported.contains(&rel) || before.is_some_and(|files| files.get(&path) != Some(&modified)) {
-                #[cfg(unix)]
                 let exec = std::os::unix::fs::PermissionsExt::mode(&md.permissions()) & 0o111 != 0;
-                #[cfg(windows)]
-                let exec = false;
-                out.push(OutputFile { rel, path, exec, #[cfg(any(windows, target_os = "linux"))] modified });
+                out.push(OutputFile { rel, path, exec, #[cfg(target_os = "linux")] modified });
             }
         } else {
             return Err(io::Error::other("unsupported file type in rustc output"));
@@ -3150,7 +2901,7 @@ fn session_log(ctx: &Ctx, kind: &str, inv: &Invocation, bytes: u64, ms: u64, det
 fn session_line(ctx: &Ctx, kind: &str, crate_name: &str, bytes: u64, ms: u64, detail: &str) {
     crate::timings::note(kind, detail);
     let Some(path) = &ctx.session else { return };
-    if let Ok(mut f) = fs::File::options().create(!cfg!(windows)).append(true).open(path) {
+    if let Ok(mut f) = fs::File::options().create(true).append(true).open(path) {
         let _ = f.write_all(format!("{kind}\t{crate_name}\t{bytes}\t{ms}\t{detail}\n").as_bytes());
     }
 }
@@ -3166,7 +2917,7 @@ fn split_compiler(args: &[String]) -> Option<(&[String], &[String])> {
 
 fn is_clippy_driver(program: &str) -> bool {
     let name = Path::new(program).file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if cfg!(windows) { name.eq_ignore_ascii_case("clippy-driver.exe") } else { name == "clippy-driver" }
+    name == "clippy-driver"
 }
 
 /// Whether a lint flag or a source file can enable one of the lints that
@@ -3222,21 +2973,14 @@ fn skip_block_comment(text: &str) -> &str {
 }
 
 /// The file that runs as `program`: its name in the first directory of
-/// `PATH` that has it, unless it is a path already. (How Windows looks for
-/// a bare name also depends on the parent process: `None`.)
+/// `PATH` that has it, unless it is a path already.
 fn resolve_program(program: &str, cwd: &Path, path: Option<OsString>) -> Option<PathBuf> {
     if Path::new(program).components().count() > 1 || program.contains(std::path::MAIN_SEPARATOR) {
         return Some(cwd.join(program));
     }
-    #[cfg(unix)]
-    return std::env::split_paths(&path?).map(|dir| cwd.join(dir).join(program)).find(|file| {
+    std::env::split_paths(&path?).map(|dir| cwd.join(dir).join(program)).find(|file| {
         fs::metadata(file).is_ok_and(|md| md.is_file() && std::os::unix::fs::PermissionsExt::mode(&md.permissions()) & 0o111 != 0)
-    });
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        None
-    }
+    })
 }
 
 /// The canonical path and the hash of the driver at `path`. `None` for
@@ -3246,7 +2990,7 @@ fn driver_id(path: &Path) -> Option<(PathBuf, String)> {
     let data = fs::read(&real).ok()?;
     let sha = hash::hex_of(&data);
     // The proxy is a symbolic link, a hard link or a copy.
-    let rustup = real.with_file_name(format!("rustup{}", std::env::consts::EXE_SUFFIX));
+    let rustup = real.with_file_name("rustup");
     let copy = || fs::metadata(&rustup).is_ok_and(|md| md.len() == data.len() as u64) && file_sha(&rustup).as_ref() == Some(&sha);
     (real != rustup && !copy()).then_some((real, sha))
 }
@@ -3290,11 +3034,7 @@ fn clippy_key(driver: Option<&Path>, inv: &Invocation, cwd: &Path, env: impl Fn(
                 h.field(hash::hex_of(&data));
                 Ok(true)
             }
-            Err(e)
-                if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::IsADirectory | io::ErrorKind::NotADirectory)
-                    // Windows reports access denied when reading a directory.
-                    || (e.kind() == io::ErrorKind::PermissionDenied && path.is_dir()) =>
-            {
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::IsADirectory | io::ErrorKind::NotADirectory) => {
                 h.field("not a file");
                 Ok(false)
             }
@@ -3322,7 +3062,7 @@ fn clippy_key(driver: Option<&Path>, inv: &Invocation, cwd: &Path, env: impl Fn(
 /// Why a unit that can run the `clippy::cargo` lints is not stored.
 const CARGO_LINTS: &str = "clippy::cargo lints read the whole workspace";
 
-fn command(compiler: &[String], args: &[String], extra: &[String], sdkroot: Option<&str>, bootstrap: bool) -> Command {
+fn command(compiler: &[String], args: &[String], extra: &[String], sdkroot: Option<&str>) -> Command {
     let mut cmd = Command::new(&compiler[0]);
     cmd.args(&compiler[1..]);
     // After `--` rustc reads only file names: what we add goes before it.
@@ -3330,10 +3070,6 @@ fn command(compiler: &[String], args: &[String], extra: &[String], sdkroot: Opti
         cmd.args(&args[..end]).args(extra).args(&args[end..]);
     } else {
         cmd.args(args).args(extra);
-    }
-    if bootstrap {
-        debug_assert!(extra.iter().any(|a| a.starts_with("-Zcodegen-backend=")));
-        cmd.env("RUSTC_BOOTSTRAP", "1");
     }
     if let Some(sdk) = sdkroot {
         cmd.env("SDKROOT", sdk);
@@ -3345,19 +3081,7 @@ fn command(compiler: &[String], args: &[String], extra: &[String], sdkroot: Opti
     if crate::timings::enabled() {
         cmd.env(crate::timings::ID_ENV, crate::timings::invocation_id());
     }
-    // Never leak FORGE_STORE_S3_* settings or credentials to rustc, proc-macros,
-    // or the codegen plugin; the wrapper keeps them in its own process env.
-    // AWS_* variables are preserved so option_env!("AWS_*") matches cargo.
-    crate::s3::strip_child_env(&mut cmd);
     if std::env::var_os("__FORGE_CLAMP").is_some() { crate::power::clamped(&cmd) } else { cmd }
-}
-
-/// `--remap-path-prefix=<output directory>=/forge-objects` for a unit that
-/// targets MSVC and whose paths are remapped at all (`remap`).
-fn msvc_object_dir_remap(inv: &Invocation, remap: bool) -> Option<String> {
-    let out_dir = inv.out_dir.to_str()?;
-    (remap && inv.effective_target().ends_with("-windows-msvc") && template_safe_path(out_dir) && !out_dir.contains(' '))
-        .then(|| format!("--remap-path-prefix={out_dir}=/forge-objects"))
 }
 
 /// Codegen options accept both hyphens and underscores in their names.
@@ -3371,19 +3095,6 @@ fn codegen_options<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> impl I
 
 fn has_linker_or_flavor<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
     codegen_options(args).any(|(key, _)| matches!(key.as_ref(), "linker" | "linker-flavor"))
-}
-
-/// Is the linker `link.exe` or `lld-link` (the default, or named so), which
-/// take `/DEBUG:NONE` and `/Brepro`?
-fn msvc_linker<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
-    codegen_options(args).all(|(key, value)| match key.as_ref() {
-        "linker-flavor" => matches!(value, Some("msvc" | "msvc-lld" | "lld-link")),
-        "linker" => value.is_some_and(|v| {
-            let name = Path::new(v).file_stem().and_then(OsStr::to_str).unwrap_or_default().to_ascii_lowercase();
-            matches!(name.as_str(), "link" | "lld-link" | "rust-lld")
-        }),
-        _ => true,
-    })
 }
 
 /// Cargo forwards a configured target linker as a codegen option.
@@ -3484,28 +3195,6 @@ fn linker_args<'a>(args: impl Iterator<Item = (&'a str, &'a str)> + 'a) -> impl 
         let one = (single && !val.is_empty()).then_some(val);
         let many = multi.then(|| val.split_whitespace()).into_iter().flatten();
         one.into_iter().chain(many)
-    })
-}
-
-/// The link argument (`-C link-arg(s)`, `-Z pre-link-arg(s)`) that asks
-/// `wasm-ld` for a position-independent output, if any: `-shared`, `-pie`
-/// or `--experimental-pic`, with one dash or two, alone or in a `-Wl,` list
-/// for a compiler driver. Every object of such a link must be
-/// position-independent (`GOT.mem` / `GOT.func` imports,
-/// `R_WASM_MEMORY_ADDR_REL_SLEB`), and Forge's wasm32 objects use the static
-/// relocation model.
-///
-/// The relocation model alone does not ask for one: `wasm32-wasip2` is
-/// `relocation-model=pic` by default and its link is static, so its
-/// position-independent standard library links with Forge's objects. Only
-/// arguments on the unit's own command line are seen: the ones of
-/// `RUSTFLAGS` or a cargo config reach every crate, a build script's
-/// `cargo::rustc-link-arg` only the unit that links.
-fn wasm_pic_link_arg<'a>(args: impl Iterator<Item = (&'a str, &'a str)> + 'a) -> Option<&'a str> {
-    let pic = |arg: &str| matches!(arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')), Some("shared" | "pie" | "experimental-pic"));
-    linker_args(args).find(|arg| match arg.strip_prefix("-Wl,") {
-        Some(list) => list.split(',').any(pic),
-        None => pic(arg),
     })
 }
 
@@ -3622,8 +3311,6 @@ fn rustdoc_linker_flags<'a>(host: &str, args: impl Iterator<Item = &'a str>) -> 
         }
     }
     match target.filter(|_| test) {
-        Some(WINDOWS_MSVC) if !host.split('-').any(|part| part == "windows")
-            && !has_linker_or_flavor(codegen.iter().copied()) => &["-Clinker=rust-lld"],
         Some(target) if cross_musl_linker(host, target, &codegen) => &MUSL_LINKER_FLAGS,
         _ => &[],
     }
@@ -3631,8 +3318,7 @@ fn rustdoc_linker_flags<'a>(host: &str, args: impl Iterator<Item = &'a str>) -> 
 
 /// Rustdoc's arguments as it reads them: each `@path` is replaced by the
 /// lines of that file, which are not expanded again. Cargo passes a doc
-/// test's arguments that way when they would make the command line too long
-/// (32 KiB on Windows). None without an argfile, or with one Forge cannot
+/// test's arguments that way when they would make the command line too long. None without an argfile, or with one Forge cannot
 /// read: rustdoc then says why.
 fn expand_rustdoc_argfiles(args: &[OsString]) -> Option<Vec<OsString>> {
     if !args.iter().any(|arg| arg.as_encoded_bytes().starts_with(b"@")) {
@@ -3675,19 +3361,12 @@ pub fn run_rustdoc(rustdoc: &OsStr, mut args: Vec<OsString>) -> i32 {
     let mut expanded = expand_rustdoc_argfiles(&args);
     let read = expanded.as_mut().unwrap_or(&mut args);
     let count = read.len();
-    if let Some(flag) = std::env::var_os("__FORGE_RUSTDOC_BACKEND_FLAG") {
-        if bootstrap_disabled {
-            read.retain(|arg| arg != &flag);
-        } else {
-            crate::front::gate_doctest_backend(read, &flag, &host);
-        }
+    if bootstrap_disabled && let Some(flag) = std::env::var_os("__FORGE_RUSTDOC_BACKEND_FLAG") {
+        read.retain(|arg| arg != &flag);
     }
     // Forge only drops arguments.
     let edited = read.len() != count;
     let extra = rustdoc_linker_flags(&host, read.iter().map(|arg| arg.to_str().unwrap_or_default()));
-    let needs_bootstrap = !bootstrap_disabled
-        && std::env::var_os("__FORGE_RUSTC_BOOTSTRAP").is_some()
-        && read.iter().any(|a| a.to_str().is_some_and(|s| s.starts_with("-Zcodegen-backend=")));
     // The command line stays short: Cargo's argfile goes on as it is, after
     // the flags Forge adds, and edited arguments go in a file of their own.
     let argfile = match expanded {
@@ -3707,12 +3386,7 @@ pub fn run_rustdoc(rustdoc: &OsStr, mut args: Vec<OsString>) -> i32 {
         None => cmd.args(args),
     };
     cmd.env_remove("__FORGE_RUSTDOC")
-        .env_remove("__FORGE_RUSTDOC_BACKEND_FLAG")
-        .env_remove("__FORGE_RUSTC_BOOTSTRAP");
-    if needs_bootstrap {
-        cmd.env("RUSTC_BOOTSTRAP", "1");
-    }
-    crate::s3::strip_child_env(&mut cmd);
+        .env_remove("__FORGE_RUSTDOC_BACKEND_FLAG");
     match cmd.status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(e) => {
@@ -3741,36 +3415,13 @@ pub fn run_rustdoc(rustdoc: &OsStr, mut args: Vec<OsString>) -> i32 {
 /// name object files by their path, and would keep the output out of the
 /// store).
 ///
-/// On MSVC the linker always writes a PDB, which names every object and
-/// archive it read by its path in the target directory, and the PDB's
-/// signature and the link's timestamp go into the DLL or executable: a
-/// build script or a proc-macro was never stored, and every link of one
-/// gave a new file, so each crate built against a proc-macro got a new key.
-/// When cargo asked for no debug info there (`-C strip=debuginfo`, as for
-/// build scripts and proc-macros by default), the linker writes no PDB
-/// (`/DEBUG:NONE`) and derives the timestamp from the content (`/Brepro`):
-/// the same unit links to the same bytes in any target directory.
-///
 /// None of this is in the key: it is how the same link is run.
 fn link_step(ctx: &Ctx, inv: &Invocation, args: &[String], extra: &mut Vec<String>) -> Option<String> {
     if !inv.is_link() {
         return None;
     }
-    // Cross-linking x86_64-pc-windows-msvc from a non-Windows host uses rustc's
-    // bundled `rust-lld` (`lld-link` flavor) when no linker was specified.
-    if !cfg!(windows) && inv.target == Some(WINDOWS_MSVC) {
-        if !inv.has_explicit_linker() {
-            extra.push("-Clinker=rust-lld".to_string());
-        }
-        return None;
-    }
     let host_only = inv.crate_name.starts_with("build_script_") || inv.crate_types.contains(&"proc-macro");
     let strips = args.windows(2).any(|w| w[0] == "-C" && w[1] == "strip=debuginfo") || args.iter().any(|a| a == "-Cstrip=debuginfo");
-    if host_only && strips && inv.effective_target().ends_with("-windows-msvc") && msvc_linker(inv.hashed.iter().copied()) {
-        extra.push("-Clink-arg=/DEBUG:NONE".to_string());
-        extra.push("-Clink-arg=/Brepro".to_string());
-        return None;
-    }
     let mac = cfg!(target_os = "macos") && inv.target.is_none_or(|t| t.ends_with("-apple-darwin"));
     if !mac {
         return None;
@@ -3795,8 +3446,8 @@ pub fn link_tools_file(session: &Path) -> PathBuf {
     session.with_extension("link")
 }
 
-fn exec_plain(compiler: &[String], args: &[String], extra: &[String], sdkroot: Option<&str>, bootstrap: bool) -> i32 {
-    exec_plain_with_job(compiler, args, extra, sdkroot, bootstrap, None)
+fn exec_plain(compiler: &[String], args: &[String], extra: &[String], sdkroot: Option<&str>) -> i32 {
+    exec_plain_with_job(compiler, args, extra, sdkroot, None)
 }
 
 fn exec_plain_with_job(
@@ -3804,11 +3455,10 @@ fn exec_plain_with_job(
     args: &[String],
     extra: &[String],
     sdkroot: Option<&str>,
-    bootstrap: bool,
     job: Option<crate::scheduler::JobProfile>,
 ) -> i32 {
     let mut lease = crate::scheduler::Lease::acquire_for(job);
-    let spawned = lease.spawn(&mut command(compiler, args, extra, sdkroot, bootstrap));
+    let spawned = lease.spawn(&mut command(compiler, args, extra, sdkroot));
     match spawned.and_then(|child| lease.wait_and_record(child)) {
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
@@ -3917,7 +3567,6 @@ fn run_rustc<T>(
     args: &[String],
     extra: &[String],
     sdkroot: Option<&str>,
-    bootstrap: bool,
     paths: Option<&Paths>,
     job: Option<crate::scheduler::JobProfile>,
     rel_out_dir: Option<(&str, &str)>,
@@ -3926,7 +3575,7 @@ fn run_rustc<T>(
     mut after_line: impl FnMut(T),
 ) -> io::Result<(Exit, Vec<u8>, Vec<u8>)> {
     let mut lease = crate::scheduler::Lease::acquire_for(job);
-    let mut cmd = command(compiler, args, extra, sdkroot, bootstrap);
+    let mut cmd = command(compiler, args, extra, sdkroot);
     if forward.llvm_codegen {
         cmd.env(LLVM_CODEGEN_ENV, "1");
     }
@@ -4024,10 +3673,7 @@ fn run_rustc<T>(
         let _ = io::stderr().write_all(&stderr_all[at..]);
     }
     let status = lease.wait_and_record(child)?;
-    #[cfg(unix)]
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-    #[cfg(windows)]
-    let signal = None;
     let exit = Exit { code: status.code(), signal };
     Ok((exit, stderr_all, out_thread.join().unwrap_or_default()))
 }
@@ -4136,22 +3782,6 @@ struct HostRecord {
     externs: Vec<PathBuf>,
 }
 
-/// The identity a [`HostRecord`] keeps of its artifact: on Unix the stamp
-/// `--extern` artifacts have ([`extern_stamp`]: device, inode, length,
-/// times, and the ctime a rewrite cannot put back), elsewhere
-/// [`portable_artifact_stamp`]. One field of the record's tab-separated
-/// head: no tab or newline in it.
-fn artifact_stamp(md: &fs::Metadata) -> String {
-    extern_stamp(md).unwrap_or_else(|| portable_artifact_stamp(md))
-}
-
-/// [`artifact_stamp`] where there is no [`extern_stamp`] (Windows): the
-/// length and modification time of [`stamp`], joined by `:` instead of its
-/// tab.
-fn portable_artifact_stamp(md: &fs::Metadata) -> String {
-    stamp(md).replace('\t', ":")
-}
-
 impl HostRecord {
     fn of(inv: &Invocation, marker: &Path) -> HostRecord {
         HostRecord {
@@ -4177,7 +3807,7 @@ impl HostRecord {
 
     /// The record's text: a head of tab-separated fields (the format's
     /// version, the kind of unit, the crate's name, the marker, and
-    /// `stamp`, the artifact's [`artifact_stamp`]), then the externs, one a
+    /// `stamp`, the artifact's [`extern_stamp`]), then the externs, one a
     /// line.
     fn text(&self, stamp: &str) -> String {
         debug_assert!(!stamp.contains(['\t', '\n']), "{stamp:?} would split the record's head");
@@ -4216,7 +3846,7 @@ impl HostRecord {
         let text = fs::read_to_string(Self::file(dir, lib)).ok()?;
         let (record, stamp) = Self::parse(dir, lib, &text)?;
         let md = fs::metadata(record.artifact()).ok()?;
-        (artifact_stamp(&md) == stamp).then_some(record)
+        (extern_stamp(&md) == stamp).then_some(record)
     }
 
     /// The record of the unit that made `artifact` (an `.rlib`, an
@@ -4228,7 +3858,7 @@ impl HostRecord {
 
     fn write(&self) {
         let Ok(md) = fs::metadata(self.artifact()) else { return };
-        let _ = write_artifact_record(&Self::file(&self.dir, &self.lib), &self.text(&artifact_stamp(&md)));
+        let _ = write_artifact_record(&Self::file(&self.dir, &self.lib), &self.text(&extern_stamp(&md)));
     }
 }
 
@@ -4389,10 +4019,7 @@ fn unloadable_crates(stderr: &str) -> Vec<(String, String)> {
 /// SIGABRT, SIGFPE, SIGKILL (what the macOS kernel does to a process that
 /// runs code its signature does not cover), SIGBUS, SIGSEGV, SIGSYS. Not
 /// the signals somebody sends to stop a build.
-#[cfg(unix)]
 const CRASH_SIGNALS: [i32; 8] = [libc::SIGILL, libc::SIGTRAP, libc::SIGABRT, libc::SIGFPE, libc::SIGKILL, libc::SIGBUS, libc::SIGSEGV, libc::SIGSYS];
-#[cfg(not(unix))]
-const CRASH_SIGNALS: [i32; 8] = [4, 5, 6, 8, 9, 10, 11, 12];
 
 /// Did rustc die, or lose its mind, while it could still be running a
 /// proc-macro? Macro expansion is over before the dep-info is written.
@@ -4603,7 +4230,6 @@ struct Rerun<'a> {
     args: &'a [String],
     extra: &'a [String],
     sdkroot: Option<&'a str>,
-    bootstrap: bool,
     paths: Option<&'a Paths>,
     job: Option<crate::scheduler::JobProfile>,
     rel_out_dir: Option<(&'a str, &'a str)>,
@@ -4690,8 +4316,7 @@ enum Retry {
 /// failed attempt left is removed first.
 ///
 /// The metadata cargo was told about stays as it is: those dependents may
-/// be reading it (on Windows, a file another process has mapped cannot be
-/// replaced), and one newer than they are would have cargo compile them
+/// be reading it, and one newer than they are would have cargo compile them
 /// again in the next build. The retry writes its metadata, and its
 /// dep-info, to a directory of its own (a second `--emit` gives the paths;
 /// they are not part of the crate's hash), which is removed once the
@@ -4745,7 +4370,6 @@ fn retry_with_llvm(inv: &Invocation, rerun: &Rerun<'_>, first: &[u8], held: &Hel
         rerun.args,
         &extra,
         rerun.sdkroot,
-        rerun.bootstrap,
         rerun.paths,
         rerun.job.clone(),
         rerun.rel_out_dir,
@@ -5138,7 +4762,6 @@ fn install_fresh_session(real_incr_dir: &Path, crate_dir: &str, session_dir: &st
         let lock_path = dest_crate.join(lock_name);
         let mut opts = fs::File::options();
         opts.write(true).create_new(true);
-        #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o644);
         let _ = opts.open(&lock_path);
     }
@@ -5150,11 +4773,7 @@ fn expand_rel_out_dir_in_artifact(line: &[u8], rel: &str, abs: &str) -> Option<V
         return None;
     }
     let text = std::str::from_utf8(line).ok()?;
-    let abs_json = if cfg!(windows) && abs.contains('\\') {
-        Cow::Owned(abs.replace('\\', r"\\"))
-    } else {
-        Cow::Borrowed(abs)
-    };
+    let abs_json = abs;
     let from_slash = format!("\"artifact\":\"{rel}/");
     let to_slash = format!("\"artifact\":\"{abs_json}/");
     if text.contains(&from_slash) {
@@ -5296,7 +4915,7 @@ impl Unit<'_> {
     /// its key: the first difference, and how many more there are. `None`
     /// when no other unit is stored under its key.
     fn changed_source(&self, k2: &str, now: &Manifest) -> Option<String> {
-        let short = |path: &str| path.rsplit(['/', '\\']).take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+        let short = |path: &str| path.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
         let differences = |old: &Manifest| {
             let mut out = Vec::new();
             let before: HashMap<&str, &str> = old.inputs.iter().map(|(p, sha)| (p.as_str(), sha.as_str())).collect();
@@ -5414,7 +5033,6 @@ impl Unit<'_> {
         // - For cold library restores whose `.rlib` was hardlinked, clamps the
         //   copied `.rmeta` mtime to `max(rlib_mtime, dep_max_mtime)` so
         //   downstream proc-macros and build scripts can hardlink cleanly too.
-        #[cfg(unix)]
         let dep_max_mtime = if allow_exec_hardlink
             && allow_cold_mtime
             && (writes_fresh_rmeta || has_exec_hardlink_output)
@@ -5427,14 +5045,8 @@ impl Unit<'_> {
         } else {
             None
         };
-        #[cfg(not(unix))]
-        let dep_max_mtime: Option<SystemTime> = {
-            let _ = has_exec_hardlink_output;
-            None
-        };
         // Verify the exact clones or copies before publishing any output.
         let total_size = m.outputs.iter().fold(0u64, |total, o| total.saturating_add(o.size));
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut staged = if m.outputs.len() >= 2 && total_size >= 256 * 1024 {
             let n = m.outputs.len();
             let slots: Vec<std::sync::Mutex<Option<io::Result<store::StagedOutput>>>> =
@@ -5468,7 +5080,6 @@ impl Unit<'_> {
             }
             staged
         };
-        #[cfg(unix)]
         if allow_exec_hardlink && allow_cold_mtime && writes_fresh_rmeta {
             let hardlinked_rlib_mtime = m
                 .outputs
@@ -5509,7 +5120,7 @@ impl Unit<'_> {
             }
             // The stamp describes the verified staging file before rename.
             // If publication changes its ctime, extern_id will hash the file.
-            let stamp = md.as_ref().and_then(extern_stamp);
+            let stamp = md.as_ref().map(extern_stamp);
             write_id_with_stamp(&dest, &self.k1, &o.sha, self.complete, stamp.as_deref());
             write_manifest_reader_with_stamp(&dest, loads_mr, &o.sha, stamp.as_deref(), None);
         }
@@ -5569,25 +5180,19 @@ impl Unit<'_> {
         let loads_mr = if skip_outputs { false } else { self.inv.loads_manifest_reader() };
         unlink_readonly_or_shared_outputs(self.inv.out_dir, &self.inv.output_stem());
         let started = SystemTime::now();
-        // NTFS and Linux coarse-clock filesystems (CLOCK_REALTIME_COARSE) can
+        // Linux coarse-clock filesystems (CLOCK_REALTIME_COARSE) can
         // timestamp a new output just before SystemTime::now(). Snapshot this
         // unit's names so such outputs still reach the manifest.
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         let before = (!skip_outputs).then(|| {
             collect_outputs(self.inv, UNIX_EPOCH, &HashSet::new(), None).ok().map(|files| {
                 files.into_iter().map(|file| (file.path, file.modified)).collect::<HashMap<_, _>>()
             })
         }).flatten();
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(target_os = "linux"))]
         let before = None;
         let clock = Instant::now();
         let needle = memchr::memmem::Finder::new(self.paths.target_dir.as_bytes());
-        #[cfg(windows)]
-        let other_spellings = {
-            let slash = self.paths.target_dir.replace('\\', "/");
-            let wide = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
-            [wide(&self.paths.target_dir), wide(&slash), slash.into_bytes()]
-        };
         #[derive(Clone, Copy)]
         enum Leak {
             Target,
@@ -5596,8 +5201,6 @@ impl Unit<'_> {
         }
         let check_leaks = |data: &[u8]| -> Option<Leak> {
             let embeds_target = !self.paths.target_dir.is_empty() && needle.find(data).is_some();
-            #[cfg(windows)]
-            let embeds_target = embeds_target || other_spellings.iter().any(|n| contains(data, n));
             if embeds_target {
                 Some(Leak::Target)
             } else if let Some(leak) = self.paths.workspace.as_ref().and_then(|ws| ws.classify_leak(data)) {
@@ -5678,7 +5281,6 @@ impl Unit<'_> {
         } else {
             extra
         };
-        let bootstrap = self.uses_forge && self.ctx.rustc_bootstrap;
         let job = self.inv.job_profile();
         let mut forward = Forward { hold_failure: self.inline_retry, ..Forward::default() };
         let mut run = run_rustc(
@@ -5686,7 +5288,6 @@ impl Unit<'_> {
             args,
             compile_extra,
             self.sdkroot,
-            bootstrap,
             Some(self.paths),
             Some(job.clone()),
             self.incr.rel_out_dir,
@@ -5707,7 +5308,6 @@ impl Unit<'_> {
                 args,
                 compile_extra,
                 self.sdkroot,
-                bootstrap,
                 Some(self.paths),
                 Some(job),
                 self.incr.rel_out_dir,
@@ -5735,7 +5335,6 @@ impl Unit<'_> {
                 args,
                 extra: compile_extra,
                 sdkroot: self.sdkroot,
-                bootstrap,
                 paths: Some(self.paths),
                 job: Some(self.inv.job_profile()),
                 rel_out_dir: self.incr.rel_out_dir,
@@ -5820,7 +5419,7 @@ impl Unit<'_> {
             if let Some(meta) = pipelined.remove(&path)
                 && let Ok(md) = fs::metadata(&path)
                 && store::settled(&md, meta.read_started)
-                && extern_stamp(&md).as_deref() == Some(meta.stamp.as_str())
+                && extern_stamp(&md) == meta.stamp
             {
                 record_leak(meta.leak, &mut why_not);
                 bytes += meta.size;
@@ -5951,7 +5550,7 @@ impl Unit<'_> {
             if let Some(Some(cached)) = prev_hashes.get(stored.as_ref())
                 && let Some(cached_stamp) = cached.stamp.as_deref()
                 && store::settled(&md, cached.read_started)
-                && extern_stamp(&md).as_deref() == Some(cached_stamp)
+                && extern_stamp(&md) == cached_stamp
                 && (!self.clippy || cached.cargo_lint.is_some())
                 && (!check_static_link || cached.static_native_link.is_some())
             {
@@ -6035,7 +5634,6 @@ impl Unit<'_> {
         // output with an existing store blob) must NEVER swap in an inode older
         // than `started` (or older than any `--extern` dep), preventing stale
         // downstream fingerprints after `cargo clean -p X`.
-        #[cfg(unix)]
         let exec_min_mtime = if allow_exec_hardlink
             && outputs.iter().any(|(_, o, _, _)| self.inv.is_exec_hardlink_eligible_output(o))
         {
@@ -6043,8 +5641,6 @@ impl Unit<'_> {
         } else {
             started
         };
-        #[cfg(not(unix))]
-        let exec_min_mtime = started;
         let loads_mr = self.inv.loads_manifest_reader();
         let (mut cloned_bytes, mut hardlinked_bytes, mut copied_bytes) = (0u64, 0u64, 0u64);
         for (path, o, data, expected_md) in &mut outputs {
@@ -6087,8 +5683,8 @@ impl Unit<'_> {
                     if let Ok(md) = fs::symlink_metadata(path.as_path())
                         && md.is_file()
                         && md.len() == o.size
-                        && let Some(stamp) = extern_stamp(&md)
                     {
+                        let stamp = extern_stamp(&md);
                         write_id_with_stamp(path, &self.k1, &o.sha, self.complete, Some(&stamp));
                         write_manifest_reader_with_stamp(path, loads_mr, &o.sha, Some(&stamp), None);
                     }
@@ -6142,271 +5738,7 @@ impl Unit<'_> {
         self.store.write_manifest(&key, &k2, &m).map_err(io)?;
         self.record_key(&key, &k2, &m);
         drop(_lock);
-        self.upload_s3(&key, &k2, &m);
         Ok((method, shared))
-    }
-
-    fn resolve_s3_client(&self) -> Option<crate::s3::S3Client> {
-        if self.ctx.no_store
-            || self.inv.is_link()
-            || self.inv.is_target_cpu_native()
-            || crate::s3::is_offline()
-            || crate::s3::is_breaker_tripped(self.ctx.session.as_deref())
-        {
-            return None;
-        }
-        match crate::s3::resolve_active_config(&store::forge_home()) {
-            Ok(Some(cfg)) => Some(crate::s3::S3Client::new(cfg)),
-            Ok(None) => None,
-            Err(why) => {
-                self.note_s3_error(&crate::s3::S3Error::TransportOrRemote(why));
-                None
-            }
-        }
-    }
-
-    fn note_s3_error(&self, err: &crate::s3::S3Error) {
-        self.store.log_stat("s3-err", 0, 0, Method::Copy);
-        let detail = err.message().replace(['\t', '\r', '\n'], " ");
-        if err.should_trip_breaker() {
-            if crate::s3::trip_breaker(self.ctx.session.as_deref(), &detail) {
-                session_log(self.ctx, "s3-err", self.inv, 0, 0, &detail);
-            }
-        } else {
-            session_log(self.ctx, "s3-err", self.inv, 0, 0, &detail);
-        }
-    }
-
-    /// Queries the S3 remote cache (L2) on a local L1 miss. Downloads only
-    /// missing blobs, verifies every blob's BLAKE3 digest before writing it to
-    /// local L1, installs the unit manifest atomically into L1, and restores
-    /// outputs via the normal L1 path. Always fails open on any error.
-    fn try_fetch_s3(
-        &self,
-        hashes: &mut HashMap<String, Option<HashedInput>>,
-        check_static_link: bool,
-    ) -> bool {
-        let Some(client) = self.resolve_s3_client() else {
-            return false;
-        };
-        let rkey = rendered_key(&self.k1, self.inv);
-        let candidates = [self.k1.as_str(), rkey.as_str()];
-        let mut tripped = false;
-
-        for key in candidates {
-            let (remote_k2, manifest, manifest_wire_bytes) = match client.get_unit_manifest(key) {
-                Ok(Some(found)) => found,
-                Ok(None) => continue,
-                Err(e) => {
-                    self.note_s3_error(&e);
-                    if e.should_trip_breaker() {
-                        tripped = true;
-                        break;
-                    }
-                    continue;
-                }
-            };
-
-            if !inputs_match(
-                &manifest,
-                self.paths,
-                self.clippy,
-                check_static_link,
-                |k| (!crate::s3::is_s3_env(k)).then(|| std::env::var(k).ok()).flatten(),
-                hashes,
-            ) {
-                continue;
-            }
-
-            let expected_k2 = level2_key(&self.k1, &manifest.inputs, &manifest.env);
-            if expected_k2 != remote_k2 {
-                self.note_s3_error(&crate::s3::S3Error::Integrity(
-                    "remote unit manifest k2 digest does not match inputs".into(),
-                ));
-                continue;
-            }
-
-            // Hold local shared write_lock while staging and publishing L1 blobs
-            // + manifest so GC cannot sweep staged files in `tmp/` or newly
-            // published blobs before the manifest references them.
-            let Ok(Some(_lock)) = self.store.write_lock() else {
-                return false;
-            };
-
-            struct StagedBlobs(Vec<(String, PathBuf)>);
-            impl Drop for StagedBlobs {
-                fn drop(&mut self) {
-                    for (_, path) in self.0.drain(..) {
-                        let _ = fs::remove_file(path);
-                    }
-                }
-            }
-
-            let referenced = crate::s3::manifest_referenced_blobs(&manifest);
-            let mut total_wire_bytes = manifest_wire_bytes;
-            let mut staged = StagedBlobs(Vec::new());
-            let mut fetch_ok = true;
-
-            for (sha, expected_size) in &referenced {
-                if self.store.has_blob(sha, *expected_size) {
-                    continue;
-                }
-                let Ok((tmp_path, file)) = self.store.create_staged_blob() else {
-                    return false;
-                };
-                staged.0.push((sha.clone(), tmp_path));
-                match client.get_blob_to_writer(sha, *expected_size, io::BufWriter::new(file)) {
-                    Ok(Some(wire_bytes)) => {
-                        total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                    }
-                    Ok(None) => {
-                        fetch_ok = false;
-                        break;
-                    }
-                    Err(crate::s3::BlobWriteError::S3(e)) => {
-                        self.note_s3_error(&e);
-                        if e.should_trip_breaker() {
-                            tripped = true;
-                        }
-                        fetch_ok = false;
-                        break;
-                    }
-                    Err(crate::s3::BlobWriteError::LocalIo) => {
-                        return false;
-                    }
-                }
-            }
-
-            if !fetch_ok {
-                drop(staged);
-                drop(_lock);
-                if tripped {
-                    break;
-                }
-                continue;
-            }
-
-            while let Some((sha, tmp_path)) = staged.0.pop() {
-                if self.store.publish_staged_blob(&sha, &tmp_path).is_err() {
-                    return false;
-                }
-            }
-            if self.store.write_manifest(key, &remote_k2, &manifest).is_err() {
-                return false;
-            }
-            drop(_lock);
-
-            let manifest_path = self.store.unit_manifest_path(key, &remote_k2);
-            match self.restore(key, &manifest_path, &manifest) {
-                Ok(()) => {
-                    // Now in the local store like any unit taken from it.
-                    self.record_hit(key, &manifest_path);
-                    self.store.log_stat("s3-hit", total_wire_bytes, manifest.compile_ms, Method::Copy);
-                    session_log(self.ctx, "s3-hit", self.inv, total_wire_bytes, manifest.compile_ms, "s3");
-                    return true;
-                }
-                Err(_) => {
-                    let _ = fs::remove_file(&manifest_path);
-                }
-            }
-        }
-
-        if !tripped {
-            self.store.log_stat("s3-miss", 0, 0, Method::Copy);
-        }
-        false
-    }
-
-    /// Uploads a newly cached local L1 unit to S3 (blobs FIRST, unit manifest
-    /// LAST). Always probes S3 with `HEAD` before `PUT` (never relying on stale
-    /// local upload markers that break under bucket lifecycle expiration).
-    /// Strictly fail-open: never fails a build.
-    fn upload_s3(&self, key: &str, k2: &str, m: &Manifest) {
-        let Some(client) = self.resolve_s3_client() else {
-            return;
-        };
-        if client.is_read_only() || !client.has_credentials() {
-            return;
-        }
-        let referenced = crate::s3::manifest_referenced_blobs(m);
-        // Skip the entire unit cleanly if any referenced blob exceeds the remote
-        // download cap so unreadable blobs or dangling manifests are never uploaded.
-        for (sha, expected_size) in &referenced {
-            let size = expected_size.or_else(|| self.store.blob_size(sha));
-            if size.is_some_and(|sz| sz > crate::s3::MAX_BLOB_DECOMPRESSED as u64) {
-                return;
-            }
-        }
-        let mut total_wire_bytes = 0u64;
-
-        // Upload every missing blob BEFORE uploading the unit manifest so no
-        // concurrent reader can observe a manifest referencing missing blobs.
-        for (sha, _) in &referenced {
-            match client.head_blob(sha) {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(e) => {
-                    self.note_s3_error(&e);
-                    return;
-                }
-            }
-            // If the blob is stored locally only as a cold `.zst` frame,
-            // verify its decompressed BLAKE3 and upload the compressed frame
-            // directly without re-compressing.
-            match self.store.read_verified_compressed_blob(
-                sha,
-                crate::s3::MAX_BLOB_DECOMPRESSED,
-                crate::s3::MAX_BLOB_COMPRESSED,
-            ) {
-                Ok(Some(zst_bytes)) => {
-                    match client.put_compressed_blob(sha, zst_bytes) {
-                        Ok(wire_bytes) => {
-                            total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                        }
-                        Err(crate::s3::S3Error::Integrity(_)) => {
-                            return;
-                        }
-                        Err(e) => {
-                            self.note_s3_error(&e);
-                            return;
-                        }
-                    }
-                    continue;
-                }
-                Ok(None) => {}
-                Err(_) => return,
-            }
-            let Ok(raw) = self.store.read_blob(sha) else {
-                return;
-            };
-            if raw.len() > crate::s3::MAX_BLOB_DECOMPRESSED {
-                return;
-            }
-            match client.put_blob(sha, &raw) {
-                Ok(wire_bytes) => {
-                    total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                }
-                Err(crate::s3::S3Error::Integrity(_)) => {
-                    return;
-                }
-                Err(e) => {
-                    self.note_s3_error(&e);
-                    return;
-                }
-            }
-        }
-
-        match client.put_unit_manifest(key, k2, m) {
-            Ok(wire_bytes) => {
-                total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                self.store.log_stat("s3-put", total_wire_bytes, 0, Method::Copy);
-                session_log(self.ctx, "s3-put", self.inv, total_wire_bytes, 0, "s3");
-            }
-            Err(crate::s3::S3Error::Integrity(_)) => {}
-            Err(e) => {
-                self.note_s3_error(&e);
-            }
-        }
     }
 }
 
@@ -6420,55 +5752,9 @@ fn is_sysroot_crate(args: &[String]) -> bool {
 /// `<sysroot>/lib/rustlib/src/rust` when the crate's root source is in it
 /// (the `rust-src` component, which `-Zbuild-std` builds from).
 fn rust_src_root(args: &[String]) -> Option<&str> {
-    args.iter().filter(|a| a.ends_with(".rs")).find_map(|a| {
-        ["/lib/rustlib/src/rust/library/", "\\lib\\rustlib\\src\\rust\\library\\"]
-            .iter()
-            .find_map(|marker| a.find(marker).map(|at| &a[..at + "/lib/rustlib/src/rust".len()]))
-    })
+    args.iter().filter(|a| a.ends_with(".rs")).find_map(|a| a.find("/lib/rustlib/src/rust/library/").map(|at| &a[..at + "/lib/rustlib/src/rust".len()]))
 }
 
-/// Is standard input the null device (nothing to read)?
-#[cfg(windows)]
-fn stdin_is_null() -> bool {
-    use std::os::windows::io::AsRawHandle;
-    windows_null_handle(io::stdin().as_raw_handle())
-}
-
-#[cfg(windows)]
-fn windows_null_handle(handle: std::os::windows::io::RawHandle) -> bool {
-    use std::ffi::c_void;
-    // GetFileType also identifies consoles and serial ports as character
-    // devices. Query the existing handle's object name without reading it.
-    #[link(name = "kernel32")]
-    unsafe extern "system" { fn GetFileType(handle: *mut c_void) -> u32; }
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn NtQueryObject(handle: *mut c_void, class: i32, info: *mut c_void, len: u32, returned: *mut u32) -> i32;
-    }
-    const FILE_TYPE_CHAR: u32 = 2;
-    const OBJECT_NAME_INFORMATION: i32 = 1;
-    // OBJECT_NAME_INFORMATION starts with a UNICODE_STRING, followed by
-    // the UTF-16 name. A longer name cannot match and the query may fail.
-    #[repr(C)]
-    struct Name {
-        len: u16,
-        capacity: u16,
-        buffer: *const u16,
-        text: [u16; 13],
-    }
-    let mut name = Name { len: 0, capacity: 0, buffer: std::ptr::null(), text: [0; 13] };
-    // The synchronous call writes into this aligned buffer. Compare only
-    // when the returned string designates the inline storage we provided.
-    unsafe {
-        GetFileType(handle) == FILE_TYPE_CHAR
-            && NtQueryObject(handle, OBJECT_NAME_INFORMATION, (&raw mut name).cast(), size_of::<Name>() as u32, std::ptr::null_mut()) == 0
-            && name.buffer == name.text.as_ptr()
-            && name.len == 24
-            && name.text[..12].iter().copied().eq(r"\Device\Null".encode_utf16())
-    }
-}
-
-#[cfg(unix)]
 fn stdin_is_null() -> bool {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     match (fs::metadata("/dev/fd/0"), fs::metadata("/dev/null")) {
@@ -6534,7 +5820,7 @@ fn probe_key(ctx: &Ctx, rustc: &str, args: &[String], env: impl Iterator<Item = 
     // store unit: another compiler at the same path is told apart by its
     // full identity (on Unix, the change time a rewrite cannot restore),
     // not by its size and modification time.
-    let identity = fs::metadata(rustc).map(|md| extern_stamp(&md).unwrap_or_else(|| stamp(&md))).unwrap_or_default();
+    let identity = fs::metadata(rustc).map(|md| extern_stamp(&md)).unwrap_or_default();
     h.field(identity);
     for a in args {
         h.field(a);
@@ -6547,11 +5833,6 @@ fn probe_key(ctx: &Ctx, rustc: &str, args: &[String], env: impl Iterator<Item = 
     // What rustc itself reads from the environment (`RUSTC_BOOTSTRAP`,
     // ...). Target specifications found through `RUST_TARGET_PATH` are
     // files no argument names.
-    #[cfg(windows)]
-    let env = env.map(|(mut name, value)| {
-        name.make_ascii_uppercase();
-        (name, value)
-    });
     let env: BTreeMap<String, String> = env.filter(|(k, _)| k.starts_with("RUST") || k.ends_with("_DEPLOYMENT_TARGET")).collect();
     if env.contains_key("RUST_TARGET_PATH") {
         return None;
@@ -6604,7 +5885,6 @@ fn probe(ctx: &Ctx, rustc: &str, args: &[String]) -> Option<i32> {
     }
     let mut probe_cmd = Command::new(rustc);
     probe_cmd.args(args).stdin(Stdio::null());
-    crate::s3::strip_child_env(&mut probe_cmd);
     let out = probe_cmd.output().ok()?;
     if out.status.success() {
         let mut data = format!("{}\n", out.stdout.len()).into_bytes();
@@ -6625,7 +5905,7 @@ fn probe(ctx: &Ctx, rustc: &str, args: &[String]) -> Option<i32> {
 /// `RUSTC_WRAPPER`. Returns the exit code.
 pub fn run(args: &[String]) -> i32 {
     let Some((compiler, rargs)) = split_compiler(args) else { return 2 };
-    let Some(ctx) = Ctx::from_env() else { return exec_plain(compiler, rargs, &[], None, false) };
+    let Some(ctx) = Ctx::from_env() else { return exec_plain(compiler, rargs, &[], None) };
     // What clippy-driver answers also depends on the driver.
     if !is_clippy_driver(&compiler[0])
         && let Some(code) = probe(&ctx, &compiler[0], rargs)
@@ -6638,7 +5918,7 @@ pub fn run(args: &[String]) -> i32 {
     // In particular, bypassing the wrapper here leaves LLVM linking stubs.
     let file_args;
     let expanded = if let [arg] = rargs && let Some(path) = arg.strip_prefix('@') {
-        let Ok(text) = fs::read_to_string(path) else { return exec_plain(compiler, rargs, &[], None, false) };
+        let Ok(text) = fs::read_to_string(path) else { return exec_plain(compiler, rargs, &[], None) };
         file_args = text.lines().map(str::to_owned).collect::<Vec<_>>();
         &file_args
     } else {
@@ -6647,10 +5927,10 @@ pub fn run(args: &[String]) -> i32 {
     // A terminator inside a response file: what we add would land after it,
     // where rustc reads only file names. Run rustc as it is.
     if !std::ptr::eq(expanded, rargs) && expanded.iter().any(|a| a == "--") {
-        return exec_plain(compiler, rargs, &[], None, false);
+        return exec_plain(compiler, rargs, &[], None);
     }
     let Some(mut inv) = Invocation::parse(expanded.iter().map(String::as_str)) else {
-        return exec_plain(compiler, rargs, &[], None, false);
+        return exec_plain(compiler, rargs, &[], None);
     };
     // The flag goes, not cargo's setting (`CARGO_INCREMENTAL=0`): that one is
     // in cargo's fingerprints, and the next build would compile every
@@ -6660,13 +5940,12 @@ pub fn run(args: &[String]) -> i32 {
     // while shareable crates still populate and hit the store across checkouts.
     let is_response_file = !std::ptr::eq(expanded, rargs);
     let user_asks_incremental = std::env::vars_os().any(|(k, v)| asks_for_incremental(&k.to_string_lossy(), &v.to_string_lossy()));
-    let lib_env = std::env::var_os("LIB");
     let whole_args;
     let mut cargo_incr_dir = None;
     let mut warm_cargo_incr = false;
     let rargs = if ctx.cold && !ctx.no_store && inv.uncacheable == Some("incremental") && !is_response_file
         && !user_asks_incremental
-        && inv.strip_cold_incremental(lib_env.as_deref())
+        && inv.strip_cold_incremental()
         && let Some((args, incr_dir)) = take_cargo_incremental(rargs, inv.out_dir)
     {
         inv.uncacheable = None;
@@ -6676,7 +5955,7 @@ pub fn run(args: &[String]) -> i32 {
     } else {
         if !ctx.cold && !ctx.no_store && inv.uncacheable == Some("incremental") && !is_response_file
             && !user_asks_incremental
-            && inv.strip_cold_incremental(lib_env.as_deref())
+            && inv.strip_cold_incremental()
             && let Some(incr_dir) = cargo_incremental_dir(rargs, inv.out_dir)
         {
             cargo_incr_dir = Some(incr_dir);
@@ -7079,7 +6358,7 @@ fn run_unit(
     let codegen = inv.emit.iter().any(|e| !matches!(*e, "dep-info" | "metadata"));
     let clippy = is_clippy_driver(&compiler[0]);
     let base_threads = if uses_forge || !codegen { &ctx.threads } else { &ctx.llvm_threads };
-    let threads = if !ctx.can_use_frontend_threads(uses_forge)
+    let threads = if !ctx.can_use_frontend_threads()
         || (!clippy
             && base_threads.is_some()
             && ctx.adaptive_threads
@@ -7122,16 +6401,6 @@ fn run_unit(
     let build_out = env.get("OUT_DIR").map(|real| (real.clone(), format!("/forge-out-dir/{}", inv.crate_name)));
     let remap = !ctx.no_store && (workspace.is_some() || !env.contains_key("CARGO_PRIMARY_PACKAGE"));
     let mut has_checkout_specific_remap = false;
-    // CodeView names each object file by its full path (`S_OBJNAME`), and
-    // rustc writes it to the unit's output directory, in the target
-    // directory: on MSVC that alone kept the units of a build with debug
-    // info out of the store. Name the objects as if from a fixed directory.
-    // (rustc applies the last mapping that matches: an `OUT_DIR` below
-    // the output directory keeps its own, given after this one.)
-    if let Some(remapped) = msvc_object_dir_remap(inv, remap) {
-        extra.push(remapped);
-        has_checkout_specific_remap = true;
-    }
     // Preserve rustc's existing path mapping for builds under a spaced path.
     if let (Some((real, remapped)), true) = (&build_out, remap)
         && template_safe_path(real) && (workspace.is_some() || !real.contains(' '))
@@ -7140,7 +6409,7 @@ fn run_unit(
         has_checkout_specific_remap = true;
     }
     // Crates with a checkout-specific `--remap-path-prefix` (e.g. `OUT_DIR`
-    // generated sources or MSVC `/forge-objects`) embed checkout paths in
+    // generated sources) embed checkout paths in
     // `rustc`'s `dep_tracking_hash()`, so keep standard `--remap-path-prefix`
     // ordering for them rather than `-Zremap-cwd-prefix`.
     let can_portable_incr = incr_enabled
@@ -7150,7 +6419,7 @@ fn run_unit(
         && inv.input_is_relative()
         && !inv.deferred_library(uses_forge)
         && !inv.has_explicit_lto()
-        && ctx.can_use_remap_cwd_prefix(uses_forge);
+        && ctx.can_use_remap_cwd_prefix();
     let cold_portable_incr = can_portable_incr && !warm_cargo_incr && cargo_incr_dir.is_some() && workspace.is_some();
     let warm_portable_incr = can_portable_incr && warm_cargo_incr && cargo_incr_dir.is_some() && warm_workspace.is_some();
     let candidate_cwd_remap = if cold_portable_incr {
@@ -7266,22 +6535,21 @@ fn run_unit(
     }
     let sdkroot = link_step(ctx, inv, expanded, &mut extra);
     let sdkroot = sdkroot.as_deref();
-    let bootstrap = uses_forge && ctx.rustc_bootstrap;
     if ctx.no_store {
         unlink_readonly_or_shared_outputs(inv.out_dir, &inv.output_stem());
         let job = inv.job_profile();
         // Nothing of Forge's is in this rustc: its failures are its own.
         if marker.is_none() && !ctx.host_macros {
-            return exec_plain_with_job(compiler, rargs, &extra, sdkroot, bootstrap, Some(job));
+            return exec_plain_with_job(compiler, rargs, &extra, sdkroot, Some(job));
         }
         let started = SystemTime::now();
         let mut forward = Forward { hold_failure: inline_retry, ..Forward::default() };
-        let mut run = run_rustc(compiler, rargs, &extra, sdkroot, bootstrap, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
+        let mut run = run_rustc(compiler, rargs, &extra, sdkroot, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
         if let Ok((exit, stderr, _)) = &run
             && crash_to_confirm(ctx, inv, *exit, stderr, started)
         {
             let first = *exit;
-            run = run_rustc(compiler, rargs, &extra, sdkroot, bootstrap, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
+            run = run_rustc(compiler, rargs, &extra, sdkroot, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
             if run.as_ref().is_ok_and(|r| r.0.code == Some(0)) {
                 session_log(ctx, "hostretry", inv, 0, 0, &how_it_died(first));
             }
@@ -7292,15 +6560,15 @@ fn run_unit(
                 0
             }
             Ok((exit, stderr, _)) => {
-                let rerun = Rerun { compiler, args: rargs, extra: &extra, sdkroot, bootstrap, paths: None, job: Some(job), rel_out_dir: None };
+                let rerun = Rerun { compiler, args: rargs, extra: &extra, sdkroot, paths: None, job: Some(job), rel_out_dir: None };
                 let retry = inline_retry.then_some(&rerun);
                 if after_failure(ctx, inv, marker, exit, &stderr, forward.held.as_ref(), started, retry) { 0 } else { exit.code.unwrap_or(1) }
             }
-            Err(_) => exec_plain_with_job(compiler, rargs, &extra, sdkroot, bootstrap, Some(job)),
+            Err(_) => exec_plain_with_job(compiler, rargs, &extra, sdkroot, Some(job)),
         };
     }
 
-    let mut why_not = inv.uncacheable.or_else(|| inv.link_cache_blocker(std::env::var_os("LIB").as_deref()));
+    let mut why_not = inv.uncacheable;
     if target_dir.is_none() {
         why_not = why_not.or(Some("no target directory"));
     }
@@ -7379,7 +6647,7 @@ fn run_unit(
                         &paths,
                         clippy,
                         check_static_link,
-                        |k| (!crate::s3::is_s3_env(k)).then(|| std::env::var(k).ok()).flatten(),
+                        |k| std::env::var(k).ok(),
                         hashes,
                     ) {
                         match unit.restore(key, &path, &m) {
@@ -7402,7 +6670,7 @@ fn run_unit(
             let rkey = rendered_key(&unit.k1, inv);
             try_key(&rkey)
         };
-        // Fast path: check local L1 store first with zero lock or network overhead.
+        // Fast path: check the local store first with zero lock overhead.
         if try_restore(&mut hashes) {
             return 0;
         }
@@ -7413,14 +6681,9 @@ fn run_unit(
             for attempt in 0..2 {
                 match store.try_inflight_lock(&sf_key) {
                     Ok(store::InflightLock::Leader(guard)) => {
-                        // Re-check local L1 once after acquiring exclusive lock in
+                        // Re-check the store once after acquiring exclusive lock in
                         // case a previous leader finished right before us.
                         if try_restore(&mut hashes) {
-                            guard.finish(store::InflightOutcome::Shared);
-                            return 0;
-                        }
-                        // Query L2 S3 remote cache (populates L1 atomically on hit).
-                        if unit.try_fetch_s3(&mut hashes, check_static_link) {
                             guard.finish(store::InflightOutcome::Shared);
                             return 0;
                         }
@@ -7467,16 +6730,9 @@ fn run_unit(
                     }
                     // Unsupported filesystem (ENOLCK / EOPNOTSUPP) or lock error:
                     // degrade gracefully without single-flight.
-                    Err(_) => {
-                        if unit.try_fetch_s3(&mut hashes, check_static_link) {
-                            return 0;
-                        }
-                        break;
-                    }
+                    Err(_) => break,
                 }
             }
-        } else if unit.try_fetch_s3(&mut hashes, check_static_link) {
-            return 0;
         }
     }
     unit.compile_with_outcome(compiler_cmd, rargs, &extra, why_not, &hashes).0
@@ -7615,8 +6871,6 @@ mod tests {
         let f = Fixture::new("config-scope");
         let mut ctx = f.ctx.clone();
         let unit = |args: &str| args.split_whitespace().map(str::to_string).collect::<Vec<_>>();
-        // An absolute `--out-dir` on every host: `/t/debug/deps` has no
-        // drive on Windows, and is not a compilation there.
         let t = &f.paths.target_dir;
         let scope = |ctx: &Ctx, args: &str| {
             let args = unit(&format!("--crate-name x src/lib.rs --out-dir {t}/debug/deps {args}"));
@@ -7745,7 +6999,6 @@ mod tests {
                     workspace_root: None,
                     cold: false,
                     fresh_profile: false,
-                    rustc_bootstrap: false,
                     rustc_nightly: false,
                     allow_unstable_remap: false,
                     sysroot: None,
@@ -7985,7 +7238,6 @@ mod tests {
     /// One pass over the files of an `OUT_DIR` answers for the plain tree
     /// too, and the answers are found again.
     #[test]
-    #[cfg(unix)]
     fn out_dir_state_is_remembered_with_the_plain_tree() {
         let mut f = Fixture::new("out-dir-memo");
         let out = probed_out_dir(&mut f, 1, "pub fn generated() {}");
@@ -8084,7 +7336,6 @@ mod tests {
     /// And an output that holds the path (`env!("OUT_DIR")` in a string, a
     /// generated constant) is not stored at all.
     #[test]
-    #[cfg(unix)]
     fn output_that_holds_the_path_of_out_dir_is_not_stored() {
         let mut c = Checkout::new("out-dir-baked");
         let out = probed_out_dir(&mut c.f, 1, "pub fn generated() {}");
@@ -8094,16 +7345,6 @@ mod tests {
         assert_eq!(store.manifests(&c.key_in(&c.cmd, &c.root)).count(), 0);
         assert_eq!(c.compile("no path", ""), "stored");
         assert_eq!(store.manifests(&c.key_in(&c.cmd, &c.root)).count(), 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn late_wrapper_does_not_recreate_finished_session() {
-        let mut f = Fixture::new("finished-session");
-        let session = f.dir.join("session");
-        f.ctx.session = Some(session.clone());
-        session_line(&f.ctx, "hit", "foo", 1, 0, "");
-        assert!(!session.exists());
     }
 
     #[test]
@@ -8123,7 +7364,6 @@ mod tests {
         assert!(!marker.exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn llvm_only_markers_are_private_and_never_written_through_a_link() {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -8273,19 +7513,17 @@ mod tests {
     }
 
     /// The fake rustc of the tests below: `/bin/sh -c <script>`.
-    #[cfg(unix)]
     fn sh(script: &str) -> (Vec<String>, Vec<String>) {
         (vec!["/bin/sh".into()], vec!["-c".into(), script.into()])
     }
 
-    #[cfg(unix)]
     #[test]
     fn what_follows_a_failure_waits_and_what_cargo_has_is_not_passed_on_again() {
         let artifact = r#"{"$message_type":"artifact","artifact":"x.rmeta","emit":"metadata"}"#;
         let warning = r#"{"$message_type":"diagnostic","message":"w","code":null,"level":"warning"}"#;
         let script = format!("printf '%s\\n' '{artifact}' '{warning}' '' \"thread 'rustc' (7) panicked at a.rs:1:2:\" boom >&2; exit 101");
         let (compiler, args) = sh(&script);
-        let run = |forward: &mut Forward| run_rustc(&compiler, &args, &[], None, false, None, None, None, forward, |_| {}, |_| {}).unwrap();
+        let run = |forward: &mut Forward| run_rustc(&compiler, &args, &[], None, None, None, None, forward, |_| {}, |_| {}).unwrap();
         // From the empty line before the panic on.
         let mut forward = Forward { hold_failure: true, ..Forward::default() };
         let (exit, stderr, _) = run(&mut forward);
@@ -8301,7 +7539,7 @@ mod tests {
         // An empty line not followed by a failure goes on.
         let (compiler, args) = sh("printf '%s\\n' a '' b >&2");
         let mut forward = Forward { hold_failure: true, ..Forward::default() };
-        let (exit, stderr, _) = run_rustc(&compiler, &args, &[], None, false, None, None, None, &mut forward, |_| {}, |_| {}).unwrap();
+        let (exit, stderr, _) = run_rustc(&compiler, &args, &[], None, None, None, None, &mut forward, |_| {}, |_| {}).unwrap();
         assert_eq!((exit.code, forward.held.clone(), stderr.as_slice()), (Some(0), None, b"a\n\nb\n".as_slice()));
         // Held back or not, the metadata goes on as it comes: a proc-macro
         // that prints `error` does not keep cargo from starting the
@@ -8310,7 +7548,7 @@ mod tests {
         let (compiler, args) = sh(&format!("printf '%s\\n' '{noisy}' '{artifact}' '{warning}' >&2"));
         let mut forward = Forward { hold_failure: true, ..Forward::default() };
         let mut passed = Vec::new();
-        let (exit, stderr, _) = run_rustc(&compiler, &args, &[], None, false, None, None, None, &mut forward, |line| passed.push(line.to_vec()), |_| {}).unwrap();
+        let (exit, stderr, _) = run_rustc(&compiler, &args, &[], None, None, None, None, &mut forward, |line| passed.push(line.to_vec()), |_| {}).unwrap();
         assert_eq!(exit.code, Some(0));
         assert_eq!(passed, [format!("{artifact}\n").into_bytes()]);
         let held = forward.held.clone().unwrap();
@@ -8327,7 +7565,7 @@ mod tests {
         let (compiler, args) = sh(&format!("printf '%s\\n' '{own_d}' '{own}' '{rlib}' >&2"));
         let mut forward = Forward { hidden: Some(Path::new("/own")), ..Forward::default() };
         let mut passed = Vec::new();
-        let (_, stderr, _) = run_rustc(&compiler, &args, &[], None, false, None, None, None, &mut forward, |line| passed.push(line.to_vec()), |_| {}).unwrap();
+        let (_, stderr, _) = run_rustc(&compiler, &args, &[], None, None, None, None, &mut forward, |line| passed.push(line.to_vec()), |_| {}).unwrap();
         assert_eq!(passed, [format!("{rlib}\n").into_bytes()]);
         assert_eq!(stderr, format!("{own_d}\n{own}\n{rlib}\n").into_bytes());
         // A retry's: the lines cargo has are counted off, once each.
@@ -8337,14 +7575,13 @@ mod tests {
             *forward.seen.entry(line).or_default() += 1;
         }
         let (compiler, args) = sh(&format!("printf '%s\\n' '{artifact}' '{warning}' new >&2"));
-        run_rustc(&compiler, &args, &[], None, false, None, None, None, &mut forward, |_| {}, |_| {}).unwrap();
+        run_rustc(&compiler, &args, &[], None, None, None, None, &mut forward, |_| {}, |_| {}).unwrap();
         let left = format!("{warning}\n");
         assert_eq!(forward.seen, HashMap::from([(left.as_bytes(), 1)]));
     }
 
     /// A unit Forge compiles, with a fake rustc whose script `script` is
     /// run; what it did is in `calls` (`__FORGE_LLVM_CODEGEN` on each run).
-    #[cfg(unix)]
     struct RetryCase {
         f: Fixture,
         calls: PathBuf,
@@ -8352,7 +7589,6 @@ mod tests {
         out: String,
     }
 
-    #[cfg(unix)]
     impl RetryCase {
         fn new(name: &str) -> RetryCase {
             let mut f = Fixture::new(name);
@@ -8436,10 +7672,8 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     const UNSUPPORTED: &str = r#"{"$message_type":"diagnostic","message":"forge failed to compile foo.abc-cgu.0: unsupported","code":null,"level":"error"}"#;
 
-    #[cfg(unix)]
     #[test]
     fn a_unit_the_backend_fails_on_is_compiled_with_llvm_in_the_same_call() {
         use std::os::unix::fs::MetadataExt;
@@ -8473,7 +7707,6 @@ mod tests {
         assert!(!id_file(&c.rmeta()).exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_retry_s_incremental_directory_is_a_new_one_in_cargo_s() {
         let c = RetryCase::new("llvm-retry-incremental");
@@ -8496,7 +7729,6 @@ mod tests {
         assert_ne!(Path::new(ours), fresh);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_retry_that_writes_other_metadata_is_not_used() {
         let c = RetryCase::new("llvm-retry-other-meta");
@@ -8510,7 +7742,6 @@ mod tests {
         assert!(c.marker(&c.f.ctx).exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_crate_s_own_errors_are_not_retried() {
         let c = RetryCase::new("llvm-retry-user-error");
@@ -8521,7 +7752,6 @@ mod tests {
         assert_eq!(c.log(), "");
     }
 
-    #[cfg(unix)]
     #[test]
     fn no_llvm_fallback_fails_without_a_retry() {
         let c = RetryCase::new("llvm-retry-refused");
@@ -8532,7 +7762,6 @@ mod tests {
         assert_eq!(c.log(), "refused\tfoo\t0\t0\tforge failed to compile foo.abc-cgu.0: unsupported\n");
     }
 
-    #[cfg(unix)]
     #[test]
     fn host_macros_keep_the_inline_retry_for_target_code() {
         let c = RetryCase::new("llvm-retry-host");
@@ -8549,7 +7778,6 @@ mod tests {
         assert!(mac.host_code(&host) && retries_inline(&c.f.ctx, &mac, true) && !retries_inline(&host, &mac, true));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_unit_forge_compiles_runs_rustc_once() {
         let c = RetryCase::new("llvm-retry-happy");
@@ -8565,7 +7793,7 @@ mod tests {
     fn only_a_retry_gives_the_plugin_its_llvm_switch() {
         // Not passed on from the environment: LLVM's code would be stored
         // under the keys of Forge's.
-        let cmd = command(&["rustc".into()], &[], &[], None, false);
+        let cmd = command(&["rustc".into()], &[], &[], None);
         assert!(cmd.get_envs().any(|(name, value)| name == LLVM_CODEGEN_ENV && value.is_none()));
     }
 
@@ -8613,7 +7841,7 @@ mod tests {
 
     #[test]
     fn only_libraries_no_host_code_links_go_without_native_code() {
-        let out = if cfg!(windows) { "C:/t/deps" } else { "/t/deps" };
+        let out = "/t/deps";
         let base = format!("--crate-name foo --edition=2021 src/lib.rs --emit=dep-info,metadata,link -C opt-level=3 -C metadata=abc -C extra-filename=-abc --out-dir {out}");
         let lib = format!("{base} --crate-type lib --target aarch64-apple-darwin");
         let lib = parse_invocation(&lib).unwrap();
@@ -8728,8 +7956,7 @@ mod tests {
 
     #[test]
     fn splits_clippy_driver_from_rustc() {
-        let exe = std::env::consts::EXE_SUFFIX;
-        let (driver, rustc) = (format!("/tc/bin/clippy-driver{exe}"), format!("/tc/bin/rustc{exe}"));
+        let (driver, rustc) = ("/tc/bin/clippy-driver".to_string(), "/tc/bin/rustc".to_string());
         let f = Fixture::new("clippy-split");
         let line = args(&f.cmdline());
         let with = |programs: &[&String]| programs.iter().copied().chain(&line).cloned().collect::<Vec<_>>();
@@ -8741,7 +7968,7 @@ mod tests {
         let inv = Invocation::parse(rest.iter().map(String::as_str)).unwrap();
         assert_eq!(inv.crate_name, "foo");
         // Both programs run on a miss, in cargo's order.
-        let cmd = command(compiler, rest, &["--extra".into()], None, false);
+        let cmd = command(compiler, rest, &["--extra".into()], None);
         assert_eq!(cmd.get_program(), driver.as_str());
         let ran: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(ran[0], rustc);
@@ -8761,7 +7988,6 @@ mod tests {
         assert_eq!(split_compiler(&argv).unwrap().0.len(), 1);
         assert!(is_clippy_driver(&driver) && !is_clippy_driver(&rustc));
         assert!(!is_clippy_driver("/tc/bin/clippy-driver-old"));
-        assert_eq!(is_clippy_driver("Clippy-Driver.EXE"), cfg!(windows));
     }
 
     #[test]
@@ -8825,7 +8051,6 @@ mod tests {
         fs::remove_file(&near).unwrap();
         // Clippy prints where a link leads, and warns of a directory next
         // to the file it reads.
-        #[cfg(unix)]
         for target in ["one.toml", "two.toml"] {
             fs::write(conf.join(target), "").unwrap();
             std::os::unix::fs::symlink(conf.join(target), &near).unwrap();
@@ -8848,7 +8073,7 @@ mod tests {
         fs::File::options().write(true).open(&driver).unwrap().set_modified(modified).unwrap();
         new(key(&line, &[]));
         // rustup's proxy is not the driver.
-        fs::write(f.dir.join(format!("rustup{}", std::env::consts::EXE_SUFFIX)), "another drivel").unwrap();
+        fs::write(f.dir.join("rustup"), "another drivel").unwrap();
         assert!(key(&line, &[]).is_err());
         fs::remove_file(&driver).unwrap();
         assert!(key(&line, &[]).is_err());
@@ -8910,7 +8135,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn programs_are_found_as_the_system_finds_them() {
         use std::os::unix::fs::PermissionsExt;
         let f = Fixture::new("resolve-program");
@@ -8934,7 +8158,6 @@ mod tests {
 
     /// A rustc that reuses metadata of an earlier session, and reports it.
     #[test]
-    #[cfg(unix)]
     fn reported_artifacts_are_stored_whatever_their_time() {
         use std::os::unix::fs::PermissionsExt;
         let f = Fixture::new("reported-artifacts");
@@ -9065,266 +8288,13 @@ mod tests {
         assert!(forge(&format!("{base} --target x86_64-unknown-linux-gnu")));
         assert!(forge(&format!("{base} --target aarch64-unknown-linux-gnu")));
         let cross = Ctx { cross: true, ..unwinding };
-        let android = format!("{base} --target aarch64-linux-android");
-        assert!(parse_invocation(&android).unwrap().uses_forge(&cross));
         assert!(!parse_invocation(&base).unwrap().uses_forge(&cross));
-        assert!(forge(&format!("{base} --target wasm32-wasip1")));
-        assert!(forge(&format!("{base} --target wasm32-wasip1-threads")));
-        assert!(forge(&format!("{base} --target wasm32-unknown-unknown")));
-        assert!(forge(&format!("{base} --target wasm32-wasip2")));
-        assert!(!forge(&format!("{base} --target wasm32-wasip3")));
         assert!(!forge(&format!("{base} --target riscv64gc-unknown-linux-gnu")));
         assert!(forge(&format!("{base} --target aarch64-apple-darwin")));
         let cb = base.replace("--crate-name foo", "--crate-name compiler_builtins");
         assert!(forge(&format!("{cb} --target aarch64-apple-darwin")));
         assert!(forge(&format!("{cb} --target x86_64-unknown-linux-gnu")));
-        assert!(!forge(&format!("{cb} --target wasm32-unknown-unknown")));
-        assert!(!forge(&format!("{cb} --target wasm32-wasip2")));
-        assert!(!forge(&format!("{cb} --target wasm32-wasip1-threads")));
-        assert!(is_experimental_windows("x86_64-pc-windows-gnu"));
-        assert!(is_experimental_windows("x86_64-pc-windows-msvc"));
-        assert!(!is_experimental_windows("aarch64-apple-darwin"));
         assert!(!forge(&base.replace("dep-info,metadata,link", "dep-info,metadata")), "check builds generate no code");
-    }
-
-    #[test]
-    fn wasm_unwind_gate_requires_explicit_panic_abort() {
-        let f = Fixture::new("wasm-unwind");
-        let ctx = Ctx { cross: true, unwind: true, ..f.ctx.clone() };
-        for target in ["wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2", "wasm32-unknown-unknown"] {
-            let abort = format!("{} --target {target}", f.cmdline());
-            let default = abort.replace("-C panic=abort", "");
-            assert!(parse_invocation(&abort).unwrap().uses_forge(&ctx));
-            assert!(!parse_invocation(&default).unwrap().uses_forge(&ctx));
-            assert!(!parse_invocation(&format!("{abort} -Cpanic=unwind")).unwrap().uses_forge(&ctx));
-        }
-    }
-
-    /// wasm32 code that unwinds is Forge's with WebAssembly exception
-    /// handling (`try_table`), and LLVM's without: the feature as the
-    /// unit's flags leave it, the last mention winning.
-    #[test]
-    fn wasm_unwind_uses_forge_with_exception_handling() {
-        let f = Fixture::new("wasm-unwind-eh");
-        let ctx = Ctx { cross: true, unwind: true, ..f.ctx.clone() };
-        let strict = Ctx { no_llvm_fallback: true, ..ctx.clone() };
-        let eh = |flags: &str| wasm_exception_handling(flags.split_whitespace().map(|option| ("-C", option)));
-        assert!(!eh(""));
-        assert!(eh("target-feature=+exception-handling"));
-        assert!(eh("target_feature=+simd128,+exception-handling"));
-        assert!(eh("target-cpu=bleeding-edge"));
-        assert!(eh("target-cpu=bleeding-edge target-cpu=generic target-feature=+exception-handling"));
-        assert!(!eh("target-cpu=bleeding-edge target-cpu=generic"));
-        assert!(!eh("target-cpu=bleeding-edge target-feature=-exception-handling"));
-        assert!(!eh("target-feature=+exception-handling target-feature=+simd128,-exception-handling"));
-        assert!(eh("target-feature=-exception-handling,+exception-handling"));
-        assert!(!eh("target-feature=+exception-handling-x,+tail-call"));
-        for target in ["wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2", "wasm32-unknown-unknown"] {
-            let abort = format!("{} --target {target}", f.cmdline());
-            let unwind = abort.replace("-C panic=abort", "");
-            for on in ["-Ctarget-feature=+exception-handling", "-C target-cpu=bleeding-edge", "-Ctarget-feature=-exception-handling,+exception-handling"] {
-                for cmd in [format!("{unwind} {on}"), format!("{abort} -Cpanic=unwind {on}"), format!("{abort} {on}")] {
-                    let inv = parse_invocation(&cmd).unwrap();
-                    assert!(inv.uses_forge(&ctx), "{cmd}");
-                    assert_eq!(inv.refused(&strict), None, "{cmd}");
-                }
-            }
-            for off in ["", "-Ctarget-feature=+exception-handling,-exception-handling", "-Ctarget-cpu=bleeding-edge -Ctarget-feature=-exception-handling"] {
-                let cmd = format!("{abort} -Cpanic=unwind {off}");
-                let inv = parse_invocation(&cmd).unwrap();
-                assert!(!inv.uses_forge(&ctx), "{cmd}");
-                let why = inv.refused(&strict).unwrap();
-                assert!(why.ends_with("only with -Ctarget-feature=+exception-handling"), "{why}");
-            }
-        }
-        // A native target unwinds whatever the feature flags say.
-        let native = format!("{} -Ctarget-feature=-exception-handling", f.cmdline().replace("-C panic=abort", ""));
-        assert!(parse_invocation(&native).unwrap().panic_allows_forge());
-    }
-
-    /// Forge compiles wasm32 code for WebAssembly 2.0 only. A unit whose
-    /// flags ask for WebAssembly 1.0 (MVP) code goes to LLVM, which honors
-    /// them; `--no-llvm-fallback` refuses it.
-    #[test]
-    fn wasm1_flags_fall_back_to_llvm() {
-        let f = Fixture::new("wasm1-flags");
-        let ctx = Ctx { cross: true, ..f.ctx.clone() };
-        let strict = Ctx { no_llvm_fallback: true, ..ctx.clone() };
-        let all_back = "+bulk-memory,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext";
-        for target in ["wasm32-wasip1", "wasm32-unknown-unknown"] {
-            let base = format!("{} --target {target}", f.cmdline());
-            let check = |flags: &str, forge: bool| {
-                let cmd = format!("{base} {flags}");
-                let inv = parse_invocation(&cmd).unwrap();
-                assert_eq!(inv.uses_forge(&ctx), forge, "{cmd}");
-                assert_eq!(inv.uses_forge(&strict), forge, "{cmd}");
-                assert_eq!(inv.refused(&ctx), None, "{cmd}");
-                let refused = inv.refused(&strict);
-                assert_eq!(refused.is_none(), forge, "{cmd}");
-                if let Some(why) = refused {
-                    assert!(why.starts_with("would be compiled with LLVM, as its flags turn `"), "{why}");
-                    assert!(why.ends_with("Forge compiles wasm32 code only for WebAssembly 2.0"), "{why}");
-                }
-            };
-            // WebAssembly 2.0: the default, and what does not touch it.
-            for flags in [
-                "",
-                "-Ctarget-cpu=generic",
-                "-C target-cpu=generic",
-                "-Ctarget-cpu=bleeding-edge",
-                "-Ctarget-feature=+simd128",
-                "-C target-feature=+simd128",
-                "-Ctarget-feature=-simd128",
-                "-C target-feature=-simd128",
-                "-Ctarget-feature=+simd128 -C target-feature=-simd128,+tail-call",
-                "-Ctarget-feature=+bulk-memory,+sign-ext",
-            ] {
-                check(flags, true);
-            }
-            // `-C target-cpu=mvp`, in every spelling.
-            for flags in [
-                "-Ctarget-cpu=mvp",
-                "-C target-cpu=mvp",
-                "-Ctarget_cpu=mvp",
-                "-C target_cpu=mvp",
-                "--codegen=target-cpu=mvp",
-                "--codegen target-cpu=mvp",
-                "-Ctarget-cpu=mvp -Ctarget-feature=+simd128",
-                "-Ctarget-cpu=mvp -Ctarget-feature=+bulk-memory,+sign-ext",
-            ] {
-                check(flags, false);
-            }
-            // rustc takes the last `-C target-cpu`.
-            check("-Ctarget-cpu=generic -C target-cpu=mvp", false);
-            check("-Ctarget-cpu=mvp -C target-cpu=generic", true);
-            // `mvp` with every feature back on is WebAssembly 2.0 again.
-            check(&format!("-Ctarget-cpu=mvp -Ctarget-feature={all_back}"), true);
-            check(&format!("-C target-feature={all_back} -C target-cpu=mvp"), true);
-            check(&format!("-Ctarget-cpu=mvp -Ctarget-feature={}", all_back.replace(",+multivalue", "")), false);
-            // `lime1` has `bulk-memory-opt` and `call-indirect-overlong`,
-            // not `bulk-memory` and `reference-types`.
-            check("-Ctarget-cpu=lime1", false);
-            check("-C target-cpu=lime1 -Ctarget-feature=+simd128", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+reference-types", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory,+reference-types", true);
-            check("-Ctarget-feature=+bulk-memory -C target-feature=+reference-types -Ctarget-cpu=lime1", true);
-            check("-Ctarget-cpu=lime1 -C target-cpu=generic", true);
-            // LLVM enables no feature for a CPU name it does not know.
-            for cpu in ["native", "genric"] {
-                check(&format!("-Ctarget-cpu={cpu}"), false);
-                check(&format!("-C target-cpu={cpu} -Ctarget-feature=+simd128"), false);
-                check(&format!("-Ctarget-cpu={cpu} -Ctarget-feature={all_back}"), true);
-                check(&format!("-Ctarget-cpu={cpu} -C target-cpu=generic"), true);
-            }
-            for cpu in ["mvp", "lime1", "native"] {
-                let why = parse_invocation(&format!("{base} -Ctarget-cpu={cpu}")).unwrap().refused(&strict).unwrap();
-                assert!(why.contains("turn `bulk-memory` off (-C target-cpu or -C target-feature)"), "{why}");
-            }
-            // Each feature Forge's code always uses, turned off.
-            for feature in [
-                "bulk-memory",
-                "bulk-memory-opt",
-                "sign-ext",
-                "nontrapping-fptoint",
-                "mutable-globals",
-                "multivalue",
-                "reference-types",
-                "call-indirect-overlong",
-            ] {
-                for flags in [
-                    format!("-Ctarget-feature=-{feature}"),
-                    format!("-C target-feature=-{feature}"),
-                    format!("-Ctarget_feature=-{feature}"),
-                    format!("-C target_feature=-{feature}"),
-                    format!("--codegen=target-feature=-{feature}"),
-                    format!("--codegen target-feature=-{feature}"),
-                    format!("-Ctarget-feature=+simd128,-{feature}"),
-                    format!("-Ctarget-cpu=bleeding-edge -Ctarget-feature=-{feature}"),
-                    format!("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory,+reference-types,-{feature}"),
-                ] {
-                    check(&flags, false);
-                }
-                let why = parse_invocation(&format!("{base} -Ctarget-feature=-{feature}")).unwrap().refused(&strict).unwrap();
-                assert!(why.contains(&format!("turn `{feature}` off")), "{why}");
-            }
-            check("-Ctarget-feature=-bulk-memory,-bulk-memory-opt", false);
-            // The last mention of a feature wins, within a list and across
-            // options, in either spelling.
-            check("-Ctarget-feature=-bulk-memory,+bulk-memory", true);
-            check("-C target-feature=-bulk-memory,+bulk-memory", true);
-            check("-Ctarget-feature=+bulk-memory,-bulk-memory", false);
-            check("-C target-feature=+bulk-memory,-bulk-memory", false);
-            check("-Ctarget-feature=-sign-ext -C target-feature=+sign-ext", true);
-            check("-C target-feature=-sign-ext -Ctarget_feature=+simd128 --codegen=target-feature=+sign-ext", true);
-            check("-Ctarget-feature=+sign-ext -C target-feature=-sign-ext", false);
-            check("-C target_feature=+multivalue --codegen target-feature=-multivalue", false);
-        }
-        // Another target's flags are not read as WebAssembly's.
-        for flags in ["-Ctarget-cpu=mvp", "-C target-feature=-bulk-memory", "-Ctarget-feature=-sign-ext,-multivalue"] {
-            let host = format!("{} {flags}", f.cmdline());
-            let host = parse_invocation(&host).unwrap();
-            assert!(host.uses_forge(&f.ctx) && host.wasm1_feature().is_none(), "{flags}");
-            let cross = format!("{} --target aarch64-unknown-linux-gnu {flags}", f.cmdline());
-            let cross = parse_invocation(&cross).unwrap();
-            assert!(cross.uses_forge(&ctx) && cross.refused(&strict).is_none(), "{flags}");
-        }
-    }
-
-    #[test]
-    fn msvc_unwind_uses_forge_like_other_targets() {
-        let f = Fixture::new("msvc-unwind");
-        let abort = f.cmdline();
-        let unwind = abort.replace("-C panic=abort", "");
-        let allowed = |cmd: &str, target: &str| {
-            parse_invocation(&format!("{cmd} --target={target}")).unwrap().panic_allows_forge()
-        };
-        assert!(allowed(&unwind, WINDOWS_GNU));
-        assert!(allowed(&unwind, WINDOWS_MSVC));
-        assert!(allowed(&abort, WINDOWS_MSVC));
-        // wasm32 is the one target that needs an explicit abort (or
-        // exception handling) for Forge to compile it.
-        assert!(!allowed(&unwind, "wasm32-wasip1"));
-        assert!(allowed(&abort, "wasm32-wasip1"));
-        assert!(parse_invocation(&unwind).unwrap().panic_allows_forge());
-    }
-
-    #[test]
-    fn msvc_link_cache_bypasses_untracked_lib_search_paths() {
-        let f = Fixture::new("msvc-lib");
-        let base = f.cmdline().replace("--crate-type lib", "--crate-type bin");
-        let msvc = format!("{base} --target={WINDOWS_MSVC}");
-        let gnu = format!("{base} --target={WINDOWS_GNU}");
-        let rlib = msvc.replace("--crate-type bin", "--crate-type rlib");
-        let blocked = |cmd: &str, lib| parse_invocation(cmd).unwrap().link_cache_blocker(lib).is_some();
-        assert!(blocked(&msvc, Some(OsStr::new("sdk;vendor"))));
-        assert!(!blocked(&msvc, None));
-        assert!(!blocked(&gnu, Some(OsStr::new("sdk;vendor"))));
-        assert!(!blocked(&rlib, Some(OsStr::new("sdk;vendor"))));
-        assert_eq!(blocked(&base, Some(OsStr::new("sdk"))), HOST_TARGET == WINDOWS_MSVC);
-    }
-
-    #[test]
-    fn msvc_definition_file_contents_key_the_whole_path() {
-        let f = Fixture::new("msvc-def");
-        let base = f.cmdline().replace("--crate-type lib", "--crate-type bin");
-        for (arg, filename) in [
-            ("/DEF:exports,release.def", "exports,release.def"),
-            (r#"/DEF:"foo.def""#, "foo.def"),
-            (r#"-dEf:"exports = release,64.def""#, "exports = release,64.def"),
-        ] {
-            let option = format!("link-arg={arg}");
-            let inv = Invocation::parse(base.split_whitespace().chain(["-C", &option])).unwrap();
-            let key = || level1_key(&f.ctx, &inv, f.dir.to_str().unwrap(), &f.paths, &f.env, &[], false);
-            assert_eq!(key().2, Some("untracked build input"));
-            let file = f.dir.join(filename);
-            fs::write(&file, "EXPORTS\n  foo\n").unwrap();
-            let (before, _, blocker) = key();
-            assert_eq!(blocker, None);
-            fs::write(&file, "EXPORTS\n  bar\n").unwrap();
-            assert_ne!(before, key().0, "{arg}");
-        }
-        assert_eq!(msvc_definition_file(r#"/DEF:"a"b.def""#), Some(r#"a"b.def"#));
     }
 
     /// A unit of host code as cargo asks for it, in a directory of its own.
@@ -9552,7 +8522,6 @@ mod tests {
 
     /// The crash signals are this host's: SIGBUS and SIGSYS are not the
     /// same numbers on macOS and Linux, and SIGUSR1 / SIGUSR2 are no crash.
-    #[cfg(unix)]
     #[test]
     fn crash_signals_are_the_host_s() {
         let crashed = |signal| crashed_expanding(&parse_invocation(&Fixture::new("crash-signals").cmdline()).unwrap(), Exit { code: None, signal: Some(signal) }, "", SystemTime::now());
@@ -9564,12 +8533,11 @@ mod tests {
         }
     }
 
-    /// A host record reads back with the stamp of every platform: Unix's
-    /// [`extern_stamp`] and the [`portable_artifact_stamp`] of the others,
-    /// tested here on every host. The stamp is one field of the head: a tab
-    /// in it (as [`stamp`] has) splits it, and no record would read back.
+    /// A host record reads back with the stamp [`extern_stamp`] gives. The
+    /// stamp is one field of the head: a tab in it (as [`stamp`] has) splits
+    /// it, and no record would read back.
     #[test]
-    fn host_records_read_back_with_every_platform_s_stamp() {
+    fn host_records_read_back_with_their_stamp() {
         let f = Fixture::new("host-record-format");
         let cmdline = host_cmdline(&f, "six", "proc-macro", &["seven"]);
         let inv = parse_invocation(&cmdline).unwrap();
@@ -9578,19 +8546,16 @@ mod tests {
         fs::create_dir_all(&record.dir).unwrap();
         fs::write(record.artifact(), "six").unwrap();
         let md = fs::metadata(record.artifact()).unwrap();
-        let stamps: Vec<String> = extern_stamp(&md).into_iter().chain([portable_artifact_stamp(&md)]).collect();
-        assert_eq!(stamps.len(), if cfg!(unix) { 2 } else { 1 });
-        for stamp in &stamps {
-            assert!(!stamp.contains(['\t', '\n']), "{stamp:?}");
-            let text = record.text(stamp);
-            assert_eq!(HostRecord::parse(&record.dir, &record.lib, &text), Some((record.clone(), stamp.as_str())), "{text:?}");
-        }
-        // Written and read back by this platform.
+        let identity = extern_stamp(&md);
+        assert!(!identity.contains(['\t', '\n']), "{identity:?}");
+        let text = record.text(&identity);
+        assert_eq!(HostRecord::parse(&record.dir, &record.lib, &text), Some((record.clone(), identity.as_str())), "{text:?}");
+        // Written and read back.
         record.write();
         assert_eq!(HostRecord::of_artifact(&record.artifact()), Some(record.clone()));
         // The stamp with a tab, and records version 1 wrote, are none.
         let head = |version: &str, identity: &str| format!("{version}\tproc-macro\tsix\t{marker}\t{identity}\n");
-        for text in [head("2", &stamp(&md)), head("1", &stamp(&md)), head("1", &stamps[0])] {
+        for text in [head("2", &stamp(&md)), head("1", &stamp(&md)), head("1", &identity)] {
             assert_eq!(HostRecord::parse(&record.dir, &record.lib, &text), None, "{text:?}");
         }
     }
@@ -9603,7 +8568,6 @@ mod tests {
     /// every kernel at once; a rewrite in place changes the ctime, which a
     /// kernel with a coarse clock (Linux before 6.13) may leave as it was
     /// within one tick, so no test rests on that.
-    #[cfg(unix)]
     #[test]
     fn a_replaced_host_artifact_has_no_record() {
         use std::os::unix::fs::MetadataExt;
@@ -9677,8 +8641,7 @@ mod tests {
     }
 
     /// RUSTFLAGS can take target code Forge would compile to another
-    /// backend: a `-C panic=unwind` after the profile's `-C panic=abort`
-    /// (on wasm32), or a `-Zcodegen-backend`.
+    /// backend: a `-Zcodegen-backend`.
     /// `--no-llvm-fallback` fails such a unit before rustc runs.
     #[test]
     fn no_llvm_fallback_refuses_target_code_rustflags_take_from_forge() {
@@ -9686,27 +8649,6 @@ mod tests {
         let strict = Ctx { cross: true, no_llvm_fallback: true, ..f.ctx.clone() };
         let abort = f.cmdline();
         let refused = |ctx: &Ctx, cmd: &str| parse_invocation(cmd).unwrap().refused(ctx);
-        // MSVC only with FORGE_EXPERIMENTAL_WINDOWS=1.
-        assert!(supported_target("wasm32-wasip1") && supported_target("wasm32-wasip2") && supported_target("wasm32-unknown-unknown"));
-        // The threaded WASI target: shared memory, `+atomics`.
-        assert!(supported_target("wasm32-wasip1-threads") && is_wasm32("wasm32-wasip1-threads"));
-        for target in ["wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2", "wasm32-unknown-unknown"] {
-            let overridden = format!("{abort} --target={target} -Cpanic=unwind");
-            assert!(parse_invocation(&overridden).unwrap().abort_overridden);
-            assert!(refused(&strict, &overridden).is_some_and(|why| why.starts_with("would be compiled with LLVM, as it unwinds")), "{target}");
-            // Abort: Forge's; without the option: LLVM's, as before.
-            assert_eq!(refused(&strict, &format!("{abort} --target={target}")), None);
-            assert_eq!(refused(&f.ctx, &overridden), None);
-            // Host code in a cross build, and code that generates none.
-            assert_eq!(refused(&strict, &format!("{abort} -Cpanic=unwind")), None);
-            assert_eq!(refused(&strict, &overridden.replace("dep-info,metadata,link", "dep-info,metadata")), None);
-        }
-        // Forge compiles MSVC code that unwinds, as any other but wasm32's
-        // without exception handling.
-        let msvc = format!("{abort} --target={WINDOWS_MSVC} -Cpanic=unwind");
-        let msvc = parse_invocation(&msvc).unwrap();
-        assert_eq!(msvc.refused(&strict), None);
-        assert_eq!(msvc.uses_forge(&strict), supported_target(WINDOWS_MSVC));
         // In a build for this machine with `panic = "abort"`, a unit that
         // only unwinds is host code; one whose abort was overridden is not.
         let unwinding = abort.replace("-C panic=abort", "-C panic=unwind");
@@ -9716,7 +8658,7 @@ mod tests {
         // Another backend, in a cross build and in a build for this machine;
         // rustc takes the last `-Zcodegen-backend`.
         let native = Ctx { no_llvm_fallback: true, ..f.ctx.clone() };
-        for (ctx, unit) in [(&strict, format!("{abort} --target=wasm32-wasip1")), (&native, abort.clone())] {
+        for (ctx, unit) in [(&strict, format!("{abort} --target=aarch64-unknown-linux-gnu")), (&native, abort.clone())] {
             for (flags, backend) in [
                 ("-Zcodegen-backend=cranelift", "cranelift"),
                 ("-Z codegen_backend=llvm", "llvm"),
@@ -9733,118 +8675,29 @@ mod tests {
         // Host code and proc-macros may use any backend.
         assert_eq!(refused(&native, &abort.replace("-C panic=abort", "-Zcodegen-backend=llvm")), None);
         assert_eq!(refused(&native, &format!("{} -Zcodegen-backend=llvm", abort.replace("--crate-type lib", "--crate-type proc-macro"))), None);
+        // Host code in a cross build, and code that generates none.
+        assert_eq!(refused(&strict, &format!("{abort} -Zcodegen-backend=llvm")), None);
+        let checked = format!("{abort} --target=aarch64-unknown-linux-gnu -Zcodegen-backend=llvm").replace("dep-info,metadata,link", "dep-info,metadata");
+        assert_eq!(refused(&strict, &checked), None);
         // The standard library under `-Zbuild-std` is not checked:
-        // `compiler_builtins` for wasm32 stays LLVM's, as the prebuilt one is.
-        let builtins = format!("{abort} --target=wasm32-wasip1").replace("--crate-name foo", "--crate-name compiler_builtins");
-        assert!(!parse_invocation(&builtins).unwrap().uses_forge(&strict));
-        assert_eq!(refused(&strict, &builtins), None);
+        // `proc_macro` for x86_64 stays LLVM's, as the prebuilt one is.
+        let std = format!("{abort} --target=x86_64-unknown-linux-gnu").replace("--crate-name foo", "--crate-name proc_macro");
+        assert!(!parse_invocation(&std).unwrap().uses_forge(&strict));
+        assert_eq!(refused(&strict, &std), None);
     }
 
-    /// `wasm32-wasip2` is position-independent by default (its target's
-    /// relocation model) and links statically: Forge's. A link the unit's
-    /// own arguments make position-independent is LLVM's, on every wasm32
-    /// target and on no other.
+    /// Link arguments that ask for a position-independent link are ordinary
+    /// links: they do not take a unit from Forge.
     #[test]
-    fn wasm_position_independent_links_use_llvm() {
-        let f = Fixture::new("wasm-pic-link");
+    fn position_independent_link_args_keep_forge() {
+        let f = Fixture::new("pic-link");
         let ctx = Ctx { cross: true, ..f.ctx.clone() };
         let strict = Ctx { no_llvm_fallback: true, ..ctx.clone() };
-        let forge = |cmd: &str| parse_invocation(cmd).unwrap().uses_forge(&ctx);
-        let refused = |cmd: &str| parse_invocation(cmd).unwrap().refused(&strict);
-        // The arguments rustc gets (one option may be two of them, and one
-        // value may hold spaces), and the link argument that is reported.
-        let pic_args: [(&[&str], &str); 9] = [
-            (&["-Clink-arg=-shared"], "-shared"),
-            (&["-C", "link-arg=--shared"], "--shared"),
-            (&["-Clink-arg=--pie"], "--pie"),
-            (&["--codegen", "link-arg=-pie"], "-pie"),
-            (&["-Clink_arg=--experimental-pic"], "--experimental-pic"),
-            (&["-Clink-args=--export=f --experimental-pic"], "--experimental-pic"),
-            (&["-Zpre-link-arg=-shared"], "-shared"),
-            (&["-Zpre-link-args=--no-entry --pie"], "--pie"),
-            (&["-Clink-arg=-Wl,--no-entry,-shared"], "-Wl,--no-entry,-shared"),
-        ];
-        for target in ["wasm32-wasip2", "wasm32-wasip1", "wasm32-unknown-unknown"] {
-            let lib = format!("{} --target {target}", f.cmdline());
-            let bin = lib.replace("--crate-type lib", "--crate-type bin");
-            let cdylib = lib.replace("--crate-type lib", "--crate-type cdylib");
-            for unit in [&lib, &bin, &cdylib] {
-                assert!(forge(unit), "{unit}");
-                assert_eq!(refused(unit), None, "{unit}");
-                // The relocation model is not a link argument.
-                for model in ["-Crelocation-model=pic", "-C relocation-model=static", "-Crelocation-model=pie"] {
-                    assert!(forge(&format!("{unit} {model}")), "{target} {model}");
-                    assert_eq!(refused(&format!("{unit} {model}")), None, "{target} {model}");
-                }
-                for (flags, arg) in pic_args {
-                    let mut a = args(unit);
-                    a.extend(flags.iter().map(|flag| flag.to_string()));
-                    let inv = Invocation::parse(a.iter().map(String::as_str)).unwrap();
-                    assert_eq!(inv.wasm_pic_link_arg(), Some(arg), "{target} {flags:?}");
-                    assert!(!inv.uses_forge(&ctx), "{target} {flags:?}");
-                    let why = format!(
-                        "would be compiled with LLVM, as its link arguments ask for a position-independent link (`{arg}`) and Forge compiles wasm32 code only for a static link"
-                    );
-                    assert_eq!(inv.refused(&strict), Some(why), "{target} {flags:?}");
-                    assert_eq!(inv.refused(&ctx), None, "{target} {flags:?}");
-                }
-                // Other link arguments, and names that only contain one.
-                for other in [
-                    "-Clink-arg=--export=shared",
-                    "-Clink-arg=--no-entry",
-                    "-Clink-arg=--import-memory",
-                    "-Clink-arg=-sharedx",
-                    "-Clink-arg=--pie-off",
-                    "-Clink-arg=-Wl,--export=pie",
-                    "-L native=--pie",
-                    "--cfg shared",
-                ] {
-                    assert!(forge(&format!("{unit} {other}")), "{target} {other}");
-                }
-            }
-            // Another backend the flags select comes first.
-            let named = format!("{bin} -Clink-arg=--pie -Zcodegen-backend=cranelift");
-            assert!(refused(&named).is_some_and(|why| why.contains("-Zcodegen-backend=cranelift")), "{target}");
-        }
-        // No other target: `-shared` and `-pie` are ordinary links there.
         for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-musl"] {
             let unit = format!("{} --target {target} -Clink-arg=-shared -Clink-arg=-pie", f.cmdline());
             let inv = parse_invocation(&unit).unwrap();
-            assert_eq!(inv.wasm_pic_link_arg(), None, "{target}");
             assert!(inv.uses_forge(&ctx), "{target}");
             assert_eq!(inv.refused(&strict), None, "{target}");
-        }
-    }
-
-    /// `wasm32-wasip2` links with the target's own linker,
-    /// `wasm-component-ld`, which wraps the module `wasm-ld` writes into a
-    /// component: no default of Forge's names another linker for it.
-    #[test]
-    fn wasip2_links_with_the_target_s_component_linker() {
-        let f = Fixture::new("wasip2-linker");
-        let sysroot = f.dir.join("sysroot");
-        for target in ["wasm32-wasip2", "wasm32-wasip1", "wasm32-unknown-unknown"] {
-            let lib = format!("{} --target {target}", f.cmdline());
-            let bin = lib.replace("--crate-type lib", "--crate-type bin");
-            let cdylib = lib.replace("--crate-type lib", "--crate-type cdylib");
-            let test = format!("{lib} --test");
-            for host in ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", WINDOWS_MSVC] {
-                let gcc_ld = sysroot.join("lib").join("rustlib").join(host).join("bin").join("gcc-ld");
-                fs::create_dir_all(&gcc_ld).unwrap();
-                fs::write(gcc_ld.join("ld.lld"), b"fake ld.lld").unwrap();
-                let ctx = Ctx { cross: true, host: host.into(), sysroot: Some(sysroot.clone()), no_lld: NoLld::Off, ..f.ctx.clone() };
-                for unit in [&lib, &bin, &cdylib, &test] {
-                    let a = args(unit);
-                    let inv = Invocation::parse(a.iter().map(String::as_str)).unwrap();
-                    let mut extra = Vec::new();
-                    assert_eq!(link_step(&ctx, &inv, &a, &mut extra), None, "{host} -> {unit}");
-                    assert!(!default_cross_linker(&ctx, &inv, &mut extra), "{host} -> {unit}");
-                    assert_eq!(default_linux_gnu_linker(&ctx, &inv, None, &mut extra), None, "{host} -> {unit}");
-                    assert_eq!(extra, Vec::<String>::new(), "{host} -> {unit}");
-                }
-                let doctest = ["--test", "--target", target, "-Cpanic=abort"];
-                assert!(rustdoc_linker_flags(host, doctest.into_iter()).is_empty(), "{host} -> {target}");
-            }
         }
     }
 
@@ -9861,7 +8714,7 @@ mod tests {
         fs::File::create_new(&session).unwrap();
         f.ctx.session = Some(session.clone());
         let strict = Ctx { cross: true, no_llvm_fallback: true, ..f.ctx.clone() };
-        let cmd = format!("{} --target=wasm32-wasip1 -Cpanic=unwind", f.cmdline());
+        let cmd = format!("{} --target=aarch64-unknown-linux-gnu -Zcodegen-backend=llvm", f.cmdline());
         let args: Vec<String> = cmd.split_whitespace().map(str::to_owned).collect();
         let inv = parse_invocation(&cmd).unwrap();
         let sidecar = inv.out_dir.join(format!("lib{}.forge-lto", inv.output_stem()));
@@ -9870,7 +8723,7 @@ mod tests {
         let code = run_invocation(strict, parse_invocation(&cmd).unwrap(), &["false".into()], &args, &args, false, None, false);
         assert_eq!(code, 101);
         let log = fs::read_to_string(&session).unwrap();
-        assert!(log.starts_with(&format!("{REFUSED_UNIT}\tfoo\t0\t0\twould be compiled with LLVM, as it unwinds")), "{log}");
+        assert!(log.starts_with(&format!("{REFUSED_UNIT}\tfoo\t0\t0\twould be compiled with the codegen backend its flags select")), "{log}");
         assert_eq!(fs::read(&sidecar).unwrap(), b"ir");
 
         // Without the option the unit goes to LLVM, and its sidecar goes.
@@ -9906,7 +8759,7 @@ mod tests {
     fn no_llvm_fallback_leaves_no_target_code_to_another_backend() {
         let f = Fixture::new("strict-matrix");
         let base = f.cmdline().replace(" -C panic=abort", "");
-        let targets = [String::new(), format!(" --target={HOST_TARGET}"), " --target=wasm32-wasip1".into(), format!(" --target={WINDOWS_MSVC}")];
+        let targets = [String::new(), format!(" --target={HOST_TARGET}"), " --target=x86_64-unknown-linux-musl".into()];
         let mut target_units = 0;
         for (cross, unwind) in [(false, false), (false, true), (true, false), (true, true)] {
             let ctx = Ctx { cross, unwind, no_llvm_fallback: true, ..f.ctx.clone() };
@@ -9969,17 +8822,6 @@ mod tests {
         file.set_modified(mtime).unwrap();
         assert_ne!(key(), original);
         drop(file);
-        #[cfg(windows)]
-        {
-            let noext = dir.join("noext");
-            fs::write(&noext, b"first").unwrap();
-            let cmd = format!("{} -C link-arg=objects\\noext", f.cmdline());
-            let inv = parse_invocation(&cmd).unwrap();
-            let key = || level1_key(&f.ctx, &inv, f.dir.to_str().unwrap(), &f.paths, &f.env, &[], true).0;
-            let before = key();
-            fs::write(&noext, b"second").unwrap();
-            assert_ne!(key(), before);
-        }
     }
 
     /// The inputs `--explain-misses` records come from the hashing of the
@@ -10030,8 +8872,7 @@ mod tests {
         // The root source file: in its package, as the key spells it, or a digest.
         let paths = &f.paths;
         let target_dir = &paths.target_dir;
-        // Absolute on this platform: Windows wants a drive.
-        let root = if cfg!(windows) { "C:/home/me" } else { "/home/me" };
+        let root = "/home/me";
         assert_eq!(explain_source(&format!("{root}/.cargo/registry/src/x/serde-1.0.0/src/lib.rs"), &format!("{root}/.cargo/registry/src/x/serde-1.0.0"), paths), "src/lib.rs");
         assert_eq!(explain_source("base/src/lib.rs", &format!("{root}/work/base"), paths), "base/src/lib.rs");
         assert_eq!(explain_source(&format!("{target_dir}/release/build/x-1/out/probe.rs"), &format!("{root}/work/x"), paths), "$TARGET/release/build/x-1/out/probe.rs");
@@ -10096,12 +8937,6 @@ mod tests {
         differs("a linker script", f.key_of(&linked));
         fs::write(&script, "SECTIONS { . = 0x1000; }").unwrap();
         differs("the linker script's content", f.key_of(&linked));
-        let def = f.dir.join("exports.def");
-        fs::write(&def, "EXPORTS\n  foo\n").unwrap();
-        let msvc_def = format!("{base} -C link-arg=/DEF:{}", def.display());
-        differs("an MSVC module-definition file", f.key_of(&msvc_def));
-        fs::write(&def, "EXPORTS\n  foo\n  bar\n").unwrap();
-        differs("the module-definition file's content", f.key_of(&msvc_def));
 
         // Build-script output is keyed by content.
         let out = f.dir.join("proj/target/release/build/foo-1/out");
@@ -10225,7 +9060,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn build_output_links_track_native_contents() {
         use std::os::unix::fs::symlink;
 
@@ -10251,7 +9085,6 @@ mod tests {
         assert_eq!(tree_hash(&out), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn tree_hash_is_remembered_until_a_file_changes() {
         let dir = store::test_dir("tree-memo");
@@ -10402,7 +9235,6 @@ mod tests {
         assert!(complete && reason.is_none());
     }
 
-    #[cfg(unix)]
     #[test]
     fn unit_keys_share_one_hash_of_a_native_directory() {
         let mut f = Fixture::new("tree-memo-key");
@@ -10421,18 +9253,6 @@ mod tests {
         let changed = f.key_of(&cmd);
         f.ctx.session = None;
         assert_eq!(f.key_of(&cmd), changed);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn only_the_null_device_can_replay_a_stdin_probe() {
-        use std::os::windows::io::AsRawHandle;
-        let null = fs::File::open("NUL").unwrap();
-        assert!(windows_null_handle(null.as_raw_handle()));
-        let file = fs::File::open(std::env::current_exe().unwrap()).unwrap();
-        assert!(!windows_null_handle(file.as_raw_handle()));
-        let (pipe, _writer) = io::pipe().unwrap();
-        assert!(!windows_null_handle(pipe.as_raw_handle()));
     }
 
     #[test]
@@ -10481,15 +9301,12 @@ mod tests {
         assert!(key(&format!("{info} --sysroot /x"), &[]).is_none());
         assert!(key(&format!("{info} -C target-cpu=native"), &[]).is_none());
         assert!(key(info, &[("RUST_TARGET_PATH", "/specs")]).is_none());
-        #[cfg(windows)]
-        assert!(key(info, &[("Rust_Target_Path", "/specs")]).is_none());
     }
 
     /// A probe answer describes the rustc that gave it. Another compiler can
     /// take its place and put its modification time back, so the cache must
     /// tell them apart by what a rewrite cannot restore (on Unix, the change
     /// time).
-    #[cfg(unix)]
     #[test]
     fn a_replaced_rustc_asks_its_questions_again() {
         let f = Fixture::new("probe-rustc-identity");
@@ -10505,7 +9322,6 @@ mod tests {
         assert_ne!(key().unwrap(), first, "a compiler replaced behind its path is another one");
     }
 
-    #[cfg(unix)]
     #[test]
     fn manifest_reader_cache_hits_and_invalidates_on_change() {
         let dir = store::test_dir("manifest-reader-cache");
@@ -10540,7 +9356,6 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn uncacheable_non_extern_unit_skips_forge_ids() {
         let mut f = Fixture::new("skip-non-extern");
@@ -10584,7 +9399,6 @@ mod tests {
         assert!(log.contains("miss\tapp\t0\t") && log.trim_end().ends_with("\tincremental"), "{log}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn put_reuses_inputs_match_hashes() {
         let c = Checkout::new("reuse-hashes");
@@ -10676,7 +9490,6 @@ mod tests {
         assert_eq!(um.inputs, vec![(u_stored_key, u_real_sha)]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn put_reuses_inputs_match_hashes_with_system_lib_dir() {
         let c = Checkout::new("reuse-hashes-syslib");
@@ -10786,14 +9599,12 @@ mod tests {
     }
 
     /// A checkout of a workspace with one crate, and the unit of that crate.
-    #[cfg(unix)]
     struct Checkout {
         f: Fixture,
         root: PathBuf,
         cmd: String,
     }
 
-    #[cfg(unix)]
     impl Checkout {
         fn new(name: &str) -> Checkout {
             let mut f = Fixture::new(name);
@@ -10876,7 +9687,6 @@ mod tests {
     /// miss by its sources when the store lookup found its key
     /// (`key_known`), and by its key records otherwise.
     #[test]
-    #[cfg(unix)]
     fn stored_units_record_their_keys_only_when_asked() {
         let c = Checkout::new("explain-unit");
         let store_dir = c.f.ctx.store_root.join(store::STORE_VERSION);
@@ -10900,7 +9710,6 @@ mod tests {
     /// as a unit being stored, and only while the unit is still stored:
     /// nothing is recorded while a `gc` runs, or once it took the unit.
     #[test]
-    #[cfg(unix)]
     fn a_reused_unit_records_its_key_only_while_it_is_stored() {
         let c = Checkout::new("explain-hit");
         assert_eq!(c.compile_explained("pub fn one() {}\n", None), None);
@@ -10932,7 +9741,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn a_workspace_crate_has_one_key_in_every_checkout() {
         let (a, b) = (Checkout::new("checkout-a"), Checkout::new("checkout-b-longer"));
         assert!(a.f.paths.workspace.is_some());
@@ -10964,9 +9772,9 @@ mod tests {
 
     #[test]
     fn subcommand_settings_are_not_in_the_key() {
-        // Read only by `forge watch`, `docker`, `self-update`, `deps`,
-        // `audit` and `install`: setting one must not rebuild anything.
-        for name in ["FORGE_WATCH_POLL", "FORGE_DOCKER", "FORGE_REPO", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL"] {
+        // Read only by `forge watch`, `deps`, `audit`
+        // and `install`: setting one must not rebuild anything.
+        for name in ["FORGE_WATCH_POLL", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL"] {
             assert!(!tracks_env(name), "{name} is in the key");
         }
         assert!(tracks_env("FORGE_OPT") && tracks_env("FORGE_LTO"));
@@ -11013,7 +9821,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn a_workspace_is_found_by_any_spelling_and_not_where_paths_are_decided() {
         let mut c = Checkout::new("spelling");
         let key = c.key_in(&c.cmd, &c.root);
@@ -11098,37 +9905,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
-    fn windows_backslash_paths_are_unmapped_and_escaped() {
-        let p = Paths {
-            target_dir: r"C:\work\repo\target".into(),
-            out_dir: r"C:\work\repo\target\release\deps".into(),
-            build_out: Some((r"C:\t d\build\x\out".into(), "/forge-out-dir/x".into())),
-            workspace: Some(Workspace {
-                real: r"C:\work\repo".into(),
-                spelled: r"C:\work\repo".into(),
-                manifest_dir: r"C:\work\repo".into(),
-            }),
-        };
-        assert_eq!(p.unmap(r"--> /forge-workspace\sub\mod.rs:1:2"), r"--> C:\work\repo\sub\mod.rs:1:2");
-        assert_eq!(p.unmap(r"--> /forge-out-dir/x\gen.rs:1:2"), r"--> C:\t d\build\x\out\gen.rs:1:2");
-        assert_eq!(
-            p.unmap(r#"{"file_name":"/forge-workspace\\sub\\mod.rs","rendered":" --> /forge-workspace\\sub\\mod.rs:1:1"}"#),
-            r#"{"file_name":"C:\\work\\repo\\sub\\mod.rs","rendered":" --> C:\\work\\repo\\sub\\mod.rs:1:1"}"#
-        );
-        assert_eq!(
-            p.unmap(r#"{"file_name":"/forge-out-dir/x\\gen.rs"}"#),
-            r#"{"file_name":"C:\\t d\\build\\x\\out\\gen.rs"}"#
-        );
-        assert_eq!(
-            p.unmap_depinfo("x: /forge-workspace\\a.rs /forge-out-dir/x\\gen.rs\n\n/forge-workspace\\a.rs:\n/forge-out-dir/x\\gen.rs:\n"),
-            "x: C:\\work\\repo\\a.rs C:\\t\\ d\\build\\x\\out\\gen.rs\n\nC:\\work\\repo\\a.rs:\nC:\\t\\ d\\build\\x\\out\\gen.rs:\n"
-        );
-        assert_eq!(replace_path(r"C:\proj\ 2\a.rs", r"C:\proj", "X", Text::Inputs), r"C:\proj\ 2\a.rs");
-    }
-
-    #[test]
-    #[cfg(unix)]
     fn a_unit_compiled_during_a_gc_is_not_stored_and_does_not_wait() {
         let mut f = Fixture::new("compile-during-gc");
         f.paths.workspace = None;
@@ -11165,7 +9941,6 @@ mod tests {
     /// `unshareable`; its waiter wakes and compiles for itself. Neither waits
     /// for the `gc`, and neither waits for the other once the leader is done.
     #[test]
-    #[cfg(unix)]
     fn single_flight_during_a_gc_compiles_without_storing_or_deadlocking() {
         let mut f = Fixture::new("single-flight-during-gc");
         let session = f.dir.join("session");
@@ -11258,7 +10033,6 @@ mod tests {
             incr: IncrementalPlan::default(),
             key_parts: None,
         };
-        #[cfg(unix)]
         let (compiler, args) = {
             let out = inv.out_dir.display();
             (
@@ -11269,16 +10043,6 @@ mod tests {
                 ],
             )
         };
-        #[cfg(windows)]
-        let (compiler, args) = {
-            let out = inv.out_dir.to_string_lossy().replace('/', "\\");
-            let rustc = f.dir.join("rustc.cmd");
-            let script = format!(
-                "@echo off\r\necho ok>\"{out}\\libfoo-abc.rlib\"\r\n(\r\necho libfoo-abc.rlib: /forge-out-dir/foo/gen.rs\r\necho.\r\necho /forge-out-dir/foo/gen.rs:\r\n)>\"{out}\\foo-abc.d\"\r\n"
-            );
-            fs::write(&rustc, script).unwrap();
-            (vec![rustc.to_str().unwrap().into()], Vec::<String>::new())
-        };
         assert_eq!(unit.compile(&compiler, &args, &[], None, &HashMap::new()), 0);
         let dep = fs::read_to_string(inv.out_dir.join("foo-abc.d")).unwrap();
         assert!(!dep.contains("/forge-out-dir/foo"), "{dep}");
@@ -11287,127 +10051,6 @@ mod tests {
         let cached = String::from_utf8(store.read_replay(&m.depinfo.unwrap().1).unwrap()).unwrap();
         assert!(!cached.contains("/forge-out-dir/foo"), "{cached}");
         assert!(cached.contains("$FORGE{BUILD_OUT}/gen.rs"), "{cached}");
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn windows_json_diagnostics_relocate_across_checkouts() {
-        let ws = Workspace {
-            real: r"C:\work\real_a".into(),
-            spelled: r"C:\work\link_a".into(),
-            manifest_dir: r"C:\work\link_a".into(),
-        };
-        assert!(ws.leaks_into(br#"{"file_name":"C:\\work\\link_a\\sub\\mod.rs"}"#));
-        assert!(ws.leaks_into(br#"{"file_name":"C:\\work\\real_a\\sub\\mod.rs"}"#));
-        assert!(!ws.leaks_into(br#"{"file_name":"C:\\work\\other\\sub\\mod.rs"}"#));
-
-        let paths_a = Paths {
-            target_dir: r"C:\work\link_a\target".into(),
-            out_dir: r"C:\work\link_a\target\release\deps".into(),
-            build_out: None,
-            workspace: Some(ws),
-        };
-        let paths_b = Paths {
-            target_dir: r"C:\work\repo_b\target".into(),
-            out_dir: r"C:\work\repo_b\target\release\deps".into(),
-            build_out: None,
-            workspace: Some(Workspace {
-                real: r"C:\work\repo_b".into(),
-                spelled: r"C:\work\repo_b".into(),
-                manifest_dir: r"C:\work\repo_b".into(),
-            }),
-        };
-        let msg_a = r#"{"file_name":"C:\\work\\link_a\\sub\\mod.rs","other":"C:\\work\\real_a\\sub\\other.rs"}"#;
-        let templated = paths_a.to_template(msg_a).unwrap();
-        assert!(!templated.contains("link_a") && !templated.contains("real_a"), "{templated}");
-        assert_eq!(
-            paths_b.expand_template(&templated).unwrap(),
-            r#"{"file_name":"C:\\work\\repo_b\\sub\\mod.rs","other":"C:\\work\\repo_b\\sub\\other.rs"}"#
-        );
-
-        let mut a = Fixture::new("win-json-a");
-        let mut b = Fixture::new("win-json-b");
-        b.ctx.store_root = a.ctx.store_root.clone();
-        let root_a = a.dir.join("repo_a");
-        let root_b = b.dir.join("repo_b");
-        for root in [&root_a, &root_b] {
-            fs::create_dir_all(root.join("sub")).unwrap();
-            fs::write(root.join("sub/mod.rs"), "pub fn m() {}\n").unwrap();
-            fs::create_dir_all(root.join("target/release/deps")).unwrap();
-        }
-        let make_paths = |root: &Path| {
-            let s = root.to_str().unwrap().to_owned();
-            Paths {
-                target_dir: format!(r"{s}\target"),
-                out_dir: format!(r"{s}\target\release\deps"),
-                build_out: None,
-                workspace: Some(Workspace { real: s.clone(), spelled: s.clone(), manifest_dir: s }),
-            }
-        };
-        a.paths = make_paths(&root_a);
-        b.paths = make_paths(&root_b);
-        let cmd_for = |p: &Paths| {
-            format!(
-                "--crate-name foo src/lib.rs --crate-type lib --emit=dep-info,metadata,link -C metadata=abc -C extra-filename=-abc --error-format=json --out-dir {}",
-                p.out_dir
-            )
-        };
-        let (cmd_a, cmd_b) = (cmd_for(&a.paths), cmd_for(&b.paths));
-        let (inv_a, inv_b) = (parse_invocation(&cmd_a).unwrap(), parse_invocation(&cmd_b).unwrap());
-        let k1 = "b".repeat(64);
-        let rkey = rendered_key(&k1, &inv_a);
-        assert_eq!(rkey, rendered_key(&k1, &inv_b));
-
-        let rustc = a.dir.join("rustc.cmd");
-        let out_a = &a.paths.out_dir;
-        let script = format!(
-            "@echo off\r\necho ok>\"{out_a}\\libfoo-abc.rlib\"\r\n(\r\necho libfoo-abc.rlib: /forge-workspace\\sub\\mod.rs\r\necho.\r\necho /forge-workspace\\sub\\mod.rs:\r\n)>\"{out_a}\\foo-abc.d\"\r\necho {{\"$message_type\":\"diagnostic\",\"message\":\"unused\",\"spans\":[{{\"file_name\":\"/forge-workspace\\\\sub\\\\mod.rs\"}}],\"rendered\":\" --> /forge-workspace\\\\sub\\\\mod.rs:1:1\\n\"}} 1>&2\r\n"
-        );
-        fs::write(&rustc, script).unwrap();
-        let store = Store::new(&a.ctx.store_root);
-        let unit_a = Unit {
-            llvm_only_marker: None,
-            uses_forge: false,
-            inline_retry: false,
-            ctx: &a.ctx,
-            inv: &inv_a,
-            paths: &a.paths,
-            store: &store,
-            k1: k1.clone(),
-            complete: true,
-            sdkroot: None,
-            clippy: false,
-            incr: IncrementalPlan::default(),
-            key_parts: None,
-        };
-        assert_eq!(unit_a.compile(&[rustc.to_str().unwrap().into()], &[], &[], None, &HashMap::new()), 0);
-
-        let (manifest_path, manifest) = store.manifests(&rkey).next().expect("stored manifest");
-        let stored_stderr = String::from_utf8(store.read_replay(&manifest.stderr).unwrap()).unwrap();
-        assert!(!stored_stderr.contains("repo_a"), "{stored_stderr}");
-        assert!(stored_stderr.contains("$FORGE{WORKSPACE_JSON}"), "{stored_stderr}");
-
-        let unit_b = Unit {
-            llvm_only_marker: None,
-            uses_forge: false,
-            inline_retry: false,
-            ctx: &b.ctx,
-            inv: &inv_b,
-            paths: &b.paths,
-            store: &store,
-            k1,
-            complete: true,
-            sdkroot: None,
-            clippy: false,
-            incr: IncrementalPlan::default(),
-            key_parts: None,
-        };
-        unit_b.restore(&rkey, &manifest_path, &manifest).unwrap();
-        let restored = b.paths.expand_template(&stored_stderr).unwrap();
-        let esc_b = root_b.to_str().unwrap().replace('\\', r"\\");
-        assert!(!restored.contains("repo_a"), "{restored}");
-        assert!(restored.contains(&format!(r#""file_name":"{esc_b}\\sub\\mod.rs""#)), "{restored}");
-        assert!(restored.contains(&format!(r" --> {esc_b}\\sub\\mod.rs:1:1")), "{restored}");
     }
 
     #[test]
@@ -11467,7 +10110,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn only_a_unit_that_does_not_know_its_checkout_is_shared() {
         let (mut a, mut b) = (Checkout::new("share-a"), Checkout::new("share-b"));
         b.f.ctx.store_root = a.f.ctx.store_root.clone();
@@ -11580,19 +10222,16 @@ mod tests {
         ] {
             assert!(!is_system_lib_path(Path::new(bad)), "{bad}");
         }
-        #[cfg(unix)]
-        {
-            assert!(is_system_lib_dir(Path::new("/usr/lib")));
-            assert!(!is_system_lib_dir(Path::new("relative/usr/lib")));
-            assert!(!is_system_lib_dir(Path::new("/tmp")));
-        }
+        assert!(is_system_lib_dir(Path::new("/usr/lib")));
+        assert!(!is_system_lib_dir(Path::new("relative/usr/lib")));
+        assert!(!is_system_lib_dir(Path::new("/tmp")));
     }
 
     #[test]
     fn system_lib_dir_key_handles_static_dylib_fallback_verbatim_and_linker_scripts() {
         let dir = store::test_dir("sys-lib-dir-key");
         let canon = fs::canonicalize(&dir).unwrap();
-        let out = if cfg!(windows) { "C:/t/deps" } else { "/t/deps" };
+        let out = "/t/deps";
         let key_for = |target: &str, flags: &str| {
             let cmd = format!(
                 "--crate-name foo --edition=2021 src/lib.rs --crate-type bin --emit=dep-info,link \
@@ -11634,10 +10273,7 @@ mod tests {
         let beta_so_1 = canon.join("libbeta.so.1");
         fs::write(&beta_so_1, b"\x7fELF\x02\x01\x01\x00").unwrap();
         fs::remove_file(&beta_so).unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&beta_so_1, &beta_so).unwrap();
-        #[cfg(not(unix))]
-        fs::write(&beta_so, b"\x7fELF\x02\x01\x01\x00").unwrap();
         let dylib_elf = key_for("x86_64-unknown-linux-gnu", "-l beta").expect("ELF .so");
         assert_ne!(dylib_absent, dylib_elf);
         fs::remove_file(&beta_so).unwrap();
@@ -11722,28 +10358,23 @@ mod tests {
     }
 
     #[test]
-    fn cold_builds_strip_incremental_unless_link_blocked() {
+    fn cold_builds_strip_incremental_unless_relocation_is_blocked() {
         // `parse` takes only an absolute output directory.
-        let t = if cfg!(windows) { "C:/t" } else { "/t" };
+        let t = "/t";
         let base = format!("--emit=dep-info,link --out-dir {t}/debug/deps -C incremental={t}/debug/incremental");
-        let strips = |extra: &str, lib: Option<&str>| {
+        let strips = |extra: &str| {
             let cmd = format!("{extra} {base} src/lib.rs");
-            parse_invocation(&cmd).unwrap().strip_cold_incremental(lib.map(OsStr::new))
+            parse_invocation(&cmd).unwrap().strip_cold_incremental()
         };
         // Storable libraries, proc-macros, test harnesses, build scripts, and binaries populate the store.
-        assert!(strips("--crate-name mylib --crate-type lib", None));
-        assert!(strips("--crate-name mylib --crate-type rlib", None));
-        assert!(strips("--crate-name mymacro --crate-type proc-macro", None));
-        assert!(strips("--crate-name mylib --test", None));
-        assert!(strips("--crate-name mybin --crate-type bin --test", None));
-        assert!(strips("--crate-name build_script_build --crate-type bin", None));
-        assert!(strips("--crate-name myapp --crate-type bin", None));
-        assert!(strips("--crate-name myapp", None));
-        // Targets already blocked from caching (MSVC link with LIB) keep incremental.
-        assert!(!strips("--crate-name mylib --test --target x86_64-pc-windows-msvc", Some("C:\\sdk")));
-        assert!(!strips("--crate-name myapp --crate-type bin --target x86_64-pc-windows-msvc", Some("C:\\sdk")));
-        // Non-link MSVC libs are not blocked by LIB and still strip cold incremental.
-        assert!(strips("--crate-name mylib --crate-type rlib --target x86_64-pc-windows-msvc", Some("C:\\sdk")));
+        assert!(strips("--crate-name mylib --crate-type lib"));
+        assert!(strips("--crate-name mylib --crate-type rlib"));
+        assert!(strips("--crate-name mymacro --crate-type proc-macro"));
+        assert!(strips("--crate-name mylib --test"));
+        assert!(strips("--crate-name mybin --crate-type bin --test"));
+        assert!(strips("--crate-name build_script_build --crate-type bin"));
+        assert!(strips("--crate-name myapp --crate-type bin"));
+        assert!(strips("--crate-name myapp"));
         // Units with flags that block workspace relocation are checkout-only and keep incremental.
         for blocker in [
             "--remap-path-prefix=/a=/b",
@@ -11752,7 +10383,7 @@ mod tests {
             "-Cinstrument_coverage",
             "-Z remap-cwd-prefix=.",
         ] {
-            assert!(!strips(&format!("--crate-name mylib --crate-type lib {blocker}"), None), "{blocker}");
+            assert!(!strips(&format!("--crate-name mylib --crate-type lib {blocker}")), "{blocker}");
         }
     }
 
@@ -11780,26 +10411,26 @@ mod tests {
         );
         // Plain shareable unit without manifest-reading proc-macros strips cold incremental.
         let with_plain = format!("{base} --extern serde_derive={} -L dependency={}", plain_mac.display(), deps.display());
-        assert!(parse_invocation(&with_plain).unwrap().strip_cold_incremental(None));
+        assert!(parse_invocation(&with_plain).unwrap().strip_cold_incremental());
         // Unrelated manifest-reading dylib in `-L dependency=` does NOT poison
         // a unit with no `--extern` or only known-clean library `--extern`s.
         let with_dep_dir_only = format!("{base} -L dependency={}", deps.display());
-        assert!(parse_invocation(&with_dep_dir_only).unwrap().strip_cold_incremental(None));
+        assert!(parse_invocation(&with_dep_dir_only).unwrap().strip_cold_incremental());
         let with_clean_lib = format!("{base} --extern serde={} -L dependency={}", clean_lib.display(), deps.display());
-        assert!(parse_invocation(&with_clean_lib).unwrap().strip_cold_incremental(None));
+        assert!(parse_invocation(&with_clean_lib).unwrap().strip_cold_incremental());
         // Direct `--extern` manifest-reading proc-macro keeps `-C incremental`.
         let with_reader = format!("{base} --extern sqlx_macros={}", reader_mac.display());
-        assert!(!parse_invocation(&with_reader).unwrap().strip_cold_incremental(None));
+        assert!(!parse_invocation(&with_reader).unwrap().strip_cold_incremental());
         // Transitive manifest-reading proc-macro via library sidecar keeps `-C incremental`.
         let with_dirty_lib = format!("{base} --extern sqlx={} -L dependency={}", dirty_lib.display(), deps.display());
-        assert!(!parse_invocation(&with_dirty_lib).unwrap().strip_cold_incremental(None));
+        assert!(!parse_invocation(&with_dirty_lib).unwrap().strip_cold_incremental());
         // Unknown library (no Forge sidecar) with manifest-reading dylib in `-L dependency=`
         // conservatively keeps `-C incremental`.
         let with_unknown_lib = format!("{base} --extern ext={} -L dependency={}", unknown_lib.display(), deps.display());
-        assert!(!parse_invocation(&with_unknown_lib).unwrap().strip_cold_incremental(None));
+        assert!(!parse_invocation(&with_unknown_lib).unwrap().strip_cold_incremental());
         // Removing the manifest-reading dylib restores stripping for unknown-library units.
         fs::remove_file(&reader_mac).unwrap();
-        assert!(parse_invocation(&with_unknown_lib).unwrap().strip_cold_incremental(None));
+        assert!(parse_invocation(&with_unknown_lib).unwrap().strip_cold_incremental());
     }
 
     #[test]
@@ -11869,7 +10500,6 @@ mod tests {
         assert!(parse_invocation(&search_all).unwrap().loads_manifest_reader());
     }
 
-    #[cfg(unix)]
     #[test]
     fn pre_unlink_allows_rustc_rewrite_of_readonly_and_hardlinked_outputs() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -11900,7 +10530,6 @@ mod tests {
         assert_eq!(fs::symlink_metadata(&store_blob).unwrap().nlink(), 2);
     }
 
-    #[cfg(unix)]
     #[test]
     fn bypassed_explicit_output_flag_does_not_unlink_user_readonly_file() {
         use std::os::unix::fs::PermissionsExt;
@@ -11930,7 +10559,7 @@ mod tests {
 
     #[test]
     fn exec_hardlink_eligibility_matches_only_build_scripts_and_proc_macros() {
-        let t = if cfg!(windows) { "C:/t" } else { "/t" };
+        let t = "/t";
         let eligible_with = |flags: &str, rel: &str, exec: bool, has_cargo_bin_name: bool| {
             let cmd = format!("{flags} --emit=dep-info,link --out-dir {t}/debug/deps src/lib.rs");
             let inv = parse_invocation(&cmd).unwrap();
@@ -11949,7 +10578,6 @@ mod tests {
         let bs_plain = "--crate-name build_script_build --crate-type bin";
         assert!(eligible(bs_plain, "build_script_build", true));
         assert!(!eligible(bs_plain, "build_script_build", false));
-        assert!(!eligible(bs_plain, "build_script_build.pdb", true));
         assert!(!eligible(bs_plain, "build_script_build.dSYM/Contents/Resources/DWARF/build_script_build", true));
 
         let bs_hashed = "--crate-name build_script_custom --crate-type bin -C extra-filename=-a1b2c3";
@@ -11985,7 +10613,7 @@ mod tests {
 
     #[test]
     fn final_links_are_what_no_crate_is_built_on() {
-        let t = if cfg!(windows) { "C:/t" } else { "/t" };
+        let t = "/t";
         let final_link = |unit: &str, emit: &str| {
             parse_invocation(&format!("{unit} --emit={emit} --out-dir {t}/debug/deps src/lib.rs")).unwrap().links_final_artifact()
         };
@@ -12095,77 +10723,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(windows))]
-    fn cross_msvc_linker_default_respects_explicit_codegen_options() {
-        let f = Fixture::new("msvc-linker");
-        let lib = f.cmdline() + " --target=x86_64-pc-windows-msvc";
-        let bin = lib.replace("--crate-type lib", "--crate-type bin");
-        let step = |cmdline: &str| {
-            let args = args(cmdline);
-            let inv = Invocation::parse(args.iter().map(String::as_str)).unwrap();
-            let mut extra = Vec::new();
-            assert_eq!(link_step(&f.ctx, &inv, &args, &mut extra), None);
-            extra
-        };
-        assert!(step(&lib).is_empty());
-        assert_eq!(step(&bin), ["-Clinker=rust-lld"]);
-        for option in [
-            "-Clinker=lld-link", "-C linker=lld-link", "--codegen=linker=lld-link", "--codegen linker=lld-link",
-            "-Clinker-flavor=msvc", "-C linker-flavor=msvc", "--codegen=linker-flavor=msvc", "--codegen linker-flavor=msvc",
-        ] {
-            assert!(step(&format!("{bin} {option}")).is_empty(), "{option}");
-        }
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn msvc_host_links_write_no_pdb_and_reproducible_stamps() {
-        let f = Fixture::new("msvc-host-link");
-        let step = |cmdline: &str| {
-            let args = args(cmdline);
-            let inv = Invocation::parse(args.iter().map(String::as_str)).unwrap();
-            let mut extra = Vec::new();
-            assert_eq!(link_step(&f.ctx, &inv, &args, &mut extra), None);
-            extra.join(" ")
-        };
-        let lib = f.cmdline();
-        let proc_macro = lib.replace("--crate-type lib", "--crate-type proc-macro") + " -C strip=debuginfo";
-        let script = lib.replace("--crate-type lib", "--crate-type bin").replace("--crate-name foo", "--crate-name build_script_build")
-            + " -C strip=debuginfo";
-        let flags = "-Clink-arg=/DEBUG:NONE -Clink-arg=/Brepro";
-        if !HOST_TARGET.ends_with("-windows-msvc") {
-            assert_eq!(step(&proc_macro), "");
-            return;
-        }
-        assert_eq!(step(&proc_macro), flags);
-        assert_eq!(step(&script), flags);
-        for linker in ["-C linker=rust-lld.exe", "-Clinker=C:/VS/bin/link.exe", "-C linker=lld-link", "-C linker-flavor=msvc"] {
-            assert_eq!(step(&format!("{script} {linker}")), flags, "{linker}");
-        }
-        // Debug info asked for, a library, an executable that ships, another linker.
-        assert_eq!(step(&script.replace(" -C strip=debuginfo", " -C debuginfo=2")), "");
-        assert_eq!(step(&lib), "");
-        assert_eq!(step(&script.replace("build_script_build", "app")), "");
-        for linker in ["-C linker=x86_64-w64-mingw32-gcc", "-C linker-flavor=gnu-lld", "-Clinker=C:/tools/my-linker.exe"] {
-            assert_eq!(step(&format!("{script} {linker}")), "", "{linker}");
-        }
-        assert_eq!(step(&format!("{script} --target x86_64-pc-windows-gnu")), "");
-    }
-
-    #[test]
-    fn msvc_objects_are_named_from_a_fixed_directory() {
-        let f = Fixture::new("msvc-objname");
-        let remap = |cmdline: &str, remap: bool| msvc_object_dir_remap(&parse_invocation(cmdline).unwrap(), remap);
-        let msvc = f.cmdline() + " --target x86_64-pc-windows-msvc";
-        let out_dir = format!("{}/release/deps", f.paths.target_dir);
-        assert_eq!(remap(&msvc, true), Some(format!("--remap-path-prefix={out_dir}=/forge-objects")));
-        // Real paths asked for, or another target.
-        assert_eq!(remap(&msvc, false), None);
-        assert_eq!(remap(&(f.cmdline() + " --target x86_64-unknown-linux-gnu"), true), None);
-        assert_eq!(remap(&(f.cmdline() + " --target x86_64-pc-windows-gnu"), true), None);
-    }
-
-    #[test]
     #[cfg(target_os = "macos")]
     fn link_steps_use_what_the_front_end_found() {
         let mut f = Fixture::new("linkstep");
@@ -12224,34 +10781,15 @@ mod tests {
     }
 
     #[test]
-    fn rustdoc_defaults_cross_msvc_doctests_to_rust_lld() {
-        let flags = |host, command: &str| rustdoc_linker_flags(host, command.split_whitespace());
-        let host = "aarch64-apple-darwin";
-        let target = "--target=x86_64-pc-windows-msvc";
-        let doctest = format!("--test {target}");
-        assert_eq!(flags(host, &doctest), ["-Clinker=rust-lld"]);
-        assert!(flags(host, target).is_empty());
-        assert!(flags("x86_64-pc-windows-gnu", &doctest).is_empty());
-        for option in [
-            "-Clinker=lld-link",
-            "-C linker=lld-link",
-            "--codegen=linker-flavor=msvc",
-            "--codegen linker_flavor=msvc",
-        ] {
-            assert!(flags(host, &format!("{doctest} {option}")).is_empty(), "{option}");
-        }
-    }
-
-    #[test]
     fn rustdoc_argfiles_are_read_as_rustdoc_reads_them() {
         let dir = crate::private_tmp::PrivateDir::new("rustdoc-argfile-test").unwrap();
         let at = |name: &str| OsString::from(format!("@{}", dir.path().join(name).display()));
         let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
-        // As Cargo writes it: one argument a line, here with Windows line
-        // ends, an empty argument, and a line that is not expanded again.
-        fs::write(dir.path().join("cargo"), "--test\r\nsrc/lib.rs\n--target\nx86_64-pc-windows-msvc\n\n@nested\n").unwrap();
+        // As Cargo writes it: one argument a line, here with a CRLF line
+        // end, an empty argument, and a line that is not expanded again.
+        fs::write(dir.path().join("cargo"), "--test\r\nsrc/lib.rs\n--target\nx86_64-unknown-linux-musl\n\n@nested\n").unwrap();
         fs::write(dir.path().join("more"), "--cfg\ndocsrs").unwrap();
-        let cargo = ["--test", "src/lib.rs", "--target", "x86_64-pc-windows-msvc", "", "@nested"];
+        let cargo = ["--test", "src/lib.rs", "--target", "x86_64-unknown-linux-musl", "", "@nested"];
         assert_eq!(expand_rustdoc_argfiles(&[at("cargo")]), Some(os(&cargo)));
         // Each one, in place, among other arguments.
         let mixed = [os(&["-Zunstable-options"]), vec![at("more")], os(&["--edition=2021"]), vec![at("cargo")]].concat();
@@ -12263,7 +10801,7 @@ mod tests {
         // The options Forge reads are in the file.
         let args = expand_rustdoc_argfiles(&[at("cargo")]).unwrap();
         let host = "aarch64-apple-darwin";
-        assert_eq!(rustdoc_linker_flags(host, args.iter().map(|arg| arg.to_str().unwrap())), ["-Clinker=rust-lld"]);
+        assert_eq!(rustdoc_linker_flags(host, args.iter().map(|arg| arg.to_str().unwrap())), MUSL_LINKER_FLAGS);
 
         // A file Forge writes reads back the same.
         let (written, arg) = write_rustdoc_argfile(&args).unwrap();
@@ -12284,10 +10822,12 @@ mod tests {
         let lib = f.cmdline();
         let bin = lib.replace("--crate-type lib", "--crate-type bin");
         let test_bin = format!("{lib} --test");
-        let cross_unwind = Ctx { cross: true, unwind: true, ..f.ctx.clone() };
-        let cross_abort = Ctx { cross: true, unwind: false, ..f.ctx.clone() };
+        let hosts = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"];
+        let targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
 
-        for target in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+        for (host, target) in hosts.into_iter().flat_map(|host| targets.map(|target| (host, target))) {
+            let cross_unwind = Ctx { cross: true, unwind: true, host: host.into(), ..f.ctx.clone() };
+            let cross_abort = Ctx { cross: true, unwind: false, host: host.into(), ..f.ctx.clone() };
             assert!(supported_target(target), "{target} must be accepted");
             let t_lib = format!("{lib} --target {target}");
             let t_bin = format!("{bin} --target {target}");
@@ -12368,6 +10908,7 @@ mod tests {
         }
 
         // Non-musl Linux targets and host binaries are untouched.
+        let cross_abort = Ctx { cross: true, unwind: false, ..f.ctx.clone() };
         let pick_default = |cmdline: &str| {
             let a = args(cmdline);
             let inv = Invocation::parse(a.iter().map(String::as_str)).unwrap();
@@ -12378,7 +10919,6 @@ mod tests {
         assert!(pick_default(&bin).is_empty());
         assert!(pick_default(&format!("{bin} --target x86_64-unknown-linux-gnu")).is_empty());
         assert!(pick_default(&format!("{bin} --target aarch64-unknown-linux-gnu")).is_empty());
-        assert!(pick_default(&format!("{bin} --target aarch64-linux-android")).is_empty());
     }
 
     #[test]
@@ -12446,8 +10986,6 @@ mod tests {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let std = args(&["--crate-name", "std", "/h/.rustup/tc/lib/rustlib/src/rust/library/std/src/lib.rs", "-Zforce-unstable-if-unmarked"]);
         assert_eq!(rust_src_root(&std), Some("/h/.rustup/tc/lib/rustlib/src/rust"));
-        let win = args(&["C:\\tc\\lib\\rustlib\\src\\rust\\library\\core\\src\\lib.rs"]);
-        assert_eq!(rust_src_root(&win), Some("C:\\tc\\lib\\rustlib\\src\\rust"));
         assert_eq!(rust_src_root(&args(&["src/main.rs"])), None);
     }
 
@@ -12557,7 +11095,7 @@ mod tests {
         let compiler = [String::from("rustc")];
         let extra = ["-Zcodegen-backend=/plugin.dylib".to_string()];
         let ran = |args: &[String]| -> Vec<String> {
-            command(&compiler, args, &extra, None, false).get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+            command(&compiler, args, &extra, None).get_args().map(|a| a.to_string_lossy().into_owned()).collect()
         };
         assert_eq!(ran(&args("a.rs")), ["a.rs", "-Zcodegen-backend=/plugin.dylib"]);
         assert_eq!(ran(&args("a.rs -- b.rs")), ["a.rs", "-Zcodegen-backend=/plugin.dylib", "--", "b.rs"]);
@@ -12573,9 +11111,6 @@ mod tests {
             if matches!(flag, "--print" | "--explain" | "-o") {
                 continue;
             }
-            // `parse` declines an `--out-dir` that is not absolute, and the
-            // table's sample is not one on Windows: use the fixture's.
-            let value = if flag == "--out-dir" { f.paths.out_dir.as_str() } else { value };
             let cmd = format!("{base} {flag} {value}");
             let inv = parse_invocation(&cmd).unwrap_or_else(|| panic!("`{flag} {value}` is a compilation"));
             assert!(!inv.hashed.contains(&("input", value)), "`{flag}` reads `{value}` as its value, not as the input: {:?}", inv.hashed);
@@ -12649,20 +11184,14 @@ mod tests {
         let mut f = Fixture::new("sysroot-o3-spellings");
         f.ctx.no_store = true;
         let seen = f.dir.join("seen.txt");
-        let (compiler, prefix): (Vec<String>, Vec<String>) = if cfg!(windows) {
-            let script = f.dir.join("fake-rustc.cmd");
-            fs::write(&script, "@echo off\r\n> \"%~dp0seen.txt\" echo %*\r\n").unwrap();
-            (vec![script.to_string_lossy().into_owned()], Vec::new())
-        } else {
-            (
-                vec!["/bin/sh".into()],
-                vec![
-                    "-c".into(),
-                    format!("printf '%s\\n' \"$@\" > '{}'", seen.display()),
-                    "sh".into(),
-                ],
-            )
-        };
+        let (compiler, prefix): (Vec<String>, Vec<String>) = (
+            vec!["/bin/sh".into()],
+            vec![
+                "-c".into(),
+                format!("printf '%s\\n' \"$@\" > '{}'", seen.display()),
+                "sh".into(),
+            ],
+        );
         let marker = f.dir.join("llvm.marker");
         let base = f.cmdline();
         let run_with = |cmd: &str| {
@@ -12834,14 +11363,14 @@ mod tests {
 
             // Cross targets on a Linux GNU host do not trigger native GNU lld injection.
             let other_gnu = if host.starts_with("aarch64-") { "x86_64-unknown-linux-gnu" } else { "aarch64-unknown-linux-gnu" };
-            for cross_target in [other_gnu, "aarch64-unknown-linux-musl", "x86_64-pc-windows-msvc", "wasm32-unknown-unknown", "wasm32-wasip2"] {
+            for cross_target in [other_gnu, "aarch64-unknown-linux-musl"] {
                 assert_eq!(pick(&base_ctx, None, &format!("{bin} --target {cross_target}")), (None, Vec::new()), "{host} -> {cross_target}");
                 assert_eq!(pick(&disable_rustc, None, &format!("{bin} --target {cross_target}")), (None, Vec::new()), "{host} disable_rustc -> {cross_target}");
             }
         }
 
         // Non-Linux-GNU hosts never trigger native Linux GNU lld injection (even when targeting Linux GNU).
-        for non_linux_host in ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-unknown-linux-musl"] {
+        for non_linux_host in ["aarch64-apple-darwin", "aarch64-unknown-linux-musl"] {
             let ctx = Ctx { host: non_linux_host.into(), sysroot: Some(sysroot.clone()), ..f.ctx.clone() };
             assert_eq!(pick(&ctx, None, &bin), (None, Vec::new()), "{non_linux_host}");
             assert_eq!(pick(&ctx, None, &format!("{bin} --target aarch64-unknown-linux-gnu")), (None, Vec::new()), "{non_linux_host} cross");
@@ -12950,52 +11479,28 @@ mod tests {
     }
 
     #[test]
-    fn stable_llvm_never_enables_remap_cwd_prefix_or_rustc_bootstrap() {
-        let f = Fixture::new("stable-llvm-no-bootstrap");
-        let stable_ctx = Ctx {
-            rustc_bootstrap: true,
-            rustc_nightly: false,
-            allow_unstable_remap: true,
-            ..f.ctx.clone()
-        };
-        let nightly_ctx = Ctx {
-            rustc_bootstrap: false,
-            rustc_nightly: true,
-            allow_unstable_remap: true,
-            ..f.ctx.clone()
-        };
-        // Stable + `--llvm` (`uses_forge == false`): NEVER enables `-Zremap-cwd-prefix`.
-        assert!(!stable_ctx.can_use_remap_cwd_prefix(false));
-        // Stable + Forge plugin (`uses_forge == true` and `rustc_bootstrap == true`): allowed.
-        assert!(stable_ctx.can_use_remap_cwd_prefix(true));
-        // Stable + Forge plugin when bootstrap is off: disallowed.
-        let stable_no_boot = Ctx { rustc_bootstrap: false, ..stable_ctx.clone() };
-        assert!(!stable_no_boot.can_use_remap_cwd_prefix(true));
-        // Nightly: allowed for both Forge and `--llvm` without RUSTC_BOOTSTRAP.
-        assert!(nightly_ctx.can_use_remap_cwd_prefix(false));
-        assert!(nightly_ctx.can_use_remap_cwd_prefix(true));
-        // Disallowed when front-end did not grant unstable remap.
-        let disallowed = Ctx { allow_unstable_remap: false, ..nightly_ctx.clone() };
-        assert!(!disallowed.can_use_remap_cwd_prefix(true));
-        // `-Zthreads` follows `RUSTC_BOOTSTRAP` the same way: on stable, only
-        // the units Forge compiles, which have it for the backend already.
-        assert!(!stable_ctx.can_use_frontend_threads(false));
-        assert!(stable_ctx.can_use_frontend_threads(true));
-        assert!(!stable_no_boot.can_use_frontend_threads(true));
-        assert!(nightly_ctx.can_use_frontend_threads(false));
-        assert!(nightly_ctx.can_use_frontend_threads(true));
+    fn only_a_nightly_rustc_gets_remap_cwd_prefix_and_frontend_threads() {
+        let f = Fixture::new("nightly-only-flags");
+        let nightly = Ctx { rustc_nightly: true, allow_unstable_remap: true, ..f.ctx.clone() };
+        assert!(nightly.can_use_remap_cwd_prefix());
+        assert!(nightly.can_use_frontend_threads());
+        let release = Ctx { rustc_nightly: false, ..nightly.clone() };
+        assert!(!release.can_use_remap_cwd_prefix());
+        assert!(!release.can_use_frontend_threads());
+        let disallowed = Ctx { allow_unstable_remap: false, ..nightly };
+        assert!(!disallowed.can_use_remap_cwd_prefix());
     }
 
     /// The `-Zthreads` and `RUSTC_BOOTSTRAP` each unit's rustc gets.
-    #[cfg(unix)]
     #[test]
-    fn stable_frontend_threads_only_where_forge_sets_rustc_bootstrap() {
-        let mut f = Fixture::new("stable-frontend-threads");
+    fn frontend_threads_go_to_every_large_unit_of_a_nightly_rustc() {
+        let mut f = Fixture::new("frontend-threads");
         f.ctx.no_store = true;
         f.ctx.threads = Some("4".into());
         f.ctx.llvm_threads = Some("4".into());
         f.ctx.adaptive_threads = true;
-        let stable = Ctx { rustc_nightly: false, rustc_bootstrap: true, ..f.ctx.clone() };
+        let release = Ctx { rustc_nightly: false, ..f.ctx.clone() };
+        let nightly = Ctx { rustc_nightly: true, ..f.ctx.clone() };
         let seen = f.dir.join("seen.txt");
         let compiler = vec!["/bin/sh".to_string()];
         let script = format!("printf '%s\\n' \"RUSTC_BOOTSTRAP=${{RUSTC_BOOTSTRAP-}}\" \"$@\" > '{}'", seen.display());
@@ -13016,26 +11521,14 @@ mod tests {
         let boot = |v: &str| format!("RUSTC_BOOTSTRAP={v}");
         // Forge adds nothing to what the tests were started with.
         let inherited = std::env::var("RUSTC_BOOTSTRAP").unwrap_or_default();
-        // A unit Forge compiles on stable: `RUSTC_BOOTSTRAP=1` for the
-        // backend, and the build's threads with it.
-        assert_eq!(run(&stable, &big, true), (boot("1"), vec!["-Zthreads=4".to_string()]));
-        // A unit LLVM compiles on stable: neither, whatever the front-end said.
-        assert_eq!(run(&stable, &big, false), (boot(&inherited), vec![]));
-        // A check (metadata only) on stable: neither.
-        let check = big.replace("--emit=dep-info,metadata,link", "--emit=dep-info,metadata");
-        assert_eq!(run(&stable, &check, false), (boot(&inherited), vec![]));
+        assert_eq!(run(&release, &big, false), (boot(&inherited), vec![]));
+        assert_eq!(run(&release, &big, true), (boot(&inherited), vec![]));
         // A crate with less than 150 kB of source keeps one thread (#1235).
         let small = f.dir.join("small/src/lib.rs");
         fs::create_dir_all(small.parent().unwrap()).unwrap();
         fs::write(&small, "pub fn f() {}\n").unwrap();
         let small_cmd = big.replace("/reg/foo-1.2.3/src/lib.rs", small.to_str().unwrap());
-        assert_eq!(run(&stable, &small_cmd, true), (boot("1"), vec![]));
-        // Without `__FORGE_RUSTC_BOOTSTRAP` (`RUSTC_BOOTSTRAP=-1` clears it,
-        // and the threads, in `Ctx::from_env`): no `-Zthreads` either.
-        let no_bootstrap = Ctx { rustc_bootstrap: false, ..stable.clone() };
-        assert_eq!(run(&no_bootstrap, &big, true).1, Vec::<String>::new());
-        // Nightly: every unit, without `RUSTC_BOOTSTRAP`.
-        let nightly = Ctx { rustc_nightly: true, rustc_bootstrap: false, ..f.ctx.clone() };
+        assert_eq!(run(&nightly, &small_cmd, true), (boot(&inherited), vec![]));
         assert_eq!(run(&nightly, &big, false), (boot(&inherited), vec!["-Zthreads=4".to_string()]));
         assert_eq!(run(&nightly, &big, true), (boot(&inherited), vec!["-Zthreads=4".to_string()]));
     }
@@ -13223,43 +11716,14 @@ mod tests {
     }
 
     #[test]
-    fn s3_env_vars_are_not_hashed_and_target_cpu_native_is_detected() {
-        for name in [
-            "FORGE_STORE_S3_BUCKET",
-            "FORGE_STORE_S3_REGION",
-            "FORGE_STORE_S3_ENDPOINT",
-            "FORGE_STORE_S3_PREFIX",
-            "FORGE_STORE_S3_PATH_STYLE",
-            "FORGE_STORE_S3_READ_ONLY",
-            "FORGE_STORE_S3_ALLOW_HTTP",
-            "FORGE_STORE_S3_TIMEOUT_SECS",
-            "FORGE_STORE_S3_ACCESS_KEY_ID",
-            "FORGE_STORE_S3_SECRET_ACCESS_KEY",
-            "FORGE_STORE_S3_SESSION_TOKEN",
-        ] {
-            assert!(!tracks_env(name), "{name} must never enter cache keys");
-        }
+    fn only_linked_crate_types_are_link_units_and_aws_variables_stay_out_of_k1() {
         // AWS_* is also not unconditionally tracked in k1 (only tracked in k2
         // when rustc explicitly emits `# env-dep:AWS_*` via env!/option_env!).
         for name in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION", "AWS_DEFAULT_REGION"] {
             assert!(!tracks_env(name), "{name} should not enter k1 unconditionally");
         }
 
-        let out_dir = if cfg!(windows) { r"C:\tmp\out" } else { "/tmp/out" };
-        let is_native = |extra: &[&str]| {
-            let mut args = vec!["--crate-name", "demo", "--emit=dep-info,link", "--out-dir", out_dir, "src/lib.rs"];
-            args.extend_from_slice(extra);
-            Invocation::parse(args).unwrap().is_target_cpu_native()
-        };
-        assert!(!is_native(&[]));
-        assert!(!is_native(&["-C", "target-cpu=x86-64-v3"]));
-        assert!(is_native(&["-C", "target-cpu=native"]));
-        assert!(is_native(&["-C", "target_cpu=native"]));
-        assert!(is_native(&["-Ctarget-cpu=native"]));
-        assert!(is_native(&["--codegen=target-cpu=native"]));
-        assert!(!is_native(&["-C", "target-cpu=native", "-C", "target-cpu=generic"]));
-        assert!(is_native(&["-C", "target-cpu=generic", "-C", "target-cpu=native"]));
-
+        let out_dir = "/tmp/out";
         // Verify non-link units (rlib/lib/rmeta) vs linked units (bin/dylib/proc-macro/test).
         let is_link = |extra: &[&str]| {
             let mut args = vec!["--crate-name", "demo", "--out-dir", out_dir, "src/lib.rs"];

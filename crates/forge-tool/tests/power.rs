@@ -1,6 +1,5 @@
 //! `forge` with a stand-in for cargo: what it is told, and what the wrapper
 //! gives the rustc it runs.
-#![cfg(unix)]
 
 mod common;
 
@@ -365,7 +364,6 @@ echo $$ >> "$LOG.cargo"
 }
 
 /// Not a test of its own: a rustc that takes what tokens it can for a while.
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 #[test]
 fn helper_takes_tokens() {
     use std::io::{Read, Write};
@@ -383,7 +381,6 @@ fn helper_takes_tokens() {
     fs::write(log, format!("{fifo} {tokens}")).unwrap();
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 #[test]
 fn a_jobserver_from_outside_bounds_the_threads_too() {
     use std::io::Write;
@@ -427,7 +424,6 @@ export CARGO_MAKEFLAGS="${MAKEFLAGS:--j --jobserver-fds=8,9 --jobserver-auth=8,9
 
 /// Not a test of its own: a rustc that takes the one token of a pipe, and
 /// gives it back.
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 #[test]
 fn helper_takes_the_token_of_a_pipe() {
     use std::io::{Read, Write};
@@ -444,7 +440,6 @@ fn helper_takes_the_token_of_a_pipe() {
     fs::write(log, token).unwrap();
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 #[test]
 fn a_pipe_from_outside_is_a_jobserver_while_it_is_open() {
     use std::io::{Read, Write};

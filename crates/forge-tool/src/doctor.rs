@@ -49,17 +49,11 @@ impl fmt::Display for Check {
 /// The first `name` on PATH that can be run.
 fn on_path(name: &str) -> Option<PathBuf> {
     let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH")?).collect();
-    #[cfg(unix)]
-    return crate::native_cache::find(&dirs, name.as_ref());
-    #[cfg(not(unix))]
-    dirs.iter().map(|d| d.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).find(|p| p.is_file())
+    crate::native_cache::find(&dirs, name.as_ref())
 }
 
 fn path_hint(dir: &Path) -> String {
     let dir = dir.display();
-    if cfg!(windows) {
-        return format!("$env:Path = \"{dir};$env:Path\"");
-    }
     let shell = std::env::var("SHELL").unwrap_or_default();
     match shell.rsplit('/').next() {
         Some("fish") => format!("fish_add_path --move {dir}"),
@@ -76,7 +70,7 @@ pub fn install_hint(toolchain: &str) -> String {
 pub fn forge_on_path() -> Option<Check> {
     const WHAT: &str = "PATH";
     let bin = store::forge_home().join("bin");
-    let installed = bin.join(format!("forge{}", std::env::consts::EXE_SUFFIX));
+    let installed = bin.join("forge");
     let installed_here = installed.is_file();
     let same = |a: &Path, b: &Path| a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b));
     let running = |found: &Path| std::env::current_exe().is_ok_and(|exe| same(found, &exe));
@@ -97,14 +91,6 @@ pub fn forge_on_path() -> Option<Check> {
     })
 }
 
-/// ccache, for the C and C++ of build scripts, or the built-in cache that
-/// takes its place (see `native_cache.rs`).
-#[cfg(not(unix))]
-pub fn ccache() -> Option<Check> {
-    None
-}
-
-#[cfg(unix)]
 pub fn ccache() -> Option<Check> {
     const WHAT: &str = "ccache";
     let built_in = |why: &str| Check::new(Level::Pass, WHAT, format!("{why}: C and C++ objects are cached in {}", crate::native_objects::default_root().display()));
@@ -129,7 +115,7 @@ fn toolchain(tc: &Result<Toolchain, String>, marker: Option<&Marker>) -> Check {
     const WHAT: &str = "toolchain";
     let install = format!(
         "rustup toolchain install {}, then build the plugin and run `forge setup`",
-        crate::self_update::STABLE_TOOLCHAIN
+        crate::build_info::BuildInfo::current().toolchain.as_deref().unwrap_or("nightly")
     );
     // Whatever a build gets instead: the plugin's toolchain is broken.
     if let Some(pinned) = marker.and_then(|m| m.toolchain.as_deref())
@@ -160,7 +146,7 @@ fn toolchain(tc: &Result<Toolchain, String>, marker: Option<&Marker>) -> Check {
     if let Some(why) = front::host_mismatch(tc.host()) {
         return Check::new(Level::Fail, WHAT, format!("{found}: {why}")).fix(install);
     }
-    let floating = matches!(name.as_str(), "nightly" | "stable" | "beta");
+    let floating = name == "nightly";
     if (matches!(tc.source, Source::Marker | Source::Project) && !floating) || tc.source.chosen() {
         return Check::new(Level::Pass, WHAT, found);
     }
@@ -244,15 +230,6 @@ fn foreign_remove_cmd(foreign: &Path) -> String {
     }
 }
 
-/// How to get a plugin when none is installed: the `forge setup` of a
-/// release downloads its own; a build from source has none to download.
-fn missing_plugin_fix(channel: &str) -> &'static str {
-    match channel {
-        "stable" | "nightly" => "forge setup   # downloads this release's backend and checks it",
-        _ => BUILD_PLUGIN,
-    }
-}
-
 const BUILD_PLUGIN: &str = "cargo build --release -p rustc_codegen_forge -p forge-tool && target/release/forge setup   # in Forge's checkout";
 
 fn plugin(tc: &Result<Toolchain, String>, plugin: Option<&Path>, marker: Option<&Marker>, others: &[PathBuf]) -> Check {
@@ -262,7 +239,7 @@ fn plugin(tc: &Result<Toolchain, String>, plugin: Option<&Path>, marker: Option<
         return match std::env::var_os("FORGE_BACKEND") {
             Some(p) => Check::new(Level::Fail, WHAT, format!("FORGE_BACKEND: {} is not a file", Path::new(&p).display())).fix(build),
             None => Check::new(Level::Fail, WHAT, "not installed: everything is compiled with LLVM")
-                .fix(missing_plugin_fix(&crate::self_update::BuildInfo::current().channel)),
+                .fix(BUILD_PLUGIN),
         };
     };
     let path = plugin.display();
@@ -343,42 +320,11 @@ fn store_check(resolved: &ResolvedStore, target: Option<&Path>) -> Check {
     }
 }
 
-/// Is this process an x64 one that Rosetta runs on Apple silicon?
-/// `__FORGE_ROSETTA=0|1` decides instead, for the tests.
-fn under_rosetta() -> bool {
-    match std::env::var("__FORGE_ROSETTA").as_deref() {
-        Ok("0") => false,
-        Ok("1") => true,
-        _ => translated(),
-    }
-}
-
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-fn translated() -> bool {
-    let mut translated: libc::c_int = 0;
-    let mut len = std::mem::size_of::<libc::c_int>();
-    // SAFETY: the name is NUL-terminated and `translated` is `len` bytes.
-    let ok = unsafe {
-        libc::sysctlbyname(c"sysctl.proc_translated".as_ptr(), (&raw mut translated).cast(), &mut len, std::ptr::null_mut(), 0)
-    };
-    ok == 0 && translated == 1
-}
-
-#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
-fn translated() -> bool {
-    false
-}
-
 /// The machine `forge` runs on, and what loads the plugin there.
-fn host(host: &str, plugin: &str, rosetta: bool) -> Check {
+fn host(host: &str, plugin: &str) -> Check {
     const WHAT: &str = "host";
     if wrapper::is_linux_host(host) {
         Check::new(Level::Pass, WHAT, format!("{host}: native Linux host, rustc loads {plugin}"))
-    } else if rosetta {
-        // rustup's default host is x64 on Apple silicon: its toolchains, and
-        // the `forge` they build, work but run translated.
-        Check::new(Level::Warn, WHAT, format!("{host} under Rosetta: rustc loads {plugin}, translated and slower than native"))
-            .fix("rustup set default-host aarch64-apple-darwin, reinstall the toolchains, then rebuild Forge and run `forge setup`")
     } else if wrapper::host_supported(host) {
         Check::new(Level::Pass, WHAT, format!("{host}: rustc loads {plugin}"))
     } else {
@@ -395,65 +341,6 @@ fn linux_linker(host: &str, cc: Option<&Path>) -> Option<Check> {
         Some(cc) => Check::new(Level::Pass, WHAT, cc.display().to_string()),
         None => Check::new(Level::Fail, WHAT, "no `cc` on PATH: rustc cannot link executables, build scripts or proc-macros")
             .fix("install a C toolchain (Debian/Ubuntu: apt install gcc libc6-dev; Fedora: dnf install gcc; Alpine: apk add gcc musl-dev)"),
-    })
-}
-
-/// Windows x64 hosts: the backend is opt-in there.
-fn windows(host: &str, enabled: bool) -> Option<Check> {
-    const WHAT: &str = "windows";
-    wrapper::is_experimental_windows(host).then(|| {
-        if enabled {
-            return Check::new(Level::Pass, WHAT, "FORGE_EXPERIMENTAL_WINDOWS=1");
-        }
-        let found = format!("FORGE_EXPERIMENTAL_WINDOWS is not 1: everything for {host} is compiled with LLVM");
-        Check::new(Level::Fail, WHAT, found).fix(format!("{}: $env:FORGE_EXPERIMENTAL_WINDOWS = \"1\"", wrapper::WINDOWS_OPT_IN))
-    })
-}
-
-/// The wasm32 targets whose standard library the toolchain in `sysroot`
-/// has (`rustup target add`), by name.
-fn wasm_stds(sysroot: &Path) -> Vec<String> {
-    let rustlib = sysroot.join("lib/rustlib");
-    let mut found: Vec<String> = std::fs::read_dir(&rustlib)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|target| wrapper::is_wasm32(target) && rustlib.join(target).join("lib").is_dir())
-        .collect();
-    found.sort();
-    found
-}
-
-/// WASI 0.2 (`wasm32-wasip2`): its standard library is installed apart
-/// from the other wasm32 targets', and what it links is a component, which
-/// Node's WASI (the runner of `wasm32-wasip1` modules) refuses. `stds` are
-/// the wasm32 standard libraries of the toolchain rustup names `toolchain`.
-/// Not reported when nothing shows that WebAssembly is built here: no
-/// wasm32 standard library and no `wasmtime`.
-fn wasip2(toolchain: Option<&str>, stds: &[String], wasmtime: Option<&Path>) -> Option<Check> {
-    const WHAT: &str = "wasip2";
-    const TARGET: &str = "wasm32-wasip2";
-    let installed = stds.iter().any(|target| target == TARGET);
-    Some(match (installed, wasmtime) {
-        (true, Some(wasmtime)) => Check::new(Level::Pass, WHAT, format!("{TARGET} standard library installed; {} runs its components", wasmtime.display())),
-        (true, None) => Check::new(
-            Level::Warn,
-            WHAT,
-            format!("{TARGET} standard library installed, but no `wasmtime` on PATH: its components are built and cannot be run here (Node's WASI only runs wasm32-wasip1 modules)"),
-        )
-        .fix("install wasmtime (https://wasmtime.dev), or set `target.wasm32-wasip2.runner` in a cargo config"),
-        (false, None) if stds.is_empty() => return None,
-        (false, _) => {
-            let seen = match (stds.is_empty(), wasmtime) {
-                (false, _) => format!("the toolchain has {}", stds.join(", ")),
-                (true, Some(wasmtime)) => format!("`wasmtime` is {}", wasmtime.display()),
-                (true, None) => unreachable!("handled above"),
-            };
-            let toolchain = toolchain.map(|name| format!(" --toolchain {name}")).unwrap_or_default();
-            Check::new(Level::Pass, WHAT, format!("no {TARGET} standard library ({seen}): `--target {TARGET}` does not build until it is installed"))
-                .fix(format!("rustup target add{toolchain} {TARGET}"))
-        }
     })
 }
 
@@ -478,7 +365,7 @@ pub fn run(args: &[String]) -> i32 {
     let others: Vec<PathBuf> = plugins.into_iter().filter(|p| found.as_ref() != Some(p)).collect();
     let marker = found.as_deref().and_then(Marker::read);
     let mut checks: Vec<Check> = forge_on_path().into_iter().collect();
-    checks.push(host(HOST_TARGET, front::plugin_file_name(std::env::consts::OS), under_rosetta()));
+    checks.push(host(HOST_TARGET, front::plugin_file_name(std::env::consts::OS)));
     checks.push(toolchain(&tc, marker.as_ref()));
     if let (Ok(tc), Ok(dir)) = (&tc, std::env::current_dir()) {
         checks.extend(project(tc, &dir));
@@ -489,11 +376,7 @@ pub fn run(args: &[String]) -> i32 {
         checks.extend(cargo(tc.cargo(), &front::proxy("cargo"), &front::proxy("rustup")));
     }
     checks.push(plugin(&tc, found.as_deref(), marker.as_ref(), &others));
-    checks.extend(windows(HOST_TARGET, wrapper::supported_target(HOST_TARGET)));
     checks.extend(linux_linker(HOST_TARGET, on_path("cc").as_deref()));
-    if let Ok(tc) = &tc {
-        checks.extend(wasip2(tc.name().as_deref(), &wasm_stds(tc.sysroot()), on_path("wasmtime").as_deref()));
-    }
     checks.extend(ccache());
     let cwd = std::env::current_dir().unwrap_or_default();
     let resolved = Store::resolve_root(&cwd);
@@ -522,17 +405,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_release_is_told_that_setup_downloads_its_backend() {
-        for channel in ["stable", "nightly"] {
-            let fix = missing_plugin_fix(channel);
-            assert!(fix.starts_with("forge setup ") && fix.contains("downloads"), "{channel}: {fix}");
-        }
-        for channel in ["dev", "nix"] {
-            assert_eq!(missing_plugin_fix(channel), BUILD_PLUGIN, "{channel}");
-        }
-    }
-
-    #[test]
     fn checks_print_on_one_line_and_the_fix_below() {
         assert_eq!(Check::new(Level::Pass, "store", "here").to_string(), "store      here");
         assert_eq!(Check::new(Level::Warn, "ccache", "no").fix("do").to_string(), "ccache     no\n           do");
@@ -547,104 +419,30 @@ mod tests {
     }
 
     #[test]
-    fn windows_x64_hosts_are_told_to_opt_in() {
-        for host in ["x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"] {
-            let off = windows(host, false).unwrap();
-            assert_eq!(off.level, Level::Fail);
-            assert!(off.to_string().contains("FORGE_EXPERIMENTAL_WINDOWS=1"), "{off}");
-            assert_eq!(windows(host, true).unwrap().level, Level::Pass);
-        }
-        assert!(windows("aarch64-apple-darwin", true).is_none() && windows("aarch64-apple-darwin", false).is_none());
-    }
-
-    #[test]
     fn linux_hosts_are_native_and_need_a_linker() {
         for linux in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
-            let check = host(linux, "librustc_codegen_forge.so", false);
+            let check = host(linux, "librustc_codegen_forge.so");
             assert_eq!(check.level, Level::Pass);
             assert!(check.to_string().contains("native Linux host") && check.to_string().contains(".so"), "{check}");
             assert_eq!(linux_linker(linux, Some(Path::new("/usr/bin/cc"))).unwrap().level, Level::Pass);
             let missing = linux_linker(linux, None).unwrap();
             assert_eq!(missing.level, Level::Fail);
             assert!(missing.to_string().contains("apt install gcc"), "{missing}");
-            // Not opt-in, unlike Windows.
-            assert!(windows(linux, false).is_none());
         }
-        for mac in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
-            assert_eq!(host(mac, "librustc_codegen_forge.dylib", false).level, Level::Pass, "{mac}");
-        }
-        let translated = host("x86_64-apple-darwin", "librustc_codegen_forge.dylib", true);
-        assert_eq!(translated.level, Level::Warn);
-        assert!(translated.to_string().contains("rustup set default-host aarch64-apple-darwin"), "{translated}");
+        assert_eq!(host("aarch64-apple-darwin", "librustc_codegen_forge.dylib").level, Level::Pass);
         assert!(linux_linker("aarch64-apple-darwin", None).is_none());
         for musl in ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"] {
-            let check = host(musl, "librustc_codegen_forge.so", false);
+            let check = host(musl, "librustc_codegen_forge.so");
             assert_eq!(check.level, Level::Pass, "{musl}");
             assert!(check.to_string().contains("native Linux host"), "{check}");
             assert!(linux_linker(musl, None).unwrap().to_string().contains("apk add"));
         }
         for other in ["riscv64gc-unknown-linux-gnu", "i686-unknown-linux-musl"] {
-            let check = host(other, "p", false);
+            let check = host(other, "p");
             assert_eq!(check.level, Level::Fail, "{other}");
             assert!(check.to_string().contains("aarch64-unknown-linux-gnu"), "{check}");
             assert!(linux_linker(other, None).is_none());
         }
-    }
-
-    #[test]
-    fn wasip2_reports_a_missing_standard_library_and_a_missing_wasmtime() {
-        let stds = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
-        let wasmtime = Path::new("/usr/local/bin/wasmtime");
-        // Nothing of WebAssembly here: not a line.
-        assert!(wasip2(Some("nightly-2026-11-13"), &[], None).is_none());
-        assert!(wasip2(None, &[], None).is_none());
-
-        // Installed, with something to run its components.
-        let ready = wasip2(Some("nightly-2026-11-13"), &stds(&["wasm32-unknown-unknown", "wasm32-wasip1", "wasm32-wasip2"]), Some(wasmtime)).unwrap();
-        assert_eq!(ready.level, Level::Pass);
-        assert_eq!(ready.to_string(), "wasip2     wasm32-wasip2 standard library installed; /usr/local/bin/wasmtime runs its components");
-
-        // Installed, nothing to run them.
-        let no_runner = wasip2(Some("nightly-2026-11-13"), &stds(&["wasm32-wasip2"]), None).unwrap();
-        assert_eq!(no_runner.level, Level::Warn);
-        let text = no_runner.to_string();
-        assert!(text.starts_with("wasip2     wasm32-wasip2 standard library installed, but no `wasmtime` on PATH"), "{text}");
-        assert!(text.ends_with("\n           install wasmtime (https://wasmtime.dev), or set `target.wasm32-wasip2.runner` in a cargo config"), "{text}");
-
-        // Not installed where the other wasm32 targets are, or where
-        // `wasmtime` is: how to install it, and not a warning.
-        let other_stds = wasip2(Some("nightly-2026-11-13"), &stds(&["wasm32-unknown-unknown", "wasm32-wasip1"]), None).unwrap();
-        assert_eq!(other_stds.level, Level::Pass);
-        assert_eq!(
-            other_stds.to_string(),
-            "wasip2     no wasm32-wasip2 standard library (the toolchain has wasm32-unknown-unknown, wasm32-wasip1): `--target wasm32-wasip2` does not build until it is installed\n           \
-             rustup target add --toolchain nightly-2026-11-13 wasm32-wasip2"
-        );
-        let only_wasmtime = wasip2(None, &[], Some(wasmtime)).unwrap();
-        assert_eq!(only_wasmtime.level, Level::Pass);
-        assert_eq!(
-            only_wasmtime.to_string(),
-            "wasip2     no wasm32-wasip2 standard library (`wasmtime` is /usr/local/bin/wasmtime): `--target wasm32-wasip2` does not build until it is installed\n           \
-             rustup target add wasm32-wasip2"
-        );
-        // WASI 0.3 is another target.
-        let p3 = wasip2(None, &stds(&["wasm32-wasip3"]), Some(wasmtime)).unwrap();
-        assert!(p3.to_string().contains("no wasm32-wasip2 standard library (the toolchain has wasm32-wasip3)"), "{p3}");
-    }
-
-    #[test]
-    fn the_wasm32_standard_libraries_of_a_toolchain_are_listed() {
-        let dir = store::test_dir("doctor-wasm-stds");
-        assert!(wasm_stds(&dir).is_empty());
-        let rustlib = dir.join("lib/rustlib");
-        for target in ["wasm32-wasip2", "wasm32-unknown-unknown", "aarch64-apple-darwin", "wasm64-unknown-unknown"] {
-            fs::create_dir_all(rustlib.join(target).join("lib")).unwrap();
-        }
-        // A directory rustup left without a library, and a file.
-        fs::create_dir_all(rustlib.join("wasm32-wasip1")).unwrap();
-        fs::write(rustlib.join("wasm32-wasip3"), "").unwrap();
-        assert_eq!(wasm_stds(&dir), ["wasm32-unknown-unknown", "wasm32-wasip2"]);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

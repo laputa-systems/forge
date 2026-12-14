@@ -1,7 +1,6 @@
 //! Multi-worktree hardlink deduplication tests (ingest hard-link-back,
 //! `.rlib` / `.forge-lto` `0444` sharing, build-script executable and
 //! proc-macro `.so`/`.dylib` `0555` sharing, and late-checkout freshness).
-#![cfg(unix)]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -69,11 +68,6 @@ fn supports_reflink(dir: &Path) -> bool {
         let _ = fs::remove_file(&src);
         let _ = fs::remove_file(&dst);
         ok
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = dir;
-        false
     }
 }
 

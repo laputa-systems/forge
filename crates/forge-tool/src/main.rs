@@ -8,23 +8,18 @@
 //! forge <any other cargo command>    # passed to cargo unchanged
 //! forge watch [-x CMD]... [-w PATH]  # run forge commands again when sources change
 //! forge test --fast [-j N] ...       # every test in its own process, in parallel
-//! forge store status | gc | verify | explain | path | config | s3 check  # the shared build store
+//! forge store status | gc | verify | explain | path | config  # the shared build store
 //! forge worktree seed [FROM]         # reuse another worktree's target dir
 //! forge du [DIR]                     # real disk use of a target dir
-//! forge dist [--targets LIST]        # release archives + SHA256SUMS per target
-//! forge cross TARGET [build|test|..] # a cargo command for another target
-//! forge setup [--backend PATH]       # install plugin + binary in ~/.forge (downloads a release's plugin if none)
+//! forge setup [--backend PATH]       # install plugin + binary in ~/.forge
 //! forge doctor                       # check that installation
-//! forge self-update [--version V | --nightly] [--check]  # install a GitHub release
 //! forge --version | -V               # Forge's version, then the wrapped cargo's (-vV: both in full)
-//! forge --forge-version              # Forge's version, commit, channel, toolchains and host
+//! forge --forge-version              # Forge's version, toolchains and host
 //! forge audit [--licenses] [--sbom cyclonedx|spdx]   # RustSec advisories, licenses, SBOM
 //! forge unused [--workspace]         # dependencies no source file names
 //! forge outdated [--root-deps-only]  # newer releases on crates.io
 //! forge size [PATH] [--crates] [--diff BASE]  # what takes the space in a binary (alias: bloat)
 //! forge timings [--html PATH] [-- ARGS]       # where a build's time goes
-//! forge docker init | build          # Dockerfile with cached dependency layers, compiled by Forge
-//! forge docker prepare | cook        # its two steps (recipe.json, then dependencies)
 //! ```
 //!
 //! Forge IR tools (like llc/opt):
@@ -41,10 +36,9 @@
 //! output is stdout.
 
 mod audit;
+mod build_info;
 mod child;
 mod deps;
-mod dist;
-mod docker;
 mod doctor;
 mod explain;
 mod file_lock;
@@ -55,26 +49,19 @@ mod front;
 mod fuzz;
 mod hash;
 mod install;
-#[cfg(unix)]
 mod native_cache;
-#[cfg(unix)]
 mod native_objects;
 mod power;
 mod private_tmp;
-mod s3;
 mod scheduler;
-mod self_update;
 mod semver;
 mod sha256;
 mod size;
-mod sshsig;
 mod store;
 mod test_runner;
 mod timings;
-#[cfg(unix)]
 mod trust;
 mod watch;
-#[cfg(unix)]
 mod worktree;
 mod wrapper;
 
@@ -115,8 +102,7 @@ fn usage_text() -> &'static str {
          usage:\n  forge build | run | test | check | install | doc | clippy ... [cargo args]\n\
          \x20     --llvm       compile with LLVM instead of the Forge backend\n\
          \x20     --unwind     compile the units without panic=abort with Forge too (the default\n\
-         \x20                  unless the profile says panic = \"abort\"; wasm32 units that unwind\n\
-         \x20                  stay on LLVM)\n\
+         \x20                  unless the profile says panic = \"abort\")\n\
          \x20     --no-store   do not read or write the shared store\n\
          \x20     --explain-misses  record what went into the key of each unit stored or reused, and end\n\
          \x20                  with why units were compiled instead of taken from the store (also\n\
@@ -138,7 +124,7 @@ fn usage_text() -> &'static str {
          \x20             [--filter SUBSTR] [--ignored | --include-ignored] [--list] [--no-capture]\n\
          \x20             [--slow SECS] [--build-jobs N]\n\
          \x20                  every test in its own process, in parallel (forge test --fast --help)\n\
-         \x20 forge store status | gc [--older-than AGE] [--max-size N[K|M|G]] [--all] | verify [--dry-run] | path | s3 check\n\
+         \x20 forge store status | gc [--older-than AGE] [--max-size N[K|M|G]] [--all] | verify [--dry-run] | path\n\
          \x20                  AGE: a number of days, or 12h / 2w / 1.5d (default: 30 days)\n\
          \x20 forge store explain PACKAGE[@VERSION]   how the stored variants of a package differ (key records\n\
          \x20                  of --explain-misses builds)\n\
@@ -146,20 +132,11 @@ fn usage_text() -> &'static str {
          \x20 forge store config set --max-size N[K|M|G] | unset --max-size   collect the store after builds\n\
          \x20 forge du [DIR]                     real disk use of a target dir\n\
          \x20 forge worktree seed [FROM] [--force]   clone another worktree's dependencies into target (Unix)\n\
-         \x20 forge dist [--targets LIST] [--out-dir DIR] [--format auto|tar.gz|zip|none] [--dry-run] [--json]\n\
-         \x20                                    build the package for each target (macos-arm64, linux-x64,\n\
-         \x20                                    windows-x64, wasi, all-desktop, a triple...) and pack the\n\
-         \x20                                    release archives with SHA256SUMS (forge dist --help)\n\
-         \x20 forge cross TARGET [build|check|test|...]   that cargo command for the target (linux-x64, wasm32...)\n\
-         \x20 forge setup [--backend PATH | --download | --version TAG | --no-download]\n\
-         \x20                                    install the plugin and forge under ~/.forge; with no plugin,\n\
-         \x20                                    download this release's backend and check its signature\n\
+         \x20 forge setup [--backend PATH]       install the plugin and forge under ~/.forge\n\
          \x20 forge doctor                       check the installation (exits with 1 if it is broken)\n\
-         \x20 forge self-update [--version vX.Y.Z | --nightly] [--check] [--force]\n\
-         \x20                                    install the latest (or that) release from GitHub in ~/.forge\n\
          \x20 forge --version | -V               Forge's version, then the version of the cargo it wraps\n\
          \x20                                    (-vV: both in full, Forge's with its toolchains and host)\n\
-         \x20 forge --forge-version              Forge's version, commit, release channel, toolchains and host\n\
+         \x20 forge --forge-version              Forge's version, toolchains and host\n\
          \x20 forge audit [--lockfile P] [--db DIR] [--no-fetch] [--ignore ID].. [--deny-warnings]\n\
          \x20             [--licenses] [--sbom cyclonedx|spdx] [--sbom-out P] [--json]\n\
          \x20                                  RustSec advisories, licenses and SBOMs for Cargo.lock\n\
@@ -172,15 +149,7 @@ fn usage_text() -> &'static str {
          \x20                                    sections, crates and functions of a binary (alias: bloat;\n\
          \x20                                    builds the project's binary without PATH)\n\
          \x20 forge timings [--release] [--html PATH] [--json] [--top N] [-- cargo build args]\n\
-         \x20                                    build with per-crate timings: store hits, phases, critical path\n\
-         \x20 forge docker init [--target musl|gnu|T] [--base scratch|distroless|alpine|debian] [--bin N]\n\
-         \x20                  [--port P] [--llvm] [--output PATH] [--force]\n\
-         \x20                                    multi-stage Dockerfile + .dockerignore, compiled in the image\n\
-         \x20                                    by the Forge backend (--llvm: by LLVM)\n\
-         \x20 forge docker build [-t TAG] [-f FILE] [--platform P] [--forge-src DIR] [CONTEXT] [-- docker args]\n\
-         \x20 forge docker prepare [--recipe-path recipe.json]   the manifests and lockfile, no sources\n\
-         \x20 forge docker cook [--recipe-path recipe.json] [--release] [--target T] [build args]\n\
-         \x20                  compile the recipe's dependencies only\n\n\
+         \x20                                    build with per-crate timings: store hits, phases, critical path\n\n\
          environment: FORGE_STORE (overrides $FORGE_HOME/config.toml; default ~/.forge/store), FORGE_HOME, FORGE_BACKEND, FORGE_THREADS,\n\
          \x20 FORGE_JOBS (cargo's -j), FORGE_CODEGEN_THREADS (per rustc), FORGE_SCHEDULER=0 (do not\n\
          \x20 share the CPU budget with the other builds of the machine),\n\
@@ -506,7 +475,7 @@ fn toolchain_objdump(target_libdir: &Path) -> Option<PathBuf> {
     let tool = target_libdir
         .parent()?
         .join("bin")
-        .join(format!("llvm-objdump{}", std::env::consts::EXE_SUFFIX));
+        .join("llvm-objdump");
     tool.is_file().then_some(tool)
 }
 
@@ -529,7 +498,7 @@ fn objdump_is_found_beside_the_active_target_libraries() {
     assert_eq!(toolchain_objdump(&libdir), None);
     let bin = target.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let tool = bin.join(format!("llvm-objdump{}", std::env::consts::EXE_SUFFIX));
+    let tool = bin.join("llvm-objdump");
     std::fs::write(&tool, b"").unwrap();
     assert_eq!(toolchain_objdump(&libdir), Some(tool));
     std::fs::remove_dir_all(root).unwrap();
@@ -596,21 +565,6 @@ fn write_output(path: &str, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("cannot write to stdout: {e}"))
 }
 
-/// CPU time of the calling thread (robust against machine load).
-#[cfg(windows)]
-fn thread_cpu_secs() -> f64 {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentThread() -> *mut std::ffi::c_void;
-        fn GetThreadTimes(thread: *mut std::ffi::c_void, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
-    }
-    let (mut created, mut exited, mut kernel, mut user) = (0, 0, 0, 0);
-    // FILETIMEs are pairs of 32-bit words counting 100 ns ticks.
-    unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
-    (kernel + user) as f64 * 1e-7
-}
-
-#[cfg(unix)]
 fn thread_cpu_secs() -> f64 {
     #[repr(C)]
     struct Timespec {
@@ -780,83 +734,24 @@ fn gen_big(n: usize) -> String {
 
 fn rustc_like(arg: &str) -> bool {
     let name = std::path::Path::new(arg).file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if cfg!(windows) {
-        name.eq_ignore_ascii_case("rustc.exe") || name.eq_ignore_ascii_case("clippy-driver.exe")
-    } else {
-        matches!(name, "rustc" | "clippy-driver")
-    }
+    matches!(name, "rustc" | "clippy-driver")
 }
 
 #[test]
 fn wrapper_recognizes_native_compiler_names() {
-    assert!(rustc_like(&format!("bin/rustc{}", std::env::consts::EXE_SUFFIX)));
-    assert_eq!(rustc_like("bin/Rustc.EXE"), cfg!(windows));
-    assert_eq!(rustc_like("bin/CLIPPY-driver.Exe"), cfg!(windows));
-    assert!(!rustc_like("bin/rustc.exe.bak"));
+    assert!(rustc_like("bin/rustc"));
+    assert!(!rustc_like("bin/rustc.bak"));
 }
 
 fn child_exit_code(code: i32) -> ExitCode {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::ExitCodeExt;
-        // ExitStatus::code exposes the DWORD as i32, including NTSTATUS
-        // failures with the high bit set. Preserve all 32 bits for Cargo.
-        ExitCode::from_raw(code as u32)
-    }
-    #[cfg(not(windows))]
-    {
-        ExitCode::from(code.clamp(0, 255) as u8)
-    }
-}
-
-#[cfg(windows)]
-#[test]
-fn child_status_preserves_the_windows_exit_code() {
-    use std::os::windows::process::ExitCodeExt;
-    for raw in [0, 101, 256, 0xc000_0005, 0xc000_0409] {
-        assert_eq!(child_exit_code(raw as i32), ExitCode::from_raw(raw));
-    }
-}
-
-fn dist_or_cross_args(argv: &[String]) -> Option<(&str, Vec<String>)> {
-    match argv {
-        [cmd, rest @ ..] if matches!(cmd.as_str(), "dist" | "cross") => {
-            Some((cmd.as_str(), rest.to_vec()))
-        }
-        [tc, cmd, rest @ ..] if tc.len() > 1 && tc.starts_with('+') && matches!(cmd.as_str(), "dist" | "cross") => {
-            let mut args = Vec::with_capacity(rest.len() + 1);
-            args.push(tc.clone());
-            args.extend(rest.iter().cloned());
-            Some((cmd.as_str(), args))
-        }
-        _ => None,
-    }
-}
-
-#[test]
-fn prefixed_toolchain_reaches_dist_and_cross() {
-    let args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
-    assert_eq!(
-        dist_or_cross_args(&args(&["+nightly-2026-11-13", "dist", "--dry-run"])),
-        Some(("dist", args(&["+nightly-2026-11-13", "--dry-run"])))
-    );
-    assert_eq!(
-        dist_or_cross_args(&args(&["+1.100.1", "cross", "linux-x64", "check"])),
-        Some(("cross", args(&["+1.100.1", "linux-x64", "check"])))
-    );
-    assert_eq!(
-        dist_or_cross_args(&args(&["dist", "--json"])),
-        Some(("dist", args(&["--json"])))
-    );
-    assert_eq!(dist_or_cross_args(&args(&["+nightly", "build"])), None);
-    assert_eq!(dist_or_cross_args(&args(&["+", "dist"])), None);
+    ExitCode::from(code.clamp(0, 255) as u8)
 }
 
 /// The commands Forge answers itself rather than passing to cargo, so that
 /// `forge help CMD` is `forge CMD --help` for them.
 const FORGE_COMMANDS: &[&str] = &[
-    "store", "worktree", "du", "dist", "cross", "setup", "doctor", "self-update", "audit", "unused", "outdated", "size",
-    "bloat", "timings", "watch", "docker",
+    "store", "worktree", "du", "setup", "doctor", "audit", "unused", "outdated", "size",
+    "bloat", "timings", "watch",
 ];
 
 /// Whether Cargo runs us as `RUSTDOC` (`__FORGE_RUSTDOC`): it starts rustdoc
@@ -868,11 +763,11 @@ fn starts_rustdoc(first: &std::ffi::OsStr) -> bool {
 
 #[test]
 fn rustdoc_starts_with_options_or_an_argfile() {
-    for first in ["--test", "-vV", "--crate-name", "@/tmp/cargo-argfile.38Ntxh", r"@C:\Users\RUNNER~1\AppData\Local\Temp\cargo-argfile.38Ntxh"] {
+    for first in ["--test", "-vV", "--crate-name", "@/tmp/cargo-argfile.38Ntxh"] {
         assert!(starts_rustdoc(first.as_ref()), "{first}");
     }
     // A rustc wrapper's first argument is the compiler.
-    for first in ["/home/u/.rustup/toolchains/nightly/bin/rustc", "rustc", r"C:\Users\u\.rustup\toolchains\nightly\bin\rustc.exe", "build", "+nightly", ""] {
+    for first in ["/home/u/.rustup/toolchains/nightly/bin/rustc", "rustc", "build", "+nightly", ""] {
         assert!(!starts_rustdoc(first.as_ref()), "{first}");
     }
 }
@@ -903,7 +798,7 @@ fn version_request(argv: &[String]) -> Option<bool> {
 #[test]
 fn version_requests_are_cargos_version_flags() {
     let req = |items: &[&str]| version_request(&items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
-    for short in [&["--version"][..], &["-V"], &["+nightly", "-V"], &["+1.100.1", "--version"]] {
+    for short in [&["--version"][..], &["-V"], &["+nightly", "-V"], &["+nightly-2026-11-09", "--version"]] {
         assert_eq!(req(short), Some(false), "{short:?}");
     }
     for long in [&["-vV"][..], &["-Vv"], &["--version", "--verbose"], &["--verbose", "-V"], &["-v", "--version"], &["+nightly", "-vvV"]] {
@@ -922,7 +817,7 @@ fn version_requests_are_cargos_version_flags() {
 /// managers, scripts and bug reports read, then the version of the cargo
 /// Forge wraps, left out when that cargo does not run. Both in full with `-v`.
 fn version(argv: &[String], verbose: bool) -> ExitCode {
-    let info = self_update::BuildInfo::current();
+    let info = build_info::BuildInfo::current();
     println!("{}", if verbose { info.describe() } else { info.headline() });
     if let Some(cargo) = front::cargo_version(argv) {
         println!("{cargo}");
@@ -942,14 +837,12 @@ fn main() -> ExitCode {
     // output goes away (`forge ... | head`) returns EPIPE and every
     // `println!` panics on it. Die quietly instead, as the other Unix
     // programs do: the reader asked for less output.
-    #[cfg(unix)]
     unsafe {
         // SAFETY: the disposition of SIGPIPE is set once, before any thread runs.
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let mut args = std::env::args_os();
     let argv0 = args.next();
-    #[cfg(unix)]
     if let Some(status) = argv0.as_deref().and_then(|name| native_cache::run(name, &mut args)) {
         return ExitCode::from(status);
     }
@@ -973,13 +866,6 @@ fn main() -> ExitCode {
         return child_exit_code(wrapper::run(&argv));
     }
     let argv = help_for_forge_command(&argv).unwrap_or(argv);
-    if let Some((cmd, args)) = dist_or_cross_args(&argv) {
-        return child_exit_code(match cmd {
-            "dist" => dist::dist_cmd(&args),
-            "cross" => dist::cross_cmd(&args),
-            _ => unreachable!(),
-        });
-    }
     if let Some(verbose) = version_request(&argv) {
         return version(&argv, verbose);
     }
@@ -993,23 +879,15 @@ fn main() -> ExitCode {
         // but not after `--`, which hands the rest to Cargo.
         Some("bench") if argv.iter().skip(1).take_while(|a| *a != "--").any(|a| a.ends_with(".fir")) => {}
         Some("store") => return child_exit_code(front::store_cmd(&argv[1..])),
-        #[cfg(unix)]
         Some("worktree") => return child_exit_code(worktree::cmd(&argv[1..])),
         // Not cargo's either: cargo would only say it has no such command.
-        #[cfg(not(unix))]
-        Some("worktree") => {
-            eprintln!("forge: `forge worktree seed` is only available on Unix");
-            return ExitCode::FAILURE;
-        }
         Some("du") => return child_exit_code(front::du_cmd(&argv[1..])),
         Some("doctor") => return child_exit_code(doctor::run(&argv[1..])),
         Some("audit") => return child_exit_code(audit::run(&argv[1..])),
         Some("unused") => return child_exit_code(deps::unused_cmd(&argv[1..])),
         Some("outdated") => return child_exit_code(deps::outdated_cmd(&argv[1..])),
-        Some("docker") => return child_exit_code(docker::cmd(&argv[1..])),
-        Some("self-update") => return child_exit_code(self_update::cmd(&argv[1..])),
         Some("--forge-version") => {
-            println!("{}", self_update::BuildInfo::current().describe());
+            println!("{}", build_info::BuildInfo::current().describe());
             return ExitCode::SUCCESS;
         }
         Some("setup") => return child_exit_code(front::setup_cmd(&argv[1..])),

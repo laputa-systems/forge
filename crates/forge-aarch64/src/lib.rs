@@ -37,22 +37,19 @@ pub struct Aarch64Isa {
     triple: Triple,
     env: RegEnv,
     platform: abi::Platform,
-    /// Targets guaranteed to run on 16 KiB-page Apple Silicon hardware
-    /// (macOS, Catalyst, simulators, visionOS), excluding Armv8.0 iOS/tvOS
-    /// device targets that may have 4 KiB pages.
+    /// Apple Silicon Macs: 16 KiB pages.
     apple_silicon: bool,
     /// LSE atomics (ARMv8.1): enabled by default on Apple Silicon targets;
     /// other targets default to ARMv8.0. `FORGE_AARCH64_LSE=0/1` overrides.
     lse: bool,
     crc: bool,
     /// Dot product instructions (Armv8.2 DotProd, in every Apple Silicon
-    /// core): on by default on Apple Silicon (Macs, simulators, visionOS).
+    /// core): on by default on Apple Silicon.
     /// `FORGE_AARCH64_DOTPROD=0/1` overrides.
     dotprod: bool,
     fp16: bool,
     fp16_override: Option<bool>,
-    /// x18 is free for the program: Linux, but not Android (shadow call
-    /// stack); Darwin and Windows reserve it.
+    /// x18 is free for the program on Linux; Darwin reserves it.
     x18: bool,
 }
 
@@ -64,24 +61,20 @@ struct Scratch {
 
 impl Aarch64Isa {
     pub fn new(triple: Triple) -> Self {
-        use forge_codegen::ApplePlatform::*;
         let platform = match triple.os {
             forge_codegen::OperatingSystem::Darwin => abi::Platform::Darwin,
-            forge_codegen::OperatingSystem::Windows => abi::Platform::Windows,
             _ => abi::Platform::Linux,
         };
-        let apple_silicon = matches!(triple.apple_platform, Some(MacOS | MacCatalyst | IOSSimulator | TvOSSimulator | WatchOSSimulator | VisionOS | VisionOSSimulator));
+        let apple_silicon = triple.is_darwin();
         let lse = match std::env::var("FORGE_AARCH64_LSE") {
             Ok(v) => v != "0",
-            // iOS, tvOS and watchOS device targets have an Armv8.0 baseline.
-            // Apple Silicon Macs (including simulators) and Vision Pro have LSE.
             Err(_) => apple_silicon,
         };
         let dotprod = match std::env::var("FORGE_AARCH64_DOTPROD") {
             Ok(v) => v != "0",
             Err(_) => apple_silicon,
         };
-        let x18 = triple.os == forge_codegen::OperatingSystem::Linux && !triple.text.contains("android");
+        let x18 = triple.os == forge_codegen::OperatingSystem::Linux;
         let fp16_override = std::env::var("FORGE_AARCH64_FP16").ok().map(|v| v != "0");
         Aarch64Isa { triple, env: regs::reg_env(x18), platform, apple_silicon, lse, crc: apple_silicon, dotprod, fp16: fp16_override.unwrap_or(apple_silicon), fp16_override, x18 }
     }
@@ -127,17 +120,11 @@ impl TargetIsa for Aarch64Isa {
         let func = legal.as_ref().unwrap_or(func);
         // Stack protector: the canary checks are ordinary IR from here on;
         // the guard load and the canary's place in the frame are ours.
-        let fail = if self.platform == abi::Platform::Windows {
-            forge_codegen::stack_protect::FailHandler::SecurityCheckCookie
-        } else {
-            forge_codegen::stack_protect::FailHandler::StackChkFail
-        };
-        let protected = forge_codegen::stack_protect::protect(func, fail);
+        let protected = forge_codegen::stack_protect::protect(func);
         let canary_slot = protected.as_ref().map(|(_, slot)| slot.0);
         let func = protected.as_ref().map_or(func, |(f, _)| f);
         let mut s = ctx.take_isa_scratch::<Scratch>();
         let r = (|| {
-            s.lower.ms_frame = self.platform == abi::Platform::Windows;
             s.lower.darwin = self.apple_silicon;
             s.lower.canary_slot = canary_slot;
             let mut l = lower::Lower { f: func, decls, c: &mut s.lower, platform: self.platform, lse: self.lse, crc: self.crc, dotprod: self.dotprod, fp16: self.fp16_override.unwrap_or_else(|| func.aarch64_fp16.unwrap_or(self.fp16)), x18: self.x18, cur_block: 0 };

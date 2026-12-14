@@ -3,6 +3,7 @@
 use crate::entity::*;
 use crate::function::*;
 use crate::inst::*;
+use crate::Type;
 
 impl Function {
     /// Does any block end in an `invoke`?
@@ -60,19 +61,6 @@ pub fn cleanup_blocks(f: &Function) -> Vec<bool> {
         }
     }
     pad
-}
-
-/// MSVC C++ EH: the data object that a `catch (rust_panic&)` handler names,
-/// a copy of std's `TypeDescriptor` for Rust panics (`__CxxFrameHandler3`
-/// matches type descriptors by name). A module that catches Rust panics on
-/// MSVC defines it.
-pub const MSVC_CATCH_TYPEINFO: &str = "__forge_eh_catch_typeinfo";
-
-/// Does `f` catch: has it a call that unwinds to a catch pad?
-pub fn catches(f: &Function) -> bool {
-    f.layout.iter().any(|&b| {
-        f.blocks[b.index()].insts.last().is_some_and(|&t| matches!(f.insts[t.index()], InstData::Invoke { catch: true, .. }))
-    })
 }
 
 /// Is an instruction left between an invoking call and its `invoke`?
@@ -194,7 +182,7 @@ pub fn split_unwind_edges(f: &mut Function) -> bool {
             converted.push(u);
             let lp = f.blocks[u.index()].insts.iter().copied().find(|&i| matches!(f.insts[i.index()], InstData::LandingPad));
             if let Some(lp) = lp {
-                let p = f.append_block_param(u, f.ptr_ty());
+                let p = f.append_block_param(u, Type::I64);
                 let r = f.first_result(lp);
                 f.replace_uses(r, p);
                 f.blocks[u.index()].insts.retain(|&i| i != lp);
@@ -206,7 +194,7 @@ pub fn split_unwind_edges(f: &mut Function) -> bool {
         if !f.emit_order.is_empty() {
             f.emit_order.push(s);
         }
-        let lp = f.make_inst(InstData::LandingPad, &[f.ptr_ty()]);
+        let lp = f.make_inst(InstData::LandingPad, &[Type::I64]);
         f.append_inst(s, lp);
         let mut args: Vec<Value> = f.list(unwind.args).to_vec();
         if exc_param[u.index()].is_some() {
@@ -235,7 +223,7 @@ pub fn split_unwind_edges(f: &mut Function) -> bool {
             if short.is_empty() {
                 continue;
             }
-            let ptr_ty = f.ptr_ty();
+            let ptr_ty = Type::I64;
             let z = f.make_inst(InstData::Iconst { ty: ptr_ty, imm: 0 }, &[ptr_ty]);
             let n = f.blocks[b.index()].insts.len();
             let at = if f.invoking_call(b).is_some() { n - 2 } else { n - 1 };

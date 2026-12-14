@@ -1,5 +1,5 @@
-//! Symbols of a module's declarations, created on first use (ELF and COFF
-//! writers). `Import` declarations only become undefined symbols when a
+//! Symbols of a module's declarations, created on first use (ELF
+//! writer). `Import` declarations only become undefined symbols when a
 //! relocation refers to them: an unused declaration must not make the link
 //! fail.
 
@@ -96,9 +96,6 @@ impl<'a> Symbols<'a> {
                 let s = obj.add_symbol(self.undefined(n, kind, false));
                 self.extra.insert(n, s);
                 s
-            }
-            RelocTarget::WasmStackPointer | RelocTarget::WasmIndirectTable | RelocTarget::WasmType(_) | RelocTarget::WasmUmulhi64 | RelocTarget::WasmTlsBase | RelocTarget::WasmCppException => {
-                unreachable!("Wasm relocation target in ELF/COFF symbol table")
             }
         }
     }

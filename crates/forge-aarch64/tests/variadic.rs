@@ -6,7 +6,7 @@ use forge_aarch64::encode::enc_alu_imm12;
 use forge_aarch64::inst::{AluOp, Size};
 use forge_codegen::{CodegenError, CompiledFunction, Triple};
 
-const TARGETS: &[&str] = &["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"];
+const TARGETS: &[&str] = &["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"];
 
 fn compile_module(module: &forge_ir::Module, triple: &str) -> Result<CompiledFunction, CodegenError> {
     let (_, body) = module.defined_funcs().next().unwrap();
@@ -63,7 +63,7 @@ block0(a: i64):
             "aarch64-apple-darwin" => {
                 assert!(has_store_sp0(&ws), "{triple}: the optional i64 is not stored at [sp]: {ws:08x?}")
             }
-            // AAPCS64 and Windows: it is the fourth integer argument, x3.
+            // AAPCS64: it is the fourth integer argument, x3.
             _ => assert!(has_mov_x3_x0(&ws), "{triple}: the optional i64 is not moved to x3: {ws:08x?}"),
         }
     }
@@ -87,7 +87,7 @@ block0(a: i64):
 }
 
 /// `va_start` points just past the named arguments: the first caller stack
-/// slot on Darwin, the first unused integer home slot on Windows.
+/// slot on Darwin.
 #[test]
 fn variadic_definition_va_start_follows_named_arguments() {
     let one = r#"
@@ -108,11 +108,9 @@ block0(a: i64, b: i64, c: i64, d: i64, e: i64, g: i64, h: i64, i: i64, j: i64):
   return r
 }
 "#;
-    for (ir, darwin, windows) in [(one, 16, 24), (nine, 24, 88)] {
+    for (ir, darwin) in [(one, 16), (nine, 24)] {
         let cf = compile(ir, "aarch64-apple-darwin").unwrap();
         assert!(has_add_fp(&words(&cf), darwin), "darwin: expected fp+{darwin}: {:08x?}", words(&cf));
-        let cf = compile(ir, "aarch64-pc-windows-msvc").unwrap();
-        assert!(has_add_fp(&words(&cf), windows), "windows: expected fp+{windows}: {:08x?}", words(&cf));
         // AAPCS64 variadic definitions still need the register save area.
         let e = compile(ir, "aarch64-unknown-linux-gnu").unwrap_err();
         assert!(e.contains("variadic"), "linux: {e}");

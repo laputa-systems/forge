@@ -124,7 +124,7 @@ pub(crate) fn codegen_const_value<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, const
                 let base = match fx.tcx.global_alloc(alloc_id) {
                     GlobalAlloc::Memory(alloc) => {
                         if alloc.inner().len() == 0 {
-                            fx.bcx.iconst(fx.ptr_ty(), alloc.inner().align.bytes() as i64)
+                            fx.bcx.iconst(Type::I64, alloc.inner().align.bytes() as i64)
                         } else {
                             let id = data_id_for_alloc_id(fx.mcx, alloc_id, alloc.inner().mutability);
                             fx.symbol_addr(IrSym::Data(id))
@@ -146,13 +146,6 @@ pub(crate) fn codegen_const_value<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, const
                         let id = data_id_for_static(fx.mcx, def_id, false);
                         if fx.tcx.codegen_fn_attrs(def_id).flags.contains(CodegenFnAttrFlags::THREAD_LOCAL) {
                             fx.bcx.tls_addr(id)
-                        } else if dllimport_static(fx.tcx, def_id) {
-                            // The DLL's import library provides an address slot for data.
-                            // Load the base first so field offsets apply to the pointee.
-                            let name = format!("__imp_{}", fx.mcx.module.decls.data(id).name);
-                            let slot = fx.mcx.module.declare_data(&name, Linkage::Import, DataKind::ReadOnly);
-                            let addr = fx.symbol_addr(IrSym::Data(slot));
-                            fx.bcx.load(fx.ptr_ty(), forge_ir::MemFlags::trusted(), addr, 0)
                         } else {
                             fx.symbol_addr(IrSym::Data(id))
                         }
@@ -202,7 +195,7 @@ pub(crate) fn codegen_const_value<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, const
         }
         ConstValue::Slice { alloc_id, meta } => {
             let ptr = pointer_for_allocation(fx, alloc_id);
-            let len = fx.bcx.iconst(fx.ptr_ty(), meta as i64);
+            let len = fx.bcx.iconst(Type::I64, meta as i64);
             CValue::by_val_pair(ptr, len, layout)
         }
     }
@@ -239,22 +232,6 @@ pub(crate) fn vtable_addr<'tcx>(
     let alloc_id = fx.tcx.vtable_allocation((ty, trait_ref));
     let id = data_id_for_alloc_id(fx.mcx, alloc_id, Mutability::Not);
     fx.symbol_addr(IrSym::Data(id))
-}
-
-fn dllimport_static(tcx: ty::TyCtxt<'_>, def_id: DefId) -> bool {
-    if !tcx.sess.target.is_like_windows {
-        return false;
-    }
-    if tcx.is_foreign_item(def_id)
-        && !tcx.codegen_fn_attrs(def_id).flags.contains(CodegenFnAttrFlags::EXTERNALLY_IMPLEMENTABLE_ITEM)
-    {
-        return tcx.native_library(def_id).is_some_and(|lib| lib.kind.is_dllimport());
-    }
-    // An upstream Rust crate can be linked as either an rlib or a DLL.
-    crate::is_win64(&tcx.sess.target)
-        && !def_id.is_local()
-        && !tcx.sess.opts.cg.linker_plugin_lto.enabled()
-        && !tcx.is_codegened_item(def_id)
 }
 
 fn static_linkage(tcx: ty::TyCtxt<'_>, def_id: DefId) -> Linkage {
@@ -320,8 +297,8 @@ pub(crate) fn data_id_for_static(mcx: &mut ModuleCx<'_>, def_id: DefId, definiti
     let instance = Instance::mono(tcx, def_id);
     let symbol_name = crate::instance_symbol_name(tcx, instance);
     if attrs.import_linkage == Some(RLinkage::ExternalWeak) {
-        if !matches!(tcx.sess.target.binary_format, rustc_target::spec::BinaryFormat::Elf | rustc_target::spec::BinaryFormat::Wasm) {
-            tcx.dcx().fatal(format!("extern_weak static `{symbol_name}` requires ELF or Wasm in rustc_codegen_forge"));
+        if tcx.sess.target.binary_format != rustc_target::spec::BinaryFormat::Elf {
+            tcx.dcx().fatal(format!("extern_weak static `{symbol_name}` requires ELF in rustc_codegen_forge"));
         }
         if attrs.flags.contains(CodegenFnAttrFlags::THREAD_LOCAL) {
             tcx.dcx().fatal(format!("extern_weak thread-local static `{symbol_name}` is unsupported in rustc_codegen_forge"));
@@ -402,7 +379,7 @@ pub(crate) fn codegen_tls_ref<'tcx>(
     let ptr = if !def_id.is_local() && fx.tcx.needs_thread_local_shim(def_id) {
         let instance = ty::Instance { def: ty::InstanceKind::Shim(ty::ShimKind::ThreadLocal(def_id)), args: ty::GenericArgs::empty() };
         let id = fx.mcx.get_func(instance);
-        let inst = fx.bcx.call(id, &[], &[fx.ptr_ty()]);
+        let inst = fx.bcx.call(id, &[], &[Type::I64]);
         fx.bcx.func.first_result(inst)
     } else {
         let id = data_id_for_static(fx.mcx, def_id, false);
@@ -433,22 +410,6 @@ pub(crate) fn define_all_allocs(mcx: &mut ModuleCx<'_>) {
                     && mcx.module.decls.data(id).kind == DataKind::ReadOnly
                 {
                     mcx.module.decls.datas[id.index()].kind = DataKind::Writable;
-                }
-                // The same import works with static linkage: the rlib supplies
-                // an address cell for each externally visible definition.
-                let decl = mcx.module.decls.data(id);
-                if crate::is_win64(&tcx.sess.target)
-                    && !tcx.sess.opts.cg.linker_plugin_lto.enabled()
-                    && (tcx.crate_types().contains(&crate::CrateType::Rlib)
-                        || tcx.sess.lto() == rustc_session::config::Lto::Thin)
-                    && matches!(decl.linkage, Linkage::Export | Linkage::Weak | Linkage::Hidden)
-                    && decl.kind != DataKind::ThreadLocal
-                {
-                    let name = format!("__imp_{}", decl.name);
-                    // An rlib fixes this pointer at link time, including for a mutable pointee.
-                    let cell = mcx.module.declare_data(&name, decl.linkage, DataKind::ReadOnly);
-                    let reloc = DataReloc { offset: 0, target: IrSym::Data(id), addend: 0 };
-                    mcx.module.decls.define_data(cell, 8, vec![0; 8], vec![reloc]);
                 }
                 (id, alloc)
             }

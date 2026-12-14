@@ -945,29 +945,6 @@ fn a_cold_return_branches_to_the_hot_epilogue() {
 }
 
 #[test]
-fn shared_epilogues_keep_windows_unwind_epilogues_exact() {
-    use forge_codegen::UnwindInfo;
-    let cf = compile_one("aarch64-pc-windows-msvc", MANY_RETURNS, "pick");
-    let code = code_words(&cf.code);
-    let UnwindInfo::WindowsArm64 { epilogues, .. } = &cf.unwind else { panic!("{:?}", cf.unwind) };
-    // Each recorded epilogue is one contiguous restore sequence (an
-    // optional `sub sp, x29, #cs`, then `ldp ..., [sp]`) ending in `ret`;
-    // the returns that branch to it are body instructions, not epilogues.
-    let mut ends = Vec::new();
-    for &start in epilogues.iter() {
-        assert_eq!(start % 4, 0);
-        let s = start as usize / 4;
-        let r = s + code[s..].iter().position(|&w| w == RET_WORD).expect("epilogue without ret");
-        assert!(r > s && code[s..r].iter().all(|&w| restores(w)), "epilogue at {start}: {code:08x?}");
-        ends.push(r);
-    }
-    let rets: Vec<usize> = code.iter().enumerate().filter(|&(_, &w)| w == RET_WORD).map(|(i, _)| i).collect();
-    ends.sort_unstable();
-    assert_eq!(ends, rets, "{epilogues:?} {code:08x?}");
-    assert_eq!(rets.len(), 1, "{code:08x?}");
-}
-
-#[test]
 fn large_field_offsets_use_a_shifted_page_and_small_displacement() {
     use forge_codegen::{CodegenContext, Triple};
     use forge_ir::parse::parse_module;
@@ -1778,7 +1755,7 @@ block7:
   z = iconst.i32 3
   return z
 }";
-    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"] {
+    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
         let cf = compile_one(triple, src, "f");
         let w = code_words(&cf.code);
         let pc = w.iter().position(|&w| w & 0x9f00_001f == 0x1000_0010).unwrap();
@@ -1793,8 +1770,8 @@ block7:
     }
 }
 
-const AARCH64_TARGETS: [&str; 3] = [
-    "aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc",
+const AARCH64_TARGETS: [&str; 2] = [
+    "aarch64-apple-darwin", "aarch64-unknown-linux-gnu",
 ];
 
 const SIDE_EXIT_SWITCH: &str = "func @mixed(i64) -> i64 export {

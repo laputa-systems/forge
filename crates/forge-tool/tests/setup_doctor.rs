@@ -1,6 +1,5 @@
 //! `forge setup`, `forge doctor` and the toolchain a build gets, with
 //! stand-ins for rustup's toolchains.
-#![cfg(unix)]
 
 mod common;
 
@@ -17,20 +16,20 @@ const PLUGIN: &str = "librustc_codegen_forge.so";
 /// `dylib` or `so`: what rustc's own libraries end with.
 const DLL: &str = std::env::consts::DLL_EXTENSION;
 const PINNED: &str = "nightly-2026-11-13";
+const SECOND: &str = "nightly-2026-11-09";
 
 /// The host `forge` accepts (`HOST_TARGET` in `wrapper.rs`), whatever runs
 /// the tests: the toolchains are stand-ins.
-#[cfg(not(any(
-    all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "x86_64")),
-    all(target_os = "macos", target_arch = "x86_64"),
-)))]
+#[cfg(target_os = "macos")]
 const HOST: &str = "aarch64-apple-darwin";
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-const HOST: &str = "x86_64-apple-darwin";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"))]
 const HOST: &str = "aarch64-unknown-linux-gnu";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 const HOST: &str = "x86_64-unknown-linux-gnu";
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "aarch64"))]
+const HOST: &str = "aarch64-unknown-linux-musl";
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+const HOST: &str = "x86_64-unknown-linux-musl";
 
 struct Fixture(PathBuf);
 
@@ -46,211 +45,27 @@ struct Out {
     stderr: String,
 }
 
-#[test]
-#[cfg(any(all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "x86_64")), all(target_os = "macos", target_arch = "aarch64")))]
-fn a_failed_release_setup_leaves_the_previous_installation_intact() {
-    let f = Fixture::new("update-setup");
-    let release = f.0.join("release");
-    let plugin = Path::new("backend").join(PLUGIN);
-    let marker = plugin.with_extension("rustc-version");
-    fs::create_dir_all(release.join("backend")).unwrap();
-    fs::write(release.join(&plugin), "new plugin").unwrap();
-    fs::write(release.join("manifest.json"), "{}").unwrap();
-    script(&release.join("bin/forge"), &format!(
-        "[ \"$1\" = --forge-version ] && exit 0\n[ \"$1\" = setup ] || exit 2\nprintf configured > \"$FORGE_HOME/{}\" || exit 3\nexit \"$SETUP_EXIT\"", marker.display()
-    ));
-    let asset = format!("forge-v1.2.3-{HOST}.tar.gz");
-    assert!(Command::new("tar").current_dir(&release).args(["-czf", &asset, "bin", "backend", "manifest.json"]).status().unwrap().success());
-    let hash = if cfg!(target_os = "macos") { "shasum -a 256" } else { "sha256sum" };
-    script(&f.0.join("path/curl"), &format!(
-        "for url do :; done\ncd \"$RELEASE\" || exit 1\ncase \"${{url##*/}}\" in SHA256SUMS.txt) {hash} {asset};; {asset}) cat {asset};; *) exit 1;; esac"
-    ));
-    fs::create_dir_all(f.home().join("bin")).unwrap();
-    fs::create_dir_all(f.home().join("backend")).unwrap();
-    let previous = [(Path::new("bin/forge"), "old exe"), (&plugin, "old plugin"), (&marker, "old marker"), (Path::new("manifest.json"), "old manifest")];
-    for (path, old) in previous {
-        fs::write(f.home().join(path), old).unwrap();
-    }
-    let update = |code| f.forge(&["self-update", "--version", "v1.2.3", "--force"], &[("SETUP_EXIT", code), ("RELEASE", release.to_str().unwrap())]);
-    let failed = update("1");
-    assert!(failed.code == 1 && failed.stderr.contains("setup"), "{}", failed.stderr);
-    for (path, old) in previous {
-        assert_eq!(fs::read_to_string(f.home().join(path)).unwrap(), old, "{}", path.display());
-    }
-    let success = update("0");
-    assert_eq!(success.code, 0, "{}", success.stderr);
-    assert_eq!(fs::read(f.home().join("bin/forge")).unwrap(), fs::read(release.join("bin/forge")).unwrap());
-    assert_eq!(fs::read_to_string(f.home().join(plugin)).unwrap(), "new plugin");
-    assert_eq!(fs::read_to_string(f.home().join(marker)).unwrap(), "configured");
-    assert_eq!(fs::read_to_string(f.home().join("manifest.json")).unwrap(), "{}");
-}
-
 fn script(path: &Path, text: &str) {
     common::write_executable(path, &format!("#!/bin/sh\n{text}\n"));
 }
 
-/// The `SHA256SUMS.txt.sig` of the `v0.2.0` release: the release key's
-/// signature of other sums.
-const V020_SUMS_SIG: &str = "-----BEGIN SSH SIGNATURE-----
-U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg/EpwvFPIRIHTfDkFG98yHBzLRu
-YNXKBI+jogf9SW7Z8AAAAEZmlsZQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx
-OQAAAEClGIvjJSkuc0FbXvwxUE36LyRQarXExsu02MD/PkivkWQ2MiTPELSCExauDFyq/y
-V53cUfQz38sR8S2rs7bLoB
------END SSH SIGNATURE-----
-";
-
-/// The release archive of `tag` in `release`, with `plugin` as its backend
-/// and `manifest`, and the `SHA256SUMS.txt` that lists it.
-fn publish(release: &Path, tag: &str, plugin: &str, manifest: &str) -> String {
-    let tree = release.join("tree");
-    fs::create_dir_all(tree.join("bin")).unwrap();
-    fs::create_dir_all(tree.join("backend")).unwrap();
-    fs::write(tree.join("bin/forge"), "").unwrap();
-    fs::write(tree.join("backend").join(PLUGIN), plugin).unwrap();
-    fs::write(tree.join("manifest.json"), manifest).unwrap();
-    let asset = format!("forge-{tag}-{HOST}.tar.gz");
-    let packed = Command::new("tar").arg("-czf").arg(release.join(&asset)).arg("-C").arg(&tree).args(["bin", "backend", "manifest.json"]).status().unwrap();
-    assert!(packed.success());
-    fs::remove_dir_all(&tree).unwrap();
-    let hash = if cfg!(target_os = "macos") { "shasum -a 256" } else { "sha256sum" };
-    let sums = Command::new("sh").args(["-c", &format!("{hash} {asset}")]).current_dir(release).output().unwrap();
-    assert!(sums.status.success());
-    fs::write(release.join("SHA256SUMS.txt"), sums.stdout).unwrap();
-    asset
-}
-
-/// Whether `forge setup` left a download behind in the Forge home.
-fn download_left(home: &Path) -> bool {
-    fs::read_dir(home).is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("forge-setup-download-")))
-}
-
-/// A Forge install with no plugin (a tool manager installs `forge` alone):
-/// `forge setup` downloads the backend of a release, checks it, and installs
-/// it as it would one next to `forge`. Then it has one, and downloads nothing.
+/// With no plugin to install, `forge setup` says what to do and installs nothing.
 #[test]
-#[cfg(any(all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "x86_64")), all(target_os = "macos", target_arch = "aarch64")))]
-fn setup_without_a_plugin_downloads_the_backend_of_a_release() {
-    let f = Fixture::new("download");
-    let release = f.mirror();
-    // This forge is a build from source: the nightly is asked for, the one
-    // release a test can publish (the others are signed).
-    let plugin = stand_in("0011223344556677", "nightly plugin");
-    let manifest = format!("{{\"version\":\"nightly\",\"rustc_toolchain\":\"{PINNED}\"}}");
-    let asset = publish(&release, "nightly", &plugin, &manifest);
-    let out = f.forge(&["setup", "--version", "nightly"], &[]);
-    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
-    assert_eq!(f.downloads(), ["SHA256SUMS.txt", asset.as_str()]);
-    assert!(out.stdout.contains(&format!("release    {asset} (SHA-256 checked; nightly releases are not signed)\n")), "{}", out.stdout);
-    assert_eq!(fs::read_to_string(f.home().join("backend").join(PLUGIN)).unwrap(), plugin);
-    assert!(fs::read_to_string(f.marker()).unwrap().ends_with(&format!("toolchain: {PINNED}\n")));
-    assert_eq!(fs::read_to_string(f.home().join("manifest.json")).unwrap(), manifest);
-    assert_eq!(fs::read(f.home().join("bin/forge")).unwrap(), fs::read(f.exe()).unwrap());
-    assert!(!download_left(&f.home()));
-
-    let doctor = f.doctor(&[]);
-    assert!(line(&doctor, "pass", "plugin").contains("built for this rustc"), "{}", doctor.stdout);
-    // The `forge` on PATH is the tool manager's, which runs: no need to put
-    // the copy in ~/.forge/bin first.
-    let managed = format!("{}:{}:/usr/bin:/bin", f.exe().parent().unwrap().display(), f.0.join("path").display());
-    let doctor = f.forge(&["doctor"], &[("PATH", &managed)]);
-    assert!(line(&doctor, "pass", "PATH").contains(&format!("{} (this forge; ", f.exe().display())), "{}", doctor.stdout);
-    assert!(line(&doctor, "pass", "plugin").contains("built for this rustc"), "{}", doctor.stdout);
-    // Installed now: setup finds it, as it finds one it is given.
-    let again = f.forge(&["setup"], &[]);
-    assert_eq!(again.code, 0, "{}{}", again.stdout, again.stderr);
-    assert!(!again.stdout.contains("release "), "{}", again.stdout);
-    f.setup();
-    assert_eq!(f.downloads().len(), 2);
-    // `--download` replaces what is installed.
-    fs::write(f.home().join("backend").join(PLUGIN), stand_in("0011223344556677", "older")).unwrap();
-    let out = f.forge(&["setup", "--version", "nightly", "--download"], &[]);
-    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
-    assert_eq!(fs::read_to_string(f.home().join("backend").join(PLUGIN)).unwrap(), plugin);
-    assert_eq!(f.downloads().len(), 4);
-}
-
-/// A release whose signature or SHA-256 does not hold is not installed, and
-/// with a bad signature its archive is not even downloaded.
-#[test]
-#[cfg(any(all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "x86_64")), all(target_os = "macos", target_arch = "aarch64")))]
-fn setup_installs_no_release_it_cannot_verify() {
-    let f = Fixture::new("download-unverified");
-    let release = f.mirror();
-    let asset = publish(&release, "v1.2.3", &stand_in("0011223344556677", ""), "{}");
-    let refused = |out: Out, why: &str| {
-        assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
-        assert!(out.stderr.contains(why) && out.stderr.contains("Nothing was installed"), "{}", out.stderr);
-        assert!(!f.home().join("backend").exists() && !f.home().join("bin").exists() && !f.home().join("manifest.json").exists());
-        assert!(!download_left(&f.home()));
-    };
-    // Not signed.
-    refused(f.forge(&["setup", "--version", "v1.2.3"], &[]), "the v1.2.3 release has no signature (SHA256SUMS.txt.sig)");
-    // Signed with the release key, but not these sums.
-    fs::write(release.join("SHA256SUMS.txt.sig"), V020_SUMS_SIG).unwrap();
-    refused(f.forge(&["setup", "--version", "v1.2.3"], &[]), "SHA256SUMS.txt of the v1.2.3 release: BAD signature");
-    assert!(!f.downloads().contains(&asset), "{:?}", f.downloads());
-    // An archive that is not the one listed (the nightly, unsigned, is
-    // still checked against its SHA-256).
-    let nightly = publish(&release, "nightly", &stand_in("0011223344556677", ""), "{}");
-    fs::write(release.join(&nightly), "tampered").unwrap();
-    refused(f.forge(&["setup", "--version", "nightly"], &[]), "SHA-256 mismatch");
-}
-
-/// With no plugin and nothing to download, `forge setup` says what to do,
-/// without a request it was told not to make.
-#[test]
-#[cfg(any(all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "x86_64")), all(target_os = "macos", target_arch = "aarch64")))]
 fn setup_without_a_plugin_says_what_to_do() {
-    let f = Fixture::new("download-none");
-    f.mirror();
-    // A build from source: no release is known to match it.
+    let f = Fixture::new("no-plugin");
     let out = f.forge(&["setup"], &[]);
     assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
-    for hint in ["built from source", "cargo build --release -p rustc_codegen_forge", "forge setup --backend", "forge setup --version vX.Y.Z", "#install"] {
+    for hint in ["cargo build --release -p rustc_codegen_forge", "forge setup --backend"] {
         assert!(out.stderr.contains(hint), "{hint}: {}", out.stderr);
     }
-    let refused = |args: &[&str], env: &[(&str, &str)], why: &str| {
-        let out = f.forge(args, env);
-        assert_eq!(out.code, 1, "{args:?}: {}{}", out.stdout, out.stderr);
-        assert!(out.stderr.contains(why), "{args:?}: {}", out.stderr);
-    };
-    refused(&["setup", "--no-download"], &[], "--no-download is set");
-    refused(&["setup", "--offline"], &[], "--no-download is set");
-    refused(&["setup", "--version", "v1.2.3"], &[("FORGE_OFFLINE", "1")], "not downloading a backend: FORGE_OFFLINE is set");
-    refused(&["setup"], &[("FORGE_OFFLINE", "1")], "and FORGE_OFFLINE is set");
-    refused(&["setup"], &[("FORGE_BACKEND", "/nonexistent/plugin")], "FORGE_BACKEND: /nonexistent/plugin is not a file");
-    for args in [&["setup", "--no-download", "--download"][..], &["setup", "--backend", "x", "--version", "v1.2.3"], &["setup", "--version", "latest"]] {
+    let out = f.forge(&["setup"], &[("FORGE_BACKEND", "/nonexistent/plugin")]);
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert!(out.stderr.contains("FORGE_BACKEND: /nonexistent/plugin is not a file"), "{}", out.stderr);
+    for args in [&["setup", "--download"][..], &["setup", "--version", "v1.2.3"], &["setup", "--backend"]] {
         let out = f.forge(args, &[]);
         assert!(out.code == 2 && out.stderr.contains("usage: forge setup"), "{args:?}: {}", out.stderr);
     }
-    assert_eq!(f.downloads(), Vec::<String>::new());
-    // A release that is not there.
-    let out = f.forge(&["setup", "--version", "v9.9.9"], &[]);
-    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
-    assert!(out.stderr.contains("could not get the backend of the v9.9.9 release") && out.stderr.contains("404"), "{}", out.stderr);
-    assert!(out.stderr.contains("Nothing was installed") && out.stderr.contains("forge setup --backend"), "{}", out.stderr);
-    assert_eq!(f.downloads(), ["SHA256SUMS.txt"]);
-    assert!(!download_left(&f.home()));
-}
-
-/// The backend of a release needs its rustc: setup installs it with rustup
-/// first, as install.sh does, and says what to do when that did not work.
-#[test]
-#[cfg(any(all(target_os = "linux", target_env = "gnu", any(target_arch = "aarch64", target_arch = "x86_64")), all(target_os = "macos", target_arch = "aarch64")))]
-fn setup_installs_the_toolchain_a_downloaded_backend_needs() {
-    let f = Fixture::new("download-toolchain");
-    let release = f.mirror();
-    let log = f.0.join("rustup.log");
-    script(&f.0.join("path/rustup"), &format!("[ \"$1\" = toolchain ] || exit 1\necho \"$@\" >> \"{}\"", log.display()));
-    let asset = publish(&release, "nightly", &stand_in("abcdefabcdefabcd", ""), r#"{"rustc_toolchain":"1.100.1"}"#);
-    let out = f.forge(&["setup", "--version", "nightly"], &[]);
-    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
-    assert_eq!(fs::read_to_string(&log).unwrap(), "toolchain install 1.100.1 --profile minimal --component llvm-tools --component clippy --component rustfmt\n");
-    assert!(out.stderr.contains("installing the 1.100.1 toolchain the backend needs (rustup)"), "{}", out.stderr);
-    let why = format!("backend/{PLUGIN} of {asset} was built for a rustc that is not installed (rustc_driver-abcdefabcdefabcd)");
-    assert!(out.stderr.contains(&why), "{}", out.stderr);
-    assert!(out.stderr.contains("(rustup toolchain install 1.100.1 --profile minimal), then run `forge setup --version nightly`"), "{}", out.stderr);
-    assert!(!f.home().join("backend").join(PLUGIN).exists() && !download_left(&f.home()));
+    assert!(!f.home().join("backend").exists() && !f.home().join("bin").exists());
 }
 
 impl Fixture {
@@ -319,28 +134,6 @@ impl Fixture {
         self.home().join("backend").join(PLUGIN).with_extension("rustc-version")
     }
 
-    /// `curl` serves the files of the returned directory by name (any
-    /// release, any repository), and notes each name it is asked for.
-    fn mirror(&self) -> PathBuf {
-        let release = self.0.join("release");
-        fs::create_dir_all(&release).unwrap();
-        script(
-            &self.0.join("path/curl"),
-            &format!(
-                "for url do :; done\nname=${{url##*/}}\necho \"$name\" >> \"{}\"\n[ -f \"{}/$name\" ] || {{ echo 'curl: (22) The requested URL returned error: 404' >&2; exit 22; }}\ncat \"{}/$name\"",
-                self.0.join("curl.log").display(),
-                release.display(),
-                release.display()
-            ),
-        );
-        release
-    }
-
-    /// The names `curl` was asked for.
-    fn downloads(&self) -> Vec<String> {
-        fs::read_to_string(self.0.join("curl.log")).unwrap_or_default().lines().map(String::from).collect()
-    }
-
     fn forge(&self, args: &[&str], env: &[(&str, &str)]) -> Out {
         self.run(&self.exe(), args, env)
     }
@@ -374,12 +167,31 @@ impl Fixture {
             .env("FORGE_HOME", self.home())
             .env("RUSTUP_HOME", self.0.join("rustup"))
             .env("CARGO_HOME", self.0.join("cargo-home"))
-            .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("path").display()))
+            .env("PATH", format!("{}:{}", self.0.join("path").display(), self.system_path()))
             .env("SHELL", "/bin/zsh")
-            // Whatever machine runs the tests: Rosetta has its own test.
-            .env("__FORGE_ROSETTA", "0")
             .envs(env.iter().copied());
         cmd
+    }
+
+    /// `/usr/bin` and `/bin`, without the `ccache` this machine may have there.
+    fn system_path(&self) -> String {
+        let system = ["/usr/bin", "/bin"];
+        if !system.iter().any(|dir| Path::new(dir).join("ccache").exists()) {
+            return system.join(":");
+        }
+        let mirror = self.0.join("system");
+        if !mirror.is_dir() {
+            fs::create_dir(&mirror).unwrap();
+            for entry in system.iter().flat_map(|dir| fs::read_dir(dir).unwrap()) {
+                let entry = entry.unwrap();
+                let link = mirror.join(entry.file_name());
+                // The first of a name wins, as on a PATH.
+                if entry.file_name() != "ccache" && fs::symlink_metadata(&link).is_err() {
+                    std::os::unix::fs::symlink(entry.path(), link).unwrap();
+                }
+            }
+        }
+        mirror.into_os_string().into_string().unwrap()
     }
 
     fn output(&self, mut cmd: Command) -> Out {
@@ -864,7 +676,11 @@ fn a_launcher_outside_of_the_toolchain_is_its_rustc() {
 fn another_host_is_not_one_of_the_plugin_s() {
     let f = Fixture::new("host");
     f.setup();
-    let hosts = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
+    let hosts = [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl",
+    ];
     for host in hosts.into_iter().filter(|&h| h != HOST) {
         let name = format!("nightly-2026-11-13-{host}");
         f.toolchain_for(host, &f.0.join("rustup/toolchains").join(&name), "8eb778d04", "0011223344556677");
@@ -906,13 +722,6 @@ fn doctor_passes_a_complete_installation() {
     let out = f.doctor(&[]);
     assert!(out.code == 0 && line(&out, "warn", "project").contains(&format!("asks for 1.90; `forge` builds with {PINNED}")));
     assert_eq!(f.forge(&["doctor", "--fix"], &[]).code, 2);
-    // An x64 toolchain on Apple silicon works, translated.
-    if cfg!(target_os = "macos") {
-        let out = f.doctor(&[("__FORGE_ROSETTA", "1")]);
-        assert_eq!(out.code, 0, "{}", out.stdout);
-        assert!(line(&out, "warn", "host").contains(&format!("{HOST} under Rosetta")), "{}", out.stdout);
-        assert!(out.stdout.contains("rustup set default-host aarch64-apple-darwin"), "{}", out.stdout);
-    }
 }
 
 #[test]
@@ -999,34 +808,31 @@ fn forge_home_prefers_its_backend_over_a_plugin_next_to_forge() {
     assert!(line(&out, "pass", "plugin").contains("built for this rustc"));
 }
 
-/// Stable `1.100.1` works out of the box with 0 nightly toolchains installed:
-/// `forge setup` records `1.100.1`, `forge doctor` passes with 0 warnings, and
-/// `RUSTC_BOOTSTRAP=1` is set ONLY on the wrapped `rustc` invocation that
-/// passes `-Zcodegen-backend=...` — never on `cargo`, `build.rs`, proc-macros,
-/// or `--print` / `-vV` probes.
+/// One pinned nightly and nothing else: `forge setup` records it, `forge doctor`
+/// passes with 0 warnings, only the units Forge compiles get the backend, and
+/// nothing gets `RUSTC_BOOTSTRAP`.
 #[test]
-fn stable_toolchain_works_without_nightly_and_scopes_rustc_bootstrap() {
-    let f = Fixture::new("stable-only");
-    // Remove every nightly toolchain so only stable `1.100.1` exists.
+fn one_nightly_alone_works_and_never_sets_rustc_bootstrap() {
+    let f = Fixture::new("one-nightly");
     fs::remove_dir_all(f.0.join("rustup/toolchains")).unwrap();
-    let stable_driver = "1122334455667788";
-    let stable_plugin = f.0.join("stable-plugin").join(PLUGIN);
-    fs::create_dir_all(stable_plugin.parent().unwrap()).unwrap();
-    fs::write(&stable_plugin, format!("\0@rpath/librustc_driver-{stable_driver}.{DLL}\0")).unwrap();
+    let driver = "1122334455667788";
+    let second_plugin = f.0.join("second-plugin").join(PLUGIN);
+    fs::create_dir_all(second_plugin.parent().unwrap()).unwrap();
+    fs::write(&second_plugin, format!("\0@rpath/librustc_driver-{driver}.{DLL}\0")).unwrap();
 
-    let dir = f.toolchain_dir("1.100.1");
-    let version = format!("rustc 1.100.1 (20ddd0171 2026-11-25)\\ncommit-hash: 20ddd0171\\nhost: {HOST}\\nrelease: 1.100.1\\n");
+    let dir = f.toolchain_dir(SECOND);
+    let version = format!("rustc 1.102.0-nightly (20ddd0171 2026-11-08)\\ncommit-hash: 20ddd0171\\nhost: {HOST}\\nrelease: 1.102.0-nightly\\n");
     script(
         &dir.join("bin/rustc"),
         &format!(
             "if [ \"$1\" = -vV ]; then printf '{version}'; exit 0; fi\n\
-             if [ \"$1\" = --version ]; then echo 'rustc 1.100.1 (20ddd0171 2026-11-25)'; exit 0; fi\n\
+             if [ \"$1\" = --version ]; then echo 'rustc 1.102.0-nightly (20ddd0171 2026-11-08)'; exit 0; fi\n\
              echo \"rustc bootstrap=${{RUSTC_BOOTSTRAP:-unset}} $*\""
         ),
     );
     script(
         &dir.join("bin/cargo"),
-        "if [ \"$1\" = -vV ]; then echo 'cargo 1.100.1'; exit 0; fi\n\
+        "if [ \"$1\" = -vV ]; then echo 'cargo 1.102.0-nightly'; exit 0; fi\n\
          echo \"cargo bootstrap=${RUSTC_BOOTSTRAP:-unset} toolchain=$RUSTUP_TOOLCHAIN backend=$__FORGE_BACKEND\"\n\
          echo \"build_rs bootstrap=${RUSTC_BOOTSTRAP:-unset} rustc=$($RUSTC --version)\"\n\
          \"$RUSTC_WRAPPER\" \"$RUSTC\" --print cfg\n\
@@ -1034,15 +840,15 @@ fn stable_toolchain_works_without_nightly_and_scopes_rustc_bootstrap() {
          \"$RUSTC_WRAPPER\" \"$RUSTC\" --crate-name demo --edition=2021 src/lib.rs --crate-type lib --emit=link -C metadata=0 --out-dir \"$PWD/target\"",
     );
     fs::create_dir_all(dir.join("lib")).unwrap();
-    fs::write(dir.join("lib").join(format!("librustc_driver-{stable_driver}.{DLL}")), "").unwrap();
+    fs::write(dir.join("lib").join(format!("librustc_driver-{driver}.{DLL}")), "").unwrap();
 
-    let out = f.forge(&["setup", "--backend", stable_plugin.to_str().unwrap()], &[]);
+    let out = f.forge(&["setup", "--backend", second_plugin.to_str().unwrap()], &[]);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
-    assert!(out.stdout.contains("toolchain  1.100.1\n"), "{}", out.stdout);
+    assert!(out.stdout.contains(&format!("toolchain  {SECOND}\n")), "{}", out.stdout);
 
     let doc = f.doctor(&[]);
     assert_eq!(doc.code, 0, "{}{}", doc.stdout, doc.stderr);
-    assert!(line(&doc, "pass", "toolchain").contains("1.100.1"), "{}", doc.stdout);
+    assert!(line(&doc, "pass", "toolchain").contains(SECOND), "{}", doc.stdout);
     assert!(line(&doc, "pass", "plugin").contains("built for this rustc"), "{}", doc.stdout);
     assert!(doc.stdout.ends_with("Forge works (0 warnings).\n"), "{}", doc.stdout);
 
@@ -1056,39 +862,32 @@ fn stable_toolchain_works_without_nightly_and_scopes_rustc_bootstrap() {
         let build = f.forge(args, &[]);
         assert_eq!(build.code, 0, "{}{}", build.stdout, build.stderr);
         assert!(warnings(&build).is_empty(), "{}", build.stderr);
-        // cargo itself and build.rs never see RUSTC_BOOTSTRAP.
-        assert!(build.stdout.contains(&format!("cargo bootstrap=unset toolchain=1.100.1-{HOST} backend={}", installed.display())), "{}", build.stdout);
-        assert!(build.stdout.contains("build_rs bootstrap=unset rustc=rustc 1.100.1"), "{}", build.stdout);
-        // `--print cfg` probe never sees RUSTC_BOOTSTRAP.
+        assert!(build.stdout.contains(&format!("cargo bootstrap=unset toolchain={SECOND}-{HOST} backend={}", installed.display())), "{}", build.stdout);
+        assert!(build.stdout.contains("build_rs bootstrap=unset rustc=rustc 1.102.0-nightly"), "{}", build.stdout);
         assert!(build.stdout.contains("rustc bootstrap=unset --print cfg"), "{}", build.stdout);
-        // A proc-macro LLVM compiles never sees RUSTC_BOOTSTRAP; one Forge
-        // compiles sees it with -Zcodegen-backend, as target code does.
         let pm = build.stdout.lines().find(|l| l.contains("--crate-name pm ")).unwrap_or_default();
         if no_host_macros || !host_macros {
             assert!(pm.starts_with("rustc bootstrap=unset ") && !pm.contains(&backend), "{args:?}: {}", build.stdout);
         } else {
-            assert!(pm.starts_with("rustc bootstrap=1 ") && pm.contains(&backend), "{args:?}: {}", build.stdout);
+            assert!(pm.starts_with("rustc bootstrap=unset ") && pm.contains(&backend), "{args:?}: {}", build.stdout);
         }
-        // Target crate compiled with Forge sees RUSTC_BOOTSTRAP=1 AND -Zcodegen-backend.
         let demo = build.stdout.lines().find(|l| l.contains("--crate-name demo ")).unwrap_or_default();
-        assert!(demo.starts_with("rustc bootstrap=1 ") && demo.contains(&backend), "{args:?}: {}", build.stdout);
+        assert!(demo.starts_with("rustc bootstrap=unset ") && demo.contains(&backend), "{args:?}: {}", build.stdout);
     }
 }
 
-/// Dual-plugin installation (`1.100.1` + `nightly-2026-11-13`): Forge selects
-/// the matching plugin automatically for stable, `rust-toolchain.toml`, and
-/// `+toolchain`, setting `RUSTC_BOOTSTRAP=1` only on stable Forge units.
+/// Two nightly plugins: Forge selects the matching one by default, for
+/// `+toolchain` and for `rust-toolchain.toml`.
 #[test]
-fn dual_plugins_select_stable_and_nightly_automatically() {
+fn two_nightly_plugins_are_each_selected_for_their_toolchain() {
     let f = Fixture::new("dual");
-    let stable_driver = "1122334455667788";
-    let stable_plugin = f.0.join("stable-plugin").join(PLUGIN);
-    fs::create_dir_all(stable_plugin.parent().unwrap()).unwrap();
-    fs::write(&stable_plugin, format!("\0@rpath/librustc_driver-{stable_driver}.{DLL}\0")).unwrap();
+    let second_driver = "1122334455667788";
+    let second_plugin = f.0.join("second-plugin").join(PLUGIN);
+    fs::create_dir_all(second_plugin.parent().unwrap()).unwrap();
+    fs::write(&second_plugin, format!("\0@rpath/librustc_driver-{second_driver}.{DLL}\0")).unwrap();
 
-    // Add stable `1.100.1` next to `nightly-2026-11-13`, and record bootstrap in both.
     for (name, release, commit, driver) in [
-        ("1.100.1", "1.100.1", "20ddd0171", stable_driver),
+        (SECOND, "1.102.0-nightly", "20ddd0171", second_driver),
         (PINNED, "1.102.0-nightly", "8eb778d04", "0011223344556677"),
     ] {
         let dir = f.toolchain_dir(name);
@@ -1107,28 +906,28 @@ fn dual_plugins_select_stable_and_nightly_automatically() {
         fs::write(dir.join("lib").join(format!("librustc_driver-{driver}.{DLL}")), "").unwrap();
     }
 
-    // Install stable primary plugin, then nightly plugin alongside it.
-    let out = f.forge(&["setup", "--backend", stable_plugin.to_str().unwrap(), "--backend", f.0.join(PLUGIN).to_str().unwrap()], &[]);
+    // The second nightly's plugin first, then the pinned one alongside it.
+    let out = f.forge(&["setup", "--backend", second_plugin.to_str().unwrap(), "--backend", f.0.join(PLUGIN).to_str().unwrap()], &[]);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     let primary = f.home().join("backend").join(PLUGIN);
     let nightly_slot = f.home().join("backend").join(PINNED).join(PLUGIN);
     assert!(primary.is_file() && nightly_slot.is_file());
 
-    // Default (no rust-toolchain.toml): selects primary stable `1.100.1` with scoped RUSTC_BOOTSTRAP=1.
+    // Default (no rust-toolchain.toml): selects the primary plugin's toolchain.
     let out = f.forge(&["build", "--no-store"], &[]);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     assert!(warnings(&out).is_empty(), "{}", out.stderr);
-    assert!(out.stdout.contains(&format!("cargo bootstrap=unset toolchain=1.100.1-{HOST} backend={}", primary.display())), "{}", out.stdout);
-    assert!(out.stdout.contains("rustc bootstrap=1 --crate-name demo ") && out.stdout.contains(&format!("-Zcodegen-backend={}", primary.display())), "{}", out.stdout);
+    assert!(out.stdout.contains(&format!("cargo bootstrap=unset toolchain={SECOND}-{HOST} backend={}", primary.display())), "{}", out.stdout);
+    assert!(out.stdout.contains("rustc bootstrap=unset --crate-name demo ") && out.stdout.contains(&format!("-Zcodegen-backend={}", primary.display())), "{}", out.stdout);
 
-    // Explicit `+nightly-2026-11-13`: selects nightly plugin WITHOUT RUSTC_BOOTSTRAP=1.
+    // Explicit `+nightly-2026-11-13`: selects its plugin.
     let out = f.forge(&[&format!("+{PINNED}"), "build", "--no-store"], &[]);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     assert!(warnings(&out).is_empty(), "{}", out.stderr);
     assert!(out.stdout.contains(&format!("cargo bootstrap=unset toolchain={PINNED}-{HOST} backend={}", nightly_slot.display())), "{}", out.stdout);
     assert!(out.stdout.contains("rustc bootstrap=unset --crate-name demo ") && out.stdout.contains(&format!("-Zcodegen-backend={}", nightly_slot.display())), "{}", out.stdout);
 
-    // Project `rust-toolchain.toml` asking for `nightly-2026-11-13`: selects nightly plugin automatically without RUSTC_BOOTSTRAP.
+    // Project `rust-toolchain.toml` asking for `nightly-2026-11-13`: selects its plugin.
     fs::write(f.0.join("project/rust-toolchain.toml"), format!("[toolchain]\nchannel = \"{PINNED}\"\n")).unwrap();
     let out = f.forge(&["build", "--no-store"], &[]);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
@@ -1138,43 +937,40 @@ fn dual_plugins_select_stable_and_nightly_automatically() {
     let doc = f.doctor(&[]);
     assert_eq!(doc.code, 0, "{}{}", doc.stdout, doc.stderr);
     assert!(line(&doc, "pass", "toolchain").contains(PINNED), "{}", doc.stdout);
-    assert!(line(&doc, "pass", "plugin").contains("other installed: 1.100.1"), "{}", doc.stdout);
+    assert!(line(&doc, "pass", "plugin").contains(&format!("other installed: {SECOND}")), "{}", doc.stdout);
 
-    // Back to no `rust-toolchain.toml` and remove nightly toolchain: implicit `forge setup` still succeeds for stable!
+    // Back to no `rust-toolchain.toml` and remove the pinned toolchain: implicit `forge setup` still succeeds.
     fs::remove_file(f.0.join("project/rust-toolchain.toml")).unwrap();
     fs::remove_dir_all(f.toolchain_dir(PINNED)).unwrap();
     let out = f.forge(&["setup"], &[]);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
-    assert!(out.stdout.contains("toolchain  1.100.1\n") && out.stdout.contains("skipped"), "{}", out.stdout);
+    assert!(out.stdout.contains(&format!("toolchain  {SECOND}\n")) && out.stdout.contains("skipped"), "{}", out.stdout);
     let doc = f.doctor(&[]);
     assert_eq!(doc.code, 0, "{}{}", doc.stdout, doc.stderr);
     assert!(doc.stdout.ends_with("Forge works (0 warnings).\n"), "{}", doc.stdout);
 }
 
-/// Stable `1.100.1` with the default store enabled (not `--no-store`):
-/// first build compiles with scoped `RUSTC_BOOTSTRAP=1` and ingests the unit
-/// into the store; a second build after clearing outputs hits the store
+/// With the default store enabled (not `--no-store`): the first build ingests
+/// the unit into the store; a second build after clearing outputs hits the store
 /// without invoking `rustc` again and restores the exact artifact bytes.
 #[test]
-fn stable_toolchain_default_store_ingest_and_hit() {
-    let f = Fixture::new("stable-store");
+fn the_default_store_ingests_and_replays_a_unit() {
+    let f = Fixture::new("default-store");
     fs::remove_dir_all(f.0.join("rustup/toolchains")).unwrap();
-    let stable_driver = "1122334455667788";
-    let stable_plugin = f.0.join("stable-plugin").join(PLUGIN);
-    fs::create_dir_all(stable_plugin.parent().unwrap()).unwrap();
-    fs::write(&stable_plugin, format!("\0@rpath/librustc_driver-{stable_driver}.{DLL}\0")).unwrap();
+    let driver = "1122334455667788";
+    let second_plugin = f.0.join("second-plugin").join(PLUGIN);
+    fs::create_dir_all(second_plugin.parent().unwrap()).unwrap();
+    fs::write(&second_plugin, format!("\0@rpath/librustc_driver-{driver}.{DLL}\0")).unwrap();
 
-    let dir = f.toolchain_dir("1.100.1");
-    let version = format!("rustc 1.100.1 (20ddd0171 2026-11-25)\\ncommit-hash: 20ddd0171\\nhost: {HOST}\\nrelease: 1.100.1\\n");
+    let dir = f.toolchain_dir(SECOND);
+    let version = format!("rustc 1.102.0-nightly (20ddd0171 2026-11-08)\\ncommit-hash: 20ddd0171\\nhost: {HOST}\\nrelease: 1.102.0-nightly\\n");
     let runs_log = f.0.join("rustc-runs.log");
     // Fake rustc that emits a real rlib + dep-info file into --out-dir so the
-    // wrapper's store path can ingest and replay the unit. The front-end's
-    // one-time probe of the parallel frontend is not a compilation.
+    // wrapper's store path can ingest and replay the unit.
     script(
         &dir.join("bin/rustc"),
         &format!(
             "if [ \"$1\" = -vV ]; then printf '{version}'; exit 0; fi\n\
-             case \" $* \" in *' --crate-name=forge_threads_probe '*) exit 0 ;; esac\n\
              echo run >> '{}'\n\
              out_dir=''\n\
              prev=''\n\
@@ -1182,7 +978,7 @@ fn stable_toolchain_default_store_ingest_and_hit() {
                if [ \"$prev\" = --out-dir ]; then out_dir=\"$a\"; fi\n\
                prev=\"$a\"\n\
              done\n\
-             printf 'compiled-with-forge-1.100.1' > \"$out_dir/libdemo.rlib\"\n\
+             printf 'compiled-with-forge' > \"$out_dir/libdemo.rlib\"\n\
              printf '%s/libdemo.rlib: src/lib.rs\\n' \"$out_dir\" > \"$out_dir/demo.d\"\n\
              echo \"rustc bootstrap=${{RUSTC_BOOTSTRAP:-unset}} $*\"",
             runs_log.display()
@@ -1190,24 +986,24 @@ fn stable_toolchain_default_store_ingest_and_hit() {
     );
     script(
         &dir.join("bin/cargo"),
-        "if [ \"$1\" = -vV ]; then echo 'cargo 1.100.1'; exit 0; fi\n\
+        "if [ \"$1\" = -vV ]; then echo 'cargo 1.102.0-nightly'; exit 0; fi\n\
          mkdir -p \"$PWD/target/debug/deps\"\n\
          printf 'Signature: 8a477f597d28d172789f06886806bc55\\n' > \"$PWD/target/CACHEDIR.TAG\"\n\
          exec \"$RUSTC_WRAPPER\" \"$RUSTC\" --crate-name demo --edition=2021 src/lib.rs --crate-type lib --emit=dep-info,link -C metadata=0 --out-dir \"$PWD/target/debug/deps\"",
     );
     fs::create_dir_all(dir.join("lib")).unwrap();
-    fs::write(dir.join("lib").join(format!("librustc_driver-{stable_driver}.{DLL}")), "").unwrap();
+    fs::write(dir.join("lib").join(format!("librustc_driver-{driver}.{DLL}")), "").unwrap();
 
-    let out = f.forge(&["setup", "--backend", stable_plugin.to_str().unwrap()], &[]);
+    let out = f.forge(&["setup", "--backend", second_plugin.to_str().unwrap()], &[]);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     let installed = f.home().join("backend").join(PLUGIN);
 
-    // First build (default store enabled): compiles with RUSTC_BOOTSTRAP=1 + Forge backend and stores the unit.
+    // First build (default store enabled): compiles with the Forge backend and stores the unit.
     let first = f.forge(&["build"], &[]);
     assert_eq!(first.code, 0, "{}{}", first.stdout, first.stderr);
     assert!(warnings(&first).is_empty(), "{}", first.stderr);
     assert!(
-        first.stdout.contains("rustc bootstrap=1 --crate-name demo ")
+        first.stdout.contains("rustc bootstrap=unset --crate-name demo ")
             && first.stdout.contains(&format!("-Zcodegen-backend={}", installed.display())),
         "{}",
         first.stdout
@@ -1215,7 +1011,7 @@ fn stable_toolchain_default_store_ingest_and_hit() {
     assert!(first.stderr.contains("0 units from the store, 1 compiled (1 added to the store)"), "{}", first.stderr);
     assert_eq!(fs::read_to_string(&runs_log).unwrap().lines().count(), 1);
     let artifact = f.0.join("project/target/debug/deps/libdemo.rlib");
-    assert_eq!(fs::read_to_string(&artifact).unwrap(), "compiled-with-forge-1.100.1");
+    assert_eq!(fs::read_to_string(&artifact).unwrap(), "compiled-with-forge");
 
     // Clear target outputs and build again: store hit skips spawning rustc and restores outputs.
     fs::remove_dir_all(f.0.join("project/target/debug/deps")).unwrap();
@@ -1224,7 +1020,7 @@ fn stable_toolchain_default_store_ingest_and_hit() {
     assert!(warnings(&second).is_empty(), "{}", second.stderr);
     assert_eq!(fs::read_to_string(&runs_log).unwrap().lines().count(), 1, "store hit must not spawn rustc again");
     assert!(second.stderr.contains("1 unit from the store") && second.stderr.contains("0 compiled (0 added to the store)"), "{}", second.stderr);
-    assert_eq!(fs::read_to_string(&artifact).unwrap(), "compiled-with-forge-1.100.1");
+    assert_eq!(fs::read_to_string(&artifact).unwrap(), "compiled-with-forge");
 }
 
 /// An unmarked top-level plugin built for another rustc is never silently
@@ -1233,21 +1029,21 @@ fn stable_toolchain_default_store_ingest_and_hit() {
 #[test]
 fn setup_preserves_unmarked_top_plugin_for_another_rustc() {
     let f = Fixture::new("unmarked-top");
-    let stable_driver = "1122334455667788";
-    let stable_bytes = format!("\0@rpath/librustc_driver-{stable_driver}.{DLL}\0");
+    let other_driver = "1122334455667788";
+    let other_bytes = format!("\0@rpath/librustc_driver-{other_driver}.{DLL}\0");
     let backend_dir = f.home().join("backend");
     fs::create_dir_all(&backend_dir).unwrap();
     fs::set_permissions(&backend_dir, fs::Permissions::from_mode(0o700)).unwrap();
     let top = backend_dir.join(PLUGIN);
-    fs::write(&top, &stable_bytes).unwrap();
+    fs::write(&top, &other_bytes).unwrap();
     // Explicitly NO `.rustc-version` marker beside `top`.
     assert!(!f.marker().exists());
 
-    // Installing the nightly plugin must keep the unmarked stable plugin at `top`
+    // Installing the nightly plugin must keep the unmarked other plugin at `top`
     // and place the nightly plugin in `backend/nightly-2026-11-13/<PLUGIN>`.
     let out = f.setup();
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
-    assert_eq!(fs::read_to_string(&top).unwrap(), stable_bytes);
+    assert_eq!(fs::read_to_string(&top).unwrap(), other_bytes);
     let nightly_slot = backend_dir.join(PINNED).join(PLUGIN);
     assert!(nightly_slot.is_file());
     assert!(nightly_slot.with_extension("rustc-version").is_file());
@@ -1318,33 +1114,33 @@ fn lto_off_in_a_release_profile_warns() {
 fn directory_flag_uses_target_projects_toolchain_profile_and_config() {
     let f = Fixture::new("dir-flag");
     f.setup();
-    let stable_driver = "1122334455667788";
-    let stable_plugin = f.0.join("stable-plugin").join(PLUGIN);
-    fs::create_dir_all(stable_plugin.parent().unwrap()).unwrap();
-    fs::write(&stable_plugin, format!("\0@rpath/librustc_driver-{stable_driver}.{DLL}\0")).unwrap();
-    let dir = f.toolchain_dir("1.100.1");
-    let version = format!("rustc 1.100.1 (20ddd0171 2026-11-25)\\ncommit-hash: 20ddd0171\\nhost: {HOST}\\nrelease: 1.100.1\\n");
+    let driver = "1122334455667788";
+    let second_plugin = f.0.join("second-plugin").join(PLUGIN);
+    fs::create_dir_all(second_plugin.parent().unwrap()).unwrap();
+    fs::write(&second_plugin, format!("\0@rpath/librustc_driver-{driver}.{DLL}\0")).unwrap();
+    let dir = f.toolchain_dir(SECOND);
+    let version = format!("rustc 1.102.0-nightly (20ddd0171 2026-11-08)\\ncommit-hash: 20ddd0171\\nhost: {HOST}\\nrelease: 1.102.0-nightly\\n");
     script(&dir.join("bin/rustc"), &format!("if [ \"$1\" = -vV ]; then printf '{version}'; exit 0; fi\necho \"rustc $*\""));
     script(
         &dir.join("bin/cargo"),
-        "if [ \"$1\" = -vV ]; then echo 'cargo 1.100.1'; exit 0; fi\n\
+        "if [ \"$1\" = -vV ]; then echo 'cargo 1.102.0-nightly'; exit 0; fi\n\
          echo \"toolchain=$RUSTUP_TOOLCHAIN lto=${FORGE_LTO:-unset} rel_lto=${CARGO_PROFILE_RELEASE_LTO:-unset} unwind=${__FORGE_UNWIND:-unset} rustdocflags=${CARGO_ENCODED_RUSTDOCFLAGS:-unset}\"",
     );
     fs::create_dir_all(dir.join("lib")).unwrap();
-    fs::write(dir.join("lib").join(format!("librustc_driver-{stable_driver}.{DLL}")), "").unwrap();
-    assert_eq!(f.forge(&["setup", "--backend", stable_plugin.to_str().unwrap()], &[]).code, 0);
+    fs::write(dir.join("lib").join(format!("librustc_driver-{driver}.{DLL}")), "").unwrap();
+    assert_eq!(f.forge(&["setup", "--backend", second_plugin.to_str().unwrap()], &[]).code, 0);
 
-    // Caller directory has nightly and no release profile overrides.
+    // Caller directory has the pinned nightly and no release profile overrides.
     fs::write(f.0.join("project/rust-toolchain.toml"), format!("[toolchain]\nchannel = \"{PINNED}\"\n")).unwrap();
     let target = f.0.join("other");
     fs::create_dir_all(target.join(".cargo")).unwrap();
-    fs::write(target.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.100.1\"\n").unwrap();
+    fs::write(target.join("rust-toolchain.toml"), format!("[toolchain]\nchannel = \"{SECOND}\"\n")).unwrap();
     fs::write(target.join("Cargo.toml"), "[package]\nname = \"other\"\nversion = \"0.1.0\"\n[profile.release]\npanic = \"abort\"\nlto = \"off\"\n").unwrap();
     fs::write(target.join(".cargo/config.toml"), "[build]\nrustdocflags = [\"--cfg\", \"docsrs\"]\n").unwrap();
 
     let build = f.forge(&["-Z", "unstable-options", "-C", "../other", "build", "--release", "--no-store"], &[]);
     assert_eq!(build.code, 0, "{}{}", build.stdout, build.stderr);
-    assert!(build.stdout.contains(&format!("toolchain=1.100.1-{HOST}")), "{}", build.stdout);
+    assert!(build.stdout.contains(&format!("toolchain={SECOND}-{HOST}")), "{}", build.stdout);
     assert!(build.stdout.contains("lto=unset"), "{}", build.stdout);
     assert!(build.stdout.contains("rel_lto=unset"), "{}", build.stdout);
     assert!(build.stdout.contains("unwind=unset"), "{}", build.stdout);
@@ -1365,40 +1161,14 @@ fn directory_flag_uses_target_projects_toolchain_profile_and_config() {
 }
 
 #[test]
-fn forge_offline_blocks_self_update_without_invoking_network_tools() {
-    let f = Fixture::new("offline-self-update");
-    let canary = f.0.join("network-called");
-    // Plant canary `curl` and `rustup` on PATH: neither may ever be spawned.
-    script(&f.0.join("path/curl"), &format!("echo curl >> '{}'\nexit 99", canary.display()));
-    script(&f.0.join("path/rustup"), &format!("echo rustup >> '{}'\nexit 99", canary.display()));
-
-    for args in [
-        &["self-update"][..],
-        &["self-update", "--check"],
-        &["self-update", "--nightly"],
-        &["self-update", "--version", "v0.1.5"],
-    ] {
-        let out = f.forge(args, &[("FORGE_OFFLINE", "1")]);
-        assert_eq!(out.code, 1, "args={args:?} stdout={} stderr={}", out.stdout, out.stderr);
-        assert!(out.stderr.contains("FORGE_OFFLINE"), "args={args:?} stderr={}", out.stderr);
-    }
-    assert!(!canary.exists(), "FORGE_OFFLINE=1 must never invoke curl or rustup");
-
-    // `--help` still succeeds offline.
-    let help = f.forge(&["self-update", "--help"], &[("FORGE_OFFLINE", "1")]);
-    assert_eq!(help.code, 0, "{}", help.stderr);
-    assert!(help.stdout.contains("FORGE_OFFLINE"), "{}", help.stdout);
-}
-
-#[test]
 fn offline_build_test_and_setup_work_without_rustup() {
     let f = Fixture::new("no-rustup");
     // Remove rustup entirely: only a pre-installed system toolchain exists.
     fs::remove_dir_all(f.0.join("rustup")).unwrap();
 
     let sys = f.0.join("sysroot");
-    let stable_driver = "1122334455667788";
-    let version = format!("rustc 1.100.1 (20ddd0171 2026-11-25)\\ncommit-hash: 20ddd0171\\nhost: {HOST}\\nrelease: 1.100.1\\n");
+    let driver = "1122334455667788";
+    let version = format!("rustc 1.102.0-nightly (20ddd0171 2026-11-08)\\ncommit-hash: 20ddd0171\\nhost: {HOST}\\nrelease: 1.102.0-nightly\\n");
     script(
         &sys.join("bin/rustc"),
         &format!(
@@ -1410,19 +1180,19 @@ fn offline_build_test_and_setup_work_without_rustup() {
     );
     script(
         &sys.join("bin/cargo"),
-        "if [ \"$1\" = -vV ]; then echo 'cargo 1.100.1'; exit 0; fi\n\
+        "if [ \"$1\" = -vV ]; then echo 'cargo 1.102.0-nightly'; exit 0; fi\n\
          echo \"cargo=$0 rustup_tc=${RUSTUP_TOOLCHAIN:-unset} net_offline=${CARGO_NET_OFFLINE:-unset} backend=$__FORGE_BACKEND\"\n\
          exec \"$RUSTC_WRAPPER\" \"$RUSTC\" --crate-name demo --edition=2021 src/lib.rs --crate-type lib --emit=link -C metadata=0 --out-dir \"$PWD/target\"",
     );
     fs::create_dir_all(sys.join("lib")).unwrap();
-    fs::write(sys.join("lib").join(format!("librustc_driver-{stable_driver}.{DLL}")), "").unwrap();
+    fs::write(sys.join("lib").join(format!("librustc_driver-{driver}.{DLL}")), "").unwrap();
 
-    // Stage bundled dual plugins (matching 1.100.1 + non-matching nightly).
-    let stable_plugin = f.0.join("release-plugins").join(PLUGIN);
-    let nightly_plugin = f.0.join("release-plugins/nightly-2026-11-13").join(PLUGIN);
-    fs::create_dir_all(nightly_plugin.parent().unwrap()).unwrap();
-    fs::write(&stable_plugin, format!("\0@rpath/librustc_driver-{stable_driver}.{DLL}\0")).unwrap();
-    fs::write(&nightly_plugin, format!("\0@rpath/librustc_driver-0011223344556677.{DLL}\0")).unwrap();
+    // Stage bundled dual plugins (one matching the system nightly, one not).
+    let system_plugin = f.0.join("release-plugins").join(PLUGIN);
+    let other_plugin = f.0.join("release-plugins/nightly-2026-11-13").join(PLUGIN);
+    fs::create_dir_all(other_plugin.parent().unwrap()).unwrap();
+    fs::write(&system_plugin, format!("\0@rpath/librustc_driver-{driver}.{DLL}\0")).unwrap();
+    fs::write(&other_plugin, format!("\0@rpath/librustc_driver-0011223344556677.{DLL}\0")).unwrap();
 
     // Fake PATH containing pre-installed rustc/cargo and NO rustup anywhere.
     let path_without_rustup = format!("{}:{}:/usr/bin:/bin", sys.join("bin").display(), f.0.join("path").display());
@@ -1431,33 +1201,33 @@ fn offline_build_test_and_setup_work_without_rustup() {
     // 1. Direct `FORGE_BACKEND` build works with zero setup and zero rustup.
     let direct = f.forge(
         &["build", "--no-store"],
-        &[("PATH", &path_without_rustup), ("FORGE_OFFLINE", "1"), ("FORGE_BACKEND", stable_plugin.to_str().unwrap())],
+        &[("PATH", &path_without_rustup), ("FORGE_OFFLINE", "1"), ("FORGE_BACKEND", system_plugin.to_str().unwrap())],
     );
     assert_eq!(direct.code, 0, "{}{}", direct.stdout, direct.stderr);
     assert!(warnings(&direct).is_empty(), "{}", direct.stderr);
     assert!(direct.stdout.contains("rustup_tc=unset"), "{}", direct.stdout);
     assert!(direct.stdout.contains("net_offline=true"), "{}", direct.stdout);
-    assert!(direct.stdout.contains(&format!("backend={}", stable_plugin.display())), "{}", direct.stdout);
-    assert!(direct.stdout.contains("rustc bootstrap=1 --crate-name demo "), "{}", direct.stdout);
+    assert!(direct.stdout.contains(&format!("backend={}", system_plugin.display())), "{}", direct.stdout);
+    assert!(direct.stdout.contains("rustc bootstrap=unset --crate-name demo "), "{}", direct.stdout);
 
-    // 2. Explicit `+1.100.1` resolves cleanly against pre-installed `rustc -vV` release version.
+    // 2. Explicit `+1.102.0-nightly` resolves cleanly against pre-installed `rustc -vV` release version.
     let explicit = f.forge(
-        &["+1.100.1", "test", "--no-store"],
-        &[("PATH", &path_without_rustup), ("FORGE_OFFLINE", "1"), ("FORGE_BACKEND", stable_plugin.to_str().unwrap())],
+        &["+1.102.0-nightly", "test", "--no-store"],
+        &[("PATH", &path_without_rustup), ("FORGE_OFFLINE", "1"), ("FORGE_BACKEND", system_plugin.to_str().unwrap())],
     );
     assert_eq!(explicit.code, 0, "{}{}", explicit.stdout, explicit.stderr);
     assert!(warnings(&explicit).is_empty(), "{}", explicit.stderr);
-    assert!(explicit.stdout.contains(&format!("backend={}", stable_plugin.display())), "{}", explicit.stdout);
+    assert!(explicit.stdout.contains(&format!("backend={}", system_plugin.display())), "{}", explicit.stdout);
 
     // 3. Unpacked release layout in `FORGE_HOME/backend/` + `forge setup` installs
-    //    the matching plugin and skips the non-matching bundled nightly plugin.
+    //    the matching plugin and skips the non-matching bundled plugin.
     let home_backend = f.home().join("backend");
     fs::create_dir_all(home_backend.join("nightly-2026-11-13")).unwrap();
     fs::set_permissions(f.home(), fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(&home_backend, fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(home_backend.join("nightly-2026-11-13"), fs::Permissions::from_mode(0o700)).unwrap();
-    fs::copy(&stable_plugin, home_backend.join(PLUGIN)).unwrap();
-    fs::copy(&nightly_plugin, home_backend.join("nightly-2026-11-13").join(PLUGIN)).unwrap();
+    fs::copy(&system_plugin, home_backend.join(PLUGIN)).unwrap();
+    fs::copy(&other_plugin, home_backend.join("nightly-2026-11-13").join(PLUGIN)).unwrap();
     let setup = f.forge(&["setup"], &base_env);
     assert_eq!(setup.code, 0, "{}{}", setup.stdout, setup.stderr);
     assert!(setup.stdout.contains("(not rustup's)"), "{}", setup.stdout);
@@ -1487,28 +1257,28 @@ fn offline_build_test_and_setup_work_without_rustup() {
     assert!(via_env.stdout.contains(&format!("backend={}", f.home().join("backend").join(PLUGIN).display())), "{}", via_env.stdout);
 }
 
-/// Multi-stable installation (`1.100.1` + `1.99.1` + `nightly-2026-11-13`):
-/// Forge keeps `1.100.1` as the default primary stable plugin and automatically
-/// matches `1.99.1` via `rust-toolchain.toml`, `RUSTUP_TOOLCHAIN`, or `+1.99.1`
-/// with scoped `RUSTC_BOOTSTRAP=1` and zero LLVM fallbacks.
+/// Three nightly plugins: the first installed is the default, and another is
+/// matched via `rust-toolchain.toml`, `RUSTUP_TOOLCHAIN`, or `+toolchain` with
+/// zero LLVM fallbacks.
 #[test]
-fn multi_stable_plugins_select_1_99_1_automatically() {
-    let f = Fixture::new("multi-stable");
-    let driver_100 = "1122334455667788";
-    let driver_99 = "9988776655443322";
-    let driver_nightly = "0011223344556677";
+fn three_nightly_plugins_are_selected_by_file_variable_or_argument() {
+    let f = Fixture::new("three-nightlies");
+    let driver_second = "1122334455667788";
+    let driver_older = "9988776655443322";
+    let older = "nightly-2026-11-01";
+    let driver_pinned = "0011223344556677";
 
-    let plugin_100 = f.0.join("plugin-100").join(PLUGIN);
-    let plugin_99 = f.0.join("plugin-99").join(PLUGIN);
-    for (p, drv) in [(&plugin_100, driver_100), (&plugin_99, driver_99)] {
+    let plugin_second = f.0.join("plugin-second").join(PLUGIN);
+    let plugin_older = f.0.join("plugin-older").join(PLUGIN);
+    for (p, drv) in [(&plugin_second, driver_second), (&plugin_older, driver_older)] {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, format!("\0@rpath/librustc_driver-{drv}.{DLL}\0")).unwrap();
     }
 
     for (name, release, commit, driver) in [
-        ("1.100.1", "1.100.1", "20ddd0171", driver_100),
-        ("1.99.1", "1.99.1", "58cf8f9c3", driver_99),
-        (PINNED, "1.102.0-nightly", "8eb778d04", driver_nightly),
+        (SECOND, "1.102.0-nightly", "20ddd0171", driver_second),
+        (older, "1.102.0-nightly", "58cf8f9c3", driver_older),
+        (PINNED, "1.102.0-nightly", "8eb778d04", driver_pinned),
     ] {
         let dir = f.toolchain_dir(name);
         let version = format!("rustc {release} ({commit})\\ncommit-hash: {commit}\\nhost: {HOST}\\nrelease: {release}\\n");
@@ -1530,73 +1300,74 @@ fn multi_stable_plugins_select_1_99_1_automatically() {
         &[
             "setup",
             "--backend",
-            plugin_100.to_str().unwrap(),
+            plugin_second.to_str().unwrap(),
             "--backend",
-            plugin_99.to_str().unwrap(),
+            plugin_older.to_str().unwrap(),
             "--backend",
             f.0.join(PLUGIN).to_str().unwrap(),
         ],
         &[],
     );
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
-    let slot_100 = f.home().join("backend").join(PLUGIN);
-    let slot_99 = f.home().join("backend/1.99.1").join(PLUGIN);
-    let slot_nightly = f.home().join("backend").join(PINNED).join(PLUGIN);
-    assert!(slot_100.is_file() && slot_99.is_file() && slot_nightly.is_file());
+    let slot_second = f.home().join("backend").join(PLUGIN);
+    let slot_older = f.home().join("backend").join(older).join(PLUGIN);
+    let slot_pinned = f.home().join("backend").join(PINNED).join(PLUGIN);
+    assert!(slot_second.is_file() && slot_older.is_file() && slot_pinned.is_file());
 
-    // 1. Default build (no pin): uses primary stable 1.100.1.
+    // 1. Default build (no pin): uses the primary plugin.
     let def = f.forge(&["build", "--no-store"], &[]);
     assert_eq!(def.code, 0, "{}{}", def.stdout, def.stderr);
     assert!(warnings(&def).is_empty(), "{}", def.stderr);
-    assert!(def.stdout.contains(&format!("toolchain=1.100.1-{HOST} backend={}", slot_100.display())), "{}", def.stdout);
-    assert!(def.stdout.contains("rustc bootstrap=1 --crate-name demo "), "{}", def.stdout);
+    assert!(def.stdout.contains(&format!("toolchain={SECOND}-{HOST} backend={}", slot_second.display())), "{}", def.stdout);
+    assert!(def.stdout.contains("rustc bootstrap=unset --crate-name demo "), "{}", def.stdout);
 
-    // 2. Project `rust-toolchain.toml` pinned to `1.99.1`: selects `backend/1.99.1/<PLUGIN>`.
-    fs::write(f.0.join("project/rust-toolchain.toml"), "[toolchain]\nchannel = \"1.99.1\"\n").unwrap();
+    // 2. Project `rust-toolchain.toml` pinned to the third nightly: selects its slot.
+    fs::write(f.0.join("project/rust-toolchain.toml"), format!("[toolchain]\nchannel = \"{older}\"\n")).unwrap();
     let pinned = f.forge(&["build", "--no-store"], &[]);
     assert_eq!(pinned.code, 0, "{}{}", pinned.stdout, pinned.stderr);
     assert!(warnings(&pinned).is_empty(), "{}", pinned.stderr);
-    assert!(pinned.stdout.contains(&format!("cargo bootstrap=unset toolchain=1.99.1-{HOST} backend={}", slot_99.display())), "{}", pinned.stdout);
+    assert!(pinned.stdout.contains(&format!("cargo bootstrap=unset toolchain={older}-{HOST} backend={}", slot_older.display())), "{}", pinned.stdout);
     assert!(
-        pinned.stdout.contains("rustc bootstrap=1 --crate-name demo ")
-            && pinned.stdout.contains(&format!("-Zcodegen-backend={}", slot_99.display())),
+        pinned.stdout.contains("rustc bootstrap=unset --crate-name demo ")
+            && pinned.stdout.contains(&format!("-Zcodegen-backend={}", slot_older.display())),
         "{}",
         pinned.stdout
     );
     let doc = f.doctor(&[]);
     assert_eq!(doc.code, 0, "{}{}", doc.stdout, doc.stderr);
-    assert!(line(&doc, "pass", "toolchain").contains("1.99.1"), "{}", doc.stdout);
-    assert!(line(&doc, "pass", "project").contains("1.99.1"), "{}", doc.stdout);
+    assert!(line(&doc, "pass", "toolchain").contains(older), "{}", doc.stdout);
+    assert!(line(&doc, "pass", "project").contains(older), "{}", doc.stdout);
     let plugin_line = line(&doc, "pass", "plugin");
-    assert!(plugin_line.contains("1.100.1") && plugin_line.contains(PINNED), "{plugin_line}");
+    assert!(plugin_line.contains(SECOND) && plugin_line.contains(PINNED), "{plugin_line}");
 
-    // 3. `RUSTUP_TOOLCHAIN=1.99.1` (without `rust-toolchain.toml`): selects `1.99.1` plugin.
+    // 3. `RUSTUP_TOOLCHAIN` (without `rust-toolchain.toml`): selects that plugin.
     fs::remove_file(f.0.join("project/rust-toolchain.toml")).unwrap();
-    let by_env = f.forge(&["build", "--no-store"], &[("RUSTUP_TOOLCHAIN", "1.99.1")]);
+    let by_env = f.forge(&["build", "--no-store"], &[("RUSTUP_TOOLCHAIN", older)]);
     assert_eq!(by_env.code, 0, "{}{}", by_env.stdout, by_env.stderr);
     assert!(warnings(&by_env).is_empty(), "{}", by_env.stderr);
-    assert!(by_env.stdout.contains(&format!("toolchain=1.99.1-{HOST} backend={}", slot_99.display())), "{}", by_env.stdout);
-    assert!(by_env.stdout.contains("rustc bootstrap=1 --crate-name demo "), "{}", by_env.stdout);
+    assert!(by_env.stdout.contains(&format!("toolchain={older}-{HOST} backend={}", slot_older.display())), "{}", by_env.stdout);
+    assert!(by_env.stdout.contains("rustc bootstrap=unset --crate-name demo "), "{}", by_env.stdout);
 
-    // 4. Explicit `+1.99.1`: selects `1.99.1` plugin.
-    let by_arg = f.forge(&["+1.99.1", "build", "--no-store"], &[]);
+    // 4. Explicit `+toolchain`: selects that plugin.
+    let by_arg = f.forge(&[&format!("+{older}"), "build", "--no-store"], &[]);
     assert_eq!(by_arg.code, 0, "{}{}", by_arg.stdout, by_arg.stderr);
     assert!(warnings(&by_arg).is_empty(), "{}", by_arg.stderr);
-    assert!(by_arg.stdout.contains(&format!("toolchain=1.99.1-{HOST} backend={}", slot_99.display())), "{}", by_arg.stdout);
+    assert!(by_arg.stdout.contains(&format!("toolchain={older}-{HOST} backend={}", slot_older.display())), "{}", by_arg.stdout);
 }
 
-/// Offline / no-rustup environment with `rustc 1.99.1` on `PATH` and all three
-/// bundled plugins (`1.100.1`, `1.99.1`, `nightly`) in `FORGE_HOME/backend/`:
-/// `forge build`, `forge setup`, and `forge doctor` match `backend/1.99.1/<PLUGIN>`
-/// with zero LLVM fallbacks and zero network calls.
+/// Offline / no-rustup environment with a nightly `rustc` on `PATH` and three
+/// bundled plugins in `FORGE_HOME/backend/`: `forge build`, `forge setup`, and
+/// `forge doctor` match the slot named by its release with zero LLVM fallbacks
+/// and zero network calls.
 #[test]
-fn offline_no_rustup_selects_bundled_1_99_1_plugin_from_path() {
-    let f = Fixture::new("no-rustup-199");
+fn offline_no_rustup_selects_the_bundled_plugin_for_the_rustc_on_path() {
+    let f = Fixture::new("no-rustup-slot");
     fs::remove_dir_all(f.0.join("rustup")).unwrap();
 
-    let sys = f.0.join("sysroot-199");
-    let driver_99 = "9988776655443322";
-    let version = format!("rustc 1.99.1 (58cf8f9c3 2026-10-13)\\ncommit-hash: 58cf8f9c3\\nhost: {HOST}\\nrelease: 1.99.1\\n");
+    let sys = f.0.join("sysroot-slot");
+    let driver_slot = "9988776655443322";
+    let release = "1.102.0-nightly";
+    let version = format!("rustc 1.102.0-nightly (58cf8f9c3 2026-11-01)\\ncommit-hash: 58cf8f9c3\\nhost: {HOST}\\nrelease: 1.102.0-nightly\\n");
     script(
         &sys.join("bin/rustc"),
         &format!(
@@ -1608,43 +1379,43 @@ fn offline_no_rustup_selects_bundled_1_99_1_plugin_from_path() {
     );
     script(
         &sys.join("bin/cargo"),
-        "if [ \"$1\" = -vV ]; then echo 'cargo 1.99.1'; exit 0; fi\n\
+        "if [ \"$1\" = -vV ]; then echo 'cargo 1.102.0-nightly'; exit 0; fi\n\
          echo \"cargo=$0 rustup_tc=${RUSTUP_TOOLCHAIN:-unset} net_offline=${CARGO_NET_OFFLINE:-unset} backend=$__FORGE_BACKEND\"\n\
          exec \"$RUSTC_WRAPPER\" \"$RUSTC\" --crate-name demo --edition=2021 src/lib.rs --crate-type lib --emit=link -C metadata=0 --out-dir \"$PWD/target\"",
     );
     fs::create_dir_all(sys.join("lib")).unwrap();
-    fs::write(sys.join("lib").join(format!("librustc_driver-{driver_99}.{DLL}")), "").unwrap();
+    fs::write(sys.join("lib").join(format!("librustc_driver-{driver_slot}.{DLL}")), "").unwrap();
 
     // Unpacked 3-plugin release layout in FORGE_HOME/backend/.
     let home_backend = f.home().join("backend");
-    for sub in ["1.99.1", PINNED] {
+    for sub in [release, PINNED] {
         fs::create_dir_all(home_backend.join(sub)).unwrap();
     }
     fs::set_permissions(f.home(), fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(&home_backend, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::set_permissions(home_backend.join("1.99.1"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(home_backend.join(release), fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(home_backend.join(PINNED), fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(home_backend.join(PLUGIN), format!("\0@rpath/librustc_driver-1122334455667788.{DLL}\0")).unwrap();
-    let slot_99 = home_backend.join("1.99.1").join(PLUGIN);
-    fs::write(&slot_99, format!("\0@rpath/librustc_driver-{driver_99}.{DLL}\0")).unwrap();
+    let release_slot = home_backend.join(release).join(PLUGIN);
+    fs::write(&release_slot, format!("\0@rpath/librustc_driver-{driver_slot}.{DLL}\0")).unwrap();
     fs::write(home_backend.join(PINNED).join(PLUGIN), format!("\0@rpath/librustc_driver-0011223344556677.{DLL}\0")).unwrap();
 
-    fs::write(f.0.join("project/rust-toolchain.toml"), "[toolchain]\nchannel = \"1.99.1\"\n").unwrap();
+    fs::write(f.0.join("project/rust-toolchain.toml"), format!("[toolchain]\nchannel = \"{release}\"\n")).unwrap();
     let path_without_rustup = format!("{}:{}:/usr/bin:/bin", sys.join("bin").display(), f.0.join("path").display());
     let base_env = [("PATH", path_without_rustup.as_str()), ("FORGE_OFFLINE", "1")];
 
-    // 1. Direct build before `forge setup` matches `backend/1.99.1/<PLUGIN>` automatically.
+    // 1. Direct build before `forge setup` matches the slot automatically.
     let build = f.forge(&["build", "--no-store"], &base_env);
     assert_eq!(build.code, 0, "{}{}", build.stdout, build.stderr);
     assert!(warnings(&build).is_empty(), "{}", build.stderr);
     assert!(build.stdout.contains("net_offline=true"), "{}", build.stdout);
-    assert!(build.stdout.contains(&format!("backend={}", slot_99.display())), "{}", build.stdout);
-    assert!(build.stdout.contains("rustc bootstrap=1 --crate-name demo "), "{}", build.stdout);
+    assert!(build.stdout.contains(&format!("backend={}", release_slot.display())), "{}", build.stdout);
+    assert!(build.stdout.contains("rustc bootstrap=unset --crate-name demo "), "{}", build.stdout);
 
-    // 2. `forge setup` writes marker for 1.99.1 and skips the two non-matching plugins.
+    // 2. `forge setup` writes the slot's marker and skips the two non-matching plugins.
     let setup = f.forge(&["setup"], &base_env);
     assert_eq!(setup.code, 0, "{}{}", setup.stdout, setup.stderr);
-    assert!(slot_99.with_extension("rustc-version").is_file());
+    assert!(release_slot.with_extension("rustc-version").is_file());
     assert!(setup.stdout.contains("skipped: matching rustc not installed"), "{}", setup.stdout);
 
     // 3. `forge doctor` passes with 0 warnings.
@@ -1653,17 +1424,16 @@ fn offline_no_rustup_selects_bundled_1_99_1_plugin_from_path() {
     let doc = f.forge(&["doctor"], &[("PATH", &doctor_path), ("FORGE_OFFLINE", "1")]);
     assert_eq!(doc.code, 0, "{}{}", doc.stdout, doc.stderr);
     assert!(line(&doc, "pass", "toolchain").contains("PATH / environment"), "{}", doc.stdout);
-    assert!(line(&doc, "pass", "project").contains("1.99.1"), "{}", doc.stdout);
+    assert!(line(&doc, "pass", "project").contains(release), "{}", doc.stdout);
     assert!(line(&doc, "pass", "plugin").contains("built for this rustc"), "{}", doc.stdout);
 }
 
-/// A plugin and toolchain for another machine left behind (an x64 rustup on
-/// Apple silicon before moving to Arm64): this machine's plugin is used,
+/// A plugin and toolchain for another machine left behind: this machine's plugin is used,
 /// doctor says what to remove, and `forge setup` replaces it.
 #[test]
 fn a_plugin_for_another_machine_does_not_pin_its_toolchain() {
     let f = Fixture::new("foreign");
-    let other = if HOST == "x86_64-apple-darwin" { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" };
+    let other = other_host();
     let foreign_name = format!("{PINNED}-{other}");
     f.toolchain_for(other, &f.0.join("rustup/toolchains").join(&foreign_name), "8eb778d04", "ffeeddccbbaa9988");
     // This machine's plugin in a per-toolchain slot, the other's on top.
@@ -1700,7 +1470,7 @@ fn a_plugin_for_another_machine_does_not_pin_its_toolchain() {
 #[test]
 fn foreign_plugin_next_to_forge_suggests_file_removal_not_rm_r() {
     let f = Fixture::new("foreign-sibling");
-    let other = if HOST == "x86_64-apple-darwin" { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" };
+    let other = other_host();
     let foreign_name = format!("{PINNED}-{other}");
     f.setup();
 
@@ -1758,7 +1528,6 @@ fn setup_without_forge_home(f: &Fixture, home: &Path) -> String {
         .env("RUSTUP_HOME", f.0.join("rustup"))
         .env("CARGO_HOME", f.0.join("cargo-home"))
         .env("PATH", format!("{}:/usr/bin:/bin", f.0.join("path").display()))
-        .env("__FORGE_ROSETTA", "0")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -1782,7 +1551,7 @@ fn marker_text(host: &str, toolchain: &str) -> String {
 }
 
 fn other_host() -> &'static str {
-    if HOST == "x86_64-apple-darwin" { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" }
+    if HOST == "x86_64-unknown-linux-gnu" { "aarch64-unknown-linux-gnu" } else { "x86_64-unknown-linux-gnu" }
 }
 
 /// `forge setup` with a new plugin next to `forge`, and in `~/.forge` a
@@ -1911,7 +1680,7 @@ fn no_llvm_fallback_fails_a_build_llvm_would_get() {
     assert!(!out.stdout.contains("--no-llvm-fallback"), "{}", out.stdout);
 }
 
-/// Units of a build that LLVM compiles (wasm32 that unwinds, doc tests with
+/// Units of a build that LLVM compiles (doc tests with
 /// `rustdocflags` in a cargo config) or another backend (doc tests whose
 /// rustdocflags select it): refused before cargo runs, and only when they
 /// are part of the build.
@@ -1929,14 +1698,6 @@ fn no_llvm_fallback_refuses_units_llvm_would_compile() {
         assert_eq!(out.stderr.trim(), format!("forge: error: {why}, and --no-llvm-fallback forbids that (drop the option to allow LLVM)"));
     };
     let built = |out: &Out| assert!(out.code == 0 && out.stdout.contains("cargo=") && !out.stderr.contains("error"), "{}{}", out.stdout, out.stderr);
-
-    // wasm32 unwinds by default; with panic = "abort" its units are Forge's.
-    let wasm = ["build", "--target", "wasm32-unknown-unknown"];
-    refused(&run(&wasm, &[]), "wasm32 units without -Cpanic=abort or -Ctarget-feature=+exception-handling use LLVM");
-    built(&run(&wasm, &[("CARGO_PROFILE_DEV_PANIC", "abort")]));
-    // With exception handling they are Forge's when they unwind too.
-    built(&run(&wasm, &[("RUSTFLAGS", "-Ctarget-feature=+exception-handling")]));
-    refused(&run(&wasm, &[("RUSTFLAGS", "-Ctarget-feature=-exception-handling")]), "wasm32 units without -Cpanic=abort or -Ctarget-feature=+exception-handling use LLVM");
 
     // Doc tests whose rustdocflags select another backend; Forge's own is Forge.
     let cranelift = ("RUSTDOCFLAGS", "-Zcodegen-backend=cranelift");
@@ -2038,24 +1799,26 @@ fn seed(f: &Fixture, profile_dir: &str) -> PathBuf {
 fn no_llvm_fallback_refuses_before_the_target_directory_changes() {
     let f = Fixture::new("strict-seeded");
     f.setup();
-    let (host, wasm) = (seed(&f, "debug"), seed(&f, "wasm32-unknown-unknown/debug"));
+    let (host, cross) = (seed(&f, "debug"), seed(&f, &format!("{HOST}/debug")));
     let target = f.0.join("project/target");
     let before = tree(&target);
-    let wasm_build = ["build", "--target", "wasm32-unknown-unknown", "--no-llvm-fallback"];
-    // The whole build (a plugin for another rustc), and wasm32 units that unwind.
-    for (args, env) in [(&["build", "--no-llvm-fallback"][..], &[("RUSTUP_TOOLCHAIN", "nightly")][..]), (&wasm_build[..], &[][..])] {
+    // The whole build (a plugin for another rustc), and doc tests another backend compiles.
+    let cranelift = [("RUSTDOCFLAGS", "-Zcodegen-backend=cranelift")];
+    for (args, env) in [
+        (&["build", "--no-llvm-fallback"][..], &[("RUSTUP_TOOLCHAIN", "nightly")][..]),
+        (&["test", "--target", HOST, "--no-llvm-fallback"][..], &cranelift[..]),
+    ] {
         let out = f.forge(args, env);
         assert!(out.code == 101 && !out.stdout.contains("cargo=") && out.stderr.starts_with("forge: error: "), "{}{}", out.stdout, out.stderr);
         assert_eq!(tree(&target), before);
     }
-    // Allowed, the same build runs and clears its marker.
-    let out = f.forge(&wasm_build, &[("CARGO_PROFILE_DEV_PANIC", "abort")]);
+    // Allowed, a build runs and clears its marker.
+    let out = f.forge(&["build", "--target", HOST, "--no-llvm-fallback"], &[]);
     assert!(out.code == 0 && out.stdout.contains("cargo="), "{}{}", out.stdout, out.stderr);
-    assert!(!wasm.exists() && host.exists());
+    assert!(!cross.exists() && host.exists());
 }
 
-/// Target code RUSTFLAGS take from Forge (another `-Zcodegen-backend`, or
-/// `-C panic=unwind` over the profile's abort on wasm32) only shows when
+/// Target code RUSTFLAGS take from Forge (another `-Zcodegen-backend`) only shows when
 /// cargo compiles it: `--no-llvm-fallback` fails the unit before rustc
 /// runs, and the seeded target directory keeps its marker.
 #[test]
@@ -2081,11 +1844,6 @@ fn no_llvm_fallback_refuses_units_rustflags_take_from_forge() {
     let strict = ["build", "--no-llvm-fallback"];
     let cranelift = ("DEMO_FLAGS", "-Zcodegen-backend=cranelift");
     refused(&strict, &[cranelift], "would be compiled with the codegen backend its flags select (-Zcodegen-backend=cranelift)");
-    refused(
-        &["build", "--target", "wasm32-unknown-unknown", "--no-llvm-fallback"],
-        &[("CARGO_PROFILE_DEV_PANIC", "abort"), ("DEMO_FLAGS", "--target wasm32-unknown-unknown -C panic=abort -C panic=unwind")],
-        "would be compiled with LLVM, as it unwinds (-C panic=unwind) and Forge compiles wasm32 code that unwinds only with -Ctarget-feature=+exception-handling",
-    );
     // Without the option: the backend the flags select.
     let out = f.forge(&["build"], &[cranelift]);
     assert!(out.code == 0 && rustc_ran(&out) && out.stdout.matches("-Zcodegen-backend=").count() == 1, "{}{}", out.stdout, out.stderr);
@@ -2154,16 +1912,16 @@ fn directory_flag_uses_target_projects_eager_note() {
 fn directory_flag_uses_target_projects_toolchain_in_test_fast() {
     let f = Fixture::new("dir-flag-test-fast");
     f.setup();
-    let stable_driver = "1122334455667788";
-    let stable_plugin = f.0.join("stable-plugin").join(PLUGIN);
-    fs::create_dir_all(stable_plugin.parent().unwrap()).unwrap();
-    fs::write(&stable_plugin, format!("\0@rpath/librustc_driver-{stable_driver}.{DLL}\0")).unwrap();
-    let stable_dir = f.toolchain_dir("1.100.1");
-    let version = format!("rustc 1.100.1 (20ddd0171 2026-11-25)\\ncommit-hash: 20ddd0171\\nhost: {HOST}\\nrelease: 1.100.1\\n");
-    script(&stable_dir.join("bin/rustc"), &format!("if [ \"$1\" = -vV ]; then printf '{version}'; exit 0; fi\necho \"rustc $*\""));
+    let driver = "1122334455667788";
+    let second_plugin = f.0.join("second-plugin").join(PLUGIN);
+    fs::create_dir_all(second_plugin.parent().unwrap()).unwrap();
+    fs::write(&second_plugin, format!("\0@rpath/librustc_driver-{driver}.{DLL}\0")).unwrap();
+    let second_dir = f.toolchain_dir(SECOND);
+    let version = format!("rustc 1.102.0-nightly (20ddd0171 2026-11-08)\\ncommit-hash: 20ddd0171\\nhost: {HOST}\\nrelease: 1.102.0-nightly\\n");
+    script(&second_dir.join("bin/rustc"), &format!("if [ \"$1\" = -vV ]; then printf '{version}'; exit 0; fi\necho \"rustc $*\""));
     script(
-        &stable_dir.join("bin/cargo"),
-        "if [ \"$1\" = -vV ]; then echo 'cargo 1.100.1'; exit 0; fi\n\
+        &second_dir.join("bin/cargo"),
+        "if [ \"$1\" = -vV ]; then echo 'cargo 1.102.0-nightly'; exit 0; fi\n\
          prev=\n\
          for a in \"$@\"; do\n\
              if [ \"$prev\" = get ]; then echo \"error: config value \\`$a\\` is not set\" >&2; exit 1; fi\n\
@@ -2171,12 +1929,12 @@ fn directory_flag_uses_target_projects_toolchain_in_test_fast() {
          done\n\
          case \" $* \" in *\" metadata \"*) echo '{\"packages\":[]}'; exit 0;; esac",
     );
-    fs::create_dir_all(stable_dir.join("lib")).unwrap();
-    fs::write(stable_dir.join("lib").join(format!("librustc_driver-{stable_driver}.{DLL}")), "").unwrap();
-    assert_eq!(f.forge(&["setup", "--backend", stable_plugin.to_str().unwrap()], &[]).code, 0);
+    fs::create_dir_all(second_dir.join("lib")).unwrap();
+    fs::write(second_dir.join("lib").join(format!("librustc_driver-{driver}.{DLL}")), "").unwrap();
+    assert_eq!(f.forge(&["setup", "--backend", second_plugin.to_str().unwrap()], &[]).code, 0);
 
-    // Caller directory pins 1.100.1; `-C ../other` pins nightly-2026-11-13.
-    fs::write(f.0.join("project/rust-toolchain.toml"), "[toolchain]\nchannel = \"1.100.1\"\n").unwrap();
+    // Caller directory pins the second nightly; `-C ../other` pins nightly-2026-11-13.
+    fs::write(f.0.join("project/rust-toolchain.toml"), format!("[toolchain]\nchannel = \"{SECOND}\"\n")).unwrap();
     let other = f.0.join("other");
     fs::create_dir_all(&other).unwrap();
     let other_manifest = other.join("Cargo.toml");

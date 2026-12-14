@@ -57,8 +57,6 @@ fn write_sig(s: &mut String, sig: &Signature) {
         CallConv::Default => {}
         CallConv::Fast => s.push_str(" fastcc"),
         CallConv::Cold => s.push_str(" coldcc"),
-        CallConv::SysV64 => s.push_str(" sysv64"),
-        CallConv::Win64 => s.push_str(" win64cc"),
     }
 }
 
@@ -145,12 +143,6 @@ pub fn module_to_string(m: &Module) -> String {
 }
 
 fn write_decls(out: &mut String, d: &ModuleDecls, has_body: impl Fn(FuncId) -> bool) -> fmt::Result {
-    if d.ptr_32 {
-        writeln!(out, "ptr32")?;
-    }
-    for keyword in d.wasm_features.keywords() {
-        writeln!(out, "{keyword}")?;
-    }
     if d.unwind {
         writeln!(out, "unwind")?;
     }
@@ -259,12 +251,6 @@ fn write_func_attrs(s: &mut String, f: &FuncDecl) {
     }
     if f.align != 0 {
         let _ = write!(s, " align {}", f.align);
-    }
-    if let Some(import) = &f.wasm_import {
-        s.push_str(" wasmimport ");
-        write_bytes(s, import.module.as_bytes());
-        s.push(' ');
-        write_bytes(s, import.name.as_bytes());
     }
 }
 

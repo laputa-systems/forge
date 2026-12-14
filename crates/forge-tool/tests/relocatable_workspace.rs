@@ -2,7 +2,6 @@
 //! nothing that knows where it was compiled.
 //!
 //! Compiles with LLVM, or with the plugin `FORGE_BACKEND` names.
-#![cfg(unix)]
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -611,7 +610,7 @@ fn find_dylib(dir: &Path, name: &str) -> Option<PathBuf> {
             return find_dylib(&path, name);
         }
         let ext = path.extension()?.to_str()?;
-        if !matches!(ext, "so" | "dylib" | "dll") {
+        if !matches!(ext, "so" | "dylib") {
             return None;
         }
         let stem = path.file_stem()?.to_str()?.split('-').next()?;
@@ -762,7 +761,9 @@ fn rust_dylib_reexporting_manifest_reader_is_tracked_and_invalidates() {
     let a = make_co("co-a", "0.1.0");
     let b = make_co("co-b", "0.2.0");
 
-    let env = [("RUSTFLAGS", "-C prefer-dynamic")];
+    // A musl host links C statically by default, which leaves no `dylib` crate type.
+    let flags = if cfg!(target_env = "musl") { "-C prefer-dynamic -C target-feature=-crt-static" } else { "-C prefer-dynamic" };
+    let env = [("RUSTFLAGS", flags)];
     let run_app = |cwd: &Path| {
         let out = sandbox.forge(cwd, &["run", "--release", "-p", "app"], &env);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -1133,41 +1134,6 @@ fn no_llvm_fallback_refused_build_stages_no_pending_incremental() {
     let pointers = pending_ptrs_under(&profile.join("incremental"));
     assert!(pointers.iter().any(|p| p.starts_with("big")), "{pointers:?}\n{log}");
     assert!(!profile.join(".forge-seeded").exists());
-}
-
-#[test]
-fn stable_llvm_with_store_incremental_never_enables_rustc_bootstrap() {
-    let stable_cargo = Command::new("rustup")
-        .args(["which", "--toolchain", "1.100.1", "cargo"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let Some(cargo) = stable_cargo else {
-        return;
-    };
-    let sandbox = Sandbox::new("stable-llvm-no-bootstrap");
-    let ws = sandbox.0.join("ws");
-    fs::create_dir_all(ws.join("src")).unwrap();
-    fs::write(ws.join("Cargo.toml"), "[package]\nname = \"unstable_check\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
-    fs::write(ws.join("src/lib.rs"), "#![feature(specialization)]\npub trait Foo { fn f(&self) -> i32; }\nimpl<T> Foo for T { default fn f(&self) -> i32 { 1 } }\n").unwrap();
-
-    let out = sandbox.forge(
-        &ws,
-        &["build", "--llvm"],
-        &[("FORGE_CARGO", &cargo), ("FORGE_STORE_INCREMENTAL", "1")],
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "stable --llvm with FORGE_STORE_INCREMENTAL=1 must NEVER enable RUSTC_BOOTSTRAP=1:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("E0554") || stderr.contains("may not be used on the stable release channel"),
-        "expected stable feature error E0554, got:\n{stderr}"
-    );
 }
 
 #[test]

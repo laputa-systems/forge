@@ -215,7 +215,6 @@ fn audit_fails_on_malformed_advisories() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn audit_clones_and_refreshes_the_database() {
     if Command::new("git").arg("--version").output().is_err() {
@@ -486,12 +485,11 @@ fn unused_checks_dependencies_inherited_by_implicit_workspace_members() {
 }
 
 #[test]
-fn unused_and_outdated_show_manifests_without_verbatim_prefixes() {
+fn unused_and_outdated_show_manifests_by_plain_paths() {
     let f = Fixture::new("plain-paths");
     let manifest = f.write("proj/Cargo.toml", "[package]\nname = \"proj\"\nversion = \"0.1.0\"\n[dependencies]\nanyhow = \"1\"\n");
     f.write("proj/src/lib.rs", "pub fn f() {}\n");
-    // What the user would type: no `\\?\` (Windows `canonicalize` adds it).
-    let plain = manifest.display().to_string().replace(r"\\?\", "");
+    let plain = manifest.display().to_string();
     let out = f.forge("proj", &["unused", "--json"], &[]);
     let j = json(&out);
     assert_eq!(j["packages"][0]["manifest"], plain.as_str());
@@ -678,11 +676,7 @@ fn outdated_fetches_the_sparse_index() {
     ] {
         f.write(&format!("index/{path}"), &index_lines(name, versions));
     }
-    // `file:///C:/...` on Windows, where the fixture is a canonical `\\?\C:\...`
-    // path: curl takes no verbatim prefix and the index URL refuses backslashes.
-    let index = f.0.join("index").display().to_string();
-    let index = index.strip_prefix(r"\\?\").unwrap_or(&index).replace('\\', "/");
-    let url = format!("file://{}{index}", if index.starts_with('/') { "" } else { "/" });
+    let url = format!("file://{}", f.0.join("index").display());
     let out = f.forge("proj", &["outdated", "--json"], &[("FORGE_INDEX_URL", &url)]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let j = json(&out);

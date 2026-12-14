@@ -18,9 +18,6 @@
 //! * `FORGE_NO_FNATTR=1`: no inferred function attributes ([`fnattr`]): every
 //!   call is opaque again. `FORGE_PRINT_FNATTR=1` prints the summaries.
 //! * `FORGE_NO_BOOLMASK=1`: keep every mask of a `bool` lane ([`boolmask`]).
-//! * `FORGE_NO_SRET_PROMOTE=1`: keep wasm32 `sret` results in memory
-//!   ([`sret_promote`]); `FORGE_SRET_RULE=all` promotes only callees all
-//!   of whose calls gain; `FORGE_PRINT_SRET=1` prints its decisions.
 
 pub mod alias;
 pub mod argfacts;
@@ -70,7 +67,6 @@ pub mod runroll;
 pub mod slotfwd;
 pub mod slicecmp;
 pub mod smallcopy;
-pub mod sret_promote;
 mod switch_lut;
 pub mod vecload;
 pub mod fsched;
@@ -875,8 +871,7 @@ pub(crate) fn pipeline_indices(level: OptLevel) -> (&'static [usize], &'static [
 /// cases, a branch's tail, inline compares and copies): left out of both
 /// halves of the pipeline under `-Copt-level=s`/`z`
 /// ([`InlinePolicy::size_level`] above 0), where a smaller binary is the
-/// point (wasm32 modules most of all, whose `memcmp`/`memory.copy` are a
-/// call or one instruction).
+/// point.
 pub const SIZE_SKIPPED: &[&str] = &["peel", "tagsplit", "branch_dup", "slice_cmp", "small_copy", "loop_unswitch", "tail_dup"];
 
 /// [`pipeline_early`] or [`pipeline_late`] for a size level: without
@@ -889,9 +884,8 @@ pub fn pipeline_sized(names: &'static [&'static str], size_level: u8) -> Vec<&'s
 /// level above 0 also leaves out the vectorizers ([`VECTORIZERS`]): a
 /// vectorized loop keeps its scalar loop for the remainder and adds the
 /// checks that choose between them, and `-Copt-level=s`/`z` code is sized,
-/// not timed (on wasm32, SIMD128 code is wider than the scalar loop it
-/// replaces as well). LLVM vectorizes at `-Os` only the loops that need
-/// neither, and none at `-Oz`.
+/// not timed. LLVM vectorizes at `-Os` only the loops that need neither,
+/// and none at `-Oz`.
 pub(crate) fn pipeline_indices_sized(level: OptLevel, size_level: u8) -> (&'static [usize], &'static [usize]) {
     if size_level == 0 {
         return pipeline_indices(level);
@@ -1040,8 +1034,7 @@ fn run_pipeline(
     let mut clean_at = [u32::MAX; PASSES.len()];
     let mut noop_at = [u32::MAX; PASSES.len()];
     let mut cached_flags: Option<FuncFlags> = None;
-    // wasm32 vectorizes only with `simd128` enabled (`ModuleDecls::wasm_simd`).
-    let vectorize = (!cx.decls.ptr_32 || cx.decls.wasm_simd()) && VECTORIZE_OVERRIDE.with(|o| o.get()).unwrap_or(opts.vectorize);
+    let vectorize = VECTORIZE_OVERRIDE.with(|o| o.get()).unwrap_or(opts.vectorize);
     let adaptive = opts.adaptive_pipe;
     if adaptive && initial_clean != 0 {
         let mut bits = initial_clean;
@@ -1429,7 +1422,6 @@ pub fn optimize_module_hooked(module: &mut Module, level: OptLevel, after_inline
 /// outlining a tail call.
 pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, after_inline: Option<&mut dyn FnMut(&Module)>, triple: &str, policy: InlinePolicy) {
     module.decls.x86_64 = triple.starts_with("x86_64-");
-    module.decls.msvc_eh = triple.ends_with("-windows-msvc");
     if level == OptLevel::O0 {
         inline::inline_always(module);
         return;
@@ -1479,22 +1471,17 @@ pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, a
             forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("cold outlining: {e}"));
         }
         // A frameless fast path is a copy of what both halves reach: not
-        // under `-Copt-level=s`/`z`, and not on wasm32 (`ptr_32`), where
-        // ordinary calls and bulk memory ops need no shadow-stack frame.
-        if policy.size_level() == 0 && !module.decls.ptr_32 {
+        // under `-Copt-level=s`/`z`.
+        if policy.size_level() == 0 {
             let t0 = timing.then(Instant::now);
-            let windows = triple.contains("-windows-");
-            let win64 = windows && triple.starts_with("x86_64");
-            fastpath::run(module, level, win64, !windows && !triple.starts_with("wasm"));
+            fastpath::run(module, level);
             record("fastpath", t0);
         }
-        if !module.decls.ptr_32 {
-            let t0 = timing.then(Instant::now);
-            pgo_split::run(module);
-            record("pgo_split", t0);
-            if options().verify_each {
-                forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("pgo hot/cold splitting: {e}"));
-            }
+        let t0 = timing.then(Instant::now);
+        pgo_split::run(module);
+        record("pgo_split", t0);
+        if options().verify_each {
+            forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("pgo hot/cold splitting: {e}"));
         }
         let t0 = timing.then(Instant::now);
         merge_funcs::run_sized(module, policy.size_level());
@@ -1502,9 +1489,6 @@ pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, a
         let t0 = timing.then(Instant::now);
         cold_args::run(module);
         record("cold_args", t0);
-        let t0 = timing.then(Instant::now);
-        sret_promote_and_clean(module, level);
-        record("sret_promote", t0);
         if options().verify_each {
             forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("late module optimization: {e}"));
         }
@@ -1525,25 +1509,6 @@ pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, a
             eprintln!("  {name:<22} {ms:>10.2} ms");
         }
         print_timings();
-    }
-}
-
-/// Passes run on the functions [`sret_promote`] changed: the callee's
-/// private slot and the callers' destination slots become SSA values.
-const SRET_CLEANUP: &[&str] = &["sroa", "instcombine", "cse", "dse", "dce", "cfg_simplify", "dce", "layout", "compact"];
-
-/// [`sret_promote::run`] (wasm32 only), then [`SRET_CLEANUP`] on what it changed.
-fn sret_promote_and_clean(module: &mut Module, level: OptLevel) {
-    let touched = sret_promote::run(module);
-    let decls = &module.decls;
-    for id in touched {
-        if let Some(f) = module.bodies[id.index()].as_mut() {
-            let before = f.slots.len();
-            run_passes(SRET_CLEANUP, f, &PassCtx { decls, level: capped(level, f), attrs: None });
-            if std::env::var_os("FORGE_PRINT_SRET").is_some() {
-                eprintln!("sret_promote: {} keeps {} of {before} slots", f.name, f.slots.len());
-            }
-        }
     }
 }
 

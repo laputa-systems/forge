@@ -275,12 +275,12 @@ fn find(f: &Function, cx: &PassCtx, h: Block) -> Option<Fill> {
     for &i in body {
         match *f.inst(i) {
             InstData::Load { flags, .. } | InstData::Store { flags, .. } => {
-                if flags.contains(MemFlags::VOLATILE) || (f.ptr_32 && !flags.contains(MemFlags::NOTRAP)) {
+                if flags.contains(MemFlags::VOLATILE) {
                     return None;
                 }
                 mem.push(i);
             }
-            InstData::MemOp { .. } if !f.ptr_32 => mem.push(i),
+            InstData::MemOp { .. } => mem.push(i),
             InstData::Call { callee, .. } if is_pure_backend_intrinsic(cx.decls.func(callee)) => {}
             ref d if d.is_pure() => {}
             _ => return None,
@@ -290,7 +290,7 @@ fn find(f: &Function, cx: &PassCtx, h: Block) -> Option<Fill> {
     let &InstData::Icmp { cc, args: [x, y] } = f.value_inst_data(f.resolve(cond))? else { return None };
     let cc = if stay_true { cc } else { cc.inverse() };
     let ty = f.value_type(x);
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     let count = [(x, y, cc), (y, x, cc.swap())].into_iter().find_map(|(x, y, cc)| {
         let mut fuel = 32;
         let (lx, ly) = (lp.linear(f, x, &mut fuel)?, lp.linear(f, y, &mut fuel)?);
@@ -398,7 +398,7 @@ fn find(f: &Function, cx: &PassCtx, h: Block) -> Option<Fill> {
 }
 
 fn apply(f: &mut Function, h: Block, fill: &Fill) {
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     let mut pre: Vec<Inst> = Vec::new();
     let byte = fill.byte.materialize(f, &mut pre);
     let konst = |f: &mut Function, pre: &mut Vec<Inst>, k: u64| {
@@ -623,99 +623,6 @@ block2:
         for byte in [0, 0x5a] {
             assert_eq!(observe(&parse_module(&apart).unwrap(), byte), observe(&m, byte));
         }
-    }
-
-    #[test]
-    fn ptr32_fills_need_accesses_that_cannot_trap() {
-        let src = "ptr32
-func @f(i32, i8) -> i32 export {
-  ss0 = slot 4 align 4
-block0(base: i32, byte: i8):
-  cnt = stack_addr ss0
-  zero = iconst.i32 0
-  store notrap zero, cnt
-  jump block1(zero)
-block1(i: i32):
-  addr = iadd base, i
-  store notrap byte, addr-2
-  one = iconst.i32 1
-  n = load.i32 notrap cnt
-  n1 = iadd n, one
-  store notrap n1, cnt
-  last = iconst.i32 15
-  done = icmp eq i, last
-  next = iadd i, one
-  brif done, block2, block1(next)
-block2:
-  r = load.i32 notrap cnt
-  return r
-}";
-        let (changed, m) = pass(src);
-        assert!(changed);
-        let f = m.bodies[0].as_ref().unwrap();
-        let [dst, _, len] = f
-            .layout_insts()
-            .find_map(|(_, i)| match *f.inst(i) {
-                InstData::MemOp { kind: MemOpKind::Set, args } => Some(args),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!((f.value_type(dst), f.value_type(len), iconst_of(f, len).unwrap().1), (Type::I32, Type::I32, 16));
-        assert!(f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Iconst { ty: Type::I32, imm: 0xffff_fffe })), "{f}");
-        kept(&src.replace("store notrap byte", "store byte"));
-        kept(&src.replace("n = load.i32 notrap cnt", "n = load.i32 cnt"));
-        // An offset that wraps around 2^32 aliases `base + i`; `beside` must
-        // compare wrapped offsets rather than raw 64-bit sums.
-        kept(
-            "ptr32
-func @f(i32, i8) -> i32 export {
-  ss0 = slot 4 align 4
-block0(base: i32, byte: i8):
-  cnt = stack_addr ss0
-  zero = iconst.i32 0
-  store notrap zero, cnt
-  jump block1(zero)
-block1(i: i32):
-  addr = iadd base, i
-  min = iconst.i32 -2147483648
-  far = iadd addr, min
-  k = iconst.i8 0
-  store notrap k, far-2147483648
-  store notrap byte, addr-2
-  one = iconst.i32 1
-  n = load.i32 notrap cnt
-  n1 = iadd n, one
-  store notrap n1, cnt
-  last = iconst.i32 15
-  done = icmp eq i, last
-  next = iadd i, one
-  brif done, block2, block1(next)
-block2:
-  r = load.i32 notrap cnt
-  return r
-}",
-        );
-        // An i64 counter on ptr32 must not have its bound truncated to 32 bits.
-        kept(
-            "ptr32
-func @f(i32, i64) export {
-block0(base: i32, n: i64):
-  delta = iconst.i64 4294967312
-  bound = iadd n, delta
-  jump block1(n, base)
-block1(i: i64, p: i32):
-  k = iconst.i8 0
-  store notrap k, p
-  one32 = iconst.i32 1
-  p1 = iadd p, one32
-  one64 = iconst.i64 1
-  i1 = iadd i, one64
-  done = icmp eq i, bound
-  brif done, block2, block1(i1, p1)
-block2:
-  return
-}",
-        );
     }
 
     #[test]

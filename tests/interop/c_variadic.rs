@@ -2,9 +2,8 @@
 // (tests/run_c_variadic.sh): arguments read from the register save area
 // and from the stack, behind named arguments of every class, through
 // copies, and through a `VaList` handed across the language boundary.
-#![feature(cfg_version)]
 #![cfg_attr(target_arch = "x86_64", feature(c_variadic_int128))]
-#![cfg_attr(all(target_arch = "x86_64", not(target_vendor = "apple"), version("1.100")), feature(f128))]
+#![cfg_attr(all(target_arch = "x86_64", not(target_vendor = "apple")), feature(f128))]
 #![allow(improper_ctypes_definitions)]
 
 use std::ffi::{CStr, VaList, c_char, c_int};
@@ -121,9 +120,7 @@ unsafe extern "C" fn wide(skip: c_int, mut ap: ...) -> (i128, i64, u128, i64) {
     unsafe { (ap.next_arg(), ap.next_arg(), ap.next_arg(), ap.next_arg()) }
 }
 
-/// `f128` is read from a `va_list` since Rust 1.100: older toolchains
-/// still check every other case.
-#[cfg(all(target_arch = "x86_64", not(target_vendor = "apple"), version("1.100")))]
+#[cfg(all(target_arch = "x86_64", not(target_vendor = "apple")))]
 #[inline(never)]
 unsafe extern "C" fn quad(n: c_int, mut ap: ...) -> (f128, f64, f128) {
     for _ in 0..n {
@@ -132,10 +129,6 @@ unsafe extern "C" fn quad(n: c_int, mut ap: ...) -> (f128, f64, f128) {
     unsafe { (ap.next_arg(), ap.next_arg(), ap.next_arg()) }
 }
 
-#[cfg(target_arch = "x86_64")]
-unsafe extern "win64" {
-    fn c_ms_sum(n: c_int, ...) -> i64;
-}
 #[cfg(target_arch = "x86_64")]
 unsafe extern "sysv64" {
     fn c_sysv_sum(n: c_int, ...) -> i64;
@@ -191,11 +184,9 @@ fn main() {
                 assert_eq!(r, (x, -1, y, -2), "skip {skip}");
                 println!("wide {skip} {r:?}");
             }
-            println!("{}", c_ms_sum(6, 1i64, 2i64, 3i64, 4i64, 5i64, 6i64, 7.5f64));
-            println!("{}", c_ms_sum(1, 1i64, 7.5f64));
             println!("{}", c_sysv_sum(8, 1i64, 2i64, 3i64, 4i64, 5i64, 6i64, 7i64, 8i64, 7.5f64));
         }
-        #[cfg(all(target_arch = "x86_64", not(target_vendor = "apple"), version("1.100")))]
+        #[cfg(all(target_arch = "x86_64", not(target_vendor = "apple")))]
         {
             let (x, y) = (-1.5f128, f128::MAX);
             assert_eq!(quad(0, x, 2.5f64, y), (x, 2.5, y));

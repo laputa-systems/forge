@@ -1,10 +1,8 @@
-//! SHA-256 for external checksums (`dist` `SHA256SUMS`, `self-update`) and
-//! deterministic SBOM UUIDs.
+//! SHA-256 for deterministic SBOM UUIDs.
 //!
 //! Forge's internal build store and cache keys use BLAKE3 (see `hash.rs`).
 //! No dependency: a portable implementation plus ARMv8 SHA-2 and x86-64
-//! SHA-NI instructions when the CPU has them. Large one-shot hashes can use the
-//! operating system's CPU-dispatched SHA-256 implementation.
+//! SHA-NI instructions when the CPU has them.
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -234,65 +232,15 @@ pub fn hex(bytes: &[u8]) -> String {
     s
 }
 
-/// Windows CNG also accelerates large one-shot hashes on x86 processors
-/// without SHA instructions. Small key fields use the streaming hasher.
-#[cfg(windows)]
-fn system_digest(data: &[u8]) -> Option<[u8; 32]> {
-    #[link(name = "bcrypt")]
-    unsafe extern "system" {
-        fn BCryptHash(
-            algorithm: *mut std::ffi::c_void, secret: *const u8, secret_len: u32,
-            input: *const u8, input_len: u32, output: *mut u8, output_len: u32,
-        ) -> i32;
-    }
-    const BCRYPT_SHA256_ALG_HANDLE: *mut std::ffi::c_void = 0x41 as _;
-    let len = u32::try_from(data.len()).ok()?;
-    let mut digest = [0; 32];
-    // The Windows 10+ SHA-256 pseudo-handle needs no open or close. Both
-    // buffers live for the call and their lengths match the supplied sizes.
-    let status = unsafe {
-        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, data.as_ptr(), len, digest.as_mut_ptr(), 32)
-    };
-    (status >= 0).then_some(digest)
-}
-
-/// CommonCrypto is part of libSystem on macOS.
-#[cfg(target_os = "macos")]
-fn system_digest(data: &[u8]) -> Option<[u8; 32]> {
-    unsafe extern "C" {
-        fn CC_SHA256(data: *const u8, len: u32, digest: *mut u8) -> *mut u8;
-    }
-    let len = u32::try_from(data.len()).ok()?;
-    let mut digest = [0; 32];
-    // The digest buffer holds exactly the 32 bytes CC_SHA256 writes.
-    let result = unsafe { CC_SHA256(data.as_ptr(), len, digest.as_mut_ptr()) };
-    (!result.is_null()).then_some(digest)
-}
-
-fn digest(data: &[u8]) -> [u8; 32] {
-    #[cfg(any(windows, target_os = "macos"))]
-    if data.len() >= 16 * 1024 && let Some(digest) = system_digest(data) {
-        return digest;
-    }
-    let mut h = Sha256::new();
-    h.update(data);
-    h.finish()
-}
-
-pub fn hex_of(data: &[u8]) -> String {
-    hex(&digest(data))
-}
-
-pub fn matches(data: &[u8], expected: &str) -> bool {
-    let Ok(expected) = <&[u8; 64]>::try_from(expected.as_bytes()) else { return false };
-    digest(data).iter().zip(expected.as_chunks::<2>().0).all(|(b, digits)| {
-        *digits == [HEX[(b >> 4) as usize], HEX[(b & 15) as usize]]
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hex_of(data: &[u8]) -> String {
+        let mut h = Sha256::new();
+        h.update(data);
+        hex(&h.finish())
+    }
 
     #[test]
     fn known_vectors() {
@@ -330,11 +278,6 @@ mod tests {
             assert_eq!(hex(&soft.finish()), whole, "len {len}");
             assert_eq!(hex(&hw.finish()), whole, "hw, len {len}");
             assert_eq!(hex(&split.finish()), whole, "split, len {len}");
-            assert!(matches(&data[..len], &whole), "matches, len {len}");
-            if len > 0 {
-                assert!(!matches(&data[..len - 1], &whole));
-            }
-            assert!(!matches(&data[..len], &whole[..63]));
         }
     }
 }

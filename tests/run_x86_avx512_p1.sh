@@ -15,13 +15,9 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOOLCHAIN=${FORGE_TOOLCHAIN:-$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")}
-case "$(uname -s)" in
-    Darwin) DEFAULT_TARGET=x86_64-apple-darwin; DYLIB=dylib ;;
-    *) DEFAULT_TARGET=x86_64-unknown-linux-gnu; DYLIB=so ;;
-esac
-PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.$DYLIB}
+PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.so}
 OUT=${OUT:-$ROOT/target-tests/x86-avx512-p1}
-TARGET=${TARGET:-$DEFAULT_TARGET}
+TARGET=${TARGET:-x86_64-unknown-linux-gnu}
 RUSTC=${RUSTC:-$(command -v rustc || printf '%s/.cargo/bin/rustc' "$HOME")}
 REQUIRE_AVX512=${REQUIRE_AVX512:-0}
 SRC="$ROOT/tests/rust/x86_avx512_p1.rs"
@@ -41,10 +37,7 @@ if [ -z "$OBJDUMP" ]; then
 fi
 
 host_has_avx512() {
-    case "$(uname -s)" in
-        Darwin) [ "$(sysctl -n hw.optional.avx512f 2>/dev/null || echo 0)" = "1" ] ;;
-        *) grep -qw avx512f /proc/cpuinfo 2>/dev/null ;;
-    esac
+    grep -qw avx512f /proc/cpuinfo 2>/dev/null
 }
 
 # The instructions of the `avx512p1_*` functions of $1 whose names do (or,

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Bidirectional f128 ABI interop (LLVM <-> Forge) on AArch64 and x86-64 (including Rosetta 2).
+# Bidirectional f128 ABI interop (LLVM <-> Forge) on AArch64 and x86-64.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOOLCHAIN=${FORGE_TOOLCHAIN:-$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")}

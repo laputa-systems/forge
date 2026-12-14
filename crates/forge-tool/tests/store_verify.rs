@@ -77,7 +77,6 @@ fn verify_reports_and_quarantines_tampered_entries() {
 
 /// A shard verify cannot list is reported and fails the audit; it is not
 /// counted as moved.
-#[cfg(unix)]
 #[test]
 fn verify_fails_on_a_shard_it_cannot_read() {
     use std::os::unix::fs::PermissionsExt;

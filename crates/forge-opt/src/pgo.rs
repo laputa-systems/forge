@@ -23,7 +23,6 @@ use smallvec::SmallVec;
 pub enum PgoTarget {
     MachO,
     Elf,
-    Coff,
 }
 
 /// Statistics returned by [`instrument_module`].
@@ -349,7 +348,7 @@ fn insert_counter_inc(
     counter_index: u32,
     atomic: bool,
 ) {
-    let ptr_ty = f.ptr_ty();
+    let ptr_ty = Type::I64;
     let byte_off = i64::from(counter_index) * 8;
     let mut seq: SmallVec<[Inst; 7]> = SmallVec::new();
 
@@ -615,7 +614,7 @@ fn emit_pgo_runtime(
     counters_data: DataId,
     total_counters: u32,
 ) {
-    let ptr_ty = module.decls.ptr_ty();
+    let ptr_ty = Type::I64;
     let tag = format!("{mod_hash:016x}");
 
     let Some((fn_getenv, getenv_rets)) = declare_libc_func(module, "getenv", &[ptr_ty], Some(ptr_ty)) else {
@@ -640,15 +639,8 @@ fn emit_pgo_runtime(
     }
     let remove_decl = declare_libc_func(module, "remove", &[ptr_ty], Some(Type::I32));
 
-    let pid_name = match target {
-        PgoTarget::Coff => "_getpid",
-        PgoTarget::MachO | PgoTarget::Elf => "getpid",
-    };
-    let getpid_decl = declare_libc_func(module, pid_name, &[], Some(Type::I32));
-    let mkdir_decl = match target {
-        PgoTarget::MachO | PgoTarget::Elf => declare_libc_func(module, "mkdir", &[ptr_ty, Type::I32], Some(Type::I32)),
-        PgoTarget::Coff => declare_libc_func(module, "_mkdir", &[ptr_ty], Some(Type::I32)),
-    };
+    let getpid_decl = declare_libc_func(module, "getpid", &[], Some(Type::I32));
+    let mkdir_decl = declare_libc_func(module, "mkdir", &[ptr_ty, Type::I32], Some(Type::I32));
 
     let d_env_name = declare_local_rodata(
         module,
@@ -677,7 +669,7 @@ fn emit_pgo_runtime(
     let flush_name = format!("__forge_pgo_flush_{tag}");
     let flush_sig = match target {
         PgoTarget::MachO => Signature::new(&[ptr_ty], &[]),
-        PgoTarget::Elf | PgoTarget::Coff => Signature::new(&[], &[]),
+        PgoTarget::Elf => Signature::new(&[], &[]),
     };
     let flush_id = module.declare_func(&flush_name, flush_sig.clone(), Linkage::Local);
     {
@@ -687,7 +679,7 @@ fn emit_pgo_runtime(
         fd.cold = true;
     }
 
-    let mut func = Function::new_with_ptr(flush_name, flush_sig, module.decls.ptr_32);
+    let mut func = Function::new(flush_name, flush_sig);
     let slot_final = func.create_stack_slot(1024, 8);
     let slot_tmp = func.create_stack_slot(1024, 8);
     let slot_fname = func.create_stack_slot(64, 8);
@@ -766,15 +758,8 @@ fn emit_pgo_runtime(
         // build_dir: mkdir(out_ptr, 0755), build `<dir>/<pid>-<mod_hash>-<seq>.fprof`
         b.switch_to_block(build_dir);
         if let Some((fn_mkdir, mkdir_rets)) = &mkdir_decl {
-            match target {
-                PgoTarget::MachO | PgoTarget::Elf => {
-                    let mode = b.iconst(Type::I32, 0o755);
-                    b.call(*fn_mkdir, &[out_ptr_p, mode], mkdir_rets);
-                }
-                PgoTarget::Coff => {
-                    b.call(*fn_mkdir, &[out_ptr_p], mkdir_rets);
-                }
-            }
+            let mode = b.iconst(Type::I32, 0o755);
+            b.call(*fn_mkdir, &[out_ptr_p, mode], mkdir_rets);
         }
         let fp_base_d = b.stack_addr(slot_final, 0);
         let tp_base_d = b.stack_addr(slot_tmp, 0);
@@ -784,13 +769,7 @@ fn emit_pgo_runtime(
         let last_ptr = b.iadd(out_ptr_p, last_off);
         let last_ch = b.load(Type::I8, MemFlags::NOTRAP, last_ptr, 0);
         let is_fwd = b.icmp_imm(IntCC::Eq, last_ch, i64::from(b'/'));
-        let has_slash = if target == PgoTarget::Coff {
-            let is_back = b.icmp_imm(IntCC::Eq, last_ch, i64::from(b'\\'));
-            b.bor(is_fwd, is_back)
-        } else {
-            is_fwd
-        };
-        b.brif(has_slash, no_slash, &[], add_slash, &[]);
+        b.brif(is_fwd, no_slash, &[], add_slash, &[]);
 
         b.switch_to_block(add_slash);
         let slash = b.iconst(Type::I8, i64::from(b'/'));
@@ -1000,7 +979,7 @@ fn emit_pgo_runtime(
                 fd.inline = InlineHint::Never;
                 fd.cold = true;
             }
-            let mut init_fn = Function::new_with_ptr(init_name, init_sig, module.decls.ptr_32);
+            let mut init_fn = Function::new(init_name, init_sig);
             let mut init_ssa = SsaState::default();
             {
                 let mut b = FunctionBuilder::new(&mut init_fn, &mut init_ssa);
@@ -1040,45 +1019,6 @@ fn emit_pgo_runtime(
             dd.used = true;
             dd.section = Some(".fini_array".to_string());
         }
-        PgoTarget::Coff => {
-            let Some((fn_atexit, atexit_rets)) =
-                declare_libc_func(module, "atexit", &[ptr_ty], Some(Type::I32))
-            else {
-                return;
-            };
-            let init_name = format!("__forge_pgo_init_{tag}");
-            let init_sig = Signature::new(&[], &[]);
-            let init_id = module.declare_func(&init_name, init_sig.clone(), Linkage::Local);
-            {
-                let fd = &mut module.decls.funcs[init_id.index()];
-                fd.nounwind = true;
-                fd.inline = InlineHint::Never;
-                fd.cold = true;
-            }
-            let mut init_fn = Function::new_with_ptr(init_name, init_sig, module.decls.ptr_32);
-            let mut init_ssa = SsaState::default();
-            {
-                let mut b = FunctionBuilder::new(&mut init_fn, &mut init_ssa);
-                let entry = b.create_block();
-                b.switch_to_block(entry);
-                let flush_addr = b.symbol_addr(Symbol::Func(flush_id), 0);
-                b.call(fn_atexit, &[flush_addr], &atexit_rets);
-                b.ret(&[]);
-            }
-            module.define_func(init_id, init_fn);
-
-            let ctor_id =
-                module.declare_data(&format!("__forge_pgo_ctor_{tag}"), Linkage::Local, DataKind::ReadOnly);
-            module.decls.define_data(
-                ctor_id,
-                8,
-                vec![0u8; 8],
-                vec![DataReloc { offset: 0, target: Symbol::Func(init_id), addend: 0 }],
-            );
-            let dd = &mut module.decls.datas[ctor_id.index()];
-            dd.used = true;
-            dd.section = Some(".CRT$XCU".to_string());
-        }
     }
 }
 
@@ -1090,10 +1030,6 @@ pub fn instrument_module(
     output_path: &str,
     atomic: bool,
 ) -> PgoInstrumentStats {
-    if module.decls.ptr_32 {
-        return PgoInstrumentStats::default();
-    }
-
     // Collect MSTs and metadata records before mutating any functions.
     let mut plan: Vec<(FuncId, CfgMst, u32)> = Vec::new();
     let mut records: Vec<FuncMetaRecord> = Vec::new();
@@ -1997,7 +1933,7 @@ block4:
   return z0
 }
 "#;
-        for target in [PgoTarget::MachO, PgoTarget::Elf, PgoTarget::Coff] {
+        for target in [PgoTarget::MachO, PgoTarget::Elf] {
             for atomic in [false, true] {
                 let mut m = parse_module(ir).unwrap();
                 m.decls.unwind = true;
@@ -2416,7 +2352,7 @@ block3:
             PGO_FLUSH_CHUNK_COUNTERS * 2,
             PGO_FLUSH_CHUNK_COUNTERS * 2 + 17,
         ];
-        for target in [PgoTarget::MachO, PgoTarget::Elf, PgoTarget::Coff] {
+        for target in [PgoTarget::MachO, PgoTarget::Elf] {
             for &total_counters in &counts {
                 let mut m = Module::new();
                 let mod_hash = 0x1234_5678_9abc_def0 ^ u64::from(total_counters);
@@ -2484,7 +2420,6 @@ block3:
                 let triple = match target {
                     PgoTarget::MachO => "aarch64-apple-darwin",
                     PgoTarget::Elf => "x86_64-unknown-linux-gnu",
-                    PgoTarget::Coff => "x86_64-pc-windows-msvc",
                 };
                 crate::optimize_module_hooked_for_target(
                     &mut m,

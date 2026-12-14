@@ -190,8 +190,7 @@ pub fn unary(op: UnaryOp, from: Type, to: Type, x: u128) -> u128 {
         NonNull => mask(to, x),
         Fneg | Fabs | Sqrt | Floor | Ceil | FTrunc | Nearest | Round => {
             // Forge's x86 `round` is `addsd` + `roundsd`, which quiet a
-            // signaling NaN. The host's `round` need not: glibc's does, the
-            // Windows UCRT's does not.
+            // signaling NaN. The host's `round` need not.
             let rounds = matches!(op, Sqrt | Floor | Ceil | FTrunc | Nearest | Round);
             let quiet_x86 = x86_nans() && rounds;
             // A rounding operation returns a NaN operand quieted on every

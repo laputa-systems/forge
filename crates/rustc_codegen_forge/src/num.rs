@@ -112,15 +112,7 @@ pub(crate) fn codegen_int_binop<'tcx>(
         _ => bug(format_args!("int binop {bin_op:?}")),
     };
     let b = if matches!(op, BinaryOp::Ishl | BinaryOp::Ushr | BinaryOp::Sshr) { fx.bcx.int_cast(b, ty, false) } else { b };
-    // On wasm32 the IR operation stays: `forge-wasm` calls the helper with
-    // the C ABI's `sret` pointer that compiler_builtins defines it with,
-    // where a call to `__udivti3(i128, i128) -> i128` would not match that
-    // definition (invalid IR in compiler_builtins itself, or once LTO
-    // merges it).
-    let wasm = fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32;
-    if !crate::is_win64(&fx.tcx.sess.target)
-        && !wasm
-        && ty == Type::I128
+    if ty == Type::I128
         && matches!(op, BinaryOp::Sdiv | BinaryOp::Udiv | BinaryOp::Srem | BinaryOp::Urem)
     {
         let name = match op {
@@ -217,10 +209,8 @@ fn int_min_max(fx: &mut FunctionCx<'_, '_, '_>, ty: Type, signed: bool) -> (Valu
 }
 
 /// Binary128 arithmetic and comparisons via compiler-builtins / libgcc.
-/// Win64 passes operands by address and uses sret for a binary128 result;
 /// AAPCS64 and SysV x86-64 pass and return binary128 directly in `q0..q7` / `xmm0..xmm7` (`Type::V128`).
 pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs: CValue<'tcx>, rhs: CValue<'tcx>) -> CValue<'tcx> {
-    let win64 = crate::is_win64(&fx.tcx.sess.target);
     let cmp = match op {
         BinOp::Eq => Some(("__eqtf2", IntCC::Eq)),
         BinOp::Ne => Some(("__netf2", IntCC::Ne)),
@@ -232,19 +222,13 @@ pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs
     };
     if let Some((name, cc)) = cmp {
         // `compiler_builtins::float::cmp::CmpResult` is `i32` on AArch64 and
-        // `isize` (`i64`) on x86-64 (both SysV and Win64); truncate to `i32`
+        // `isize` (`i64`) on x86-64 (SysV); truncate to `i32`
         // before comparing against 0 so both 32-bit C `int` and 64-bit `isize`
         // callees work without IR signature mismatches against `compiler_builtins`.
         let cmp_ty = if fx.tcx.sess.target.arch == rustc_target::spec::Arch::AArch64 { Type::I32 } else { Type::I64 };
-        let r = if win64 {
-            let a = lhs.force_stack(fx).0.get_addr(fx);
-            let b = rhs.force_stack(fx).0.get_addr(fx);
-            fx.lib_call(name, &[Type::PTR; 2], &[cmp_ty], &[a, b])[0]
-        } else {
-            let a = lhs.load_scalar(fx);
-            let b = rhs.load_scalar(fx);
-            fx.lib_call(name, &[Type::V128, Type::V128], &[cmp_ty], &[a, b])[0]
-        };
+        let a = lhs.load_scalar(fx);
+        let b = rhs.load_scalar(fx);
+        let r = fx.lib_call(name, &[Type::V128, Type::V128], &[cmp_ty], &[a, b])[0];
         let r = if cmp_ty != Type::I32 { fx.bcx.int_cast(r, Type::I32, false) } else { r };
         return CValue::by_val(fx.bcx.icmp_imm(cc, r, 0), fx.layout_of(fx.tcx.types.bool));
     }
@@ -256,19 +240,10 @@ pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs
         BinOp::Rem => "fmodf128",
         _ => bug(format_args!("unsupported f128 operation {op:?}")),
     };
-    if win64 {
-        let a = lhs.force_stack(fx).0.get_addr(fx);
-        let b = rhs.force_stack(fx).0.get_addr(fx);
-        let result = fx.create_stack_slot(16, 16);
-        let out = result.get_addr(fx);
-        fx.lib_call(name, &[Type::PTR; 3], &[], &[out, a, b]);
-        CValue::by_ref(result, lhs.layout())
-    } else {
-        let a = lhs.load_scalar(fx);
-        let b = rhs.load_scalar(fx);
-        let v = fx.lib_call(name, &[Type::V128, Type::V128], &[Type::V128], &[a, b])[0];
-        CValue::by_val(v, lhs.layout())
-    }
+    let a = lhs.load_scalar(fx);
+    let b = rhs.load_scalar(fx);
+    let v = fx.lib_call(name, &[Type::V128, Type::V128], &[Type::V128], &[a, b])[0];
+    CValue::by_val(v, lhs.layout())
 }
 
 pub(crate) fn codegen_float_binop<'tcx>(
@@ -371,53 +346,31 @@ fn codegen_ptr_binop<'tcx>(
 }
 
 /// Binary128 conversions via compiler-builtins / libgcc.
-/// On Win64, binary128 and i128 parameters use 16-byte indirect storage, a
-/// binary128 result uses sret, and an i128 result uses xmm0 (`Type::V128`).
 /// On AAPCS64 and SysV x86-64, both binary128 (`Type::V128`) and i128 (`Type::I128`)
 /// are passed and returned directly by value.
 fn quad_cast(fx: &mut FunctionCx<'_, '_, '_>, value: Value, signed: bool, to: Type, to_signed: bool) -> Value {
-    let win64 = crate::is_win64(&fx.tcx.sess.target);
     let from = fx.bcx.ty(value);
-    let by_ref = |fx: &mut FunctionCx<'_, '_, '_>, v| {
-        let addr = fx.create_stack_slot(16, 16).get_addr(fx);
-        fx.bcx.store(forge_ir::MemFlags::NOTRAP, v, addr, 0);
-        addr
-    };
     if to == Type::V128 {
         let (param, name) = match (from, signed) {
             (Type::V128, _) => return value,
-            (Type::F16, _) if !win64 => (value, "__extendhftf2"),
-            (Type::F16, _) => (fx.bcx.unary(UnaryOp::FPromote, Type::F32, value), "__extendsftf2"),
+            (Type::F16, _) => (value, "__extendhftf2"),
             (Type::F32, _) => (value, "__extendsftf2"),
             (Type::F64, _) => (value, "__extenddftf2"),
-            (Type::I128, true) => (if win64 { by_ref(fx, value) } else { value }, "__floattitf"),
-            (Type::I128, false) => (if win64 { by_ref(fx, value) } else { value }, "__floatuntitf"),
+            (Type::I128, true) => (value, "__floattitf"),
+            (Type::I128, false) => (value, "__floatuntitf"),
             (Type::I64, true) => (value, "__floatditf"),
             (Type::I64, false) => (value, "__floatunditf"),
             (_, true) => (fx.bcx.int_cast(value, Type::I32, true), "__floatsitf"),
             (_, false) => (fx.bcx.int_cast(value, Type::I32, false), "__floatunsitf"),
         };
-        if win64 {
-            let result = fx.create_stack_slot(16, 16).get_addr(fx);
-            fx.lib_call(name, &[Type::PTR, fx.bcx.ty(param)], &[], &[result, param]);
-            return fx.bcx.load(Type::V128, forge_ir::MemFlags::NOTRAP, result, 0);
-        }
         return fx.lib_call(name, &[fx.bcx.ty(param)], &[Type::V128], &[param])[0];
     }
     if to.is_float() {
-        if to == Type::F16 && win64 {
-            let wide = quad_cast(fx, value, signed, Type::F64, false);
-            return fx.bcx.unary(UnaryOp::FDemote, Type::F16, wide);
-        }
         let name = match to {
             Type::F16 => "__trunctfhf2",
             Type::F32 => "__trunctfsf2",
             _ => "__trunctfdf2",
         };
-        if win64 {
-            let arg = by_ref(fx, value);
-            return fx.lib_call(name, &[Type::PTR], &[to], &[arg])[0];
-        }
         return fx.lib_call(name, &[Type::V128], &[to], &[value])[0];
     }
 
@@ -434,20 +387,15 @@ fn quad_cast(fx: &mut FunctionCx<'_, '_, '_>, value: Value, signed: bool, to: Ty
     let zero = fx.bcx.iconst(Type::I128, 0);
     let safe = fx.bcx.select(invalid, zero, bits);
     let (name, carrier) = match (to, to_signed) {
-        (Type::I128, true) => ("__fixtfti", if win64 { Type::V128 } else { Type::I128 }),
-        (Type::I128, false) => ("__fixunstfti", if win64 { Type::V128 } else { Type::I128 }),
+        (Type::I128, true) => ("__fixtfti", Type::I128),
+        (Type::I128, false) => ("__fixunstfti", Type::I128),
         (Type::I64, true) => ("__fixtfdi", Type::I64),
         (Type::I64, false) => ("__fixunstfdi", Type::I64),
         (_, true) => ("__fixtfsi", Type::I32),
         (_, false) => ("__fixunstfsi", Type::I32),
     };
-    let raw = if win64 {
-        let arg = by_ref(fx, safe);
-        fx.lib_call(name, &[Type::PTR], &[carrier], &[arg])[0]
-    } else {
-        let arg = fx.bitcast_to(safe, Type::V128);
-        fx.lib_call(name, &[Type::V128], &[carrier], &[arg])[0]
-    };
+    let arg = fx.bitcast_to(safe, Type::V128);
+    let raw = fx.lib_call(name, &[Type::V128], &[carrier], &[arg])[0];
     let raw = if to == Type::I128 { fx.bitcast_to(raw, to) } else { fx.bcx.int_cast(raw, to, false) };
     let maximum = u128::MAX >> (128 - exponent);
     let max = fx.iconst_bits(to, maximum);
@@ -488,7 +436,7 @@ pub(crate) fn int_or_float_cast(
             std::cmp::Ordering::Equal => from,
         },
         (true, false) => {
-            if from_ty == Type::I128 && !crate::is_win64(&fx.tcx.sess.target) {
+            if from_ty == Type::I128 {
                 let name = match (from_signed, to) {
                     (true, Type::F32) => "__floattisf",
                     (true, _) => "__floattidf",
@@ -534,18 +482,13 @@ pub(crate) fn int_or_float_cast(
 /// Saturating float -> i128/u128 conversion via compiler-builtins.
 fn float_to_i128_sat(fx: &mut FunctionCx<'_, '_, '_>, from: Value, signed: bool) -> Value {
     let fty = fx.bcx.ty(from);
-    let wasm = fx.tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32;
-    let raw = if crate::is_win64(&fx.tcx.sess.target) || wasm {
-        fx.bcx.unary(if signed { UnaryOp::FToSSat } else { UnaryOp::FToUSat }, Type::I128, from)
-    } else {
-        let name = match (signed, fty) {
-            (true, Type::F32) => "__fixsfti",
-            (true, _) => "__fixdfti",
-            (false, Type::F32) => "__fixunssfti",
-            (false, _) => "__fixunsdfti",
-        };
-        fx.lib_call(name, &[fty], &[Type::I128], &[from])[0]
+    let name = match (signed, fty) {
+        (true, Type::F32) => "__fixsfti",
+        (true, _) => "__fixdfti",
+        (false, Type::F32) => "__fixunssfti",
+        (false, _) => "__fixunsdfti",
     };
+    let raw = fx.lib_call(name, &[fty], &[Type::I128], &[from])[0];
     // Clamp out-of-range and NaN explicitly (builtins are not saturating).
     let (min_f, max_f, min_i, max_i): (f64, f64, u128, u128) = if signed {
         (-(2f64.powi(127)), 2f64.powi(127), 1u128 << 127, (1u128 << 127) - 1)
@@ -563,76 +506,4 @@ fn float_to_i128_sat(fx: &mut FunctionCx<'_, '_, '_>, from: Value, signed: bool)
     let v = fx.bcx.select(below, min_v, raw);
     let v = fx.bcx.select(above, max_v, v);
     fx.bcx.select(nan, zero, v)
-}
-
-#[cfg(test)]
-#[test]
-fn wasm_float_to_i128_matches_builtin_sret_abi() {
-    let lib_name = if cfg!(target_os = "windows") {
-        "rustc_codegen_forge.dll"
-    } else if cfg!(target_os = "macos") {
-        "librustc_codegen_forge.dylib"
-    } else {
-        "librustc_codegen_forge.so"
-    };
-    let plugin = std::env::var_os("FORGE_BACKEND")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            let exe = std::env::current_exe().ok()?;
-            exe.ancestors().take(6).map(|d| d.join(lib_name)).find(|p| p.is_file())
-        })
-        .or_else(|| {
-            let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target-plugin/release")
-                .join(lib_name);
-            p.is_file().then_some(p)
-        });
-    let Some(plugin) = plugin.filter(|p| p.is_file()) else {
-        eprintln!("skipped: {lib_name} not built yet");
-        return;
-    };
-    let dir = std::env::temp_dir().join(format!("forge-wasm-fixti-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let rs = dir.join("probe.rs");
-    let obj = dir.join("probe.o");
-    std::fs::write(
-        &rs,
-        r#"
-#![feature(no_core, lang_items)]
-#![no_core]
-#![crate_type = "rlib"]
-
-#[lang = "pointee_sized"] trait PointeeSized {}
-#[lang = "meta_sized"] trait MetaSized: PointeeSized {}
-#[lang = "sized"] trait Sized: MetaSized {}
-#[lang = "copy"] trait Copy {}
-impl Copy for f32 {}
-impl Copy for f64 {}
-impl Copy for i128 {}
-impl Copy for u128 {}
-
-#[unsafe(no_mangle)] pub extern "C" fn __fixsfti(_: f32) -> i128 { loop {} }
-#[unsafe(no_mangle)] pub extern "C" fn __fixdfti(_: f64) -> i128 { loop {} }
-#[unsafe(no_mangle)] pub extern "C" fn __fixunssfti(_: f32) -> u128 { loop {} }
-#[unsafe(no_mangle)] pub extern "C" fn __fixunsdfti(_: f64) -> u128 { loop {} }
-
-#[unsafe(no_mangle)]
-pub extern "C" fn conv(a: f32, b: f64) -> (i128, i128, u128, u128) {
-    (a as i128, b as i128, a as u128, b as u128)
-}
-"#,
-    )
-    .unwrap();
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let out = std::process::Command::new(rustc)
-        .args(["--edition=2024", "--target", "wasm32-unknown-unknown", "--emit=obj", "-O", "-o"])
-        .arg(&obj)
-        .arg(format!("-Zcodegen-backend={}", plugin.display()))
-        .arg(&rs)
-        .env("FORGE_VERIFY_EACH_PASS", "1")
-        .output()
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(out.status.success(), "rustc failed:\n{}", String::from_utf8_lossy(&out.stderr));
 }

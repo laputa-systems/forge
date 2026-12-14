@@ -87,7 +87,7 @@ impl Index {
 }
 
 fn index(f: &Function) -> Index {
-    let ptr_ty = f.ptr_ty();
+    let ptr_ty = Type::I64;
     let mut first_use = vec![usize::MAX; f.values.len()];
     let mut uses = Vec::new();
     let mut incoming: Vec<SmallVec<[(Inst, usize); 2]>> = vec![SmallVec::new(); f.blocks.len()];

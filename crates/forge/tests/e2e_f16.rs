@@ -599,55 +599,8 @@ int main(void) {
 fn scalar_f16_end_to_end() {
     require_cc!();
     for opt in [OptLevel::O0, OptLevel::O2] {
-        let out = common::run_opt("scalar_f16", &common::win64::c_fixture(F16_IR), C_DRIVER, opt);
+        let out = common::run_opt("scalar_f16", F16_IR, C_DRIVER, opt);
         assert_eq!(out.trim(), "ok", "{opt:?}");
-    }
-}
-
-/// On macOS, always exercise the x86-64 backend end-to-end under Rosetta 2
-/// even when the host is Apple Silicon.
-#[cfg(target_os = "macos")]
-#[test]
-fn scalar_f16_x86_64_rosetta() {
-    if common::test_triple().starts_with("x86_64") {
-        return; // already covered by scalar_f16_end_to_end
-    }
-    require_cc!();
-    for opt in [OptLevel::O0, OptLevel::O2] {
-        let opts = forge::CompileOptions {
-            triple: "x86_64-apple-darwin".to_string(),
-            opt_level: opt,
-            verify: true,
-            threads: 1,
-            ..Default::default()
-        };
-        let obj = common::compile_ir_with(F16_IR, &opts);
-        let dir = common::tmpdir();
-        let tag = format!("f16-rosetta-{}-{opt:?}", std::process::id());
-        let obj_path = dir.join(format!("{tag}.o"));
-        let c_path = dir.join(format!("{tag}.c"));
-        let exe_path = dir.join(format!("{tag}.exe"));
-        std::fs::write(&obj_path, &obj).unwrap();
-        std::fs::write(&c_path, C_DRIVER).unwrap();
-        let link = std::process::Command::new("cc")
-            .args(["-arch", "x86_64", "-O2", "-w", "-o"])
-            .arg(&exe_path)
-            .arg(&c_path)
-            .arg(&obj_path)
-            .output()
-            .expect("linking x86_64 test");
-        assert!(link.status.success(), "link failed:\n{}", String::from_utf8_lossy(&link.stderr));
-        let run = std::process::Command::new(&exe_path).output().expect("running x86_64 binary under Rosetta");
-        let _ = std::fs::remove_file(&obj_path);
-        let _ = std::fs::remove_file(&c_path);
-        let _ = std::fs::remove_file(&exe_path);
-        assert!(
-            run.status.success(),
-            "Rosetta execution failed ({opt:?}):\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&run.stdout),
-            String::from_utf8_lossy(&run.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok", "{opt:?}");
     }
 }
 
@@ -655,7 +608,6 @@ fn scalar_f16_x86_64_rosetta() {
 fn scalar_f16_x86_64_object_emission() {
     for (triple, magic) in [
         ("x86_64-unknown-linux-gnu", &b"\x7fELF"[..]),
-        ("x86_64-apple-darwin", &[0xcf, 0xfa, 0xed, 0xfe][..]),
     ] {
         for opt in [OptLevel::O0, OptLevel::O2] {
             let opts = forge::CompileOptions {

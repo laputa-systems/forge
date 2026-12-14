@@ -15,9 +15,9 @@ pub(super) struct Sym<'tcx> {
 }
 
 impl<'tcx> Sym<'tcx> {
-    pub(super) fn new(tcx: rustc_middle::ty::TyCtxt<'tcx>, target: SymTarget<'tcx>, darwin: bool) -> Self {
+    pub(super) fn new(tcx: rustc_middle::ty::TyCtxt<'tcx>, target: SymTarget<'tcx>) -> Self {
         let name = target.symbol_name(tcx);
-        Sym { name: name.to_string(), link: crate::asm_symbol_name(name, darwin), target }
+        Sym { name: name.to_string(), link: crate::asm_symbol_name(name, false), target }
     }
 }
 
@@ -61,15 +61,12 @@ impl TempDir {
         static N: AtomicU64 = AtomicU64::new(0);
         let base = std::env::temp_dir();
         let pid = std::process::id();
-        #[cfg(unix)]
         let builder = {
             use std::os::unix::fs::DirBuilderExt as _;
             let mut builder = std::fs::DirBuilder::new();
             builder.mode(0o700);
             builder
         };
-        #[cfg(not(unix))]
-        let builder = std::fs::DirBuilder::new();
         for _ in 0..32 {
             let mut h = RandomState::new().build_hasher();
             h.write_u64(N.fetch_add(1, Ordering::Relaxed));
@@ -132,7 +129,7 @@ fn extract(obj: &[u8]) -> Result<Assembled, &'static str> {
     }
     let Some(text) = text else { return Ok(Assembled { code: Vec::new(), align: 1, relocs: Vec::new() }) };
     let align = text.align().max(1);
-    let mut code = text.data().map_err(|_| "unreadable assembler output")?.to_vec();
+    let code = text.data().map_err(|_| "unreadable assembler output")?.to_vec();
     let mut relocs = Vec::new();
     for (offset, r) in text.relocations() {
         let RelocationTarget::Symbol(idx) = r.target() else { return Err("a relocation that is not against a symbol") };
@@ -144,26 +141,9 @@ fn extract(obj: &[u8]) -> Result<Assembled, &'static str> {
             RelocationFlags::Elf {
                 r_type: object::elf::R_X86_64_GOTPCREL | object::elf::R_X86_64_GOTPCRELX | object::elf::R_X86_64_REX_GOTPCRELX,
             } => 'g',
-            // COFF has one PC-relative kind for calls and data: the Forge
-            // COFF writer turns both `c` and `p` into REL32.
-            RelocationFlags::Coff {
-                typ:
-                    object::pe::IMAGE_REL_AMD64_REL32
-                    | object::pe::IMAGE_REL_AMD64_REL32_1
-                    | object::pe::IMAGE_REL_AMD64_REL32_2
-                    | object::pe::IMAGE_REL_AMD64_REL32_3
-                    | object::pe::IMAGE_REL_AMD64_REL32_4
-                    | object::pe::IMAGE_REL_AMD64_REL32_5,
-            } => 'p',
             _ => return Err("a relocation kind the x86-64 backend does not emit"),
         };
-        let mut addend = r.addend();
-        if r.has_implicit_addend() {
-            // COFF keeps the rest of the addend in the field; it moves to the relocation.
-            let field = usize::try_from(offset).ok().and_then(|at| code.get_mut(at..at + 4)).ok_or("unreadable assembler output")?;
-            addend += i64::from(i32::from_le_bytes([field[0], field[1], field[2], field[3]]));
-            field.fill(0);
-        }
+        let addend = r.addend();
         let name = sym.name().map_err(|_| "unreadable assembler output")?.to_string();
         relocs.push((u32::try_from(offset).map_err(|_| "template too large")?, kind, name, addend));
     }
@@ -333,8 +313,8 @@ pub(super) fn codegen<'tcx>(
         Ok(a) => a,
         Err(e) => return Outcome::OutOfLine(e),
     };
-    if !asm.relocs.is_empty() && !matches!(fx.tcx.sess.target.binary_format, rustc_target::spec::BinaryFormat::Elf | rustc_target::spec::BinaryFormat::Coff) {
-        return Outcome::OutOfLine("symbol operands outside ELF and COFF");
+    if !asm.relocs.is_empty() && !matches!(fx.tcx.sess.target.binary_format, rustc_target::spec::BinaryFormat::Elf) {
+        return Outcome::OutOfLine("symbol operands outside ELF");
     }
     let mut referenced: Vec<usize> = Vec::new();
     for (_, _, name, _) in &asm.relocs {
@@ -482,11 +462,10 @@ mod tests {
     /// The section alignment covers every directive, `max_skip` included: the padding assumes it.
     #[test]
     fn aligned_templates_record_their_alignment() {
-        let triple = match () {
-            _ if cfg!(all(target_os = "linux", target_arch = "x86_64")) => "x86_64-unknown-linux-gnu",
-            _ if cfg!(target_vendor = "apple") => "x86_64-apple-macosx10.12.0",
-            _ => return,
-        };
+        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            return;
+        }
+        let triple = "x86_64-unknown-linux-gnu";
         // GAS rejects LLVM's spaced `2 b`; joined, it assembles to the same jump.
         let spaced = super::super::gas_directional_labels(".intel_syntax noprefix\n2:\ndec rcx\njnz 2 b\njmp 3 f\n3:\n");
         assert_eq!(assemble(triple, &spaced).unwrap().code, [0x48, 0xff, 0xc9, 0x75, 0xfb, 0xeb, 0x00]);
@@ -580,47 +559,27 @@ mod tests {
                 exit_stubs(local, 2, "jmp", |k| format!("mov r10d, {k}\n"))
             )
         };
-        let native = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
-        for (triple, local) in [("x86_64-unknown-linux-gnu", ".L"), ("x86_64-apple-darwin", "L"), ("x86_64-pc-windows-msvc", ".L")] {
-            let a = match assemble(triple, &text(local)) {
-                Err("no system assembler") => return,
-                // Elsewhere the system assembler may be for the host only.
-                Err(_) if !(cfg!(target_arch = "x86_64") && triple.contains(native)) => continue,
-                a => a.unwrap_or_else(|e| panic!("{triple}: {e}")),
-            };
-            // No symbol, no relocation: the code is position independent and goes in the function as is.
-            assert!(a.relocs.is_empty(), "{triple}: {:?}", a.relocs);
-            let mov = |k: u8| [0x41, 0xBA, k, 0, 0, 0];
-            #[rustfmt::skip]
-            let expected = [
-                &[0x48, 0x85, 0xFF][..],      // test rdi, rdi
-                &[0x74, 0x0A],                // jz exit 1
-                &[0x78, 0x10],                // js exit 2
-                &mov(0), &[0xEB, 0x0E],       // fall through
-                &mov(1), &[0xEB, 0x06],       // exit 1
-                &mov(2),                      // exit 2
-            ]
-            .concat();
-            assert_eq!(a.code, expected, "{triple}");
-        }
-    }
-
-    #[test]
-    fn coff_templates_keep_symbol_relocations_with_elf_addends() {
-        let triple = "x86_64-pc-windows-msvc";
-        if !cfg!(all(windows, target_arch = "x86_64")) {
-            return;
-        }
-        let a = match assemble(triple, ".intel_syntax noprefix\nlea rax, [rip + VALUE]\ncmp dword ptr [rip + VALUE], 5\ncall f\n") {
+        let triple = "x86_64-unknown-linux-gnu";
+        let a = match assemble(triple, &text(".L")) {
             Err("no system assembler") => return,
-            a => a.unwrap(),
+            // Elsewhere the system assembler may be for the host only.
+            Err(_) if !(cfg!(target_arch = "x86_64") && triple.contains(std::env::consts::OS)) => return,
+            a => a.unwrap_or_else(|e| panic!("{triple}: {e}")),
         };
-        // REL32_1 and the field's own bias come out as ELF addends, and the field is cleared.
-        assert_eq!(a.relocs, [(3, 'p', "VALUE".into(), -4), (9, 'p', "VALUE".into(), -5), (15, 'p', "f".into(), -4)]);
-        assert!(a.code[3..7].iter().chain(&a.code[9..13]).chain(&a.code[15..19]).all(|&b| b == 0), "{:x?}", a.code);
-        let a = assemble(triple, ".intel_syntax noprefix\nlea rax, [rip + VALUE + 8]\n").unwrap();
-        assert_eq!(a.relocs, [(3, 'p', "VALUE".into(), 4)]);
-        assert_eq!(a.code[3..7], [0, 0, 0, 0]);
+        // No symbol, no relocation: the code is position independent and goes in the function as is.
+        assert!(a.relocs.is_empty(), "{triple}: {:?}", a.relocs);
+        let mov = |k: u8| [0x41, 0xBA, k, 0, 0, 0];
+        #[rustfmt::skip]
+        let expected = [
+            &[0x48, 0x85, 0xFF][..],      // test rdi, rdi
+            &[0x74, 0x0A],                // jz exit 1
+            &[0x78, 0x10],                // js exit 2
+            &mov(0), &[0xEB, 0x0E],       // fall through
+            &mov(1), &[0xEB, 0x06],       // exit 1
+            &mov(2),                      // exit 2
+        ]
+        .concat();
+        assert_eq!(a.code, expected, "{triple}");
     }
 
     #[test]

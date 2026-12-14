@@ -383,18 +383,11 @@ mod x86 {
 
     #[inline(never)]
     #[target_feature(enable = "avx2")]
-    extern "win64" fn abi_win64_mix(a: __m256i, b: __m256i) -> __m256i {
-        _mm256_mullo_epi32(a, b)
-    }
-
-    #[inline(never)]
-    #[target_feature(enable = "avx2")]
     unsafe fn test_avx2_abi(h: &mut Hasher) {
         let a = black_box(make_a());
         let b = black_box(make_b());
         h.m256i(abi_c_mix(a, b));
         h.m256i(abi_sysv_mix(a, b));
-        h.m256i(abi_win64_mix(a, b));
     }
 
     // Strict AVX2 gating check: this function ONLY enables AVX1 (not AVX2), so

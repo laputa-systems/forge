@@ -31,7 +31,7 @@ fn path_installs_use_the_packages_cargo_config() {
         .env("FORGE_HOME", dir.join("home")).env_remove("FORGE_CARGO_INSTALL").env_remove("FORGE_FIXTURE_ORIGIN")
         .env("CARGO_TARGET_DIR", dir.join("target")).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let exe = caller.join("installed/bin").join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let exe = caller.join("installed/bin").join("app");
     let output = Command::new(exe).output().unwrap();
     assert!(output.status.success());
     assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "package");

@@ -14,10 +14,9 @@ The design rationale is in [ARCHITECTURE.md](../ARCHITECTURE.md).
 | [`forge-ir`](../crates/forge-ir) | SSA IR with block parameters: flat `Vec` storage, `u32` handles, 32-byte instructions. Builder with on-the-fly SSA construction, text format and parser, verifier, CFG / dominator / loop analyses |
 | [`forge-opt`](../crates/forge-opt) | Target-independent optimizer: inlining, scalar, memory and loop passes, vectorizers. See its [README](../crates/forge-opt/README.md) |
 | [`forge-codegen`](../crates/forge-codegen) | Target-independent machine layer: the `TargetIsa` trait, triples, i128 legalization, register allocator, parallel moves, stack protector |
-| [`forge-aarch64`](../crates/forge-aarch64) | AArch64: instruction selection, Apple / AAPCS64 / Windows ABIs, frames, encoder. See its [README](../crates/forge-aarch64/README.md) |
-| [`forge-x86_64`](../crates/forge-x86_64) | x86-64: instruction selection, System V and Win64 ABIs, frames, encoder |
-| [`forge-wasm`](../crates/forge-wasm) | wasm32: Forge IR to relocatable WebAssembly objects (Linking Convention v2) for `wasm-ld` / `rust-lld` |
-| [`forge-object`](../crates/forge-object) | Object writers: Mach-O, ELF, COFF, plus DWARF line tables and identical-code folding |
+| [`forge-aarch64`](../crates/forge-aarch64) | AArch64: instruction selection, Apple / AAPCS64 ABIs, frames, encoder. See its [README](../crates/forge-aarch64/README.md) |
+| [`forge-x86_64`](../crates/forge-x86_64) | x86-64: instruction selection, System V ABI, frames, encoder |
+| [`forge-object`](../crates/forge-object) | Object writers: Mach-O, ELF, plus DWARF line tables and identical-code folding |
 | [`forge-interp`](../crates/forge-interp) | Reference interpreter and random program generator, used for differential testing of passes |
 | [`forge`](../crates/forge) | Facade: verify, optimize, parallel code generation, object bytes. `lookup_isa(triple)` picks the backend |
 | [`rustc_codegen_forge`](../crates/rustc_codegen_forge) | The rustc plugin: MIR → Forge IR, rustc integration, whole-program LTO |
@@ -36,9 +35,8 @@ The design rationale is in [ARCHITECTURE.md](../ARCHITECTURE.md).
    ├─ forge-opt         early pipeline (inlining, SROA, CSE, ...), late pipeline
    ├─ forge-codegen     legalization, register allocation
    ├─ forge-aarch64  ┐
-   ├─ forge-x86_64   ├─ instruction selection, ABI, frame layout, direct encoding
-   ├─ forge-wasm     ┘
-   └─ forge-object      Mach-O / ELF / COFF (wasm objects from forge-wasm)
+   ├─ forge-x86_64   ┘  instruction selection, ABI, frame layout, direct encoding
+   └─ forge-object      Mach-O / ELF
    ▼
  .o files → rustc's normal linker invocation
 ```
@@ -57,7 +55,7 @@ Adding a target means writing a new `forge-<isa>` crate that implements `TargetI
 
 `forge` sets itself as Cargo's `RUSTC_WRAPPER`, like sccache does. Cargo keeps doing dependency resolution, scheduling, fingerprints and build scripts. `forge` sees every rustc invocation, so it can choose the backend per crate and fall back to LLVM for a crate it cannot compile.
 
-- **The store** (`~/.forge/store`) holds one blob per distinct content and one manifest per unit. Files are cloned in and out with APFS `clonefile` on macOS, `FICLONE` on Linux filesystems with reflinks and block cloning on Windows ReFS (Dev Drive), so a hit costs no disk space. Other filesystems copy.
+- **The store** (`~/.forge/store`) holds one blob per distinct content and one manifest per unit. Files are cloned in and out with APFS `clonefile` on macOS and `FICLONE` on Linux filesystems with reflinks, so a hit costs no disk space. Other filesystems copy.
 - **The key** of a unit is a domain-separated BLAKE3 digest over everything that determines rustc's output (see [Security → What the key covers](security.md#what-the-key-covers)).
 - **Workspaces across checkouts.** In keys and debug info, the workspace root is remapped to `/forge-workspace`. A new git worktree therefore takes its unchanged workspace crates from the store. `FORGE_RELOCATE_WORKSPACE=0` turns this off.
 - **Native C/C++ cache.** On Unix, the objects that build scripts compile with `cc`, `clang`, `gcc` (and their C++ variants) are cached in `$FORGE_HOME/native-cache`. If `ccache` is on `PATH`, Forge uses it instead.
@@ -70,7 +68,7 @@ Forge has its own whole-program mode instead of LLVM's LTO. Each library writes 
 
 | Setting | Effect |
 |---|---|
-| Release profile with no `lto` key | `FORGE_LTO=auto`: whole-program mode for executables on Darwin, Linux (AArch64 and x86-64, glibc and musl) and x64 Windows. Not for test harnesses. No warning when a dependency has no IR |
+| Release profile with no `lto` key | `FORGE_LTO=auto`: whole-program mode for executables on Darwin and Linux (AArch64 and x86-64, glibc and musl). Not for test harnesses. No warning when a dependency has no IR |
 | `lto = true` / `"fat"` / `"thin"` in the profile | `FORGE_LTO=1` (rustc itself is told nothing) |
 | `lto = false` | Off |
 | `lto = "off"` | Off, and rustc gets `-C lto=off`, so it skips the per-crate merge of an optimized crate's codegen units too (each is optimized alone): larger binaries. `forge` warns unless `FORGE_LTO` is set |
@@ -78,7 +76,7 @@ Forge has its own whole-program mode instead of LLVM's LTO. Each library writes 
 | `FORGE_LTO_RAW=1` | Libraries write unoptimized modules, and the executable optimizes everything from scratch (more cross-crate inlining, about twice the work) |
 | `FORGE_DYLIB_LTO=1` | Same step for a Rust `dylib`. It keeps global what rustc exports and makes the rest local |
 | `FORGE_DYLIB_EXPORTS=<list>` | With `FORGE_DYLIB_LTO=1`, narrows every Rust `dylib` crate in the build to comma-separated exact canonical symbol names or trailing-`*` prefixes (without Mach-O's leading `_`, e.g. `__rustc_codegen_backend,rust_metadata_*`), restricting both the LTO export contract and linker exports across normal, cached, fallback, and `-Zno-link`/`-Zlink-only` split builds while preserving `#[used]` constructors and unmerged dependencies |
-| `FORGE_LAZY_LIBS=0` | Libraries keep their native objects. By default under `forge`, a plain rlib on Darwin and x64 Windows stops after writing its module, and its object becomes a stub. A link that needs its code compiles the module on demand |
+| `FORGE_LAZY_LIBS=0` | Libraries keep their native objects. By default under `forge`, a plain rlib on Darwin stops after writing its module, and its object becomes a stub. A link that needs its code compiles the module on demand |
 
 A dependency without a module (the prebuilt std) is a boundary. With `FORGE_BUILD_STD=1`, std becomes part of the program as well. Each whole-program object is also stored (`lto/<key>/<key>.o`), so relinking an unchanged program skips the optimizer and code generator. Implementation: `crates/rustc_codegen_forge/src/lto.rs`.
 
@@ -109,7 +107,6 @@ User-facing variables (`FORGE_HOME`, `FORGE_STORE`, `FORGE_POWER`, `FORGE_THREAD
 | Variable | Effect |
 |---|---|
 | `FORGE_VECTORIZE=0` | No loop or SLP vectorizer |
-| `FORGE_WASM_SIMD=1` / `0` | wasm32: `simd128` on / off whatever `-Ctarget-feature` says (`cfg` and vectorizers alike); off also turns `relaxed-simd` off |
 | `FORGE_NO_VECTOR_SIMD=1` | Emulate portable SIMD / NEON intrinsics lane by lane |
 | `FORGE_NO_WIDE_SIMD=1` | Emulate vectors wider than 128 bits lane by lane |
 | `FORGE_X86_EXPOSE=<groups>` | x86-64: expose only these groups of CPU features to run-time detection (`avx`, `avx2`, `fma`, `avx512`, `ext`, or `none`); unset exposes all of them. See [x86-64 CPU features](x86-64-cpu-features.md) |

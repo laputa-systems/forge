@@ -14,8 +14,7 @@
 //!   floats) or a 16-byte aligned 16-byte stack slot; it is returned in the
 //!   next vector register. A variadic `v128` argument is an ordinary one:
 //!   in a vector register (AAPCS64) or a 16-byte aligned stack slot
-//!   (Darwin and AAPCS64). Windows variadic functions reject it: their
-//!   integer home area has no vector registers for `va_arg` to read.
+//!   (Darwin and AAPCS64).
 //! * Narrow (< 32-bit) integer arguments with `ArgExt` are extended to 32
 //!   bits by the caller (Darwin); returns with `ArgExt` are extended by the
 //!   callee.
@@ -33,9 +32,6 @@ pub enum Platform {
     Darwin,
     /// Standard AAPCS64 (ELF).
     Linux,
-    /// Windows on ARM: AAPCS64, except that a variadic function takes all
-    /// its arguments as if they were integers (floats in x registers).
-    Windows,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -64,15 +60,7 @@ fn align_up(v: u32, a: u32) -> u32 {
 /// Classifies `sig` for a call passing `nargs` arguments (more than the
 /// signature's params only for variadic calls; extra args use `extra_tys`).
 pub fn classify(sig: &Signature, extra_tys: &[Type], platform: Platform) -> Result<AbiInfo, CodegenError> {
-    match sig.call_conv {
-        forge_ir::CallConv::SysV64 => return Err(CodegenError::Abi("sysv64 requires an x86-64 target".into())),
-        forge_ir::CallConv::Win64 => return Err(CodegenError::Abi("win64cc requires an x86-64 target".into())),
-        _ => {}
-    }
     let darwin = platform == Platform::Darwin;
-    // Windows: no argument of a variadic function, named or not, uses the
-    // floating-point registers.
-    let no_fp_regs = platform == Platform::Windows && sig.variadic_from.is_some();
     let mut info = AbiInfo::default();
     let (mut ngrn, mut nsrn, mut off) = (0u8, 0u8, 0u32);
     let nfixed = sig.variadic_from.map_or(sig.params.len(), |v| v as usize);
@@ -97,7 +85,7 @@ pub fn classify(sig: &Signature, extra_tys: &[Type], platform: Platform) -> Resu
             // considering the next argument. Its members remain adjacent
             // in memory, even where a standalone scalar takes an 8-byte slot.
             let stack_vararg = darwin && i >= nfixed;
-            let fp = ty.uses_fp_regs() && !no_fp_regs;
+            let fp = ty.uses_fp_regs();
             let reg = if fp { &mut nsrn } else { &mut ngrn };
             if !stack_vararg && *reg + members <= 8 {
                 for _ in group {
@@ -137,10 +125,7 @@ pub fn classify(sig: &Signature, extra_tys: &[Type], platform: Platform) -> Resu
             info.args.push(ArgLoc::Reg(X8));
             continue;
         }
-        if no_fp_regs && ty == Type::V128 {
-            return Err(CodegenError::Unsupported("v128 argument of a variadic function".into()));
-        }
-        let fp = ty.uses_fp_regs() && !no_fp_regs;
+        let fp = ty.uses_fp_regs();
         if ty == Type::I128 {
             // AAPCS64 starts a 16-byte-aligned argument at an even register;
             // Apple's ABI does not (clang passes `__int128` in x1:x2).
@@ -215,13 +200,5 @@ mod half_tests {
         sig.variadic_from = Some(1);
         let abi = classify(&sig, &[], Platform::Darwin).unwrap();
         assert_eq!(abi.args.as_slice(), &[ArgLoc::Reg(v(0)), ArgLoc::Stack(0)]);
-    }
-
-    #[test]
-    fn win64_call_conv_rejected_on_aarch64() {
-        let mut sig = Signature::new(&[Type::I64], &[Type::I64]);
-        sig.call_conv = forge_ir::CallConv::Win64;
-        let err = classify(&sig, &[], Platform::Linux).unwrap_err();
-        assert!(err.to_string().contains("win64cc"), "{err}");
     }
 }

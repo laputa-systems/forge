@@ -247,7 +247,6 @@ mod x86 {
         [0, !0, 1, 1 << 63, 0x5555_5555_5555_5555, 0x0000_ffff_0000_ff0f, rng.next(), rng.next() & rng.next()]
     }
 
-    #[cfg(unix)]
     mod guard {
         use std::ffi::c_void;
         unsafe extern "C" {
@@ -292,7 +291,6 @@ mod x86 {
     }
 
     /// Masked accesses whose masked-off lanes lie on a `PROT_NONE` page.
-    #[cfg(unix)]
     fn guard_pages(h: &mut u64, fill: &B64) -> usize {
         let g = guard::Guarded::new();
         for (i, b) in g.page().iter_mut().enumerate() {
@@ -347,7 +345,6 @@ mod x86 {
         checked + 1
     }
 
-    #[cfg(unix)]
     #[no_mangle]
     #[inline(never)]
     #[target_feature(enable = "avx512f,avx512bw")]
@@ -355,7 +352,6 @@ mod x86 {
         st(_mm512_mask_loadu_epi8(ld(fill), k, at.cast()))
     }
 
-    #[cfg(unix)]
     #[no_mangle]
     #[inline(never)]
     #[target_feature(enable = "avx512f,avx512bw")]
@@ -365,7 +361,6 @@ mod x86 {
 
     /// The 24 bytes below the edge as 12 words, 6 dwords, 3 qwords and,
     /// 256-bit, 6 dwords.
-    #[cfg(unix)]
     #[no_mangle]
     #[inline(never)]
     #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
@@ -400,7 +395,6 @@ mod x86 {
                 hash_bytes(&mut h, &dst);
             }
         }
-        #[cfg(unix)]
         {
             let fill = rng.bytes();
             let n = guard_pages(&mut h, &fill);

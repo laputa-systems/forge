@@ -6,14 +6,11 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOOLCHAIN=${FORGE_TOOLCHAIN:-$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")}
-PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.dylib}
+PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.so}
 OUT=${OUT:-$ROOT/target-tests/x86-avx-p2}
-TARGET=${TARGET:-x86_64-apple-darwin}
+TARGET=${TARGET:-x86_64-unknown-linux-musl}
 RUSTC=${RUSTC:-$(command -v rustc || printf '%s/.cargo/bin/rustc' "$HOME")}
 REQUIRE_AVX2=${REQUIRE_AVX2:-0}
-if [ "$(uname -m)" = "arm64" ]; then
-    export ROSETTA_ADVERTISE_AVX=1
-fi
 mkdir -p "$OUT"
 
 for opt in ${OPTS:-0 1 2 3}; do

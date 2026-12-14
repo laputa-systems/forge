@@ -147,7 +147,7 @@ mod x86 {
             unsafe { save64(&mut a) };
             let fcw = word(&a, 0) & 0xFFFF;
             let mxcsr = word(&a, 24);
-            let fcw_ok = if cfg!(windows) { fcw & 0x3F == 0x3F } else { fcw == 0x037F };
+            let fcw_ok = fcw == 0x037F;
             assert!(fcw_ok, "fcw {fcw:#06x}");
             assert_eq!(mxcsr, orig, "fxsave64 mxcsr");
 

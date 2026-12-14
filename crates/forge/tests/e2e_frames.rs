@@ -375,8 +375,7 @@ fn leaf_frames_unwind_at_every_instruction() {
 
 /// Functions with a frame record (`push rbp; mov rbp, rsp`): calls with
 /// values in callee-saved registers, stack arguments in and out, a
-/// realigned frame, a frame over a page, Win64 frames (`rsi`, `rdi` and
-/// `xmm6..15` saved, one realigned), left by returns (one shared
+/// realigned frame, a frame over a page, left by returns (one shared
 /// epilogue), a tail call and an indirect tail call.
 const RECORD_IR: &str = r#"
 decl @fr_g(i64) -> i64 import
@@ -440,22 +439,6 @@ block0(f: i64, x: i64):
   r = call_indirect sig0, f(b)
   return r
 }
-func @fr_win(i64, i64) -> i64 win64cc export {
-block0(a: i64, b: i64):
-  r = call @fr_g(a)
-  s = iadd r, b
-  return s
-}
-func @fr_win_al(i64, i64) -> i64 win64cc export {
-  ss0 = slot 32 align 32
-block0(a: i64, b: i64):
-  p = stack_addr ss0
-  store a, p
-  r = call @fr_g(b)
-  v = load.i64 p
-  s = iadd r, v
-  return s
-}
 "#;
 
 /// Single-steps the functions of `RECORD_IR` as `STEP_C` does `st_leaf`,
@@ -478,13 +461,11 @@ u64 fr_calls(u64, u64, u64, u64, u64, u64, u64, u64);
 u64 fr_out(u64, u64);
 u64 fr_align(u64, u64);
 u64 fr_big(u64 (*)(u64), u64);
-i64 __attribute__((ms_abi)) fr_win(i64, i64);
-i64 __attribute__((ms_abi)) fr_win_al(i64, i64);
 __attribute__((noinline)) u64 fr_g(u64 x) { return x ^ 0x1234; }
 __attribute__((noinline)) u64 fr_h(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g, u64 h) {
   return a + 2 * b + 3 * c + 5 * d + 7 * e + 11 * f + 13 * g + 17 * h;
 }
-static uintptr_t entries[6];
+static uintptr_t entries[4];
 static volatile uintptr_t ra;
 static volatile int inside = -1, steps, bad, first_fn = -1;
 static volatile long first_bad = -1;
@@ -510,7 +491,7 @@ static void on_trap(int sig, siginfo_t *si, void *ucv) {
   ucontext_t *uc = ucv;
   uintptr_t rip = uc->uc_mcontext.gregs[REG_RIP];
   if (inside < 0) {
-    for (int k = 0; k < 6; k++) {
+    for (int k = 0; k < 4; k++) {
       if (rip == entries[k]) inside = k;
     }
     if (inside < 0) return;
@@ -558,15 +539,11 @@ int main(void) {
   entries[1] = (uintptr_t)&fr_out;
   entries[2] = (uintptr_t)&fr_align;
   entries[3] = (uintptr_t)&fr_big;
-  entries[4] = (uintptr_t)&fr_win;
-  entries[5] = (uintptr_t)&fr_win_al;
   u64 sum = 0;
   for (u64 sel = 0; sel < 3; sel++) STEP(fr_calls(3, sel, 11, 22, 33, 44, 55, 66));
   STEP(fr_out(5, 7));
   STEP(fr_align(5, 7));
   STEP(fr_big(fr_g, 9));
-  STEP(fr_win(5, 7));
-  STEP(fr_win_al(5, 7));
   u64 want = 0;
   for (u64 sel = 0; sel < 3; sel++) {
     u64 w = (fr_g(fr_g(11) + 22 ^ 55) + 66) ^ 33;
@@ -575,8 +552,6 @@ int main(void) {
   want += fr_h(5, 7, 6, 8, 5, 7, 6, 8) + 5;
   want += fr_g(7) + 5;
   want += fr_g(fr_g(9) + 9);
-  want += fr_g(5) + 7;
-  want += fr_g(7) + 5;
   printf("%s, %s, %d bad, first at %d+%ld\n", sum == want ? "same" : "different", steps > 150 ? "stepped" : "few steps", bad, first_fn, first_bad);
   return 0;
 }

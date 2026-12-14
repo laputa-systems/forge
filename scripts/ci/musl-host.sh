@@ -48,7 +48,7 @@ if readelf -l "$CLI_DIR/release/forge" | grep -q INTERP; then
     exit 1
 fi
 
-"$CLI_DIR/release/forge" setup --no-download --backend "$PLUGIN_DIR/release/librustc_codegen_forge.so"
+"$CLI_DIR/release/forge" setup --backend "$PLUGIN_DIR/release/librustc_codegen_forge.so"
 forge doctor
 forge doctor | grep -q "$host: native Linux host"
 
