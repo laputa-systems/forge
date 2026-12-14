@@ -9,7 +9,7 @@ out=$root/$mode
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "209a9a6c27f30725e708595e8c802a2c13a1f33ddac85e333bb1a9e77a858441" "$plugin" | sha256sum -c -
+  "8ec5e0fe696125cf853b6e689d1afafc51450923cb4b6ab63c70ce56d47c3a0f" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -26,6 +26,8 @@ case $mode in
    if [[ $mode == fmod-objects || $mode == fmod-link-objects ]]; then args+=(FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE_OBJECTS=1); fi
    if [[ $mode == fmod-link-objects ]]; then args+=(FORGE_AUDIT_PINNED_QUAD_FMOD_REUSE_DIV=1); fi;;
  fmod-int) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_FMOD_INT=1 FORGE_VERIFY=1); receipt='QFM_INT_END:';;
+ fmod-int-objects) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_FMOD_INT=1 FORGE_AUDIT_PINNED_QUAD_FMOD_INT_OBJECTS=1 FORGE_VERIFY=1); receipt='QFM_INT_OBJECTS_END:';;
+ fmod-int-objects-naked) args=(FORGE_AUDIT_PINNED_QUAD_FMOD_INT_OBJECTS=1); receipt='fmod census requires the selected Div primitive';;
  fmod-stage-naked) args=(FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE_OBJECTS=1); receipt='fmod census requires the selected Div primitive';;
  fmod-mul) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_FMOD_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_FMOD_MUL=1 FORGE_VERIFY=1); receipt='QFM_END:';;
  fmod-mul-naked) args=(FORGE_AUDIT_PINNED_QUAD_FMOD_MUL=1); receipt='fmod census requires the selected Div primitive';;
@@ -94,7 +96,10 @@ env -i PATH=/work/tc09/bin:/usr/bin:/bin LD_LIBRARY_PATH=/work/tc09/lib \
     "${argv[@]}" "-Zcodegen-backend=$plugin" -Clto=off "${extra[@]}" >"$out/stdout" 2>"$out/stderr" || rc=$?
 test "$rc" -eq 1
 grep -F "$receipt" "$out/stderr"
-if [[ $mode == fmod-objects || $mode == fmod-link-objects ]]; then
+if [[ $mode == fmod-int-objects ]]; then
+    test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name fmod-int-witness -print)"
+    test "$(find "$out/fmod-int-witness" -maxdepth 1 -type f -name 'int-??.o' | wc -l)" -eq 8
+elif [[ $mode == fmod-objects || $mode == fmod-link-objects ]]; then
     test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout ! -name fmod-witness -print)"
     test "$(find "$out/fmod-witness" -maxdepth 1 -type f -name 'fmod-??.o' | wc -l)" -eq 15
 elif [[ $mode == fmod-mul ]]; then
@@ -130,10 +135,15 @@ elif [[ $mode == div-objects || $mode == primitive-objects ]]; then
 else
 test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout -print)"
 fi
-if [[ $mode == fmod-owners-naked || $mode == fmod-mul-naked || $mode == fmod-stage-naked ]]; then
+if [[ $mode == fmod-owners-naked || $mode == fmod-mul-naked || $mode == fmod-stage-naked || $mode == fmod-int-objects-naked ]]; then
     ! grep -q '^QFM_' "$out/stderr"
-elif [[ $mode == fmod-int ]]; then
+elif [[ $mode == fmod-int || $mode == fmod-int-objects ]]; then
     grep -Fx $'QFM_INT_LEDGER\t9087f419e1f2e8ac7e015dabfe3fa48b6c492881db87c5fbef6540bbc81af746' "$out/stderr"
+    if [[ $mode == fmod-int-objects ]]; then
+        test "$(grep -c $'^QFM_STAGE_LOWER\t' "$out/stderr")" -eq 18
+        grep $'^QFM_STAGE_NATIVE\t' "$out/stderr" | sha256sum | grep -Fx 'bfb5f461cbead15c26e76c3304a966a9e1fe42cc858bf61f8ab15121fd5327b0  -'
+        grep $'^QFM_STAGE_IMPORT\t' "$out/stderr" | sha256sum | grep -Fx '3a431e15f6d709c67af87ec4e1dcb858d2dc57641571ee1f181f5b277071cbb4  -'
+    fi
 elif [[ $mode == fmod-owners || $mode == fmod-mul || $mode == fmod-stage || $mode == fmod-objects || $mode == fmod-link-objects ]]; then
     grep $'^QFM_ROW\t' "$out/stderr" | sha256sum | grep -Fx '5d0fbb549d5c02a8d1a8bf6aade04f4889554dffea91eac4fe654fa31b71e24f  -'
     if [[ $mode == fmod-stage || $mode == fmod-objects ]]; then

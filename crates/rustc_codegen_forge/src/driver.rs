@@ -3999,24 +3999,30 @@ pub(crate) fn audit_original_fmod_stage<'tcx>(
     div: rustc_middle::ty::Instance<'tcx>,
     mul: Option<rustc_middle::ty::Instance<'tcx>>,
     groups: std::collections::BTreeMap<u8, Vec<(rustc_middle::ty::Instance<'tcx>, forge_ir::Linkage)>>,
+    int_only: bool,
 ) -> Result<(), forge::Error> {
     use object::{Object, ObjectSymbol};
     let fail = |s: &str| forge::Error(format!("original fmod stage: {s}"));
     let mut options = compile_options(tcx);
     options.verify = true;
-    let export = crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE_OBJECTS");
+    let export = int_only || crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE_OBJECTS");
     let mut objects = Vec::new();
     for (group, items) in groups {
         let mut cx = ModuleCx::new(tcx);
-        cx.quad_fmod_stage = stage.clone();
-        cx.quad_rint_tracked.extend(mul);
-        cx.quad_div_stage.insert(div);
+        if !int_only {
+            cx.quad_fmod_stage = stage.clone();
+            cx.quad_rint_tracked.extend(mul);
+            cx.quad_div_stage.insert(div);
+        }
         for &(item, linkage) in &items { cx.declare_instance(item, linkage); }
         for &(item, _) in &items {
             eprintln!("QFM_STAGE_LOWER\t{group:02}\t{}", crate::instance_symbol_name(tcx, item));
             crate::base::codegen_fn(&mut cx, item);
         }
         cx.finalize_constants();
+        if !cx.asm.is_empty() || !cx.asm_syms.is_empty() {
+            return Err(fail("unexpected out-of-line assembly or symbol"));
+        }
         forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
         let bytes = crate::backend::compile_module(cx.module, &options)
             .map_err(|e| fail(&format!("native .{group:02}: {e}")))?;
@@ -4035,10 +4041,10 @@ pub(crate) fn audit_original_fmod_stage<'tcx>(
     if export {
         use std::io::Write;
         let dir = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("missing private output directory"))?
-            .join("fmod-witness");
+            .join(if int_only { "fmod-int-witness" } else { "fmod-witness" });
         std::fs::create_dir(&dir).map_err(|e| fail(&e.to_string()))?;
         for (group, bytes) in objects {
-            std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(format!("fmod-{group:02}.o")))
+            std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(format!("{}-{group:02}.o", if int_only { "int" } else { "fmod" })))
                 .and_then(|mut file| file.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
         }
     }

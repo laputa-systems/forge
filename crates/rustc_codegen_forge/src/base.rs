@@ -4835,10 +4835,15 @@ fn audit_original_fmod_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> !
     let digest = ledger.finalize().to_hex();
     if !int_only && digest.as_str() != "9e0607fff6b7ef6d542850a9ec78eac3caea654ce0a171e96231ca61a1f8e6da" { refuse("changed original fmod graph"); }
     if int_only {
+        if digest.as_str() != "9087f419e1f2e8ac7e015dabfe3fa48b6c492881db87c5fbef6540bbc81af746" {
+            refuse("changed integer provider graph or inline assembly");
+        }
         eprintln!("QFM_INT_LEDGER\t{digest}");
-        tcx.dcx().fatal("QFM_INT_END: original integer provider census, including inline assembly; no lowering");
+        if !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_INT_OBJECTS") {
+            tcx.dcx().fatal("QFM_INT_END: original integer provider census, including inline assembly; no lowering");
+        }
     }
-    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE") {
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE") || int_only {
         use forge_ir::Linkage as FL;
         use rustc_attr_ir::Linkage as RL;
         use rustc_middle::mono::Visibility as V;
@@ -4881,8 +4886,9 @@ fn audit_original_fmod_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> !
             if reused.len() != 26 || reused.iter().map(String::as_str).ne(shared) { refuse("changed shared Div owners"); }
             for row in reused { eprintln!("QFM_SHARED_DIV\t{row}"); }
         }
-        crate::driver::audit_original_fmod_stage(tcx, stage, div, mul, groups)
+        crate::driver::audit_original_fmod_stage(tcx, stage, div, mul, groups, int_only)
             .unwrap_or_else(|e| refuse(&e.to_string()));
+        if int_only { tcx.dcx().fatal("QFM_INT_OBJECTS_END: selected original integer objects only; no archive"); }
         tcx.dcx().fatal("QFM_STAGE_END: original fmod subsets compiled in memory; no archive");
     }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_MUL") {

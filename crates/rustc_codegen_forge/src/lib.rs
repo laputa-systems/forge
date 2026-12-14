@@ -529,6 +529,8 @@ impl CodegenBackend for ForgeCodegenBackend {
                 && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE"))
             || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_REUSE_DIV")
                 && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_STAGE_OBJECTS"))
+            || (crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_INT_OBJECTS")
+                && !crate::env_flag("FORGE_AUDIT_PINNED_QUAD_FMOD_INT"))
         {
             tcx.dcx().fatal("fmod census requires the selected Div primitive without another slice or object export");
         }

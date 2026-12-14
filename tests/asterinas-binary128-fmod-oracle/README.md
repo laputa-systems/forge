@@ -1,7 +1,7 @@
 # Original binary128 remainder: reference, ownership, and tracked Mul
 
-This is a review checkpoint, not a native `fmodf128` implementation or
-a compiler-builtins archive admission. Keep the normal admission and
+This first checkpoint does not itself qualify native `fmodf128` or
+the compiler-builtins archive. Keep normal admission and the
 LLVM default unchanged.
 
 On pinned Alpine x86-64, run `run-reference.sh` with the Nov 9 LLVM
@@ -70,5 +70,38 @@ unsigned-wide roots and this exact assembly route independently before
 re-running the fmod candidate. No generic assembly allowance, replacement
 arithmetic routine, or weakened recursion guard is part of this step.
 
-Pinned backend SHA-256:
+Intermediate link checkpoint backend SHA-256:
 `209a9a6c27f30725e708595e8c802a2c13a1f33ddac85e333bb1a9e77a858441`.
+
+## End-to-end native remainder
+
+The previously unresolved `__udivti3` and `__umodti3` are now compiled
+from the exact original owners in `fmod-int-objects`: 18 definitions
+including local copies across eight original units. The verified
+integer census gates lowering, not just the selected test runner. The
+native .07 helper retains exactly one hardware `div` at the original
+route; no generic assembly allowance or integer helper replacement
+was needed. A zero divisor is outside the Rust source's defined
+input domain and is not executed as a numeric probe.
+
+Use `run-native.sh` with the `fmod-link-objects/fmod-witness/` directory,
+`fmod-int-objects/fmod-int-witness/` directory, provider root described
+above, pinned LLVM reference and linker, and a new output directory.
+It requires unique providers for all four arithmetic roots and the
+public fmod root, rejects an added competing weak integer provider
+before link, audits the original native instruction, and checks the
+unresolved pair with the integer objects deliberately omitted.
+60,767 independent nonzero-divisor quotient/remainder cases passed on
+separate Forge-only and LLVM-reference links. A wrong quotient was
+rejected. Then 82,556 fmod cases passed on each link. The raw receipts
+match, including the NaN outputs. Wrong zero sign and swapped limbs
+failed with no receipt. The Forge fmod ELF has SHA-256
+`dd887160f5a207d933ea4341388eb4d11890042c88b8d55fbc6751a248181d42`;
+its receipt SHA-256 is
+`ab46d66fe170c0b53fa9016bf69c49aa5775a4d3fe57a1fdff88e60c7cce6803`.
+
+The backend SHA-256 for all current replays is
+`8ec5e0fe696125cf853b6e689d1afafc51450923cb4b6ab63c70ce56d47c3a0f`.
+The Forge numerical links have no LLVM object or fallback. This is not
+full compiler-builtins archive acceptance, a guest boot, or a default
+change.
