@@ -5093,6 +5093,37 @@ fn audit_original_complex_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -
         crate::driver::audit_complex_sign(tcx, items).unwrap_or_else(|e| refuse(&e.to_string()));
         tcx.dcx().fatal("QCD_SIGN_END: private original sign witness only; no archive");
     }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_ILOGB") {
+        let exact = |hash, group, rust_linkage, visibility, args: &[Ty<'tcx>]| {
+            let mut matches = seen.iter().copied().filter(|&i| quad_instance_hash(tcx, i) == hash
+                && i.args.len() == args.len()
+                && args.iter().enumerate().all(|(j, &t)| i.args.type_at(j) == t));
+            let item = matches.next().unwrap_or_else(|| refuse("missing original ilogb owner"));
+            let name = crate::instance_symbol_name(tcx, item);
+            let row = format!("compiler_builtins.194c668b7234616b-cgu.{group}\t{rust_linkage}\t{visibility}\t{name}");
+            if matches.next().is_some()
+                || !owners.get(&item).is_some_and(|rows| rows.as_slice() == std::slice::from_ref(&row))
+            { refuse(&format!("changed ilogb owner: {row}")); }
+            item
+        };
+        let libm = |id, group, args: &[Ty<'tcx>]| exact((1822944698280730987, id), group, "External", "Hidden", args);
+        let core_local = |id, group, args: &[Ty<'tcx>]| exact((487512371845802820, id), group, "Internal", "Default", args);
+        let groups = [
+            (12, [
+                (libm(16968266889656240268, "12", &[tcx.types.f128]), Linkage::Hidden),
+                (core_local(7202065680389426667, "12", &[tcx.types.f64]), Linkage::Local),
+                (core_local(17359807457141687319, "12", &[tcx.types.f64]), Linkage::Local),
+            ]),
+            (0, [
+                (libm(16999325499369699601, "00", &[]), Linkage::Hidden),
+                (libm(11046709609127494777, "00", &[tcx.types.f128]), Linkage::Hidden),
+                (exact((487512371845802820, 18445420168947002041), "00", "External", "Hidden", &[]), Linkage::Hidden),
+            ]),
+        ];
+        crate::driver::audit_complex_ilogb_stage(tcx, groups)
+            .unwrap_or_else(|e| refuse(&e.to_string()));
+        tcx.dcx().fatal("QCD_ILOGB_END: original ilogb compiled in memory; no archive");
+    }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_FINITE") {
         let exact = |hash, group, rust_linkage, visibility, generic: bool| {
             let mut matches = seen.iter().copied().filter(|&i| quad_instance_hash(tcx, i) == hash

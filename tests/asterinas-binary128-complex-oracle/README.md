@@ -156,3 +156,25 @@ undefined imports, interpreter, or vector/FP registers. Exact executable
 SHA-256: `9ea53e16373e15336f01a1e5726abe904878ad5f0d8de0c3fa46ca96bd9f46a3`.
 Both the naked and mixed finite audit modes refuse before emitting a witness.
 This does not qualify `ilogb`, the complex division root, or any archive.
+
+### Original exponent-helper staging
+
+The sealed Nov 9 replay mode `complex-ilogb` lowers the original `.12`
+`ilogb<f128>`, its same-CGU `read_volatile::<f64>` and `align_of::<f64>`,
+and three original `.00` helpers (trait and core `to_bits`, and `ex`).
+The exponent call wire is two integer limbs to an i32. Before optimization
+the two original force-evaluation calls still enter the one eight-byte
+volatile load; the ordinary F64 representation was sufficient here, so
+there is no new floating-point ABI rule. The optimized ELF retains imports
+for both UB checking and the volatile precondition. No source safety checks
+were stubbed or disabled.
+
+The original ELF definitions and import frontier are checked in memory.
+The `.12` object is 7,944 bytes; its ten imports include both `.00` float
+traits, the integer shift/comparison helpers, and both volatile safety
+checks. The `.00` object is 5,200 bytes, importing the exact u128-to-u32
+cast and u128 shift. All rows, object digests, and volatile evidence are
+sealed by the replay receipt. Naked and mixed modes must refuse before the
+complex census. No objects or archive are emitted. The pinned scalar LLVM
+reference still passes 197,380 checks, but the Forge exponent path and the
+full quotient have not yet been run natively.

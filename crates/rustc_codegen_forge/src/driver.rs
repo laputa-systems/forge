@@ -4445,3 +4445,70 @@ pub(crate) fn audit_complex_finite<'tcx>(
         .and_then(|mut f| f.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
     Ok(())
 }
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_complex_ilogb_stage<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    groups: [(u8, [(rustc_middle::ty::Instance<'tcx>, forge_ir::Linkage); 3]); 2],
+) -> Result<(), forge::Error> {
+    use forge_ir::{InstData, Linkage, MemFlags, Type};
+    use object::{Object, ObjectSymbol};
+    use std::collections::BTreeSet;
+    let fail = |why: &str| forge::Error(format!("original complex ilogb: {why}"));
+    let mut options = compile_options(tcx);
+    options.verify = true;
+    for (group, items) in groups {
+        let mut cx = ModuleCx::new(tcx);
+        cx.quad_complex_stage.extend([groups[0].1[0].0, groups[1].1[0].0, groups[1].1[1].0, groups[1].1[2].0]);
+        let ids = items.map(|(i, link)| cx.declare_instance(i, link));
+        if group == 12 {
+            let sig = &cx.module.decls.func(ids[0]).sig;
+            if !sig.params.iter().map(|p| p.ty).eq([Type::I64; 2])
+                || !sig.returns.iter().map(|p| p.ty).eq([Type::I32])
+            { return Err(fail(&format!("changed scalar wire signature: {sig:?}"))); }
+        }
+        for (i, _) in items { crate::base::codegen_fn(&mut cx, i); }
+        cx.finalize_constants();
+        if !cx.asm.is_empty() || !cx.asm_syms.is_empty()
+            || cx.module.defined_funcs().count() != items.len()
+            || cx.module.decls.datas.iter().any(|d| d.linkage != Linkage::Local || d.kind != forge_ir::DataKind::ReadOnly)
+        { return Err(fail("unexpected ilogb definitions, assembly or data")); }
+        if group == 12 {
+            let mut access = 0;
+            let mut calls = 0;
+            for (id, body) in cx.module.defined_funcs() {
+                for (_, inst) in body.layout_insts() {
+                    match *body.inst(inst) {
+                        InstData::Call { callee, .. } if id == ids[0] && callee == ids[1] => calls += 1,
+                        InstData::Load { flags, .. } if id == ids[1] && flags.contains(MemFlags::VOLATILE) => {
+                            if !body.inst_results(inst).map(|v| body.value_type(v)).eq([Type::F64]) {
+                                return Err(fail("changed original volatile f64 width"));
+                            }
+                            access += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if (calls, access) != (2, 1) {
+                return Err(fail(&format!("changed two force-eval calls or their one volatile load: {calls}/{access}")));
+            }
+            eprintln!("QCD_ILOGB_VOLATILE\t2\t1\t8");
+        }
+        forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+        let bytes = crate::backend::compile_module(cx.module, &options).map_err(|e| fail(&e.to_string()))?;
+        let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+        let expected: BTreeSet<_> = items.into_iter().filter(|(_, link)| *link == Linkage::Hidden)
+            .map(|(i, _)| crate::instance_symbol_name(tcx, i)).collect();
+        let actual: BTreeSet<_> = obj.symbols().filter(|s| s.is_definition() && s.is_global())
+            .filter_map(|s| s.name().ok()).collect();
+        if expected != actual || obj.format() != object::BinaryFormat::Elf
+            || obj.kind() != object::ObjectKind::Relocatable || obj.architecture() != object::Architecture::X86_64
+        { return Err(fail("unexpected ilogb ELF ownership or target")); }
+        let imports: BTreeSet<_> = obj.symbols().filter(|s| s.is_undefined())
+            .filter_map(|s| s.name().ok()).filter(|s| !s.is_empty()).collect();
+        for name in imports { eprintln!("QCD_ILOGB_IMPORT\t{group:02}\t{name}"); }
+        eprintln!("QCD_ILOGB_STAGE\t{group:02}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+    }
+    Ok(())
+}
