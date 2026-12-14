@@ -103,3 +103,20 @@ provider or the original .01 cast. The reference runner remains separate.
 The native link passed all 262,694 independent scaling checks and matched
 the pinned LLVM receipt bit-for-bit on all 5,600 raw NaN outcomes. This
 qualifies scaling only, not complex division or the full archive.
+
+## Remaining scalar dependencies: reference gate
+
+`sh run-scalar-reference.sh PINNED_ARCHIVE RUST_LLD NEW_OUTPUT` links the
+actual original LLVM-built `Float::abs`, `Float::copysign`,
+`Float::is_finite`, `fmax::<f128>` (.04), and `ilogb::<f128>` (.11)
+using the same pinned archive and linker as the scaling check. The
+integer fixture checks all five over 197,380 input pairs, including
+each 15-bit exponent, every one-hot fraction bit, signed zeros,
+infinities and both NaN signs. When both fmax arguments are NaNs the
+independent gate checks the NaN class only; the 129 payloads are
+recorded for a separate exact comparison. Their SHA-256 is
+`9f877946bbff813d345881067e9daf648cc3dd67c36642ab7cdaf348219ad37c`.
+The wrong-sign fixture exits 7, and removing the archive leaves all
+five original symbols undefined. The link has no unresolved symbols,
+interpreter, or SIMD/FP register use. This is the reference gate, not
+Forge qualification for these five functions.
