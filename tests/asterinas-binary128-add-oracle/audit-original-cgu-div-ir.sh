@@ -9,7 +9,7 @@ out=$root/$mode
 printf '%s  %s\n' \
   f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c "$cap/argv.nul" \
   abdfdd19f5d73f1915dfd33744434169fd6263bcd55db764b18f22127c5b051c "$cap/env.nul" \
-  "9a86d56834e7b2054dd1f0d9c15af7e271b2d9fda9a501994cdf9d16aaaf3078" "$plugin" | sha256sum -c -
+  "9fc41eb75f64b5056e46dfd16f20108fb40844f02abbdd8452508e2fa4826d42" "$plugin" | sha256sum -c -
 IFS= read -r cwd < "$cap/cwd"
 readonly expected=/work/tc09/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins
 [[ $cwd == "$expected" ]]
@@ -25,8 +25,10 @@ case $mode in
  complex-owners) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_VERIFY=1); receipt='QCD_END:';;
  complex-stage) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE=1 FORGE_VERIFY=1); receipt='QCD_STAGE_END:';;
  complex-cmp) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP=1 FORGE_VERIFY=1); receipt='QCD_CMP_END:';;
+ complex-scale) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE=1 FORGE_VERIFY=1); receipt='QCD_SCALE_END:';;
  complex-stage-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE=1); receipt='complex census requires the selected Div primitive alone';;
  complex-cmp-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP=1); receipt='complex census requires the selected Div primitive alone';;
+ complex-scale-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE=1); receipt='complex census requires the selected Div primitive alone';;
  complex-cmp-mixed) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_STAGE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP=1 FORGE_VERIFY=1); receipt='complex census requires the selected Div primitive alone';;
  complex-constructor) args=("${bits[@]}" FORGE_AUDIT_PINNED_QUAD_DIV_IR=1 FORGE_AUDIT_PINNED_QUAD_DIV_NATIVE=1 FORGE_AUDIT_PINNED_QUAD_DIV_PROVIDERS=1 FORGE_AUDIT_PINNED_QUAD_DIV_CLOSED=1 FORGE_AUDIT_PINNED_QUAD_DIV_PRIMITIVE=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_OWNERS=1 FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR=1 FORGE_VERIFY=1); receipt='QCD_END:';;
  complex-constructor-naked) args=(FORGE_AUDIT_PINNED_QUAD_COMPLEX_CONSTRUCTOR=1); receipt='complex census requires the selected Div primitive alone';;
@@ -152,10 +154,15 @@ elif [[ $mode == div-objects || $mode == primitive-objects ]]; then
 else
 test -z "$(find "$out" -mindepth 1 -maxdepth 1 ! -name stderr ! -name stdout -print)"
 fi
-if [[ $mode == complex-owners-naked || $mode == complex-constructor-naked || $mode == complex-stage-naked || $mode == complex-cmp-naked || $mode == complex-cmp-mixed ]]; then
+if [[ $mode == complex-owners-naked || $mode == complex-constructor-naked || $mode == complex-stage-naked || $mode == complex-cmp-naked || $mode == complex-scale-naked || $mode == complex-cmp-mixed ]]; then
     ! grep -q '^QCD_' "$out/stderr"
-elif [[ $mode == complex-owners || $mode == complex-constructor || $mode == complex-stage || $mode == complex-cmp ]]; then
+elif [[ $mode == complex-owners || $mode == complex-constructor || $mode == complex-stage || $mode == complex-cmp || $mode == complex-scale ]]; then
     grep -E '^QCD_(SRET|ROW)' "$out/stderr" | sha256sum | grep -Fx '8585f906fb1c2b095a4f42f03582dacf6d5139d366bef337de2d8f315487d0a9  -'
+    if [[ $mode == complex-scale ]]; then
+        grep -Fx $'QCD_SCALE_ARITH\t6\t2' "$out/stderr"
+        grep -Fx $'QCD_SCALE_NATIVE\t12920\tfc8996adda18863f51a25f9a8a96159d5c8f59decddc8c83de116451c2d4a624' "$out/stderr"
+        grep $'^QCD_SCALE_IMPORT\t' "$out/stderr" | sha256sum | grep -Fx '5fa615cf779bdcdb175446125c6100a4ed85437f9cd7197b191738b203acedec  -'
+    fi
     if [[ $mode == complex-stage ]]; then
         grep -Fx $'QCD_STAGE_ARITH\t2\t4\t3\t20' "$out/stderr"
         grep -Fx $'QCD_STAGE_NATIVE\t19856\tae6f8e4844e77741c863465c827fdedb3550aa88cba9a9250d0c1e16c7a47f94' "$out/stderr"

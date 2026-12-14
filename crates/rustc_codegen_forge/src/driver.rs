@@ -4234,3 +4234,54 @@ pub(crate) fn audit_complex_comparisons<'tcx>(
     }
     Ok(())
 }
+
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_complex_scale<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    scale: rustc_middle::ty::Instance<'tcx>,
+    assign: rustc_middle::ty::Instance<'tcx>,
+    mul: rustc_middle::ty::Instance<'tcx>,
+    parts: rustc_middle::ty::Instance<'tcx>,
+) -> Result<(), forge::Error> {
+    use forge_ir::{InstData, Linkage, Type};
+    use object::{Object, ObjectSymbol};
+    let fail = |why: &str| forge::Error(format!("original complex scaling: {why}"));
+    let mut cx = ModuleCx::new(tcx);
+    cx.quad_complex_stage.extend([scale, parts]);
+    cx.quad_complex_scale_assign = Some(assign);
+    cx.quad_rint_tracked.insert(mul);
+    let entry = cx.declare_instance(scale, Linkage::Hidden);
+    let imports = [assign, mul].map(|i| cx.declare_instance(i, Linkage::Import));
+    crate::base::codegen_fn(&mut cx, scale);
+    cx.finalize_constants();
+    forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+    let sig = &cx.module.decls.func(entry).sig;
+    if !sig.params.iter().map(|slot| slot.ty).eq([Type::I64, Type::I64, Type::I32])
+        || !sig.returns.iter().map(|slot| slot.ty).eq([Type::I64; 2])
+        || !cx.asm.is_empty() || !cx.asm_syms.is_empty()
+    { return Err(fail(&format!("expected scalar limbs plus i32 exponent: {sig:?}"))); }
+    let defs: Vec<_> = cx.module.defined_funcs().collect();
+    let [(id, body)] = defs.as_slice() else { return Err(fail("expected exactly one native definition")); };
+    let mut edges = [0; 2];
+    for (_, i) in body.layout_insts() {
+        if let InstData::Call { callee, .. } = *body.inst(i)
+            && let Some(k) = imports.iter().position(|&dep| dep == callee)
+        { edges[k] += 1; }
+    }
+    if *id != entry || edges != [6, 2] { return Err(fail(&format!("changed MulAssign/Mul edges: {edges:?}"))); }
+    let mut options = compile_options(tcx);
+    options.verify = true;
+    let bytes = crate::backend::compile_module(cx.module, &options).map_err(|e| fail(&e.to_string()))?;
+    let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+    if obj.format() != object::BinaryFormat::Elf || obj.kind() != object::ObjectKind::Relocatable
+        || obj.architecture() != object::Architecture::X86_64
+        || !obj.symbols().filter(|s| s.is_definition() && s.is_global()).filter_map(|s| s.name().ok())
+            .eq([crate::instance_symbol_name(tcx, scale)])
+    { return Err(fail("unexpected original scale object format or owner")); }
+    for sym in obj.symbols().filter(|s| s.is_undefined()) {
+        if let Ok(name) = sym.name() && !name.is_empty() { eprintln!("QCD_SCALE_IMPORT\t{name}"); }
+    }
+    eprintln!("QCD_SCALE_ARITH\t6\t2");
+    eprintln!("QCD_SCALE_NATIVE\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+    Ok(())
+}

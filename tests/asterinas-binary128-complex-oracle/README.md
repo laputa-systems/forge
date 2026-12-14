@@ -56,7 +56,7 @@ future full archive. Next qualify the original .09 scaling closure,
 retaining its six MulAssign and two Mul routes, then link the quotient.
 This is not the full native quotient or full archive.
 
-Backend SHA-256: `9a86d56834e7b2054dd1f0d9c15af7e271b2d9fda9a501994cdf9d16aaaf3078`.
+Backend SHA-256: `9fc41eb75f64b5056e46dfd16f20108fb40844f02abbdd8452508e2fa4826d42`.
 
 ## Scaling oracle
 
@@ -71,3 +71,12 @@ one-hot NaN payloads are captured raw for differential testing,
 not claimed by the independent oracle. The exponent off-by-one
 control is rejected and omitting the original provider fails to link.
 Nothing here qualifies native Forge scaling.
+
+`complex-scale` replays the pinned Forge owner ledger and compiles the exact
+original .09 `scalbn` root in memory. It checks two integer limbs plus one
+i32 exponent into a two-limb result, the six tracked MulAssign and two
+tracked Mul routes, an exact owner, and the produced object and import
+digests. The four remaining imports are the original `from_parts`,
+`MulAssign`, `Mul` and `i32::max`; the optimized object has no panic import.
+The mode does not write or link the witness. The next gate is a native
+closure, paired to the pinned reference above.

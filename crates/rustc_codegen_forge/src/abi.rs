@@ -1810,11 +1810,16 @@ fn codegen_call<'tcx>(
         pinned_pow_wire_abi(fx.tcx, fn_abi)
     });
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-    let mul_assign_wire = instance.filter(|callee| fx.mcx.quad_mul_assign_primitive.is_some_and(|(assign, _)| assign == *callee)).map(|_| {
-        if !fx.mcx.quad_pow_stage.contains(&fx.instance)
-            || crate::base::quad_instance_hash(fx.tcx, fx.instance) != (1822944698280730987, 17224833958289670274)
-            || !_site.is_some_and(|site| matches!(site.index(), 3 | 7))
-        {
+    let mul_assign_wire = instance.filter(|callee| fx.mcx.quad_mul_assign_primitive.is_some_and(|(assign, _)| assign == *callee)
+        || fx.mcx.quad_complex_scale_assign == Some(*callee)).map(|callee| {
+        let caller = crate::base::quad_instance_hash(fx.tcx, fx.instance);
+        let pow = fx.mcx.quad_mul_assign_primitive.is_some_and(|(assign, _)| assign == callee)
+            && fx.mcx.quad_pow_stage.contains(&fx.instance) && caller == (1822944698280730987, 17224833958289670274)
+            && _site.is_some_and(|site| matches!(site.index(), 3 | 7));
+        let scale = fx.mcx.quad_complex_scale_assign == Some(callee)
+            && fx.mcx.quad_complex_stage.contains(&fx.instance) && caller == (1822944698280730987, 3863588873522121138)
+            && _site.is_some_and(|site| matches!(site.index(), 13 | 16 | 33 | 36 | 45 | 53));
+        if !pow && !scale {
             fx.tcx.dcx().fatal("selected MulAssign has an unreviewed caller");
         }
         pinned_mul_assign_wire_abi(fx.tcx, fn_abi)
@@ -1834,7 +1839,12 @@ fn codegen_call<'tcx>(
                     ((487512371845802820, 13232184085885024236), Some(15 | 18 | 57 | 74))
                     | ((487512371845802820, 1277883460860769509), Some(24 | 61 | 78))
                     | ((487512371845802820, 3764428897626141790), Some(13 | 14 | 16 | 17 | 22 | 23 | 41 | 43 | 55 | 56 | 58 | 59 | 60 | 62 | 72 | 73 | 75 | 76 | 77 | 79)));
-            if !fmod_mul && !complex_arith && (!fx.mcx.quad_rint_stage.contains(&fx.instance)
+            let scale_mul = fx.mcx.quad_complex_scale_assign.is_some()
+                && fx.mcx.quad_complex_stage.contains(&fx.instance)
+                && crate::base::quad_instance_hash(fx.tcx, fx.instance) == (1822944698280730987, 3863588873522121138)
+                && target == (487512371845802820, 3764428897626141790)
+                && matches!(site, Some(22 | 59));
+            if !fmod_mul && !complex_arith && !scale_mul && (!fx.mcx.quad_rint_stage.contains(&fx.instance)
                 || crate::base::quad_instance_hash(fx.tcx, fx.instance) != (1822944698280730987, 15494859977412619701)
                 || !matches!((target, site),
                     ((487512371845802820, 13232184085885024236), Some(8 | 14))

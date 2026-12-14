@@ -96,6 +96,8 @@ pub(crate) struct ModuleCx<'tcx> {
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_complex_cmp: Option<(Instance<'tcx>, Instance<'tcx>, BinOp)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_complex_scale_assign: Option<Instance<'tcx>>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_rint_arithmetic: Option<(Instance<'tcx>, Instance<'tcx>, BinOp)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_mul_assign_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
@@ -252,6 +254,8 @@ impl<'tcx> ModuleCx<'tcx> {
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_complex_cmp: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_complex_scale_assign: None,
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_rint_arithmetic: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_mul_assign_primitive: None,
@@ -297,7 +301,8 @@ impl<'tcx> ModuleCx<'tcx> {
             wire = self.tcx.arena.alloc(crate::abi::pinned_div_wire_abi(self.tcx, abi));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
-        if self.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance) {
+        if self.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)
+            || self.quad_complex_scale_assign == Some(instance) {
             wire = self.tcx.arena.alloc(crate::abi::pinned_mul_assign_wire_abi(self.tcx, abi));
         }
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
@@ -5069,6 +5074,25 @@ fn audit_original_complex_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -
     }
     if ledger.finalize().to_hex().as_str() != "c8a02acfbc5e1d13c62861723f7d358725e66777b05a0af7aa118756181ef942"
     { refuse("changed exact complex owner ledger"); }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_SCALE") {
+        let exact = |hash, group| {
+            let mut matches = seen.iter().copied().filter(|&i| quad_instance_hash(tcx, i) == hash);
+            let root = matches.next().unwrap_or_else(|| refuse("missing scaling owner"));
+            let name = crate::instance_symbol_name(tcx, root);
+            let expected = format!("compiler_builtins.194c668b7234616b-cgu.{group}\tExternal\tHidden\t{name}");
+            if matches.next().is_some() || !owners.get(&root).is_some_and(|rows| rows.as_slice() == [expected]) {
+                refuse("changed scaling owner");
+            }
+            root
+        };
+        let scale = exact((1822944698280730987, 3863588873522121138), "09");
+        let assign = exact((487512371845802820, 7874044970876521936), "12");
+        let mul = exact((487512371845802820, 3764428897626141790), "12");
+        let parts = exact((1822944698280730987, 1251058491200387584), "00");
+        crate::driver::audit_complex_scale(tcx, scale, assign, mul, parts)
+            .unwrap_or_else(|e| refuse(&e.to_string()));
+        tcx.dcx().fatal("QCD_SCALE_END: original scale root compiled in memory; no archive");
+    }
     if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_COMPLEX_CMP") {
         let routes = [
             (12008989746701287641, BinOp::Ne, "__netf2", "15", 1, true, "is-nan.o"),
