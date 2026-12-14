@@ -57,7 +57,7 @@ forge docker build [-t TAG] [-f DOCKERFILE] [--platform P] [--forge-src DIR|GIT]
 
 The default tag is `<package>:latest` and the default context is `.`. Options for `docker build` itself go after `--`.
 
-The image builds Forge from the `FORGE_SRC` build argument (default `https://github.com/0xtlt/forge.git#main`). `--forge-src DIR` builds it from a local checkout instead, passed as a build context. Use a clean checkout, because its `target/` would be sent to Docker too. To build from a private repository, pass a token:
+The image builds Forge from the `FORGE_SRC` build argument (default `https://github.com/laputa-systems/forge.git#main`). `--forge-src DIR` builds it from a local checkout instead, passed as a build context. Use a clean checkout, because its `target/` would be sent to Docker too. To build from a private repository, pass a token:
 
 ```sh
 forge docker build -- --secret id=GIT_AUTH_TOKEN,env=GITHUB_TOKEN

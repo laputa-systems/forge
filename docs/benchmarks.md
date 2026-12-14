@@ -1,6 +1,6 @@
 # Benchmarks
 
-The headline numbers below are the ones published on [forge.prismsdk.dev](https://forge.prismsdk.dev/), which has interactive charts. The detailed tables after them come from measurements recorded in this repository, with the scripts that reproduce them.
+The headline numbers below were published by the upstream project. The detailed tables after them come from measurements recorded in this repository, with the scripts that reproduce them.
 
 ## Method
 

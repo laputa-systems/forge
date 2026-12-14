@@ -253,7 +253,7 @@ its backend), `--output PATH`, `--force`. `forge docker build [-t TAG] [-f
 FILE] [--platform P] [--forge-src DIR] [CONTEXT] [-- <docker build args>]`.
 
 The image builds Forge from `FORGE_SRC` (a build argument, default
-`https://github.com/0xtlt/forge.git#main`). From a private repository, pass
+`https://github.com/laputa-systems/forge.git#main`). From a private repository, pass
 a token: `forge docker build -- --secret id=GIT_AUTH_TOKEN,env=GITHUB_TOKEN`.
 `--forge-src DIR` builds it from a local checkout instead (a clean one: its
 `target/` would be sent to Docker too).

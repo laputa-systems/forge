@@ -1,23 +1,8 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/header-dark.png">
-    <img alt="Forge" src="assets/brand/header-light.png" width="420" height="120">
-  </picture>
-</p>
+# Forge
 
-<h3 align="center">Drop-in Rust compiler &amp; build cache. Zero LLVM.</h3>
+Drop-in Rust compiler and build cache, with no LLVM. Type `forge` wherever you'd type `cargo`.
 
-<p align="center">Type <code>forge</code> wherever you'd type <code>cargo</code>.</p>
-
-<p align="center">
-  <a href="https://forge.prismsdk.dev/"><img alt="Website: forge.prismsdk.dev" src="https://img.shields.io/badge/website-forge.prismsdk.dev-c2410c?style=for-the-badge&labelColor=1f2430"></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/0xtlt/forge/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/0xtlt/forge?style=flat&label=release&labelColor=0d1117&color=c2410c"></a>&nbsp;
-  <a href="#install"><img alt="Platforms: macOS arm64 · Linux x86-64 and arm64" src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux-arm64%20%C2%B7%20x86--64-1f2430?style=flat&labelColor=0d1117"></a>&nbsp;
-  <a href="#license"><img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-1f2430?style=flat&labelColor=0d1117"></a>
-</p>
+Licensed under [MIT or Apache-2.0](#license).
 
 <p align="center">
   <a href="#install">Install</a> &nbsp;·&nbsp;
@@ -75,7 +60,7 @@ Every other Cargo command works too (`forge run`, `forge clippy`, `forge doc`, `
 - **Native hosts.** macOS on Apple Silicon. Linux on arm64 and x86-64 (glibc, and musl from source).
 - **5 targets out of the box.** macOS on Apple Silicon, static `linux-musl` (cross-linked with the bundled `rust-lld`, nothing to install) and Linux glibc, on Arm64 and x86-64. See [Cross-compilation](docs/cross-compilation.md).
 
-The headline numbers come from [forge.prismsdk.dev](https://forge.prismsdk.dev/) (Apple M4 Pro, `nightly-2026-11-13`, interleaved medians). [Benchmarks](docs/benchmarks.md) covers the method and the full tables. On the `v0.2.0` release candidate (`79eb21bc`, 2026-12-11), the 13 single-file programs of `bench/programs` run at 0.955× LLVM's time on an Apple M4 Pro and 0.964× on a Zen 4 Ryzen, and 20 crypto, hash and auto-vectorization kernels at 0.991× and 0.761×. On x86-64, AVX-512 (F, VL, BW, DQ, IFMA) is now exposed to run-time feature detection by default.
+The headline numbers were measured on an Apple M4 Pro (`nightly-2026-11-13`, interleaved medians). [Benchmarks](docs/benchmarks.md) covers the method and the full tables. On the `v0.2.0` release candidate (`79eb21bc`, 2026-12-11), the 13 single-file programs of `bench/programs` run at 0.955× LLVM's time on an Apple M4 Pro and 0.964× on a Zen 4 Ryzen, and 20 crypto, hash and auto-vectorization kernels at 0.991× and 0.761×. On x86-64, AVX-512 (F, VL, BW, DQ, IFMA) is now exposed to run-time feature detection by default.
 
 ## Built-in tools
 
