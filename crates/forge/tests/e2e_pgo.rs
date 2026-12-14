@@ -51,7 +51,7 @@ fn compile_and_link(
     let dir = common::tmpdir();
     let o = dir.join(format!("{tag}.o"));
     let c = dir.join(format!("{tag}.c"));
-    let exe = dir.join(format!("{tag}.exe"));
+    let exe = dir.join(format!("{tag}.bin"));
     std::fs::write(&o, obj).unwrap();
     std::fs::write(&c, c_src).unwrap();
     let cc = std::env::var("FORGE_TEST_CC").unwrap_or_else(|_| "cc".into());
@@ -175,7 +175,6 @@ return s == (6 + 15 + 28) ? 0 : 1;
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn pgo_flush_concurrent_thread_teardown_checksum_valid() {
     if !common::have_cc() {

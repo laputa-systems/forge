@@ -95,18 +95,11 @@ fn protection_turns_indirect_tail_calls_into_calls() {
 }
 
 #[test]
-fn linux_uses_the_got_guard_and_windows_the_security_cookie() {
+fn linux_uses_the_got_guard() {
     let linux = compile("aarch64-unknown-linux-gnu", &buffer_ir("all"), "buf");
     assert_eq!(relocs_to(&linux, LibCall::StackChkGuard).len(), 4);
     assert!(relocs_to(&linux, LibCall::StackChkGuard).iter().all(|k| matches!(k, RelocKind::Arm64GotPage21 | RelocKind::Arm64GotPageOff12)));
     assert_eq!(relocs_to(&linux, LibCall::StackChkFail), [RelocKind::Arm64Call26]);
-
-    let win = compile("aarch64-pc-windows-msvc", &buffer_ir("all"), "buf");
-    assert!(relocs_to(&win, LibCall::StackChkGuard).is_empty());
-    let cookie = relocs_to(&win, LibCall::SecurityCookie);
-    assert!(!cookie.is_empty() && cookie.iter().all(|k| !matches!(k, RelocKind::Arm64GotPage21 | RelocKind::Arm64GotPageOff12)));
-    assert_eq!(relocs_to(&win, LibCall::SecurityCheckCookie), [RelocKind::Arm64Call26]);
-    assert!(relocs_to(&win, LibCall::StackChkFail).is_empty());
 }
 
 #[test]

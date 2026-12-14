@@ -33,7 +33,7 @@ block0(a: i64, x: i128):
   return r
 }
 ";
-    for triple in ["aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "aarch64-pc-windows-msvc"] {
+    for triple in ["aarch64-unknown-linux-gnu", "aarch64-apple-darwin"] {
         compile(triple, ir).unwrap_or_else(|e| panic!("{triple}: {e:?}"));
     }
 }

@@ -6,7 +6,6 @@
 //! registry dependency comes from a local directory source: no network.
 //! `init` writes a Dockerfile that compiles with the Forge backend, or with
 //! LLVM for `--llvm`; `scripts/linux/docker-native.sh` builds one for real.
-#![cfg(unix)]
 
 mod common;
 

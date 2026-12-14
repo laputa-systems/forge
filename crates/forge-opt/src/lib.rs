@@ -1429,7 +1429,6 @@ pub fn optimize_module_hooked(module: &mut Module, level: OptLevel, after_inline
 /// outlining a tail call.
 pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, after_inline: Option<&mut dyn FnMut(&Module)>, triple: &str, policy: InlinePolicy) {
     module.decls.x86_64 = triple.starts_with("x86_64-");
-    module.decls.msvc_eh = triple.ends_with("-windows-msvc");
     if level == OptLevel::O0 {
         inline::inline_always(module);
         return;
@@ -1483,9 +1482,7 @@ pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, a
         // ordinary calls and bulk memory ops need no shadow-stack frame.
         if policy.size_level() == 0 && !module.decls.ptr_32 {
             let t0 = timing.then(Instant::now);
-            let windows = triple.contains("-windows-");
-            let win64 = windows && triple.starts_with("x86_64");
-            fastpath::run(module, level, win64, !windows && !triple.starts_with("wasm"));
+            fastpath::run(module, level, !triple.starts_with("wasm"));
             record("fastpath", t0);
         }
         if !module.decls.ptr_32 {

@@ -1,6 +1,5 @@
 //! `forge worktree seed` with a real cargo and a dependency from a local
 //! git repository.
-#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::symlink;

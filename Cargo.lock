@@ -18,15 +18,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ar_archive_writer"
-version = "0.5.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
-dependencies = [
- "object 0.39.1",
-]
-
-[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -346,7 +337,7 @@ dependencies = [
  "forge-opt",
  "forge-wasm",
  "forge-x86_64",
- "object 0.37.3",
+ "object",
 ]
 
 [[package]]
@@ -355,7 +346,7 @@ version = "0.2.0"
 dependencies = [
  "forge-codegen",
  "forge-ir",
- "object 0.37.3",
+ "object",
  "rustc-hash",
  "smallvec",
 ]
@@ -401,7 +392,7 @@ dependencies = [
  "forge-codegen",
  "forge-ir",
  "forge-wasm",
- "object 0.37.3",
+ "object",
  "rustc-demangle",
  "rustc-hash",
 ]
@@ -455,7 +446,7 @@ dependencies = [
  "forge-codegen",
  "forge-ir",
  "forge-object",
- "object 0.37.3",
+ "object",
  "rustc-hash",
  "smallvec",
 ]
@@ -1047,15 +1038,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "object"
-version = "0.39.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "object_store"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1351,13 +1333,12 @@ checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
 name = "rustc_codegen_forge"
 version = "0.2.0"
 dependencies = [
- "ar_archive_writer",
  "blake3",
  "forge",
  "forge-interp",
  "forge-ir",
  "forge-wasm",
- "object 0.37.3",
+ "object",
  "rustc-hash",
  "smallvec",
 ]

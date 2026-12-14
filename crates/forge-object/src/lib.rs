@@ -2,7 +2,7 @@
 //!
 //! Writes relocatable object files from compiled functions and data
 //! declarations. The entry point ([`write_object`]) is format-agnostic;
-//! each binary format has its own module (Mach-O, ELF, COFF).
+//! each binary format has its own module (Mach-O, ELF).
 //!
 //! Symbol names in Forge IR are C-level names (what rustc's `symbol_name`
 //! returns); the writer adds the platform prefix (`_` on Mach-O), except
@@ -12,8 +12,6 @@
 use forge_codegen::{BinaryFormat, CompiledFunction, RelocKind, RelocTarget, Triple};
 use forge_ir::{FuncId, ModuleDecls};
 
-mod codeview;
-mod coff;
 mod dwarf;
 mod elf;
 pub use elf::neutralize_unlinked_addrsig as neutralize_unlinked_elf_addrsig;
@@ -48,13 +46,12 @@ impl std::error::Error for ObjectError {}
 
 #[derive(Clone, Debug)]
 pub struct ObjectOptions {
-    /// Emit unwind tables (compact unwind on Mach-O, `.eh_frame` on ELF,
-    /// `.pdata` / `.xdata` on COFF).
+    /// Emit unwind tables (compact unwind on Mach-O, `.eh_frame` on ELF).
     pub unwind_info: bool,
     /// Identical code folding: functions with the same machine code share
     /// one body, and identical anonymous constants one copy (Mach-O,
-    /// ELF, AMD64 COFF and WebAssembly; off for unoptimized builds, where
-    /// every function keeps its own code).
+    /// ELF and WebAssembly; off for unoptimized builds, where every
+    /// function keeps its own code).
     pub fold_identical: bool,
     /// Static relocation model (`-Crelocation-model=static`): relocated
     /// read-only data on ELF lives in `.rodata` rather than `.data.rel.ro`,
@@ -114,7 +111,6 @@ pub fn write_object(
     match triple.format {
         BinaryFormat::MachO => macho::write(triple, decls, funcs, opts),
         BinaryFormat::Elf => elf::write(triple, decls, funcs, opts),
-        BinaryFormat::Coff => coff::write(triple, decls, funcs, opts),
         BinaryFormat::Wasm => {
             let (fcanon, dcanon) = if opts.fold_identical {
                 let tags = forge_wasm::object::func_type_tags(decls, funcs).map_err(ObjectError)?;

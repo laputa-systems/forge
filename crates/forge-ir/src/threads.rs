@@ -77,16 +77,10 @@ fn configure(var: impl Fn(&str) -> Option<String>, cores: usize) -> Config {
 
 /// The open file description is this process's own, unlike that of an
 /// inherited pipe: not blocking here does not change it for the others.
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn open_fifo(path: &std::path::Path) -> Option<File> {
     use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     let file = File::options().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
     file.metadata().is_ok_and(|m| m.file_type().is_fifo()).then_some(file)
-}
-
-#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-fn open_fifo(_: &std::path::Path) -> Option<File> {
-    None
 }
 
 /// A pipe jobserver shared with cargo and the other rustcs.
@@ -111,12 +105,10 @@ fn open_fifo(_: &std::path::Path) -> Option<File> {
 /// Between pools no read is pending and every token is back, so a process
 /// that ends once its pools are done keeps none. The calling thread of a pool
 /// has the token of the process and never waits for one.
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 struct Pipe {
     shared: std::sync::Arc<PipeShared>,
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 struct PipeShared {
     /// This process's own duplicates of the inherited descriptors.
     read: std::os::fd::OwnedFd,
@@ -127,7 +119,6 @@ struct PipeShared {
     changed: Condvar,
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 #[derive(Default)]
 struct PipeState {
     /// The pools that want more threads.
@@ -147,10 +138,8 @@ struct PipeState {
 
 /// How often a pool that ends interrupts the helper's read again, in case
 /// the signal came just before the read.
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 const INTERRUPT_EVERY: Duration = Duration::from_millis(1);
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 enum Got {
     Token(u8),
     Interrupted,
@@ -166,7 +155,6 @@ enum Got {
 /// macOS does not report `SA_RESETHAND` (`sigaction` leaves it out of
 /// `sa_flags`), so there a handler that passes may still reset itself: see
 /// [`interrupts`] for how that is never relied on.
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn handler() -> Option<(libc::sighandler_t, bool)> {
     // SAFETY: `sigaction` only reports into a live structure.
     unsafe {
@@ -186,18 +174,15 @@ fn handler() -> Option<(libc::sighandler_t, bool)> {
 /// found and trusted); `SIG_DFL` until then. A signal is only ever sent to
 /// it: one installed since may reset itself even where `sigaction` does not
 /// tell (macOS).
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 static ACCEPTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(libc::SIG_DFL);
 
 /// Whether a `SIGUSR1` now goes to the handler [`interrupts`] accepted, and
 /// that handler still interrupts a read and stays.
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn accepted() -> bool {
     matches!(handler(), Some((action, true)) if action != libc::SIG_DFL && action == ACCEPTED.load(Ordering::SeqCst))
 }
 
 /// Set by [`trust_existing_sigusr1`].
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 static TRUSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Tells this crate that a `SIGUSR1` handler already installed in this
@@ -211,7 +196,6 @@ static TRUSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// a handler that reset itself, which would end the process. Elsewhere the
 /// flags are checked and this does nothing.
 pub fn trust_existing_sigusr1() {
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     TRUSTED.store(true, Ordering::SeqCst);
 }
 
@@ -222,7 +206,6 @@ pub fn trust_existing_sigusr1() {
 /// where a handler that resets itself cannot be told apart, one this did not
 /// install is used only after [`trust_existing_sigusr1`]: otherwise no
 /// `SIGUSR1` is ever sent.
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn interrupts() -> bool {
     extern "C" fn nothing(_: libc::c_int) {}
     static INTERRUPTS: OnceLock<bool> = OnceLock::new();
@@ -271,7 +254,6 @@ fn pipe_ends(fd: &std::os::fd::OwnedFd) -> Option<(u64, u64)> {
     }
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 impl PipeShared {
     fn lock(&self) -> std::sync::MutexGuard<'_, PipeState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -407,7 +389,6 @@ impl PipeShared {
     }
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 impl Pipe {
     /// Only the two ends of one pipe this process has, which it duplicates:
     /// what they are cannot change under it. `room` is the most tokens it
@@ -482,7 +463,6 @@ impl Pipe {
     }
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 impl Drop for Pipe {
     /// Ends the helper; the descriptors are closed with the last reference.
     fn drop(&mut self) {
@@ -507,10 +487,8 @@ impl Drop for Pipe {
 }
 
 /// A pool that wants more threads.
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 struct Want<'a>(&'a Pipe);
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 impl Drop for Want<'_> {
     fn drop(&mut self) {
         let shared = &self.0.shared;
@@ -530,25 +508,6 @@ impl Drop for Want<'_> {
             shared.lock().taken -= back.len();
             shared.changed.notify_all();
         }
-    }
-}
-
-#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-enum Pipe {}
-
-#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-impl Pipe {
-    fn open(_: (i32, i32), _: usize) -> Option<Pipe> {
-        None
-    }
-    fn take(&self) -> Option<u8> {
-        match *self {}
-    }
-    fn give(&self, _: u8) {
-        match *self {}
-    }
-    fn want(&self) {
-        match *self {}
     }
 }
 
@@ -969,7 +928,6 @@ impl Budget {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(&worker))
             })
         } else {
-            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
             drop(want);
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(&worker))
         };
@@ -1222,7 +1180,6 @@ mod tests {
         assert_eq!(first.downcast_ref::<&str>(), Some(&"first worker panic"));
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn fifo_tokens_are_the_extra_threads_and_come_back() {
         let path = std::env::temp_dir().join(format!("forge-ir-threads-{}", std::process::id()));
@@ -1256,12 +1213,10 @@ mod tests {
     }
 
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     /// A pipe without `O_CLOEXEC`, as cargo makes one: a child process has
     /// it too.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn pipe() -> (OwnedFd, OwnedFd) {
         let mut fds = [0; 2];
         // SAFETY: two descriptors into a live array, owned from then on.
@@ -1271,7 +1226,6 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn write_fd(fd: &OwnedFd, bytes: &[u8]) {
         // SAFETY: a live buffer.
         assert_eq!(unsafe { libc::write(fd.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) }, bytes.len() as isize);
@@ -1279,13 +1233,11 @@ mod tests {
 
     /// A pipe jobserver, as cargo makes one; both ends are closed when it is
     /// dropped (after the budgets that use it: declare it before them).
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     struct Jobserver {
         read: OwnedFd,
         write: OwnedFd,
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     impl Jobserver {
         fn new(tokens: &[u8]) -> Jobserver {
             let (read, write) = pipe();
@@ -1323,7 +1275,6 @@ mod tests {
 
     /// No read pending and every token back: what a process whose pools are
     /// done can end with.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn assert_settled(budget: &Budget) {
         if let Some(pipe) = &budget.pipe {
             let state = pipe.shared.lock();
@@ -1333,13 +1284,11 @@ mod tests {
     }
 
     /// The tokens in the pipe once the pools of `budget` are done, sorted.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn tokens_left(budget: &Budget, jobserver: &Jobserver) -> Vec<u8> {
         assert_settled(budget);
         jobserver.tokens()
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn pipe_config(fds: (i32, i32), vars: &[(&str, &str)]) -> Config {
         let flags = format!("-j --jobserver-fds={0},{1} --jobserver-auth={0},{1}", fds.0, fds.1);
         let mut vars = vars.to_vec();
@@ -1347,7 +1296,6 @@ mod tests {
         config(&vars)
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn pipe_tokens_are_the_extra_threads_and_come_back() {
         let jobserver = Jobserver::new(b"abc");
@@ -1368,7 +1316,6 @@ mod tests {
         assert_eq!(tokens_left(&capped, &jobserver), b"abc");
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn only_the_two_ends_of_one_pipe_are_a_jobserver() {
         let (one, other) = (Jobserver::new(b""), Jobserver::new(b""));
@@ -1394,7 +1341,6 @@ mod tests {
         assert_eq!(one.tokens(), b"x");
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn concurrent_pools_take_no_more_tokens_than_the_process_has_threads() {
         let jobserver = Jobserver::new(b"abcd");
@@ -1435,7 +1381,6 @@ mod tests {
         assert_eq!(tokens_left(&budget, &jobserver), b"abcd");
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn an_empty_pipe_never_holds_a_pool_up() {
         let jobserver = Jobserver::new(b"");
@@ -1469,7 +1414,6 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn a_panicking_worker_gives_its_pipe_tokens_back() {
         let jobserver = Jobserver::new(b"ab");
@@ -1495,7 +1439,6 @@ mod tests {
         assert_eq!(tokens_left(&budget, &jobserver), b"ab");
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn no_jobserver_threads_means_one_thread_on_a_pipe() {
         let jobserver = Jobserver::new(b"abc");
@@ -1507,14 +1450,12 @@ mod tests {
     }
 
     /// Set in the child process of the test below: its descriptors.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     const CHILD: &str = "FORGE_IR_THREADS_TEST_CHILD";
 
     /// The child process: a pool whose helper waits in a read of the empty
     /// pipe when the pool ends (its only token is with the extra thread);
     /// then the process tells the parent and ends when the parent, a sibling
     /// that gave a token back meanwhile, says so.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn child(fds: &str) {
         let fds: Vec<i32> = fds.split(',').map(|fd| fd.parse().unwrap()).collect();
         let [read, write, status, go] = fds[..] else { panic!("{fds:?}") };
@@ -1536,7 +1477,6 @@ mod tests {
         assert_eq!(unsafe { libc::read(go.as_raw_fd(), (&raw mut byte).cast(), 1) }, 1);
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn a_process_whose_pools_are_done_keeps_no_token() {
         if let Ok(fds) = std::env::var(CHILD) {
@@ -1603,12 +1543,10 @@ mod tests {
 
     /// Set in the child processes of the signal tests below: the jobserver's
     /// descriptors.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     const SIGNAL_CHILD: &str = "FORGE_IR_THREADS_TEST_SIGNAL_CHILD";
 
     /// Runs the test `name` again in a child process that has the pipe of
     /// `jobserver`, with `SIGUSR1` blocked if `block`; kills it after 30 s.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn in_child(name: &str, jobserver: &Jobserver, block: bool) {
         use std::os::unix::process::CommandExt;
         let (read, write) = jobserver.fds();
@@ -1655,7 +1593,6 @@ mod tests {
     }
 
     /// The jobserver's descriptors in a child of [`in_child`].
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn signal_child() -> Option<(i32, i32)> {
         let fds = std::env::var(SIGNAL_CHILD).ok()?;
         let (read, write) = fds.split_once(',').unwrap();
@@ -1666,7 +1603,6 @@ mod tests {
     /// token until `Want::drop` has settled the helper so the helper is
     /// guaranteed to be interrupted by `SIGUSR1` rather than woken by the
     /// worker returning its token early.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn run_until_helper_interrupted(budget: &Budget) {
         let pipe = budget.pipe.as_ref().expect("pipe jobserver");
         let main = std::thread::current().id();
@@ -1694,7 +1630,6 @@ mod tests {
         assert_settled(budget);
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn an_inherited_blocked_sigusr1_still_interrupts_the_helper() {
         if let Some(fds) = signal_child() {
@@ -1719,7 +1654,6 @@ mod tests {
         assert_eq!(jobserver.tokens(), b"a");
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn a_trusted_sigusr1_handler_drives_the_helper() {
         if let Some(fds) = signal_child() {
@@ -1752,7 +1686,6 @@ mod tests {
         assert_eq!(jobserver.tokens(), b"a");
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn a_sigusr1_handler_that_resets_itself_never_ends_the_process() {
         if let Some(fds) = signal_child() {
@@ -1794,7 +1727,6 @@ mod tests {
         assert_eq!(jobserver.tokens(), b"abc");
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[test]
     fn a_sigusr1_handler_replaced_after_init_is_never_signalled() {
         if let Some(fds) = signal_child() {

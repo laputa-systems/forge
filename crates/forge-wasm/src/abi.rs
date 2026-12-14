@@ -207,15 +207,6 @@ pub fn libcall_sig(lc: LibCall) -> Signature {
         LibCall::FloatTiSf | LibCall::FloatUnTiSf => Signature::new(&[Type::I128], &[Type::F32]),
         // Native-only helpers; wasm32 gets no stack protector
         // (`forge_codegen::stack_protect::needs_canary`).
-        LibCall::WinTlsIndex
-        | LibCall::WinChkstk
-        | LibCall::WinChkstkMsvc
-        | LibCall::TlsGetAddr
-        | LibCall::StackChkGuard
-        | LibCall::StackChkFail
-        | LibCall::SecurityCookie
-        | LibCall::SecurityCheckCookie => {
-            Signature::new(&[], &[])
-        }
+        LibCall::TlsGetAddr | LibCall::StackChkGuard | LibCall::StackChkFail => Signature::new(&[], &[]),
     }
 }

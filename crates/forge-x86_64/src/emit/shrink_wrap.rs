@@ -6,8 +6,7 @@
 //! in the guard prefix and early-return blocks to the original caller-saved
 //! source registers.
 //!
-//! Disabled on Win64 SEH (`frame.win64`) and stack-protector functions
-//! (`lc.canary_slot.is_some()`).
+//! Disabled on stack-protector functions (`lc.canary_slot.is_some()`).
 
 use forge_codegen::{Edit, Loc, OperandKind, PReg, PRegSet, Reg};
 
@@ -591,7 +590,7 @@ pub(super) fn plan(
     remat_def: &[u32],
     live: &[usize],
 ) -> Option<ShrinkWrapPlan> {
-    if !enabled() || !frame.needs_frame || frame.win64 || frame.win64_abi || lc.canary_slot.is_some() || live.len() < 2 {
+    if !enabled() || !frame.needs_frame || lc.canary_slot.is_some() || live.len() < 2 {
         return None;
     }
     let callee_saved = regs::callee_saved();
@@ -1069,26 +1068,18 @@ mod tests {
 
     fn test_frame() -> Frame {
         Frame {
-            win64: false,
-            win64_abi: false,
-            msvc: false,
             avx: false,
             avx2: false,
             ymm: false,
             zmm: false,
             features: crate::X86Features::default(),
             needs_vzeroupper: false,
-            xscratch: 15,
             needs_frame: true,
             fp: true,
             saved: vec![regs::RBX],
-            saved_xmm: Vec::new(),
             locals: 0,
             realign: 0,
             spill_off: Vec::new(),
-            funclet: false,
-            parent_slots: Vec::new(),
-            unwind_help: None,
         }
     }
 

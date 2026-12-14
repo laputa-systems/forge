@@ -1,7 +1,5 @@
 // Unwinding through and catching inside `extern "sysv64"` /
-// `extern "sysv64-unwind"` functions. On x86_64-pc-windows-msvc, the parent
-// uses the SysV64 calling convention while its cleanup and catch funclets
-// must use the Win64 calling convention expected by `__CxxFrameHandler3`.
+// `extern "sysv64-unwind"` functions.
 #[cfg(target_arch = "x86_64")]
 mod imp {
     struct Guard {

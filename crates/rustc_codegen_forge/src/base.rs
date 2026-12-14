@@ -81,10 +81,6 @@ pub(crate) struct ModuleCx<'tcx> {
     /// cleanup blocks. With `panic=abort` no call unwinds and cleanup
     /// blocks are dead.
     pub unwind: bool,
-    /// Unwinding goes through MSVC C++ EH funclets (`x86_64-pc-windows-msvc`,
-    /// in the backend): as rustc does there, a terminate pad
-    /// catches everything, and a call in cleanup code needs none.
-    pub msvc_eh: bool,
     /// Assembly for the system assembler: `global_asm!` (no name) and the
     /// wrappers of out-of-line `asm!` blocks (by symbol name).
     pub asm: Vec<(String, String)>,
@@ -101,15 +97,12 @@ impl<'tcx> ModuleCx<'tcx> {
             None
         };
         // Landing pads need the LSDA and personality in the object's unwind
-        // tables (Mach-O, ELF and MinGW x64), or MSVC C++ EH funclets (MSVC
-        // x64); on wasm32 they are `try_table`s, which need the
+        // tables (Mach-O and ELF); on wasm32 they are `try_table`s, which need the
         // `exception-handling` feature (`init` refuses to unwind without
         // it). Elsewhere panics keep the old behaviour (no cleanup code:
         // build with `-Cpanic=abort`).
-        let msvc = tcx.sess.target.llvm_target == "x86_64-pc-windows-msvc";
         let wasm = tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32;
-        let native = (tcx.sess.target.llvm_target.contains("apple") || tcx.sess.target.llvm_target.contains("linux")
-                || tcx.sess.target.llvm_target == "x86_64-pc-windows-gnu" || msvc)
+        let native = (tcx.sess.target.llvm_target.contains("apple") || tcx.sess.target.llvm_target.contains("linux"))
             && matches!(tcx.sess.target.arch, rustc_target::spec::Arch::AArch64 | rustc_target::spec::Arch::X86_64);
         let wasm_eh = wasm && tcx.sess.internal_target_features.contains(&rustc_span::Symbol::intern("exception-handling"));
         let unwind = tcx.sess.panic_strategy().unwinds() && (native || wasm_eh) && !crate::env_flag("FORGE_NO_UNWIND");
@@ -176,7 +169,6 @@ impl<'tcx> ModuleCx<'tcx> {
         ModuleCx {
             tcx,
             unwind,
-            msvc_eh: unwind && msvc,
             asm: Vec::new(),
             asm_syms: Vec::new(),
             module,
@@ -232,10 +224,7 @@ impl<'tcx> ModuleCx<'tcx> {
         if let Some(&abi) = self.fn_abis.borrow().get(&instance) {
             return abi;
         }
-        let abi = crate::abi::native_fn_abi(
-            self.tcx,
-            FullyMonomorphizedLayoutCx(self.tcx).fn_abi_of_instance(instance, ty::List::empty()),
-        );
+        let abi = FullyMonomorphizedLayoutCx(self.tcx).fn_abi_of_instance(instance, ty::List::empty());
         self.fn_abis.borrow_mut().insert(instance, abi);
         abi
     }
@@ -652,10 +641,9 @@ impl<'tcx> FunctionCx<'_, '_, 'tcx> {
 
     pub fn create_stack_slot(&mut self, size: u32, align: u32) -> Pointer {
         // Keep x86 vector slots visible to promotion and copy propagation.
-        // The backend aligns surviving slots inside a fixed frame on Win64
-        // (for SEH), and realigns the frame on System V.
+        // The backend realigns the frame on System V.
         let native_slot = self.tcx.sess.target.arch == rustc_target::spec::Arch::X86_64
-            && (align <= 4096 || (!self.tcx.sess.target.is_like_windows && align <= (1 << 29)));
+            && align <= (1 << 29);
         if align <= 16 || native_slot {
             let ss = self.bcx.func.create_stack_slot(size.max(1), align);
             Pointer::stack_slot(ss)
@@ -944,61 +932,14 @@ fn stamp_debug_loc(fx: &mut FunctionCx<'_, '_, '_>, before: usize, after: usize,
     fx.bcx.func.locs.resize(after, loc);
 }
 
-/// A function's name as LLVM's CodeView has it: its scope's path, its
-/// name and its generic arguments, as in
-/// `core::fmt::rt::Argument::new_display<u32>`. An inherent method is
-/// scoped by its self type, as `rustc_codegen_llvm` scopes it.
-fn codeview_name<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> String {
-    use rustc_codegen_ssa::debuginfo::type_names;
-    let def_id = instance.def_id();
-    let typing_env = ty::TypingEnv::fully_monomorphized();
-    let mut name = String::with_capacity(64);
-    let self_ty = tcx.inherent_impl_of_assoc(def_id).map(|imp| {
-        tcx.instantiate_and_normalize_erasing_regions(instance.args, typing_env, tcx.type_of(imp))
-    });
-    match self_ty.as_ref().map(|t| (t, t.kind())) {
-        Some((&t, &ty::Adt(def, _))) if !def.is_box() => {
-            if tcx.sess.opts.debuginfo == rustc_session::config::DebugInfo::Full && !t.has_param() {
-                name.push_str(&type_names::compute_debuginfo_type_name(tcx, t, true));
-            } else {
-                type_names::push_item_name(tcx, def.did(), true, &mut name);
-            }
-        }
-        _ => {
-            if let Some(index) = tcx.def_key(def_id).parent {
-                type_names::push_item_name(tcx, rustc_hir::def_id::DefId { krate: def_id.krate, index }, true, &mut name);
-            }
-        }
-    }
-    if !name.is_empty() {
-        name.push_str("::");
-    }
-    type_names::push_item_name(tcx, def_id, false, &mut name);
-    // A closure has the generic arguments of the function it is in. An
-    // instance's arguments are not always normalized: a provided trait
-    // method reached through an impl has the impl's trait arguments, as
-    // `<I as Stream>::Slice` for `impl<I: Stream> Parser<I, I::Slice>`, and
-    // `push_generic_args` asserts that they are (#1243). They are normalized
-    // first, as `rustc_codegen_llvm` does.
-    let generics = tcx.generics_of(tcx.typeck_root_def_id(def_id));
-    let args = instance.args.truncate_to(tcx, generics);
-    let args = tcx.normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(args));
-    type_names::push_generic_args(tcx, args, &mut name);
-    name
-}
-
 fn record_debug_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx>, func: FuncId, symbol_name: &str, span: Span) {
     let Some((file, line, _)) = debug_loc(mcx, span) else { return };
     let tcx = mcx.tcx;
-    // MSVC debug info is CodeView, which names a function by its full path.
-    let name = if tcx.sess.target.is_like_msvc {
-        codeview_name(tcx, instance)
-    } else {
-        mcx.def_path_names
-            .entry(instance.def_id())
-            .or_insert_with(|| rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(instance.def_id())))
-            .clone()
-    };
+    let name = mcx
+        .def_path_names
+        .entry(instance.def_id())
+        .or_insert_with(|| rustc_middle::ty::print::with_no_trimmed_paths!(tcx.def_path_str(instance.def_id())))
+        .clone();
     let dbg = mcx.module.decls.debug.as_mut().unwrap();
     dbg.funcs.push(forge_ir::DebugFunc {
         func,
@@ -1329,25 +1270,6 @@ fn unwind_block<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, action: UnwindAction, s
     Some(pad)
 }
 
-/// The type descriptor that the `catch (rust_panic&)` handler of
-/// `catch_unwind` names on MSVC ([`forge_ir::unwind::MSVC_CATCH_TYPEINFO`]):
-/// std's `TypeDescriptor` for panics (`panic_unwind/src/seh.rs`), which
-/// `__CxxFrameHandler3` matches by name. One copy per link, as rustc's
-/// `__rust_panic_type_info`.
-pub(crate) fn define_msvc_catch_typeinfo(mcx: &mut ModuleCx<'_>) {
-    use forge_ir::{DataKind, DataReloc, Linkage, Symbol};
-    let name = forge_ir::unwind::MSVC_CATCH_TYPEINFO;
-    if mcx.module.decls.data_by_name(name).is_some_and(|d| mcx.module.decls.data(d).linkage == Linkage::Weak) {
-        return;
-    }
-    let vtable = mcx.module.declare_data("??_7type_info@@6B@", Linkage::Import, DataKind::ReadOnly);
-    let id = mcx.module.declare_data(name, Linkage::Weak, DataKind::ReadOnly);
-    let d = &mut mcx.module.decls.datas[id.index()];
-    d.align = 8;
-    d.bytes = [&[0u8; 16][..], b"rust_panic\0"].concat();
-    d.relocs = vec![DataReloc { offset: 0, target: Symbol::Data(vtable), addend: 0 }];
-}
-
 /// Ends the current block after a call that may unwind to the current
 /// unwind destination; the code that follows runs when the call returns.
 pub(crate) fn invoke_after_call(fx: &mut FunctionCx<'_, '_, '_>, can_unwind: bool) {
@@ -1355,10 +1277,7 @@ pub(crate) fn invoke_after_call(fx: &mut FunctionCx<'_, '_, '_>, can_unwind: boo
         && can_unwind
     {
         let cont = fx.bcx.create_block();
-        // On MSVC a terminate pad is `catch (...)`, as rustc makes it: the
-        // CRT would otherwise terminate without it when nothing catches.
-        let catch = fx.mcx.msvc_eh && fx.terminate_pads.iter().any(|&(_, b)| b == pad);
-        fx.bcx.invoke(cont, pad, catch);
+        fx.bcx.invoke(cont, pad, false);
         fx.bcx.switch_to_block(cont);
         fx.bcx.seal_block(cont);
     }
@@ -1370,16 +1289,6 @@ fn codegen_terminator<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, bb: BasicBlock, b
     }
     let source_info = bb_data.terminator().source_info;
     fx.unwind_dest = match &bb_data.terminator().kind {
-        // On MSVC an exception that leaves cleanup code terminates in the
-        // CRT: a call there that must not unwind needs no terminate pad.
-        TerminatorKind::Call { unwind: UnwindAction::Terminate(_), .. }
-        | TerminatorKind::Drop { unwind: UnwindAction::Terminate(_), .. }
-        | TerminatorKind::Assert { unwind: UnwindAction::Terminate(_), .. }
-        | TerminatorKind::InlineAsm { unwind: UnwindAction::Terminate(_), .. }
-            if fx.mcx.msvc_eh && bb_data.is_cleanup =>
-        {
-            None
-        }
         TerminatorKind::Call { unwind, .. }
         | TerminatorKind::Drop { unwind, .. }
         | TerminatorKind::Assert { unwind, .. }
@@ -2385,8 +2294,7 @@ fn codegen_inline_asm<'tcx>(
         }
     }
     let code = code.to_ascii_lowercase();
-    // `brk #imm` that does not return (std's `__fastfail` on Windows on ARM
-    // is `brk 0xF003`): use the trap instruction directly only without
+    // `brk #imm` that does not return: use the trap instruction directly only without
     // operands. Exception handlers can observe input registers, so pass
     // operand-bearing templates through the assembler wrapper.
     if targets.is_empty()
@@ -2405,8 +2313,8 @@ fn codegen_inline_asm<'tcx>(
         }
     }
     // `__cpuid_count`: the instruction, with the features Forge cannot
-    // compile code for hidden (see `codegen_cpuid`), unified across Linux,
-    // macOS, and Win64.
+    // compile code for hidden (see `codegen_cpuid`), unified across Linux
+    // and macOS.
     if fx.tcx.sess.target.arch == rustc_target::spec::Arch::X86_64
         && code.contains("cpuid")
         && crate::simd::codegen_cpuid(fx, operands)

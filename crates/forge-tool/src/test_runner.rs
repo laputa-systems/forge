@@ -588,9 +588,7 @@ fn triple_of<'a>(binary: &Binary, targets: &'a [String], host: &'a str) -> &'a s
 /// usual `$HOME/lib`, `/usr/local/lib` and `/usr/lib` fallback is appended
 /// instead.
 fn library_path(binary: &Binary, target_dir: Option<&Path>, linked: &[PathBuf], sysroot: Option<&Path>, triple: &str) -> (&'static str, OsString) {
-    let var = if cfg!(windows) {
-        "PATH"
-    } else if cfg!(target_os = "macos") {
+    let var = if cfg!(target_os = "macos") {
         "DYLD_FALLBACK_LIBRARY_PATH"
     } else {
         "LD_LIBRARY_PATH"
@@ -616,7 +614,7 @@ fn library_path(binary: &Binary, target_dir: Option<&Path>, linked: &[PathBuf], 
     }
     if let Some(sysroot) = sysroot {
         dirs.push(sysroot.join("lib/rustlib").join(triple).join("lib"));
-        dirs.push(sysroot.join(if cfg!(windows) { "bin" } else { "lib" }));
+        dirs.push(sysroot.join("lib"));
     }
     match std::env::var_os(var) {
         Some(current) => dirs.extend(std::env::split_paths(&current)),
@@ -818,7 +816,6 @@ fn describe(status: ExitStatus) -> String {
     if let Some(code) = status.code() {
         return format!("exit code {code}");
     }
-    #[cfg(unix)]
     if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
         let name = match signal {
             libc::SIGABRT => " (SIGABRT)",
@@ -991,7 +988,7 @@ fn finish(started: Result<Running, String>, timeout: Option<Duration>, slow_afte
 }
 
 /// Runs `cmd` to its end, or to `timeout`.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 fn run_once(cmd: Command, capture: bool, timeout: Option<Duration>, slow_after: Duration, slow: &mut dyn FnMut(Duration)) -> Attempt {
     finish(start(cmd, if capture { Capture::Together } else { Capture::No }), timeout, slow_after, slow)
 }
@@ -1653,7 +1650,7 @@ mod tests {
     #[test]
     fn test_binaries_come_from_cargo_messages() {
         let dir = PrivateDir::new("runner-artifacts").unwrap();
-        let root = dir.path().to_str().unwrap().replace('\\', "/");
+        let root = dir.path().to_str().unwrap().to_owned();
         let artifact = |kind: &str, name: &str, test: bool, exe: Option<&str>| {
             let exe = exe.map_or("null".to_string(), |exe| format!("\"/t/debug/deps/{exe}\""));
             format!(
@@ -1792,14 +1789,14 @@ mod tests {
             std::env::split_paths(&library_path(&binary_at(exe), target_dir, &paths(linked), sysroot, triple).1).collect::<Vec<_>>()
         };
         let (var, _) = library_path(&binary_at("/t/debug/deps/app-1"), target, &[], None, "host");
-        assert_eq!(var, if cfg!(windows) { "PATH" } else if cfg!(target_os = "macos") { "DYLD_FALLBACK_LIBRARY_PATH" } else { "LD_LIBRARY_PATH" });
+        assert_eq!(var, if cfg!(target_os = "macos") { "DYLD_FALLBACK_LIBRARY_PATH" } else { "LD_LIBRARY_PATH" });
 
         // What the build scripts linked in the target directory, the
         // binary's directory, the profile's, the toolchain's.
         let linked = ["/t/debug/build/z-1/out", "/usr/local/lib/not", "/t/debug/build/z-1/out", "/elsewhere/t/debug"];
         let found = dirs("/t/debug/deps/app-1", target, &linked, Some(Path::new("/rust")), "host-triple");
         assert_eq!(found[..4], paths(&["/t/debug/build/z-1/out", "/t/debug/deps", "/t/debug", "/rust/lib/rustlib/host-triple/lib"]));
-        assert_eq!(found[4], Path::new("/rust").join(if cfg!(windows) { "bin" } else { "lib" }));
+        assert_eq!(found[4], Path::new("/rust").join("lib"));
         assert!(!found.contains(&PathBuf::from("/elsewhere/t/debug")) && !found.contains(&PathBuf::from("/usr/local/lib/not")));
         // An example is next to `deps`.
         assert_eq!(dirs("/t/debug/examples/demo", target, &[], None, "host")[..3], paths(&["/t/debug/examples", "/t/debug/deps", "/t/debug"]));
@@ -1848,7 +1845,6 @@ mod tests {
         assert_eq!(triple_of(&binary_at("/t/boardish/debug/deps/app-1"), &specs, "host"), "host");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_binary_runs_through_its_runner() {
         let dir = PrivateDir::new("runner-runner").unwrap();
@@ -2077,7 +2073,6 @@ mod tests {
     }
 
     /// A program that is not the standard harness: `list_tests` on it.
-    #[cfg(unix)]
     fn list_of(script: &str) -> Result<Vec<(String, bool)>, String> {
         let mut binary = binary_at("/no/such/dir/deps/custom-1");
         binary.runner = args(&["sh", "-c", script, "runner"]);
@@ -2090,11 +2085,10 @@ mod tests {
     /// A `harness = false` binary that runs its suite instead of listing,
     /// for longer than discovery waits, is run as one test; a standard
     /// test binary that hangs on `--list` still fails discovery.
-    #[cfg(unix)]
     #[test]
     fn a_slow_program_that_ignores_list_is_run_as_one_test() {
         let dir = PrivateDir::new("custom-harness-manifest").unwrap();
-        let root = dir.path().to_str().unwrap().replace('\\', "/");
+        let root = dir.path().to_str().unwrap().to_owned();
         std::fs::write(
             dir.path().join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[[test]]\nname = \"custom\"\nharness = false\n[[test]]\nname = \"it\"\n",
@@ -2124,7 +2118,6 @@ mod tests {
 
     /// A harness of its own that succeeds whatever it is asked has no
     /// tests to list: it is not a binary without tests.
-    #[cfg(unix)]
     #[test]
     fn a_program_that_ignores_list_is_not_a_harness() {
         let not_a_list = Err("`--list` did not print a list of tests".to_string());
@@ -2146,7 +2139,6 @@ mod tests {
 
     /// Listing is run like a test: a program that never answers does not
     /// hold the runner, nor does what it started.
-    #[cfg(unix)]
     #[test]
     fn a_list_that_hangs_is_stopped() {
         let dir = PrivateDir::new("runner-list").unwrap();
@@ -2171,7 +2163,6 @@ mod tests {
         assert_eq!((ended.status.and_then(|s| s.code()), ended.output.as_slice(), ended.errors.as_slice()), (Some(4), &b"out\n"[..], &b"err\n"[..]));
     }
 
-    #[cfg(unix)]
     fn fs_pid(file: &Path) -> i32 {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -2275,7 +2266,6 @@ mod tests {
     }
 
     /// A child of the test that outlives it does not hold the runner.
-    #[cfg(unix)]
     #[test]
     fn a_leaked_child_is_killed() {
         let mut cmd = Command::new("sh");

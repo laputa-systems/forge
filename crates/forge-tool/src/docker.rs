@@ -872,11 +872,8 @@ fn create_below(root: &Path, rel: &str, text: &str, dirs: &mut Vec<PathBuf>) -> 
     // `create_new` (`O_EXCL`) neither opens an existing file nor follows a
     // link in the last component; `O_NOFOLLOW` says so twice.
     options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
+    use std::os::unix::fs::OpenOptionsExt;
+    options.custom_flags(libc::O_NOFOLLOW);
     let mut f = options.open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     f.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Some(path))
@@ -2271,7 +2268,6 @@ mod tests {
         assert_eq!(runs.iter().filter(|r| r.contains(" --llvm ")).count(), 2, "{df}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn skeleton_never_writes_through_a_symlink() {
         use std::os::unix::fs::symlink;
@@ -2629,7 +2625,6 @@ mod tests {
         assert!(wildcard(&b"*".repeat(1 << 20), b"x"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_member_behind_a_symlinked_directory_is_found() {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into());
@@ -2690,7 +2685,6 @@ mod tests {
         assert!(stdout.contains("\"name\":\"x\""), "globstar: {stdout}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_symlink_cycle_and_broken_symlink_are_handled() {
         let d = Dir::new("symlink-cycle");
@@ -2716,7 +2710,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_symlink_escaping_the_workspace_is_left_out() {
         let outside = Dir::new("symlink-outside-pkg");

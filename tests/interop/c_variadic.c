@@ -68,17 +68,6 @@ long long c_calls_rust(void) {
 }
 
 #if defined(__x86_64__)
-/* The other calling convention of the architecture, with its own list. */
-__attribute__((ms_abi)) long long c_ms_sum(int n, ...) {
-    __builtin_ms_va_list ap;
-    __builtin_ms_va_start(ap, n);
-    long long sum = 0;
-    for (int i = 0; i < n; i++) sum += __builtin_va_arg(ap, long long);
-    sum += (long long)__builtin_va_arg(ap, double);
-    __builtin_ms_va_end(ap);
-    return sum;
-}
-
 /* (The System V list is the `va_list` of every target this runs on.) */
 __attribute__((sysv_abi)) long long c_sysv_sum(int n, ...) {
     va_list ap;

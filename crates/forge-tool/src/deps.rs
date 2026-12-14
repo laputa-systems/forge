@@ -460,17 +460,7 @@ fn is_excluded(root: &Path, ws: &toml_edit::Item, manifest: &Path) -> bool {
 }
 
 pub(crate) fn workspace_path(base: &Path, path: &Path) -> PathBuf {
-    let joined = crate::normalized_path(&base.join(path));
-    // Match the root's verbatim drive or share prefix without resolving
-    // links inside the volume.
-    #[cfg(windows)]
-    if path.is_absolute()
-        && let Some(volume) = joined.ancestors().last()
-        && let Ok(prefix) = volume.canonicalize()
-    {
-        return prefix.join(joined.strip_prefix(volume).unwrap());
-    }
-    joined
+    crate::normalized_path(&base.join(path))
 }
 
 /// The workspace root manifest selected by `package.workspace`, or found above `manifest`.
@@ -1473,22 +1463,8 @@ fn relative(path: &Path) -> String {
     cwd.and_then(|c| path.strip_prefix(c).ok().map(|p| p.display().to_string())).unwrap_or_else(|| shown(path))
 }
 
-/// A canonical path as users write it: without the `\\?\` (or `\\?\UNC\`)
-/// prefix `canonicalize` gives Windows paths.
 fn shown(path: &Path) -> String {
-    let s = path.display().to_string();
-    #[cfg(windows)]
-    {
-        if let Some(share) = s.strip_prefix(r"\\?\UNC\") {
-            return format!(r"\\{share}");
-        }
-        if let Some(disk) = s.strip_prefix(r"\\?\")
-            && disk.as_bytes().get(1) == Some(&b':')
-        {
-            return disk.to_string();
-        }
-    }
-    s
+    path.display().to_string()
 }
 
 fn unused(o: &UnusedOpts) -> Result<i32, String> {
@@ -1700,17 +1676,9 @@ fn curl_args(base: &str, jobs: &[(PathBuf, String)]) -> Vec<std::ffi::OsString> 
 }
 
 fn completed_transfer_path(line: &[u8]) -> Option<PathBuf> {
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
     let file = line.strip_prefix(b"0 ")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Some(PathBuf::from(std::ffi::OsStr::from_bytes(file)))
-    }
-    #[cfg(not(unix))]
-    {
-        std::str::from_utf8(file).ok().map(PathBuf::from)
-    }
+    use std::os::unix::ffi::OsStrExt;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(file)))
 }
 
 /// Downloads the index files of `names` into forge's cache with `curl
@@ -2136,16 +2104,12 @@ async fn main() {
     #[test]
     fn completed_transfer_matching_keeps_native_path_bytes() {
         assert_eq!(completed_transfer_path(b"0 /tmp/index/0"), Some(PathBuf::from("/tmp/index/0")));
-        assert_eq!(completed_transfer_path(b"0 /tmp/index/0\r"), Some(PathBuf::from("/tmp/index/0")));
         assert_eq!(completed_transfer_path(b"22 /tmp/index/1"), None);
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let raw = b"/tmp/dir-\xff/0";
-            let mut line = b"0 ".to_vec();
-            line.extend_from_slice(raw);
-            assert_eq!(completed_transfer_path(&line), Some(PathBuf::from(std::ffi::OsStr::from_bytes(raw))));
-        }
+        use std::os::unix::ffi::OsStrExt;
+        let raw = b"/tmp/dir-\xff/0";
+        let mut line = b"0 ".to_vec();
+        line.extend_from_slice(raw);
+        assert_eq!(completed_transfer_path(&line), Some(PathBuf::from(std::ffi::OsStr::from_bytes(raw))));
     }
 
     #[test]
@@ -2821,16 +2785,13 @@ fx-inline = "1"
         for d in ["crates/a", "crates/b", "crates/bb", "tools/x"] {
             fs::create_dir_all(dir.path().join(d)).unwrap();
         }
-        let rel = |v: Vec<PathBuf>| v.iter().map(|p| p.strip_prefix(dir.path()).unwrap().to_string_lossy().replace('\\', "/")).collect::<Vec<_>>();
+        let rel = |v: Vec<PathBuf>| v.iter().map(|p| p.strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
         assert_eq!(rel(glob(dir.path(), "crates/*")), ["crates/a", "crates/b", "crates/bb"]);
         assert_eq!(rel(glob(dir.path(), "crates/b?")), ["crates/bb"]);
         assert_eq!(rel(glob(dir.path(), "tools/x")), ["tools/x"]);
         // A directory reached through a link is a member, as Cargo finds it.
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(dir.path().join("tools/x"), dir.path().join("crates/linked")).unwrap();
-            assert_eq!(rel(glob(dir.path(), "crates/*")), ["crates/a", "crates/b", "crates/bb", "crates/linked"]);
-        }
+        std::os::unix::fs::symlink(dir.path().join("tools/x"), dir.path().join("crates/linked")).unwrap();
+        assert_eq!(rel(glob(dir.path(), "crates/*")), ["crates/a", "crates/b", "crates/bb", "crates/linked"]);
     }
 
     #[test]
@@ -2872,7 +2833,7 @@ other = { version = "1", registry-index = "https://example.com/index" }
         }
         // The directories load_workspace keeps: those with a manifest.
         let members = |pattern: &str| {
-            let mut v: Vec<String> = glob(root, pattern).into_iter().filter(|d| d.join("Cargo.toml").is_file()).map(|p| p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect();
+            let mut v: Vec<String> = glob(root, pattern).into_iter().filter(|d| d.join("Cargo.toml").is_file()).map(|p| p.strip_prefix(root).unwrap().to_string_lossy().into_owned()).collect();
             v.sort();
             v
         };
@@ -2892,7 +2853,7 @@ other = { version = "1", registry-index = "https://example.com/index" }
         for d in ["crates/a", "crates/b", "crates/c", "crates/[x]"] {
             fs::create_dir_all(dir.path().join(d)).unwrap();
         }
-        let rel = |v: Vec<PathBuf>| v.iter().map(|p| p.strip_prefix(dir.path()).unwrap().to_string_lossy().replace('\\', "/")).collect::<Vec<_>>();
+        let rel = |v: Vec<PathBuf>| v.iter().map(|p| p.strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
         // Cargo expands `[...]` sets, ranges and `[!...]` negation in members.
         assert_eq!(rel(glob(dir.path(), "crates/[ab]")), ["crates/a", "crates/b"]);
         assert_eq!(rel(glob(dir.path(), "crates/[a-c]")), ["crates/a", "crates/b", "crates/c"]);
@@ -2912,7 +2873,7 @@ other = { version = "1", registry-index = "https://example.com/index" }
             fs::write(root.join(d).join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.1.0\"\n").unwrap();
         }
         let members = |pattern: &str| {
-            let mut v: Vec<String> = glob(root, pattern).into_iter().filter(|d| d.join("Cargo.toml").is_file()).map(|p| p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect();
+            let mut v: Vec<String> = glob(root, pattern).into_iter().filter(|d| d.join("Cargo.toml").is_file()).map(|p| p.strip_prefix(root).unwrap().to_string_lossy().into_owned()).collect();
             v.sort();
             v
         };
@@ -2999,7 +2960,6 @@ plain = { workspace = true, git = "https://example.com/plain.git", package = "ot
     }
 
     #[test]
-    #[cfg(unix)]
     fn follows_a_symlinked_source_directory() {
         let dir = crate::private_tmp::PrivateDir::new("symlink-src-test").unwrap();
         let root = dir.path();

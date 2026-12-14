@@ -3,7 +3,6 @@
 //! a build without the option writes none.
 //!
 //! Compiles with LLVM, or with the plugin `FORGE_BACKEND` names.
-#![cfg(unix)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

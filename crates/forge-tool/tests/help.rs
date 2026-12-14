@@ -149,7 +149,6 @@ fn s3_check_help_prints_the_usage() {
 /// `forge worktree --help` prints the usage to stdout and exits 0, as
 /// `forge worktree seed --help` does; a missing or unknown subcommand is
 /// still an error.
-#[cfg(unix)]
 #[test]
 fn worktree_help_goes_to_stdout() {
     let home = Home::new("worktree");

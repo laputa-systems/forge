@@ -49,17 +49,11 @@ impl fmt::Display for Check {
 /// The first `name` on PATH that can be run.
 fn on_path(name: &str) -> Option<PathBuf> {
     let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH")?).collect();
-    #[cfg(unix)]
     return crate::native_cache::find(&dirs, name.as_ref());
-    #[cfg(not(unix))]
-    dirs.iter().map(|d| d.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).find(|p| p.is_file())
 }
 
 fn path_hint(dir: &Path) -> String {
     let dir = dir.display();
-    if cfg!(windows) {
-        return format!("$env:Path = \"{dir};$env:Path\"");
-    }
     let shell = std::env::var("SHELL").unwrap_or_default();
     match shell.rsplit('/').next() {
         Some("fish") => format!("fish_add_path --move {dir}"),
@@ -76,7 +70,7 @@ pub fn install_hint(toolchain: &str) -> String {
 pub fn forge_on_path() -> Option<Check> {
     const WHAT: &str = "PATH";
     let bin = store::forge_home().join("bin");
-    let installed = bin.join(format!("forge{}", std::env::consts::EXE_SUFFIX));
+    let installed = bin.join("forge");
     let installed_here = installed.is_file();
     let same = |a: &Path, b: &Path| a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b));
     let running = |found: &Path| std::env::current_exe().is_ok_and(|exe| same(found, &exe));
@@ -97,14 +91,6 @@ pub fn forge_on_path() -> Option<Check> {
     })
 }
 
-/// ccache, for the C and C++ of build scripts, or the built-in cache that
-/// takes its place (see `native_cache.rs`).
-#[cfg(not(unix))]
-pub fn ccache() -> Option<Check> {
-    None
-}
-
-#[cfg(unix)]
 pub fn ccache() -> Option<Check> {
     const WHAT: &str = "ccache";
     let built_in = |why: &str| Check::new(Level::Pass, WHAT, format!("{why}: C and C++ objects are cached in {}", crate::native_objects::default_root().display()));
@@ -358,18 +344,6 @@ fn linux_linker(host: &str, cc: Option<&Path>) -> Option<Check> {
     })
 }
 
-/// Windows x64 hosts: the backend is opt-in there.
-fn windows(host: &str, enabled: bool) -> Option<Check> {
-    const WHAT: &str = "windows";
-    wrapper::is_experimental_windows(host).then(|| {
-        if enabled {
-            return Check::new(Level::Pass, WHAT, "FORGE_EXPERIMENTAL_WINDOWS=1");
-        }
-        let found = format!("FORGE_EXPERIMENTAL_WINDOWS is not 1: everything for {host} is compiled with LLVM");
-        Check::new(Level::Fail, WHAT, found).fix(format!("{}: $env:FORGE_EXPERIMENTAL_WINDOWS = \"1\"", wrapper::WINDOWS_OPT_IN))
-    })
-}
-
 /// The wasm32 targets whose standard library the toolchain in `sysroot`
 /// has (`rustup target add`), by name.
 fn wasm_stds(sysroot: &Path) -> Vec<String> {
@@ -449,7 +423,6 @@ pub fn run(args: &[String]) -> i32 {
         checks.extend(cargo(tc.cargo(), &front::proxy("cargo"), &front::proxy("rustup")));
     }
     checks.push(plugin(&tc, found.as_deref(), marker.as_ref(), &others));
-    checks.extend(windows(HOST_TARGET, wrapper::supported_target(HOST_TARGET)));
     checks.extend(linux_linker(HOST_TARGET, on_path("cc").as_deref()));
     if let Ok(tc) = &tc {
         checks.extend(wasip2(tc.name().as_deref(), &wasm_stds(tc.sysroot()), on_path("wasmtime").as_deref()));
@@ -496,17 +469,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_x64_hosts_are_told_to_opt_in() {
-        for host in ["x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"] {
-            let off = windows(host, false).unwrap();
-            assert_eq!(off.level, Level::Fail);
-            assert!(off.to_string().contains("FORGE_EXPERIMENTAL_WINDOWS=1"), "{off}");
-            assert_eq!(windows(host, true).unwrap().level, Level::Pass);
-        }
-        assert!(windows("aarch64-apple-darwin", true).is_none() && windows("aarch64-apple-darwin", false).is_none());
-    }
-
-    #[test]
     fn linux_hosts_are_native_and_need_a_linker() {
         for linux in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
             let check = host(linux, "librustc_codegen_forge.so");
@@ -516,8 +478,6 @@ mod tests {
             let missing = linux_linker(linux, None).unwrap();
             assert_eq!(missing.level, Level::Fail);
             assert!(missing.to_string().contains("apt install gcc"), "{missing}");
-            // Not opt-in, unlike Windows.
-            assert!(windows(linux, false).is_none());
         }
         assert_eq!(host("aarch64-apple-darwin", "librustc_codegen_forge.dylib").level, Level::Pass);
         assert!(linux_linker("aarch64-apple-darwin", None).is_none());

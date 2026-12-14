@@ -1,6 +1,5 @@
 //! A program that `forge run` runs and a signal kills exits with 128 + the
 //! signal's number, as with cargo.
-#![cfg(unix)]
 
 use std::fs;
 use std::process::Command;

@@ -2,7 +2,6 @@
 //! release build for the host, its archives and their checksums.
 //!
 //! Compiles with LLVM, or with the plugin `FORGE_BACKEND` names.
-#![cfg(unix)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,7 +11,7 @@ const FILES: &[(&str, &str)] = &[
     (
         "Cargo.toml",
         "[package]\nname = \"distdemo\"\nversion = \"0.4.2\"\nedition = \"2021\"\n\n\
-         [package.metadata.forge.dist]\ntargets = [\"macos-arm64\", \"linux-x64\", \"windows-x64\", \"wasi\"]\n",
+         [package.metadata.forge.dist]\ntargets = [\"macos-arm64\", \"linux-x64\", \"wasi\"]\n",
     ),
     ("src/main.rs", "fn main() { println!(\"hello from distdemo {}\", env!(\"CARGO_PKG_VERSION\")); }\n"),
     ("README.md", "# distdemo\n"),
@@ -127,14 +126,12 @@ fn dry_run_plans_every_target_and_builds_nothing() {
     assert!(plan.contains("docs:      README.md, LICENSE"), "{plan}");
     assert!(plan.contains("1. aarch64-apple-darwin (macos-arm64)"), "{plan}");
     assert!(plan.contains("2. x86_64-unknown-linux-musl (linux-x64)"), "{plan}");
-    assert!(plan.contains("3. x86_64-pc-windows-msvc (windows-x64)"), "{plan}");
-    assert!(plan.contains("4. wasm32-wasip1 (wasi)"), "{plan}");
+    assert!(plan.contains("3. wasm32-wasip1 (wasi)"), "{plan}");
     let manifest = project.join("Cargo.toml");
     assert!(plan.contains(&format!("forge build --release --target wasm32-wasip1 --manifest-path {}", manifest.display())), "{plan}");
     for artifact in [
         "dist/distdemo-0.4.2-aarch64-apple-darwin.tar.gz (tar.gz)",
         "dist/distdemo-0.4.2-x86_64-unknown-linux-musl.tar.gz (tar.gz)",
-        "dist/distdemo-0.4.2-x86_64-pc-windows-msvc.zip (zip)",
         "dist/distdemo-0.4.2-wasm32-wasip1.wasm (none)",
     ] {
         assert!(plan.contains(artifact), "{artifact}:\n{plan}");
@@ -158,7 +155,7 @@ fn dry_run_plans_every_target_and_builds_nothing() {
     let targets = plan["targets"].as_array().unwrap();
     let triples: Vec<&str> = targets.iter().map(|t| t["target"].as_str().unwrap()).collect();
     assert_eq!(triples, [
-        "aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-msvc", "wasm32-unknown-unknown",
+        "aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "wasm32-unknown-unknown",
     ]);
     for target in targets {
         let triple = target["target"].as_str().unwrap();
@@ -169,8 +166,8 @@ fn dry_run_plans_every_target_and_builds_nothing() {
         assert_eq!(build[..5], ["forge", "build", "--release", "--target", triple]);
         assert_eq!(build.last(), Some(&"--locked"));
     }
-    assert_eq!(targets[3]["requested"], "all-desktop");
-    assert_eq!(targets[4]["requested"], "wasm");
+    assert_eq!(targets[2]["requested"], "all-desktop");
+    assert_eq!(targets[3]["requested"], "wasm");
 
     // Nothing was compiled or written.
     assert_eq!(names(&project), ["Cargo.toml", "LICENSE", "README.md", "notes.txt", "src"]);

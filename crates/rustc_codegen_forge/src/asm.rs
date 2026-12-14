@@ -1359,7 +1359,7 @@ enum OolOp {
 
 /// Emits the block as a call to an assembled wrapper. Returns `None` (having
 /// emitted nothing that matters) for what it does not support: targets
-/// other than aarch64 Mach-O, ELF and COFF, thread-local `sym` operands
+/// other than aarch64 Mach-O and ELF, thread-local `sym` operands
 /// outside ELF, predicate registers.
 pub(crate) fn codegen_out_of_line<'tcx>(
     fx: &mut FunctionCx<'_, '_, 'tcx>,
@@ -1372,9 +1372,8 @@ pub(crate) fn codegen_out_of_line<'tcx>(
         return None;
     }
     let darwin = fx.tcx.sess.target.is_like_darwin;
-    let coff = fx.tcx.sess.target.binary_format == rustc_target::spec::BinaryFormat::Coff;
     let elf = fx.tcx.sess.target.binary_format == rustc_target::spec::BinaryFormat::Elf;
-    if !darwin && !coff && !elf {
+    if !darwin && !elf {
         return None;
     }
     let local = local_label_prefix(darwin);
@@ -1498,26 +1497,14 @@ pub(crate) fn codegen_out_of_line<'tcx>(
     // name hashes, so a block assembled with other features is another wrapper.
     let mut w = aarch64_feature_directives(fx.tcx, Some(fx.instance.def_id()));
     let saves: Vec<String> = saved_g.iter().map(|n| format!("x{n}")).chain(saved_v.iter().map(|n| format!("d{n}"))).collect();
-    let seh_save = |r: &str| if r.starts_with('d') { ".seh_save_freg" } else { ".seh_save_reg" };
-    if coff {
-        // Save everything relative to sp before establishing fp. The
-        // unwinder first recovers sp even when the template adjusts it.
-        let _ = writeln!(w, "\tstp x29, x30, [sp, #-{frame}]!\n\t.seh_save_fplr_x {frame}");
-        for (k, r) in saves.iter().enumerate() {
-            let off = 32 + 8 * k;
-            let _ = writeln!(w, "\tstr {r}, [sp, #{off}]\n\t{} {r}, {off}", seh_save(r));
-        }
-        w.push_str("\tmov x29, sp\n\t.seh_set_fp\n\t.seh_endprologue\n\tstr x0, [x29, #16]\n");
-    } else {
-        let _ = writeln!(
-            w,
-            "\t.cfi_startproc\n\tstp x29, x30, [sp, #-{frame}]!\n\t.cfi_def_cfa_offset {frame}\n\t.cfi_offset x29, -{frame}\n\t.cfi_offset x30, -{}\n\tmov x29, sp\n\t.cfi_def_cfa_register x29\n\tstr x0, [x29, #16]",
-            frame - 8
-        );
-        for (k, r) in saves.iter().enumerate() {
-            let off = 32 + 8 * k;
-            let _ = writeln!(w, "\tstr {r}, [x29, #{off}]\n\t.cfi_offset {r}, -{}", frame - off);
-        }
+    let _ = writeln!(
+        w,
+        "\t.cfi_startproc\n\tstp x29, x30, [sp, #-{frame}]!\n\t.cfi_def_cfa_offset {frame}\n\t.cfi_offset x29, -{frame}\n\t.cfi_offset x30, -{}\n\tmov x29, sp\n\t.cfi_def_cfa_register x29\n\tstr x0, [x29, #16]",
+        frame - 8
+    );
+    for (k, r) in saves.iter().enumerate() {
+        let off = 32 + 8 * k;
+        let _ = writeln!(w, "\tstr {r}, [x29, #{off}]\n\t.cfi_offset {r}, -{}", frame - off);
     }
     let mut x0_in = None;
     for (i, op) in ops.iter().enumerate() {
@@ -1565,19 +1552,10 @@ pub(crate) fn codegen_out_of_line<'tcx>(
     if labels > 0 {
         let _ = writeln!(w, "\tldr x0, [x29, #{selector}]");
     }
-    if coff {
-        w.push_str("\t.seh_startepilogue\n\tmov sp, x29\n\t.seh_set_fp\n");
-        for (k, r) in saves.iter().enumerate().rev() {
-            let off = 32 + 8 * k;
-            let _ = writeln!(w, "\tldr {r}, [sp, #{off}]\n\t{} {r}, {off}", seh_save(r));
-        }
-        let _ = writeln!(w, "\tldp x29, x30, [sp], #{frame}\n\t.seh_save_fplr_x {frame}\n\t.seh_endepilogue\n\tret");
-    } else {
-        for (k, r) in saves.iter().enumerate() {
-            let _ = writeln!(w, "\tldr {r}, [x29, #{}]\n\t.cfi_restore {r}", 32 + 8 * k);
-        }
-        let _ = writeln!(w, "\tmov sp, x29\n\tldp x29, x30, [sp], #{frame}\n\t.cfi_def_cfa sp, 0\n\t.cfi_restore x29\n\t.cfi_restore x30\n\tret\n\t.cfi_endproc");
+    for (k, r) in saves.iter().enumerate() {
+        let _ = writeln!(w, "\tldr {r}, [x29, #{}]\n\t.cfi_restore {r}", 32 + 8 * k);
     }
+    let _ = writeln!(w, "\tmov sp, x29\n\tldp x29, x30, [sp], #{frame}\n\t.cfi_def_cfa sp, 0\n\t.cfi_restore x29\n\t.cfi_restore x30\n\tret\n\t.cfi_endproc");
     let may_unwind = options.contains(rustc_ast::InlineAsmOptions::MAY_UNWIND);
     let name = out_of_line_wrapper_name(
         if may_unwind { "__forge_asm_unwind_" } else { "__forge_asm_" },
@@ -1590,8 +1568,6 @@ pub(crate) fn codegen_out_of_line<'tcx>(
         format!(
             "\t.section __TEXT,__text,regular,pure_instructions\n\t.globl {sym}\n\t.private_extern {sym}\n\t.weak_definition {sym}\n\t.p2align 2\n{sym}:\n{w}"
         )
-    } else if coff {
-        format!("\t.section .text${sym},\"xr\",discard,{sym}\n\t.globl {sym}\n\t.p2align 2\n\t.seh_proc {sym}\n{sym}:\n{w}\t.seh_endproc\n")
     } else {
         format!(
             "\t.section .text.{sym},\"axG\",%progbits,{sym},comdat\n\t.weak {sym}\n\t.hidden {sym}\n\t.type {sym},%function\n\t.p2align 2\n{sym}:\n{w}\t.size {sym}, .-{sym}\n"
@@ -1767,33 +1743,21 @@ pub(crate) fn codegen_naked_fn<'tcx>(
     };
     let env = ty::TypingEnv::fully_monomorphized();
     let darwin = tcx.sess.target.is_like_darwin;
-    let coff = tcx.sess.target.binary_format == rustc_target::spec::BinaryFormat::Coff;
-    let win64 = crate::is_win64(&tcx.sess.target);
-    if !darwin && !coff && tcx.sess.target.binary_format != rustc_target::spec::BinaryFormat::Elf {
+    if !darwin && tcx.sess.target.binary_format != rustc_target::spec::BinaryFormat::Elf {
         tcx.dcx().fatal("naked functions are not supported by rustc_codegen_forge on this target yet");
     }
     let sym = crate::asm_symbol_name(crate::instance_symbol_name(tcx, instance), darwin);
     let attrs = tcx.codegen_instance_attrs(instance.def);
-    let align = attrs.alignment.map_or(if coff { 16 } else { 4 }, |a| a.bytes()).max(4);
+    let align = attrs.alignment.map_or(4, |a| a.bytes()).max(4);
     let weak = matches!(linkage, Linkage::WeakAny | Linkage::WeakODR | Linkage::LinkOnceAny | Linkage::LinkOnceODR);
     let hidden = linkage == Linkage::Internal || visibility == rustc_middle::mono::Visibility::Hidden;
     let format = if darwin {
         rustc_target::spec::BinaryFormat::MachO
-    } else if coff {
-        rustc_target::spec::BinaryFormat::Coff
     } else {
         rustc_target::spec::BinaryFormat::Elf
     };
-    let function_sections = tcx.sess.opts.unstable_opts.function_sections.unwrap_or(tcx.sess.target.function_sections);
     let link_section = attrs.link_section;
-    let section_dir = naked_section_directive(
-        format,
-        &sym,
-        link_section.as_ref().map(|s| s.as_str()),
-        function_sections,
-        weak,
-        win64,
-    );
+    let section_dir = naked_section_directive(format, &sym, link_section.as_ref().map(|s| s.as_str()));
     // The function's target features, as LLVM gives them to its naked body (#1198).
     let mut text = aarch64_feature_directives(tcx, Some(instance.def_id()));
     if darwin {
@@ -1804,9 +1768,6 @@ pub(crate) fn codegen_naked_fn<'tcx>(
         if weak {
             let _ = writeln!(text, "\t.weak_definition {sym}");
         }
-    } else if coff {
-        let _ = writeln!(text, "\t.def {sym}\n\t.scl 2\n\t.type 32\n\t.endef\n{section_dir}");
-        let _ = writeln!(text, "\t.{} {sym}", if weak && !win64 { "weak" } else { "globl" });
     } else {
         let _ = writeln!(text, "{section_dir}\n\t.{} {sym}", if weak { "weak" } else { "globl" });
         if hidden {
@@ -1868,41 +1829,17 @@ pub(crate) fn codegen_naked_fn<'tcx>(
 fn naked_section_epilogue(format: rustc_target::spec::BinaryFormat, sym: &str) -> String {
     match format {
         rustc_target::spec::BinaryFormat::MachO => "\t.popsection\n".to_string(),
-        rustc_target::spec::BinaryFormat::Coff => String::new(),
         _ => format!("\t.size {sym}, . - {sym}\n\t.popsection\n"),
     }
 }
 
-fn naked_section_directive(
-    format: rustc_target::spec::BinaryFormat,
-    sym: &str,
-    link_section: Option<&str>,
-    function_sections: bool,
-    weak: bool,
-    win64: bool,
-) -> String {
+fn naked_section_directive(format: rustc_target::spec::BinaryFormat, sym: &str, link_section: Option<&str>) -> String {
     match format {
         rustc_target::spec::BinaryFormat::MachO => match link_section {
             None => "\t.pushsection __TEXT,__text,regular,pure_instructions".to_string(),
             Some(sec) if sec.split(',').count() < 3 => format!("\t.pushsection {sec},regular,pure_instructions"),
             Some(sec) => format!("\t.pushsection {sec}"),
         },
-        rustc_target::spec::BinaryFormat::Coff => {
-            if let Some(sec) = link_section {
-                format!("\t.section {sec},\"xr\"")
-            } else if function_sections {
-                // Each function owns its COMDAT. A weak definition may occur in
-                // several codegen units, while a strong duplicate is a link error.
-                let selection = if weak { "discard" } else { "one_only" };
-                if win64 {
-                    format!("\t.section .text${sym},\"xr\"\n\t.linkonce {selection}")
-                } else {
-                    format!("\t.section .text${sym},\"xr\",{selection},{sym}")
-                }
-            } else {
-                "\t.text".to_string()
-            }
-        }
         _ => match link_section {
             None => format!("\t.pushsection .text.{sym},\"ax\",%progbits"),
             Some(sec) => format!("\t.pushsection {sec},\"ax\",%progbits"),
@@ -1969,7 +1906,7 @@ pub(crate) mod label_tests {
 
     #[test]
     fn aarch64_wrappers_of_one_file_branch_to_their_own_exits() {
-        for (triple, darwin) in [("aarch64-unknown-linux-gnu", false), ("aarch64-apple-darwin", true), ("aarch64-pc-windows-msvc", false)] {
+        for (triple, darwin) in [("aarch64-unknown-linux-gnu", false), ("aarch64-apple-darwin", true)] {
             let local = local_label_prefix(darwin);
             let body = format!("\tcbz x1, {}\n\ttbnz x1, #63, {}\n", exit_label(local, 1), exit_label(local, 2));
             let stubs = aarch64_exit_stubs(local, 2, 40);
@@ -2167,11 +2104,11 @@ mod naked_tests {
     #[test]
     fn naked_section_directive_elf_honors_link_section() {
         assert_eq!(
-            naked_section_directive(BinaryFormat::Elf, "boot_entry", None, true, false, false),
+            naked_section_directive(BinaryFormat::Elf, "boot_entry", None),
             "\t.pushsection .text.boot_entry,\"ax\",%progbits"
         );
         assert_eq!(
-            naked_section_directive(BinaryFormat::Elf, "boot_entry", Some(".custom_boot"), true, false, false),
+            naked_section_directive(BinaryFormat::Elf, "boot_entry", Some(".custom_boot")),
             "\t.pushsection .custom_boot,\"ax\",%progbits"
         );
     }
@@ -2179,11 +2116,11 @@ mod naked_tests {
     #[test]
     fn naked_section_directive_darwin_honors_link_section() {
         assert_eq!(
-            naked_section_directive(BinaryFormat::MachO, "_boot_entry", None, true, false, false),
+            naked_section_directive(BinaryFormat::MachO, "_boot_entry", None),
             "\t.pushsection __TEXT,__text,regular,pure_instructions"
         );
         assert_eq!(
-            naked_section_directive(BinaryFormat::MachO, "_boot_entry", Some("__TEXT,__custom"), true, false, false),
+            naked_section_directive(BinaryFormat::MachO, "_boot_entry", Some("__TEXT,__custom")),
             "\t.pushsection __TEXT,__custom,regular,pure_instructions"
         );
         assert_eq!(
@@ -2191,9 +2128,6 @@ mod naked_tests {
                 BinaryFormat::MachO,
                 "_boot_entry",
                 Some("__TEXT,__custom,regular,pure_instructions"),
-                true,
-                false,
-                false,
             ),
             "\t.pushsection __TEXT,__custom,regular,pure_instructions"
         );
@@ -2203,32 +2137,11 @@ mod naked_tests {
     fn naked_section_epilogue_restores_section_for_elf_and_darwin() {
         assert_eq!(naked_section_epilogue(BinaryFormat::MachO, "_boot_entry"), "\t.popsection\n");
         assert_eq!(naked_section_epilogue(BinaryFormat::Elf, "boot_entry"), "\t.size boot_entry, . - boot_entry\n\t.popsection\n");
-        assert_eq!(naked_section_epilogue(BinaryFormat::Coff, "boot_entry"), "");
-    }
-
-    #[test]
-    fn naked_section_directive_coff_honors_link_section() {
-        assert_eq!(
-            naked_section_directive(BinaryFormat::Coff, "boot_entry", None, false, false, true),
-            "\t.text"
-        );
-        assert_eq!(
-            naked_section_directive(BinaryFormat::Coff, "boot_entry", None, true, false, true),
-            "\t.section .text$boot_entry,\"xr\"\n\t.linkonce one_only"
-        );
-        assert_eq!(
-            naked_section_directive(BinaryFormat::Coff, "boot_entry", None, true, true, false),
-            "\t.section .text$boot_entry,\"xr\",discard,boot_entry"
-        );
-        assert_eq!(
-            naked_section_directive(BinaryFormat::Coff, "boot_entry", Some(".q1code"), true, false, true),
-            "\t.section .q1code,\"xr\""
-        );
     }
 }
 
 #[path = "asm_x86.rs"]
 mod x86;
 pub(crate) use x86::{
-    codegen as codegen_x86, f16_convert as x86_f16_convert, sysv_compare_exchange_128, win64_compare_exchange_128,
+    codegen as codegen_x86, f16_convert as x86_f16_convert, sysv_compare_exchange_128,
 };

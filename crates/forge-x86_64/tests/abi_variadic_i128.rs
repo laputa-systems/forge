@@ -28,9 +28,7 @@ block0(a: i64, x: i128):
   return r
 }
 ";
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"] {
-        compile(triple, ir).unwrap_or_else(|e| panic!("{triple}: {e:?}"));
-    }
+    compile("x86_64-unknown-linux-gnu", ir).unwrap_or_else(|e| panic!("{e:?}"));
 }
 
 #[test]

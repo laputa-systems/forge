@@ -1,6 +1,6 @@
 //! Tests for the AVX-512 `zmm` data path: `v512` values in `zmm0..zmm14`,
 //! 64-byte spills, 512-bit constants, `vconcat` / `vhalf`, lane-wise
-//! integer and float operations, the SysV and Win64 `__m512` conventions,
+//! integer and float operations, the SysV `__m512` convention,
 //! `vzeroupper`, and the `avx512f` gate.
 //!
 //! Every function is also read back by `llvm-objdump` (when there is one,
@@ -11,13 +11,12 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use forge_codegen::{CodegenContext, CodegenError, CompiledFunction, TargetIsa, Triple, UnwindInfo};
+use forge_codegen::{CodegenContext, CodegenError, CompiledFunction, TargetIsa, Triple};
 use forge_x86_64::X64Isa;
 
 const VZEROUPPER: [u8; 3] = [0xC5, 0xF8, 0x77];
 
 const SYSV: &str = "x86_64-unknown-linux-gnu";
-const WIN64: &str = "x86_64-pc-windows-msvc";
 
 /// The foundation alone: byte and word lanes go through 256-bit halves.
 const F: &str = "target_features \"avx512f\"";
@@ -70,7 +69,7 @@ fn objdump() -> Option<PathBuf> {
     let sysroot = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
     std::fs::read_dir(sysroot.join("lib/rustlib"))
         .ok()?
-        .filter_map(|e| Some(e.ok()?.path().join("bin").join(format!("llvm-objdump{}", std::env::consts::EXE_SUFFIX))))
+        .filter_map(|e| Some(e.ok()?.path().join("bin").join("llvm-objdump")))
         .find(|p| runs(p))
 }
 
@@ -164,27 +163,25 @@ fn expect(tag: &str, cf: &CompiledFunction, want: &[(&str, &str)]) -> Option<Vec
 /// Without `avx512f` every function that touches a `v512` is a clean
 /// `Unsupported` naming the feature, never EVEX code; with it, it compiles.
 #[test]
-fn v512_needs_avx512f_on_every_abi() {
+fn v512_needs_avx512f() {
     let templates = [
         "func @p(v512) -> v512 export {feat} {\nblock0(v0: v512):\n  return v0\n}\n",
         "func @w(i32) -> i32 export {feat} {\nblock0(v0: i32):\n  v1 = splat.i32x16 v0\n  v2 = viadd.i32x16 v1, v1\n  v3 = extractlane.i32x16 v2, 15\n  return v3\n}\n",
         "func @m(i64) export {feat} {\nblock0(p: i64):\n  v0 = load.v512 p\n  store v0, p+64\n  return\n}\n",
         "func @c(i64) -> f64 export {feat} {\nblock0(p: i64):\n  a = load.v256 p\n  b = vconcat a, a\n  c = vfadd.f64x8 b, b\n  d = vreduce_fadd.f64x8 c\n  return d\n}\n",
     ];
-    for triple in [SYSV, WIN64] {
-        for tmpl in templates {
-            for feat in ["target_features \"avx2\"", "target_features \"avx2,fma,f16c,bmi2\""] {
-                let src = tmpl.replace("{feat}", feat);
-                match compile(triple, &src) {
-                    Err(CodegenError::Unsupported(why)) => assert!(why.contains("avx512f"), "{triple} {feat}: {why}"),
-                    other => panic!("{triple} {feat}: expected Unsupported, got {other:?}\n{src}"),
-                }
+    for tmpl in templates {
+        for feat in ["target_features \"avx2\"", "target_features \"avx2,fma,f16c,bmi2\""] {
+            let src = tmpl.replace("{feat}", feat);
+            match compile(SYSV, &src) {
+                Err(CodegenError::Unsupported(why)) => assert!(why.contains("avx512f"), "{feat}: {why}"),
+                other => panic!("{feat}: expected Unsupported, got {other:?}\n{src}"),
             }
-            for feat in [F, FULL] {
-                let src = tmpl.replace("{feat}", feat);
-                let cf = ok(triple, &src);
-                expect(&format!("gate-{}", triple.split('-').nth(2).unwrap()), &cf, &[]);
-            }
+        }
+        for feat in [F, FULL] {
+            let src = tmpl.replace("{feat}", feat);
+            let cf = ok(SYSV, &src);
+            expect("gate-linux", &cf, &[]);
         }
     }
 }
@@ -197,17 +194,14 @@ fn zmm_loads_stores_and_moves() {
     let ir = format!(
         "func @copy(i64, i64) export {F} {{\nblock0(src: i64, dst: i64):\n  a = load.v512 src\n  b = load.v512 src+64\n  store b, dst\n  store a, dst+64\n  return\n}}\n"
     );
-    for triple in [SYSV, WIN64] {
-        let cf = ok(triple, &ir);
-        assert_eq!(count_vzeroupper(&cf.code), 1, "{triple}: one vzeroupper, before ret");
-        expect("copy", &cf, &[("vmovdqu64", "zmmword ptr"), ("vmovdqu64", "+ 0x40]")]);
-    }
+    let cf = ok(SYSV, &ir);
+    assert_eq!(count_vzeroupper(&cf.code), 1, "one vzeroupper, before ret");
+    expect("copy", &cf, &[("vmovdqu64", "zmmword ptr"), ("vmovdqu64", "+ 0x40]")]);
 }
 
 /// 20 `v512` live across a call: more than the 15 allocatable `zmm`, and
 /// none survives the call in a register. Spills are 64-byte unaligned
-/// `vmovups` on the 16-byte aligned stack, never an aligned access, and the
-/// Win64 frame is not realigned.
+/// `vmovups` on the 16-byte aligned stack, never an aligned access.
 #[test]
 fn twenty_live_v512_spill_64_bytes_across_a_call() {
     let mut ir = format!("decl @barrier() import\nfunc @spill20(i64, i64) export {F} {{\nblock0(src: i64, dst: i64):\n");
@@ -220,24 +214,16 @@ fn twenty_live_v512_spill_64_bytes_across_a_call() {
     }
     writeln!(ir, "  store a18, dst\n  return\n}}").unwrap();
 
-    for triple in [SYSV, WIN64] {
-        let cf = ok(triple, &ir);
-        assert!(count_vzeroupper(&cf.code) >= 2, "{triple}: vzeroupper before the call and the return");
-        if triple == WIN64 {
-            assert!(matches!(cf.unwind, UnwindInfo::WindowsX64 { ref record, .. } if !record.is_empty()), "Win64 unwind info");
-        }
-        let Some(lines) = expect("spill20", &cf, &[("vpaddd", "zmm")]) else { continue };
-        let spills: Vec<_> = lines
-            .iter()
-            .filter(|l| l.text.starts_with("vmovups") && l.text.contains("zmmword ptr") && (l.text.contains("[rsp") || l.text.contains("[rbp")))
-            .collect();
-        assert!(spills.len() >= 10, "{triple}: expected 64-byte spills and reloads:\n{}", listing(&lines));
-        let aligned = lines.iter().any(|l| (l.text.starts_with("vmovaps") || l.text.starts_with("vmovdqa")) && l.text.contains("ptr"));
-        assert!(!aligned, "{triple}: aligned vector memory access:\n{}", listing(&lines));
-        if triple == WIN64 {
-            assert!(!lines.iter().any(|l| l.text.starts_with("and") && l.text.contains("rsp")), "Win64 rsp realigned:\n{}", listing(&lines));
-        }
-    }
+    let cf = ok(SYSV, &ir);
+    assert!(count_vzeroupper(&cf.code) >= 2, "vzeroupper before the call and the return");
+    let Some(lines) = expect("spill20", &cf, &[("vpaddd", "zmm")]) else { return };
+    let spills: Vec<_> = lines
+        .iter()
+        .filter(|l| l.text.starts_with("vmovups") && l.text.contains("zmmword ptr") && (l.text.contains("[rsp") || l.text.contains("[rbp")))
+        .collect();
+    assert!(spills.len() >= 10, "expected 64-byte spills and reloads:\n{}", listing(&lines));
+    let aligned = lines.iter().any(|l| (l.text.starts_with("vmovaps") || l.text.starts_with("vmovdqa")) && l.text.contains("ptr"));
+    assert!(!aligned, "aligned vector memory access:\n{}", listing(&lines));
 }
 
 /// `n` `v512` values live at once, each multiplied by the next.
@@ -267,11 +253,9 @@ fn zmm_spills(lines: &[Line]) -> usize {
 fn pressure_beyond_the_vector_registers_without_calls() {
     for (n, features) in [(36, FULL), (18, F)] {
         let ir = pressure(n, features);
-        for triple in [SYSV, WIN64] {
-            let cf = ok(triple, &ir);
-            let Some(lines) = expect("press", &cf, &[("vmulps", "zmm")]) else { continue };
-            assert!(zmm_spills(&lines) > 0, "{triple} {n}: expected a zmm spill:\n{}", listing(&lines));
-        }
+        let cf = ok(SYSV, &ir);
+        let Some(lines) = expect("press", &cf, &[("vmulps", "zmm")]) else { continue };
+        assert!(zmm_spills(&lines) > 0, "{n}: expected a zmm spill:\n{}", listing(&lines));
     }
 }
 
@@ -280,16 +264,14 @@ fn pressure_beyond_the_vector_registers_without_calls() {
 #[test]
 fn pressure_beyond_fifteen_zmm_takes_the_upper_registers() {
     let ir = pressure(18, FULL);
-    for triple in [SYSV, WIN64] {
-        let cf = ok(triple, &ir);
-        let Some(lines) = expect("press-upper", &cf, &[("vmulps", "zmm")]) else { continue };
-        assert_eq!(zmm_spills(&lines), 0, "{triple}: a spill:\n{}", listing(&lines));
-        assert!(
-            lines.iter().any(|l| l.text.starts_with("vmulps") && (16..32).any(|n| l.text.contains(&format!("zmm{n}")))),
-            "{triple}: no upper register:\n{}",
-            listing(&lines)
-        );
-    }
+    let cf = ok(SYSV, &ir);
+    let Some(lines) = expect("press-upper", &cf, &[("vmulps", "zmm")]) else { return };
+    assert_eq!(zmm_spills(&lines), 0, "a spill:\n{}", listing(&lines));
+    assert!(
+        lines.iter().any(|l| l.text.starts_with("vmulps") && (16..32).any(|n| l.text.contains(&format!("zmm{n}")))),
+        "no upper register:\n{}",
+        listing(&lines)
+    );
 }
 
 /// The values a `VEX`-only instruction (`vpblendd`) touches keep to
@@ -449,14 +431,12 @@ fn v512_constants() {
     let full = format!(
         "func @k(i64) export {F} {{\nblock0(p: i64):\n  a = vconst 0x0706050403020100, 0x0f0e0d0c0b0a0908\n  b = vconst 0x1716151413121110, 0x1f1e1d1c1b1a1918\n  c = vconst 0x2726252423222120, 0x2f2e2d2c2b2a2928\n  d = vconst 0x3736353433323130, 0x3f3e3d3c3b3a3938\n  ab = vconcat a, b\n  cd = vconcat c, d\n  v = vconcat ab, cd\n  store v, p\n  return\n}}\n"
     );
-    for triple in [SYSV, WIN64] {
-        let cf = ok(triple, &full);
-        let literal: Vec<u8> = (0..64).collect();
-        let at = cf.code.windows(64).position(|w| w == literal.as_slice()).expect("the 64-byte literal is in the pool");
-        assert_eq!(at % 64, 0, "{triple}: the literal is 64-byte aligned in the function");
-        assert!(cf.align >= 64, "{triple}: the function is 64-byte aligned for its literal");
-        expect("literal", &cf, &[("vmovdqu64", "zmmword ptr [rip")]);
-    }
+    let cf = ok(SYSV, &full);
+    let literal: Vec<u8> = (0..64).collect();
+    let at = cf.code.windows(64).position(|w| w == literal.as_slice()).expect("the 64-byte literal is in the pool");
+    assert_eq!(at % 64, 0, "the literal is 64-byte aligned in the function");
+    assert!(cf.align >= 64, "the function is 64-byte aligned for its literal");
+    expect("literal", &cf, &[("vmovdqu64", "zmmword ptr [rip")]);
 }
 
 /// The lane-wise operations are single EVEX.512 instructions with the
@@ -495,10 +475,8 @@ fn lane_wise_integer_and_float_ops() {
 
     let mut want: Vec<(&str, &str)> = ops.iter().map(|&(_, m)| (m, "zmm")).collect();
     want.extend([("vsqrtps", "zmm"), ("vpsrad", "zmm"), ("vpsllvq", "zmm"), ("vpandnq", "zmm")]);
-    for triple in [SYSV, WIN64] {
-        let cf = ok(triple, &ir);
-        expect("ops", &cf, &want);
-    }
+    let cf = ok(SYSV, &ir);
+    expect("ops", &cf, &want);
 }
 
 /// With AVX512F alone, byte and word lanes split into two 256-bit halves
@@ -574,67 +552,17 @@ fn sysv_m512_in_zmm0_to_7_and_on_the_stack() {
     expect("sysv-callee", &cf, &[("vpxorq", "zmm0"), ("vpternlogq", "0x96")]);
 }
 
-/// Win64: an `__m512` argument goes by reference to a 64-byte aligned
-/// copy, the result comes back in `zmm0`, and `xmm6..xmm15` are saved.
-#[test]
-fn win64_m512_by_reference_and_in_zmm0() {
-    let ir = format!(
-        "decl @consume(v512) -> v512 import\nfunc @w(v512, i64) -> v512 export {F} {{\nblock0(a: v512, p: i64):\n  v0 = load.v512 p\n  v1 = load.v512 p+64\n  v2 = load.v512 p+128\n  v3 = load.v512 p+192\n  v4 = load.v512 p+256\n  v5 = load.v512 p+320\n  v6 = load.v512 p+384\n  v7 = load.v512 p+448\n  r = call @consume(a)\n  s0 = viadd.i32x16 v0, v1\n  s1 = viadd.i32x16 v2, v3\n  s2 = viadd.i32x16 v4, v5\n  s3 = viadd.i32x16 v6, v7\n  s4 = viadd.i32x16 s0, s1\n  s5 = viadd.i32x16 s2, s3\n  s6 = viadd.i32x16 s4, s5\n  out = viadd.i32x16 s6, r\n  return out\n}}\n"
-    );
-    let cf = ok(WIN64, &ir);
-    // The argument is passed in memory, so the call clears the upper halves;
-    // the v512 result in zmm0 does not.
-    assert_eq!(count_vzeroupper(&cf.code), 1, "vzeroupper before the by-reference call only");
-    let UnwindInfo::WindowsX64 { ref record, .. } = cf.unwind else { panic!("expected WindowsX64 unwind info") };
-    let count = record[2] as usize;
-    let (mut i, mut saw_xmm) = (0, false);
-    while i < count {
-        let (op, info) = (record[4 + 2 * i + 1] & 0x0f, record[4 + 2 * i + 1] >> 4);
-        match op {
-            8 => {
-                assert!((6..=15).contains(&info), "unexpected saved xmm{info}");
-                saw_xmm = true;
-                i += 2;
-            }
-            9 => {
-                saw_xmm = true;
-                i += 3;
-            }
-            1 => i += if info == 0 { 2 } else { 3 },
-            _ => i += 1,
-        }
-    }
-    assert!(saw_xmm, "expected UWOP_SAVE_XMM128 for xmm6..15 in {record:02x?}");
-    if let Some(lines) = expect("win64-byref", &cf, &[("vmovdqu64", "zmmword ptr [rdx]")]) {
-        assert!(
-            lines.iter().any(|l| l.text.starts_with("and") && !l.text.contains("rsp") && (l.text.contains("-0x40") || l.text.contains("0xffffffffffffffc0"))),
-            "a 64-byte aligned copy for the by-reference argument:\n{}",
-            listing(&lines)
-        );
-        assert!(!lines.iter().any(|l| l.text.starts_with("and") && l.text.contains("rsp")), "Win64 rsp realigned:\n{}", listing(&lines));
-    }
-
-    // The callee side: the argument is read through its pointer.
-    let callee = format!("func @id(v512) -> v512 export {F} {{\nblock0(a: v512):\n  b = viadd.i64x8 a, a\n  return b\n}}\n");
-    let cf = ok(WIN64, &callee);
-    assert_eq!(count_vzeroupper(&cf.code), 0);
-    expect("win64-callee", &cf, &[("vmovdqu64", "zmmword ptr [rcx]"), ("vpaddq", "zmm0")]);
-}
-
 /// A 512-bit vector after `...` has no SysV convention (LLVM passes it in
-/// memory, GCC refuses it): a clean ABI error. Win64 passes it by reference.
+/// memory, GCC refuses it): a clean ABI error.
 #[test]
 fn variadic_v512_is_an_abi_error_on_sysv() {
     let ir = format!(
         "decl @vf(i64, ... v512) import\nfunc @c(i64) export {F} {{\nblock0(p: i64):\n  v = load.v512 p\n  call @vf(p, v)\n  return\n}}\n"
     );
-    for triple in [SYSV] {
-        match compile(triple, &ir) {
-            Err(CodegenError::Abi(why)) => assert!(why.contains("512"), "{triple}: {why}"),
-            other => panic!("{triple}: expected an ABI error, got {other:?}"),
-        }
+    match compile(SYSV, &ir) {
+        Err(CodegenError::Abi(why)) => assert!(why.contains("512"), "{why}"),
+        other => panic!("expected an ABI error, got {other:?}"),
     }
-    ok(WIN64, &ir);
 }
 
 /// `vzeroupper` after `zmm` code: before a return that is not a `v512`,
@@ -674,11 +602,9 @@ fn v512_through_blocks_and_slots() {
     let ir = format!(
         "func @b(i64, i32) export {F} {{\n  ss0 = slot 64 align 64\nblock0(p: i64, n: i32):\n  a = load.v512 p\n  b = load.v512 p+64\n  z = iconst.i32 0\n  c = icmp ne n, z\n  brif c, block1(a), block2(b)\nblock1(x: v512):\n  y = viadd.i64x8 x, a\n  jump block2(y)\nblock2(w: v512):\n  q = stack_addr ss0\n  store w, q\n  r = load.v512 q\n  store r, p+128\n  return\n}}\n"
     );
-    for triple in [SYSV, WIN64] {
-        let cf = ok(triple, &ir);
-        assert!(count_vzeroupper(&cf.code) >= 1, "{triple}: vzeroupper before ret");
-        expect("blocks", &cf, &[("vpaddq", "zmm"), ("vmovdqu64", "zmmword ptr")]);
-    }
+    let cf = ok(SYSV, &ir);
+    assert!(count_vzeroupper(&cf.code) >= 1, "vzeroupper before ret");
+    expect("blocks", &cf, &[("vpaddq", "zmm"), ("vmovdqu64", "zmmword ptr")]);
 }
 
 /// The AVX-512 pseudo-ops that take or produce an opmask: the mask goes

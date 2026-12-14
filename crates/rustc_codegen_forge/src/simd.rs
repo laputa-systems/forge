@@ -429,7 +429,7 @@ fn wide_vector_simd_enabled() -> bool {
 
 /// `FORGE_NO_V256=1` disables native 256-bit `Type::V256` emission inside
 /// function bodies and falls back to 128-bit chunks (for A/B parity checks),
-/// while keeping `Type::V256` at ABI boundaries where the C/SysV/Win64 ABI
+/// while keeping `Type::V256` at ABI boundaries where the C/SysV ABI
 /// requires `ymm`.
 pub(crate) fn v256_allowed() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -474,7 +474,7 @@ pub(crate) fn v256_avx2_enabled(fx: &FunctionCx<'_, '_, '_>) -> bool {
 /// `FORGE_NO_V512=1` disables native 512-bit `Type::V512` emission inside
 /// function bodies, which keep the 128- and 256-bit lowering they had
 /// before (for A/B parity checks), while keeping `Type::V512` at ABI
-/// boundaries where the SysV and Win64 conventions put an `__m512` in a
+/// boundaries where the SysV convention puts an `__m512` in a
 /// `zmm` register.
 pub(crate) fn v512_allowed() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -6088,7 +6088,7 @@ const X86_KEPT: &[X86KeptFeature] = &[
     // Extensions exposed by default (`FORGE_X86_EXPOSE` without `ext` masks
     // them). Every `core::arch` intrinsic and instruction of theirs is lowered:
     // * CMPXCHG16B: `core::arch::x86_64::cmpxchg16b` (`lock cmpxchg16b`, see
-    //   `sysv_compare_exchange_128` and `win64_compare_exchange_128`) and
+    //   `sysv_compare_exchange_128`) and
     //   inline assembly (`portable-atomic`);
     // * MOVBE and ERMSB: no intrinsics; inline assembly (`movbe`, `rep movsb`)
     //   goes to the assembler as written;
@@ -6440,18 +6440,9 @@ pub(crate) fn codegen_xgetbv<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, operands: 
 fn x86_sys_call(fx: &mut FunctionCx<'_, '_, '_>, name: &str, ops: &str, args: &[Value], returns: &[Type]) -> Option<Value> {
     let sym = format!("__forge_sys_{name}");
     if !fx.mcx.asm.iter().any(|(n, _)| *n == sym) {
-        let win64 = crate::is_win64(&fx.tcx.sess.target);
-        let (p, start, end) = if win64 {
-            ("rcx", "\t.seh_endprologue\n", "")
-        } else {
-            ("rdi", "\t.cfi_startproc\n", "\t.cfi_endproc\n")
-        };
-        let q = if win64 { "rdx" } else { "rsi" };
-        let ops = ops.replace("{p}", p).replace("{q}", q);
-        let w = format!("\t.intel_syntax noprefix\n{start}{ops}\tret\n{end}\t.att_syntax prefix\n");
-        let text = if win64 {
-            format!("\t.section .text${sym},\"xr\"\n\t.linkonce discard\n\t.globl {sym}\n\t.p2align 4\n\t.seh_proc {sym}\n{sym}:\n{w}\n\t.seh_endproc\n")
-        } else if fx.tcx.sess.target.is_like_darwin {
+        let ops = ops.replace("{p}", "rdi").replace("{q}", "rsi");
+        let w = format!("\t.intel_syntax noprefix\n\t.cfi_startproc\n{ops}\tret\n\t.cfi_endproc\n\t.att_syntax prefix\n");
+        let text = if fx.tcx.sess.target.is_like_darwin {
             format!("\t.section __TEXT,__text,regular,pure_instructions\n\t.globl _{sym}\n\t.private_extern _{sym}\n\t.weak_definition _{sym}\n\t.p2align 4\n_{sym}:\n{w}")
         } else {
             format!("\t.section .text.{sym},\"axG\",@progbits,{sym},comdat\n\t.weak {sym}\n\t.hidden {sym}\n\t.type {sym},@function\n\t.p2align 4\n{sym}:\n{w}\t.size {sym}, .-{sym}\n")
@@ -10588,7 +10579,6 @@ mod x86_cpuid_tests {
     /// native AES-NI / SHA-NI / CRC32C lowering compiled with Forge.
     ///
     /// Runs natively on x86-64 Linux.
-    #[cfg(unix)]
     #[test]
     fn x86_cpuid_aes_sha_crc32_end_to_end() {
         use std::path::PathBuf;

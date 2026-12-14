@@ -15,15 +15,10 @@ forge-ir.workspace = true
 smallvec.workspace = true
 rustc-hash.workspace = true
 object = { workspace = true, features = ["read_core", "archive"] }
+blake3 = "1"
 
 [dev-dependencies]
 forge-interp = { path = "../forge-interp" }
-
-[target.'cfg(not(windows))'.dependencies]
-blake3 = "1"
-
-[target.'cfg(windows)'.dependencies]
-blake3 = { version = "1", features = ["pure"] }
 
 [package.metadata.rust-analyzer]
 rustc_private = true
@@ -32,7 +27,3 @@ rustc_private = true
 default = ["backend"]
 # Link the real Forge backend. Disable to type-check the frontend alone.
 backend = ["dep:forge", "dep:forge-wasm"]
-
-[target.'cfg(all(windows, target_arch = "x86_64", target_env = "gnu"))'.build-dependencies]
-object = { workspace = true, features = ["read_core", "archive", "unaligned"] }
-ar_archive_writer = "0.5"

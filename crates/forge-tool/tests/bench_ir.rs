@@ -1,7 +1,6 @@
 //! `forge bench` on a `.fir` file benchmarks the code generator, wherever
 //! the file is on the command line.
 
-#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

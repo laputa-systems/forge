@@ -80,8 +80,6 @@ impl LowerCtx {
 /// Reusable lowering state and output.
 #[derive(Default)]
 pub struct LowerCtx {
-    pub win64: bool,
-    pub msvc: bool,
     /// Function target features enable AVX (`+avx` or higher).
     pub avx: bool,
     /// Function target features enable AVX2 (`+avx2` or higher).
@@ -196,12 +194,6 @@ pub struct LowerCtx {
     /// The stack-protector canary slot (`forge_codegen::stack_protect`):
     /// the frame layout puts it above every other slot.
     pub canary_slot: Option<u32>,
-    /// The function is an MSVC funclet (`forge_codegen::wineh::outline`):
-    /// its calls are never tail calls.
-    pub funclet: bool,
-    /// A catch funclet returns in rax the address where its parent
-    /// continues: a landing of this function ([`crate::LANDING_MARK`]).
-    pub landing_of: Option<forge_ir::FuncId>,
     // scratch
     cur: Vec<MInst>,
     rev: Vec<MInst>,
@@ -488,7 +480,6 @@ impl<'a> Lower<'a> {
         // System V variadic definition is allocated up front.
         c.va_area = None;
         if f.sig.variadic_from.is_some()
-            && !crate::abi::uses_win64(&f.sig, c.win64)
             && f.layout_insts().any(|(_, i)| matches!(f.inst(i), InstData::VariadicStart))
         {
             c.extra_slots.push((crate::abi::VA_LIST_OFFSET as u32 + 24, 16));
@@ -1179,27 +1170,10 @@ impl<'a> Lower<'a> {
         if let Some(&InstData::StackAddr { slot, offset }) = self.f.value_inst_data(v) {
             self.consume(v);
             let r = self.new_int();
-            self.stack_addr(r, slot, offset);
+            self.emit(MInst::StackAddr { rd: r, slot: slot.0, off: offset });
             return r;
         }
         self.vreg(v)
-    }
-
-    /// Win64 keeps rsp fixed for SEH. Round the address inside an oversized
-    /// slot when the requested alignment exceeds the ABI stack alignment.
-    fn stack_addr(&mut self, rd: Reg, slot: forge_ir::StackSlot, off: i32) {
-        let align = self.f.slots[slot.index()].align;
-        if !self.c.win64 || align <= 16 {
-            self.emit(MInst::StackAddr { rd, slot: slot.0, off });
-            return;
-        }
-        let base = self.new_int();
-        self.emit(MInst::StackAddr { rd: base, slot: slot.0, off: (align - 16) as i32 });
-        let aligned = if off == 0 { rd } else { self.new_int() };
-        self.emit(MInst::AluImm { op: AluOp::And, sz: Sz::Q, flags: false, rd: aligned, rn: base, imm: (align as i32).wrapping_neg() });
-        if off != 0 {
-            self.emit(MInst::Lea { sz: Sz::Q, rd, mem: AMode::Base { base: aligned, disp: off } });
-        }
     }
 
     #[inline]
@@ -1498,17 +1472,8 @@ impl<'a> Lower<'a> {
     /// signature parameter covers two consecutive (lo, hi) block params.
     fn lower_params(&mut self) -> R<()> {
         let f = self.f;
-        let abi = classify(&f.sig, &[], self.c.win64)?;
-        let win64 = crate::abi::uses_win64(&f.sig, self.c.win64);
-        if win64 && f.sig.variadic_from.is_some() {
-            // The home area holds one 8-byte slot per argument position, and an
-            // i128 takes two: start at the first variadic position, not at the
-            // parameter index.
-            let (_, first) = crate::abi::variadic_home(&f.sig, self.c.win64)?;
-            for (i, &reg) in crate::abi::WIN_ARGS.iter().enumerate().skip(first as usize) {
-                self.emit(MInst::Store { op: StoreOp::Q64, rs: rr(reg), mem: AMode::InArg { off: 8 * i as i32 } });
-            }
-        } else if let Some(slot) = self.c.va_area {
+        let abi = classify(&f.sig, &[])?;
+        if let Some(slot) = self.c.va_area {
             self.save_sysv_varargs(&abi, slot);
         }
         let entry = f.entry_block().unwrap();
@@ -1518,11 +1483,10 @@ impl<'a> Lower<'a> {
         for (k, loc) in abi.args.iter().copied().enumerate() {
             let Some(&lo) = params.get(pi) else { return Err(mismatch()) };
             let (slots, n): ([(ArgLoc, Value); 2], usize) = match loc {
-                ArgLoc::RegPair(..) | ArgLoc::RegStack(..) | ArgLoc::StackPair(_) => {
+                ArgLoc::RegPair(..) | ArgLoc::StackPair(_) => {
                     let Some(&hi) = params.get(pi + 1) else { return Err(mismatch()) };
                     let (first, second) = match loc {
                         ArgLoc::RegPair(a, b) => (ArgLoc::Reg(a), ArgLoc::Reg(b)),
-                        ArgLoc::RegStack(a, off) => (ArgLoc::Reg(a), ArgLoc::Stack(off)),
                         ArgLoc::StackPair(off) => (ArgLoc::Stack(off), ArgLoc::Stack(off + 8)),
                         _ => unreachable!(),
                     };
@@ -1540,19 +1504,6 @@ impl<'a> Lower<'a> {
                 }
                 let ty = self.ty(p);
                 let rd = if used { self.vreg(p) } else { sret.unwrap() };
-                if win64 && ty.is_vector() {
-                    let ptr = match l {
-                        ArgLoc::Reg(p) => rr(p),
-                        ArgLoc::Stack(off) => {
-                            let ptr = self.new_int();
-                            self.emit(MInst::Load { op: LoadOp::Q64, rd: ptr, mem: AMode::InArg { off: off as i32 } });
-                            ptr
-                        }
-                        _ => unreachable!(),
-                    };
-                    self.emit(MInst::Load { op: load_op(ty), rd, mem: AMode::Base { base: ptr, disp: 0 } });
-                    continue;
-                }
                 match l {
                     ArgLoc::Reg(preg) => self.emit(copy_inst(ty, rd, Reg::preg(preg))),
                     ArgLoc::StackValue { off, .. } => {
@@ -1703,7 +1654,7 @@ impl<'a> Lower<'a> {
                     InstData::CallIndirect { sig, .. } => &f.sigs[sig.index()],
                     _ => unreachable!(),
                 };
-                let rets = self.ret_regs(&classify(sig, &[], self.c.win64)?)?;
+                let rets = self.ret_regs(&classify(sig, &[])?)?;
                 self.emit_call_results(call, &rets);
                 let a0 = self.c.args_pool.len() as u32;
                 for k in 0..normal.args.len() {
@@ -1730,7 +1681,7 @@ impl<'a> Lower<'a> {
     /// Moves the results into their ABI registers and returns.
     fn emit_return(&mut self, vals: &[RetArg]) -> R<()> {
         let f = self.f;
-        let abi = classify(&f.sig, &[], self.c.win64)?;
+        let abi = classify(&f.sig, &[])?;
         let mut uses = PRegSet::EMPTY;
         let mut moves: SmallVec<[(Reg, Reg, Type); 4]> = SmallVec::new();
         let mut vi = 0;
@@ -1770,12 +1721,6 @@ impl<'a> Lower<'a> {
             moves.push((rr(RAX), s, Type::I64));
             uses.insert(RAX);
         }
-        if let Some(func) = self.c.landing_of {
-            let rd = self.new_int();
-            self.emit(MInst::SymbolAddr { rd, target: RelocTarget::Func(func), offset: crate::LANDING_MARK, got: false });
-            moves.push((rr(RAX), rd, Type::I64));
-            uses.insert(RAX);
-        }
         for (p, r, ty) in moves {
             self.emit(copy_inst(ty, p, r));
         }
@@ -1790,7 +1735,7 @@ impl<'a> Lower<'a> {
     /// back: so does a callee it passes the pointer on to as the callee's own.
     fn tail_call_candidate(&self, ret: Inst, ret_args: ValueList) -> Option<Inst> {
         let f = self.f;
-        if self.c.funclet || self.c.canary_slot.is_some() || crate::no_tail_calls() {
+        if self.c.canary_slot.is_some() || crate::no_tail_calls() {
             return None;
         }
         let block = Block::new(self.cur_block as usize);
@@ -1810,10 +1755,6 @@ impl<'a> Lower<'a> {
                 let sig = match forge_codegen::legalize::func_id_libcall(callee) {
                     Some(lc) => {
                         lib_sig = forge_codegen::legalize::libcall_signature(lc);
-                        // The Win64 wide runtime adapter needs temporaries in this frame.
-                        if self.c.win64 && lib_sig.params.iter().chain(&lib_sig.returns).any(|p| p.ty == Type::I128) {
-                            return None;
-                        }
                         &lib_sig
                     }
                     None => {
@@ -1829,16 +1770,7 @@ impl<'a> Lower<'a> {
             InstData::CallIndirect { sig, args, .. } => (&f.sigs[sig.index()], args),
             _ => return None,
         };
-        // A Win64 void wrapper may discard a scalar return in a volatile
-        // register. Both functions must still agree on hidden sret operands.
-        let win64 = crate::abi::uses_win64(sig, self.c.win64);
-        if win64 != crate::abi::uses_win64(&f.sig, self.c.win64) {
-            return None;
-        }
-        let discarded = win64 && f.sig.returns.is_empty() && self.c.sret.is_none()
-            && sig.params.iter().all(|p| p.purpose != ArgPurpose::StructReturn)
-            && sig.returns.len() == 1 && sig.returns[0].ty.is_int() && sig.returns[0].ty.bits() <= 64;
-        if sig.variadic_from.is_some() || (!discarded && sig.returns != f.sig.returns) {
+        if sig.variadic_from.is_some() || sig.returns != f.sig.returns {
             return None;
         }
         let strip_nonnull = |mut v: Value| {
@@ -1855,9 +1787,7 @@ impl<'a> Lower<'a> {
         };
         let results: SmallVec<[Value; 2]> = f.inst_results(call).collect();
         let ret_vals = f.list(ret_args);
-        if !discarded
-            && (ret_vals.len() != results.len() || !ret_vals.iter().zip(&results).all(|(&a, &r)| strip_nonnull(a) == r))
-        {
+        if ret_vals.len() != results.len() || !ret_vals.iter().zip(&results).all(|(&a, &r)| strip_nonnull(a) == r) {
             return None;
         }
         let nflat: usize = sig.params.iter().map(|p| if p.ty == Type::I128 { 2 } else { 1 }).sum();
@@ -1874,15 +1804,9 @@ impl<'a> Lower<'a> {
                 return None;
             }
         }
-        let abi = classify(sig, &[], self.c.win64).ok()?;
+        let abi = classify(sig, &[]).ok()?;
         let in_regs = |l: &ArgLoc| matches!(l, ArgLoc::Reg(_) | ArgLoc::RegPair(..));
-        // A Win64 tail call inherits the caller's 32-byte home area. A vector
-        // argument would point into a temporary in the departing frame.
-        let home_size = if win64 { 32 } else { 0 };
-        if win64 && sig.params.iter().any(|p| p.ty.is_vector()) {
-            return None;
-        }
-        if abi.stack_size != home_size || !abi.args.iter().all(in_regs) || !abi.rets.iter().all(in_regs) {
+        if abi.stack_size != 0 || !abi.args.iter().all(in_regs) || !abi.rets.iter().all(in_regs) {
             return None;
         }
         if self.c.has_stack_addr && forge_codegen::tail_call::stack_addr_escapes_to_tail_call(f, self.decls, block, call) {

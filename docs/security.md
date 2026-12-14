@@ -86,8 +86,6 @@ The prologue stores the guard in a canary slot placed above every other slot. Ea
 |---|---|---|
 | Darwin (both architectures), Linux AArch64 | `__stack_chk_guard` (through the GOT) | `__stack_chk_fail` |
 | Linux x86-64 | `%fs:0x28` | `__stack_chk_fail` |
-| Windows MSVC | `__security_cookie` | `__security_check_cookie` |
-| MinGW | `__stack_chk_guard` | `__stack_chk_fail` |
 
 `tests/run_stack_protector.sh` builds a program with an unchecked copy into a stack buffer for each mode. In bounds it runs, and past the buffer it aborts in `__stack_chk_fail`. The implementation is in `crates/forge-codegen/src/stack_protect.rs`.
 

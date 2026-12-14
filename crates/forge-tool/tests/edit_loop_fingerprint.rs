@@ -9,7 +9,6 @@
 //!   `--unwind`, `--no-host-macros`, the plugin's settings, plain `cargo`.
 //! - A build for this machine and a cross build (`--target`) share the
 //!   host code cargo compiles for both, as plain cargo's do.
-#![cfg(unix)]
 
 use std::collections::BTreeSet;
 use std::fs;

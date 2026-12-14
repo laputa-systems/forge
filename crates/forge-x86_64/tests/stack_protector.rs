@@ -75,19 +75,6 @@ fn linux_reads_the_guard_from_the_thread_control_block() {
 }
 
 #[test]
-fn windows_msvc_uses_the_security_cookie() {
-    let cf = compile("x86_64-pc-windows-msvc", &buffer_ir("all"), "buf");
-    assert!(fs_guard_loads(&cf.code).is_empty());
-    assert_eq!(relocs_to(&cf, LibCall::SecurityCookie), [RelocKind::X86PcRel32, RelocKind::X86PcRel32]);
-    assert_eq!(branch_opcode(&cf, RelocTarget::LibCall(LibCall::SecurityCheckCookie)), [0xe8]);
-    assert!(relocs_to(&cf, LibCall::StackChkFail).is_empty());
-    // MinGW: `__stack_chk_guard` / `__stack_chk_fail` from its runtime.
-    let gnu = compile("x86_64-pc-windows-gnu", &buffer_ir("all"), "buf");
-    assert_eq!(relocs_to(&gnu, LibCall::StackChkGuard), [RelocKind::X86PcRel32, RelocKind::X86PcRel32]);
-    assert_eq!(branch_opcode(&gnu, RelocTarget::LibCall(LibCall::StackChkFail)), [0xe8]);
-}
-
-#[test]
 fn unprotected_functions_are_unchanged() {
     let cf = compile("x86_64-unknown-linux-gnu", &buffer_ir("none"), "buf");
     assert!(fs_guard_loads(&cf.code).is_empty());

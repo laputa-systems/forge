@@ -61,7 +61,6 @@ const LIBCALLS: &[LibCall] = &[
     // and the failure handlers.
     LibCall::StackChkGuard,
     LibCall::StackChkFail,
-    LibCall::SecurityCheckCookie,
 ];
 
 /// The reserved function id standing for a runtime-library call.
@@ -87,15 +86,11 @@ pub fn libcall_signature(lc: LibCall) -> Signature {
         LibCall::FixSfTi | LibCall::FixUnsSfTi => Signature::new(&[F32], &[I128]),
         LibCall::FloatTiDf | LibCall::FloatUnTiDf => Signature::new(&[I128], &[F64]),
         LibCall::FloatTiSf | LibCall::FloatUnTiSf => Signature::new(&[I128], &[F32]),
-        // A variable or probe helper, never called through the legalizer.
-        LibCall::WinTlsIndex | LibCall::WinChkstk | LibCall::WinChkstkMsvc => Signature::default(),
         // Called by the TLS code sequence only.
         LibCall::TlsGetAddr => Signature::new(&[I64], &[I64]),
         // The guard-load pseudo-call (`stack_protect::GUARD_CALL`).
         LibCall::StackChkGuard => Signature::new(&[], &[I64]),
         LibCall::StackChkFail => Signature::new(&[], &[]),
-        LibCall::SecurityCheckCookie => Signature::new(&[I64], &[]),
-        LibCall::SecurityCookie => Signature::default(),
     }
 }
 

@@ -14,7 +14,7 @@
 //! hand, so a target that is already built costs a fingerprint check. What
 //! the build left is then copied, stripped and packed:
 //!
-//! * `<name>-<version>-<triple>.tar.gz`, or `.zip` for Windows: the binaries,
+//! * `<name>-<version>-<triple>.tar.gz` (`.zip` with `--format zip`): the binaries,
 //!   and the package's `README*` and license files (and the readme and
 //!   license file the manifest names), in a directory of the archive's name;
 //! * for WebAssembly, the bare `<bin>-<version>-<triple>.wasm`;
@@ -65,7 +65,7 @@ options:
   -o, --out-dir <DIR>  where the archives go (default: dist)
   --profile <PROF>     the profile to build (default: release)
   --version <VER>      the version in the archive names (default: the package's)
-  --format <FMT>       auto: .zip for Windows, the bare .wasm for WebAssembly, else .tar.gz;
+  --format <FMT>       auto: the bare .wasm for WebAssembly, else .tar.gz;
                        none: the bare binaries
   --no-strip           keep the symbols and debug info of the binaries
   --checksums          also write <artifact>.sha256 next to each artifact
@@ -82,11 +82,10 @@ passes a value that starts with `-`.
 targets:
   macos / macos-arm64, linux-x64 / linux-x64-musl (musl), linux-arm64 / linux-arm64-musl (musl),
   linux-x64-gnu, linux-arm64-gnu,
-  windows / windows-x64 / windows-msvc (msvc), windows-gnu,
   wasm / wasm32 (wasm32-unknown-unknown), wasi / wasip1 (wasm32-wasip1),
   wasip2 (wasm32-wasip2, a component),
   linux / linux-musl / linux-gnu (the host's architecture), host,
-  all-desktop (macos-arm64, linux-x64, linux-arm64, windows-x64)
+  all-desktop (macos-arm64, linux-x64, linux-arm64)
 
 [package.metadata.forge.dist] (or [workspace.metadata.forge.dist]) in Cargo.toml:
   targets = [\"all-desktop\", \"wasi\"]   format = \"auto\"   out-dir = \"dist\"
@@ -119,16 +118,12 @@ const ALIASES: &[(&str, &[&str])] = &[
     ("linux-x64-musl", &[LINUX_X64_MUSL]),
     ("linux-arm64-gnu", &[LINUX_ARM64_GNU]),
     ("linux-x64-gnu", &[LINUX_X64_GNU]),
-    ("windows", &[wrapper::WINDOWS_MSVC]),
-    ("windows-x64", &[wrapper::WINDOWS_MSVC]),
-    ("windows-msvc", &[wrapper::WINDOWS_MSVC]),
-    ("windows-gnu", &[wrapper::WINDOWS_GNU]),
     ("wasm", &[WASM]),
     ("wasm32", &[WASM]),
     ("wasi", &[WASI]),
     ("wasip1", &[WASI]),
     ("wasip2", &[WASIP2]),
-    ("all-desktop", &[MACOS_ARM64, LINUX_X64_MUSL, LINUX_ARM64_MUSL, wrapper::WINDOWS_MSVC]),
+    ("all-desktop", &[MACOS_ARM64, LINUX_X64_MUSL, LINUX_ARM64_MUSL]),
 ];
 
 /// Short names without an architecture: the host's.
@@ -184,7 +179,7 @@ struct Target {
 }
 
 impl Target {
-    /// The target for what the archive depends on (its format, the `.exe` of
+    /// The target for what the archive depends on (its format, the suffix of
     /// its binaries): what the target is, not what its file is called.
     fn kind(&self) -> String {
         target_kind(&self.triple, &self.label)
@@ -246,19 +241,13 @@ fn resolve_targets(specs: &[String], resolver: &Resolver) -> Result<Vec<Target>,
 // What follows reads the target itself: a triple, or for a specification
 // what its file says. The name of the file says nothing.
 
-fn is_windows(triple: &str) -> bool {
-    triple.contains("-windows")
-}
-
 fn is_wasm(triple: &str) -> bool {
     triple.starts_with("wasm32") || triple.starts_with("wasm64")
 }
 
 /// What the target adds to the name of a binary.
 fn exe_suffix(triple: &str) -> &'static str {
-    if is_windows(triple) {
-        ".exe"
-    } else if is_wasm(triple) {
+    if is_wasm(triple) {
         ".wasm"
     } else {
         ""
@@ -297,7 +286,6 @@ impl Format {
     /// What `auto` means for a target.
     fn for_target(self, triple: &str) -> Format {
         match self {
-            Format::Auto if is_windows(triple) => Format::Zip,
             Format::Auto if is_wasm(triple) => Format::Raw,
             Format::Auto => Format::TarGz,
             format => format,
@@ -563,7 +551,7 @@ impl Project {
 }
 
 /// Adds `doc` to `docs`, unless one of its names (also by case: one file where
-/// the archive is unpacked on macOS or Windows) is already there. `replace`
+/// the archive is unpacked on macOS) is already there. `replace`
 /// says whether `doc` may take the place of one there: what the manifest
 /// names does, so that a `readme = "docs/README.md"` is the archive's
 /// `README.md` rather than a name no archive can have twice. Otherwise `what`
@@ -619,26 +607,17 @@ struct Doc {
     path: PathBuf,
 }
 
-/// Whether `name` can be a file of an archive, on every system that unpacks
-/// it: one component, no separator of any system, and a name Windows can
-/// make too (no `<>:"|?*`, no trailing dot or space, not a device name).
+/// Whether `name` can be a file of an archive, on every filesystem it is
+/// unpacked on: one component, and a name exFAT can hold too (no `\<>:"|?*`,
+/// no trailing dot or space).
 fn entry_name(name: &str) -> Result<(), String> {
-    // Windows ignores the case of a name and the extension of a device name:
-    // `con.txt` is `CON`, and `COM1.log` is `COM1`. It reads the superscript
-    // digits as digits too.
-    const DEVICES: [&str; 28] = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
-        "LPT7", "LPT8", "LPT9", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
-    ];
-    let stem = name.split('.').next().unwrap_or_default().trim_end_matches([' ', '.']);
     let wrong = name.is_empty()
         || name == "."
         || name == ".."
         || name.contains(['/', '\\'])
         || name.chars().any(char::is_control)
         || name.contains(['<', '>', ':', '"', '|', '?', '*'])
-        || name.ends_with(['.', ' '])
-        || DEVICES.iter().any(|d| d.eq_ignore_ascii_case(stem));
+        || name.ends_with(['.', ' ']);
     if wrong { Err(format!("`{}` cannot be the name of a file in an archive", name.escape_debug())) } else { Ok(()) }
 }
 
@@ -653,11 +632,10 @@ fn name_component(what: &str, value: &str) -> Result<(), String> {
 /// once every symbolic link is followed. `root` is that directory, resolved.
 fn include_doc(dir: &Path, root: &Path, include: &str) -> Result<Doc, String> {
     let refused = |why: &str| format!("metadata.forge.dist: include `{include}`: {why}");
-    let drive = include.as_bytes().get(1) == Some(&b':') && include.as_bytes()[0].is_ascii_alphabetic();
-    if include.is_empty() || drive || include.starts_with(['/', '\\']) || Path::new(include).is_absolute() {
+    if include.is_empty() || Path::new(include).is_absolute() {
         return Err(refused("not a path from the package's directory"));
     }
-    if include.split(['/', '\\']).any(|part| part == "..") {
+    if include.split('/').any(|part| part == "..") {
         return Err(refused("`..` leaves the package's directory"));
     }
     let path = dir.join(include);
@@ -681,11 +659,7 @@ fn include_doc(dir: &Path, root: &Path, include: &str) -> Result<Doc, String> {
 /// the one that is packed.
 fn named_doc(dir: &Path, workspace_root: &Path, key: &str, path: &str) -> Result<Doc, String> {
     let refused = |why: String| format!("the manifest's `{key}` = `{path}`: {why}");
-    let wrong = path.is_empty()
-        || (path.len() >= 2 && path.as_bytes()[1] == b':' && path.as_bytes()[0].is_ascii_alphabetic())
-        || path.starts_with(['/', '\\'])
-        || Path::new(path).is_absolute();
-    if wrong {
+    if path.is_empty() || Path::new(path).is_absolute() {
         return Err(refused("not a path from the package's directory".into()));
     }
     // `..` is allowed here, unlike in `include_doc`: it is how cargo writes an
@@ -985,9 +959,6 @@ impl Plan {
             for name in &t.outputs {
                 s += &format!("     package: {} ({})\n", self.out_dir.join(name).display(), t.format.name());
             }
-            if wrapper::is_experimental_windows(&t.triple) && !t.native {
-                s += &format!("     note:    {}\n", wrapper::WINDOWS_OPT_IN);
-            }
             if t.std_missing {
                 s += &format!("     note:    the toolchain has no standard library for it: rustup target add {}\n", t.triple);
             }
@@ -1262,13 +1233,10 @@ fn write_atomic(path: &Path, data: &[u8], executable: bool) -> Result<(), String
             Err(e) => return Err(err(e)),
         };
         let written = file.write_all(data);
-        #[cfg(unix)]
         let written = written.and_then(|()| {
             use std::os::unix::fs::PermissionsExt;
             if executable { file.set_permissions(fs::Permissions::from_mode(0o755)) } else { Ok(()) }
         });
-        #[cfg(not(unix))]
-        let _ = executable;
         drop(file);
         return written.and_then(|()| fs::rename(&tmp, path)).map_err(|e| {
             let _ = fs::remove_file(&tmp);
@@ -1286,7 +1254,6 @@ fn write_atomic(path: &Path, data: &[u8], executable: bool) -> Result<(), String
 struct OutLock {
     file: fs::File,
     /// Only Unix removes the file on drop.
-    #[cfg(unix)]
     path: PathBuf,
 }
 
@@ -1302,7 +1269,6 @@ impl OutLock {
             let mut options = fs::File::options();
             options.read(true).write(true).create(true).truncate(false);
             // A symbolic link planted since the check is not followed.
-            #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
             let file = options.open(&path).map_err(err)?;
             file.lock().map_err(err)?;
@@ -1313,31 +1279,22 @@ impl OutLock {
             }
             return Ok(OutLock {
                 file,
-                #[cfg(unix)]
                 path,
             });
         }
     }
 
     /// Is `file` the one at `path`? Only Unix removes the file on drop.
-    #[cfg(unix)]
     fn still_named(file: &fs::File, path: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
         matches!((file.metadata(), fs::symlink_metadata(path)), (Ok(ours), Ok(there)) if ours.dev() == there.dev() && ours.ino() == there.ino())
-    }
-
-    #[cfg(not(unix))]
-    fn still_named(_: &fs::File, _: &Path) -> bool {
-        true
     }
 }
 
 impl Drop for OutLock {
     fn drop(&mut self) {
         // Removed while it is locked: whoever waits on it sees that the
-        // name is free and takes a new file. Windows does not remove an
-        // open file; the empty file stays.
-        #[cfg(unix)]
+        // name is free and takes a new file.
         let _ = fs::remove_file(&self.path);
         let _ = self.file.unlock();
     }
@@ -1421,7 +1378,7 @@ struct Stripper {
 
 impl Stripper {
     fn new(tc: &Toolchain) -> Result<Stripper, String> {
-        let name = format!("llvm-strip{}", std::env::consts::EXE_SUFFIX);
+        let name = "llvm-strip";
         let bundled = tc.sysroot().join("lib/rustlib").join(tc.host()).join("bin").join(name);
         let tmp = PrivateDir::new("dist").map_err(|e| format!("temporary directory: {e}"))?;
         Ok(Stripper { bundled: bundled.is_file().then_some(bundled), host: tc.host().to_string(), tmp })
@@ -1430,10 +1387,6 @@ impl Stripper {
     /// The stripped bytes of `binary`, which stays as it is. `None` for a
     /// target with nothing to strip.
     fn strip(&self, binary: &Path, triple: &str) -> Option<Result<Vec<u8>, String>> {
-        // MSVC keeps the symbols in a .pdb next to the executable.
-        if triple.ends_with("-windows-msvc") {
-            return None;
-        }
         let mut tools: Vec<PathBuf> = self.bundled.iter().cloned().collect();
         tools.push("llvm-strip".into());
         // The system's strip only knows the system's own binaries.
@@ -1536,8 +1489,8 @@ fn publish(out_dir: &Path, packed: &[Packed], sidecars: bool) -> Result<Vec<Arti
 }
 
 /// The entries of an archive: its directory, the binaries by name, the
-/// documents. Two files of one name (also by their case: one file on macOS
-/// and Windows) would be one that hides the other.
+/// documents. Two files of one name (also by their case: one file on macOS)
+/// would be one that hides the other.
 fn archive_entries(root: &str, mut files: Vec<(String, Vec<u8>)>, docs: Vec<(String, Vec<u8>)>) -> Result<Vec<Entry>, String> {
     files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut entries = vec![Entry { path: root.to_string(), data: Vec::new(), mode: 0o755, dir: true }];
@@ -1693,7 +1646,7 @@ impl Host {
 
     /// Whether `triple` is a target of rustc, or a target specification.
     fn known(&self, triple: &str) -> bool {
-        if FORGE_TARGETS.contains(&triple) || wrapper::is_experimental_windows(triple) {
+        if FORGE_TARGETS.contains(&triple) {
             return true;
         }
         if triple.ends_with(".json") {
@@ -1887,7 +1840,7 @@ mod tests {
 
     /// rustc's targets, for the tests: Forge's own.
     fn known(triple: &str) -> bool {
-        FORGE_TARGETS.contains(&triple) || wrapper::is_experimental_windows(triple) || triple == "riscv64gc-unknown-linux-gnu"
+        FORGE_TARGETS.contains(&triple) || triple == "riscv64gc-unknown-linux-gnu"
     }
 
     fn on(host: &'static str, specs: &[&str]) -> Result<Vec<String>, String> {
@@ -1911,10 +1864,6 @@ mod tests {
             ("linux-x64-musl", &["x86_64-unknown-linux-musl"]),
             ("linux-arm64-gnu", &["aarch64-unknown-linux-gnu"]),
             ("linux-x64-gnu", &["x86_64-unknown-linux-gnu"]),
-            ("windows-x64", &["x86_64-pc-windows-msvc"]),
-            ("windows-msvc", &["x86_64-pc-windows-msvc"]),
-            ("windows", &["x86_64-pc-windows-msvc"]),
-            ("windows-gnu", &["x86_64-pc-windows-gnu"]),
             ("wasm", &["wasm32-unknown-unknown"]),
             ("wasm32", &["wasm32-unknown-unknown"]),
             ("wasi", &["wasm32-wasip1"]),
@@ -1922,7 +1871,7 @@ mod tests {
             ("wasip2", &["wasm32-wasip2"]),
             (
                 "all-desktop",
-                &["aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-msvc"],
+                &["aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"],
             ),
         ];
         for (alias, triples) in expected {
@@ -1936,8 +1885,7 @@ mod tests {
     #[test]
     fn the_help_names_every_target() {
         // A name resolve_spec takes and --help does not show is a name only
-        // the source knows: `windows` is MSVC, not the GNU target a Windows
-        // user with MinGW might expect.
+        // the source knows.
         let named = |name: &str| HELP.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|word| word == name);
         for name in ALIASES.iter().map(|(alias, _)| *alias).chain(HOST_ARCH_ALIASES.iter().map(|(alias, _)| *alias)) {
             assert!(named(name), "`{name}` is a target name but not in --help");
@@ -1953,7 +1901,7 @@ mod tests {
         assert_eq!(on(ARM_MAC, &["linux-gnu"]).unwrap(), ["aarch64-unknown-linux-gnu"]);
         assert_eq!(on(ARM_MAC, &["macos"]).unwrap(), [ARM_MAC]);
         assert_eq!(on("x86_64-unknown-linux-gnu", &["linux-musl"]).unwrap(), ["x86_64-unknown-linux-musl"]);
-        assert_eq!(on("x86_64-pc-windows-msvc", &["macos"]).unwrap(), ["aarch64-apple-darwin"]);
+        assert_eq!(on("x86_64-unknown-linux-gnu", &["macos"]).unwrap(), ["aarch64-apple-darwin"]);
         // The host's architecture, whichever it is: not only the two with a
         // Forge backend.
         for host in ["i686-unknown-linux-gnu", "armv7-unknown-linux-gnueabihf", "powerpc64le-unknown-linux-gnu"] {
@@ -1964,7 +1912,7 @@ mod tests {
 
     #[test]
     fn triples_pass_and_unknown_names_do_not() {
-        for triple in FORGE_TARGETS.iter().chain(&[wrapper::WINDOWS_GNU, wrapper::WINDOWS_MSVC, "riscv64gc-unknown-linux-gnu"]) {
+        for triple in FORGE_TARGETS.iter().chain(&["riscv64gc-unknown-linux-gnu"]) {
             assert_eq!(on(ARM_MAC, &[triple]).unwrap(), [*triple]);
         }
         for wrong in ["linux-x86", "macos-arm", "x86_64-unknown-linux-glibc", "all", "AARCH64-APPLE-DARWIN"] {
@@ -1980,7 +1928,7 @@ mod tests {
     #[test]
     fn lists_keep_their_order_and_each_target_once() {
         let got = on(ARM_MAC, &["wasi, linux-x64", "all-desktop,x86_64-unknown-linux-musl", "macos-arm64"]).unwrap();
-        assert_eq!(got, [WASI, LINUX_X64_MUSL, MACOS_ARM64, LINUX_ARM64_MUSL, wrapper::WINDOWS_MSVC]);
+        assert_eq!(got, [WASI, LINUX_X64_MUSL, MACOS_ARM64, LINUX_ARM64_MUSL]);
         let resolver = Resolver { host: &|| ARM_MAC.to_string(), known: &known };
         let targets = resolve_targets(&strings(&["macos-arm64", "aarch64-apple-darwin", "wasm"]), &resolver).unwrap();
         assert_eq!(targets, [
@@ -2033,7 +1981,7 @@ mod tests {
             fs::write(dir.join(name), json).unwrap();
             dir.join(name).display().to_string()
         };
-        let win = spec("win.json", "{\"llvm-target\":\"x86_64-pc-windows-msvc\"}");
+        let linux = spec("wasm32-board.json", "{\"llvm-target\":\"x86_64-unknown-linux-musl\"}");
         let wasm = spec("wasm.json", "{\"arch\":\"wasm32\",\"os\":\"unknown\"}");
         // A specification that does not say keeps being read by its name.
         let quiet = spec("wasm32-quiet.json", "{}");
@@ -2043,9 +1991,9 @@ mod tests {
             Plan::new(&parse_opts(&strings(&["--targets", targets])).unwrap(), &project, Path::new("/work"), &resolver, &|_| true).unwrap()
         };
         // The archive follows the target, not what its file is called.
-        let windows = planned(&win);
-        assert_eq!(windows.targets[0].format, Format::Zip);
-        assert_eq!(windows.targets[0].outputs, ["demo-1.0.0-win.zip"]);
+        let board = planned(&linux);
+        assert_eq!(board.targets[0].format, Format::TarGz);
+        assert_eq!(board.targets[0].outputs, ["demo-1.0.0-wasm32-board.tar.gz"]);
         let web = planned(&wasm);
         assert_eq!(web.targets[0].format, Format::Raw);
         assert_eq!(web.targets[0].outputs, ["demo-1.0.0-wasm.wasm"]);
@@ -2090,12 +2038,9 @@ mod tests {
         for fine in ["README.md", "demo.exe", "LICENSE-MIT", "..hidden", "a b"] {
             entry_name(fine).unwrap();
         }
-        // Windows unpacks them too: its rules for a file name apply.
-        for wrong in ["CON", "con.txt", "AUX.tar.gz", "COM1.log", "lpt9", "COM¹", "trailing.", "trailing ", "a:b", "a<b", "a>b", "a\"b", "a|b", "a?b", "a*b"] {
+        // exFAT holds none of these.
+        for wrong in ["trailing.", "trailing ", "a:b", "a<b", "a>b", "a\"b", "a|b", "a?b", "a*b"] {
             assert!(entry_name(wrong).unwrap_err().contains("cannot be the name of a file in an archive"), "{wrong:?}");
-        }
-        for fine in ["COM0", "LPT10", "console", "COM1foo", "foo.CON"] {
-            entry_name(fine).unwrap();
         }
         let project = Project { name: "demo".into(), version: "1.0.0".into(), bins: strings(&["demo"]), ..Project::default() };
         for wrong in ["..", "../../etc", "1.0/../..", "a\\b"] {
@@ -2114,8 +2059,6 @@ mod tests {
     fn formats_follow_the_target() {
         assert_eq!(Format::Auto.for_target(MACOS_ARM64), Format::TarGz);
         assert_eq!(Format::Auto.for_target(LINUX_X64_MUSL), Format::TarGz);
-        assert_eq!(Format::Auto.for_target(wrapper::WINDOWS_MSVC), Format::Zip);
-        assert_eq!(Format::Auto.for_target(wrapper::WINDOWS_GNU), Format::Zip);
         assert_eq!(Format::Auto.for_target(WASM), Format::Raw);
         assert_eq!(Format::Auto.for_target(WASI), Format::Raw);
         assert_eq!(Format::Auto.for_target(WASIP2), Format::Raw);
@@ -2126,7 +2069,7 @@ mod tests {
         }
         assert_eq!(Format::parse("tgz"), Some(Format::TarGz));
         assert!(parse_format("7z").unwrap_err().contains("unknown format `7z`"));
-        assert_eq!([exe_suffix(MACOS_ARM64), exe_suffix(wrapper::WINDOWS_MSVC), exe_suffix(WASI)], ["", ".exe", ".wasm"]);
+        assert_eq!([exe_suffix(MACOS_ARM64), exe_suffix(WASI)], ["", ".wasm"]);
         assert_eq!(exe_suffix(WASIP2), ".wasm");
     }
 
@@ -2281,23 +2224,22 @@ mod tests {
         project.config = Config { targets: strings(&["all-desktop", "wasi"]), out_dir: Some("release".into()), include: strings(&["CHANGELOG.md"]), strip: Some(false), format: None };
         let configured = plan(&[], &project).unwrap();
         let triples: Vec<&str> = configured.targets.iter().map(|t| t.triple.as_str()).collect();
-        assert_eq!(triples, [MACOS_ARM64, LINUX_X64_MUSL, LINUX_ARM64_MUSL, wrapper::WINDOWS_MSVC, WASI]);
+        assert_eq!(triples, [MACOS_ARM64, LINUX_X64_MUSL, LINUX_ARM64_MUSL, WASI]);
         assert_eq!(configured.targets[0].requested, "all-desktop");
-        assert_eq!(configured.targets[3].outputs, ["demo-0.3.1-x86_64-pc-windows-msvc.zip"]);
-        assert_eq!(configured.targets[4].outputs, ["demo-0.3.1-wasm32-wasip1.wasm", "demo-admin-0.3.1-wasm32-wasip1.wasm"]);
-        assert!(configured.targets[4].std_missing && !configured.targets[0].std_missing);
-        assert!(configured.targets[0].native && configured.targets[4].native);
+        assert_eq!(configured.targets[3].outputs, ["demo-0.3.1-wasm32-wasip1.wasm", "demo-admin-0.3.1-wasm32-wasip1.wasm"]);
+        assert!(configured.targets[3].std_missing && !configured.targets[0].std_missing);
+        assert!(configured.targets[0].native && configured.targets[3].native);
         assert_eq!(configured.out_dir, dir.join("release"));
         assert!(!configured.strip);
         assert_eq!(configured.docs.last().unwrap().name, "CHANGELOG.md");
-        assert_eq!(configured.targets[4].products, [Product { name: "demo".into(), kind: Kind::Bin, optional: false }, Product { name: "demo-admin".into(), kind: Kind::Bin, optional: false }]);
+        assert_eq!(configured.targets[3].products, [Product { name: "demo".into(), kind: Kind::Bin, optional: false }, Product { name: "demo-admin".into(), kind: Kind::Bin, optional: false }]);
 
         let asked = plan(
-            &["+nightly", "--targets", "linux-x64,windows-gnu", "--bin", "demo", "--out-dir", "out", "--profile", "dist", "--version", "9.9", "--format", "none", "--checksums", "--", "--locked"],
+            &["+nightly", "--targets", "linux-x64,wasi", "--bin", "demo", "--out-dir", "out", "--profile", "dist", "--version", "9.9", "--format", "none", "--checksums", "--", "--locked"],
             &project,
         ).unwrap();
         assert_eq!(asked.targets[0].outputs, ["demo-9.9-x86_64-unknown-linux-musl"]);
-        assert_eq!(asked.targets[1].outputs, ["demo-9.9-x86_64-pc-windows-gnu.exe"]);
+        assert_eq!(asked.targets[1].outputs, ["demo-9.9-wasm32-wasip1.wasm"]);
         assert_eq!(asked.targets[0].build, strings(&[
             "+nightly", "build", "--profile", "dist", "--target", LINUX_X64_MUSL, "--manifest-path", &manifest, "--bin", "demo",
             "--message-format=json-render-diagnostics", "--locked",
@@ -2316,9 +2258,9 @@ mod tests {
         assert_eq!(json["targets"][0]["requested"], "linux-x64");
         assert_eq!(json["targets"][0]["format"], "none");
         assert_eq!(json["targets"][0]["build"][0], "forge");
-        assert_eq!(json["targets"][1]["artifacts"][0]["name"], "demo-9.9-x86_64-pc-windows-gnu.exe");
+        assert_eq!(json["targets"][1]["artifacts"][0]["name"], "demo-9.9-wasm32-wasip1.wasm");
         let out = |name: &str| asked.out_dir.join(name).display().to_string();
-        assert_eq!(json["targets"][1]["artifacts"][0]["path"], out("demo-9.9-x86_64-pc-windows-gnu.exe"));
+        assert_eq!(json["targets"][1]["artifacts"][0]["path"], out("demo-9.9-wasm32-wasip1.wasm"));
         assert_eq!(json["checksums"], out("SHA256SUMS"));
         let text = configured.text();
         assert!(text.contains("plan for demo 0.3.1 (profile release); nothing is compiled"), "{text}");
@@ -2347,7 +2289,7 @@ mod tests {
         // An absolute path, of this system or another, and a `..` that leaves
         // the package for a directory that is not the workspace.
         let secret = dir.join("secret.txt").display().to_string();
-        for absolute in [secret.as_str(), "/etc/passwd", "\\\\server\\share\\x", "\\x", "C:\\x", "c:/x", ""] {
+        for absolute in [secret.as_str(), "/etc/passwd", ""] {
             let err = named_doc(&pkg, &pkg, "readme", absolute).unwrap_err();
             assert!(err.contains(&format!("the manifest's `readme` = `{absolute}`: not a path from the package's directory")), "{absolute}: {err}");
         }
@@ -2364,21 +2306,18 @@ mod tests {
         let inherited = named_doc(&pkg, &dir, "readme", "../README.md").unwrap();
         assert_eq!(inherited, Doc { name: "README.md".into(), path: dir.join("README.md").canonicalize().unwrap() });
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            // A link out of the workspace, straight or through a directory,
-            // is refused; one that stays inside it is the file it names.
-            symlink(dir.join("secret.txt"), pkg.join("NOTICE")).unwrap();
-            symlink(&dir, pkg.join("up")).unwrap();
-            symlink("docs/INTRO.md", pkg.join("MANUAL.md")).unwrap();
-            for escape in ["NOTICE", "up/secret.txt"] {
-                let err = named_doc(&pkg, &pkg, "license_file", escape).unwrap_err();
-                assert!(err.contains(&format!("the manifest's `license_file` = `{escape}`: a symbolic link leads out of the workspace")), "{err}");
-            }
-            let linked = named_doc(&pkg, &pkg, "readme", "MANUAL.md").unwrap();
-            assert_eq!(linked, Doc { name: "MANUAL.md".into(), path: pkg.canonicalize().unwrap().join("docs/INTRO.md") });
+        use std::os::unix::fs::symlink;
+        // A link out of the workspace, straight or through a directory,
+        // is refused; one that stays inside it is the file it names.
+        symlink(dir.join("secret.txt"), pkg.join("NOTICE")).unwrap();
+        symlink(&dir, pkg.join("up")).unwrap();
+        symlink("docs/INTRO.md", pkg.join("MANUAL.md")).unwrap();
+        for escape in ["NOTICE", "up/secret.txt"] {
+            let err = named_doc(&pkg, &pkg, "license_file", escape).unwrap_err();
+            assert!(err.contains(&format!("the manifest's `license_file` = `{escape}`: a symbolic link leads out of the workspace")), "{err}");
         }
+        let linked = named_doc(&pkg, &pkg, "readme", "MANUAL.md").unwrap();
+        assert_eq!(linked, Doc { name: "MANUAL.md".into(), path: pkg.canonicalize().unwrap().join("docs/INTRO.md") });
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2392,8 +2331,7 @@ mod tests {
         for file in ["README.md", "CHANGELOG.md", "docs/GUIDE.md", "docs/README.md", "docs/deep/demo", "docs/Demo-Admin"] {
             fs::write(pkg.join(file), file).unwrap();
         }
-        // Windows has no file whose name holds a backslash.
-        #[cfg(unix)]
+        // exFAT has no file whose name holds a backslash.
         fs::write(pkg.join("docs/back\\slash"), "x").unwrap();
         let mut project = project(&pkg);
         let mut with = |include: &[&str], opts: &[&str]| {
@@ -2408,55 +2346,51 @@ mod tests {
         assert_eq!(fine.docs[1].path, pkg.canonicalize().unwrap().join("CHANGELOG.md"));
         assert_eq!(names(fine), ["README.md", "CHANGELOG.md", "GUIDE.md"]);
 
-        // Absolute paths, of this system or another.
+        // Absolute paths.
         let secret = dir.join("secret.txt").display().to_string();
-        for absolute in [secret.as_str(), "/etc/passwd", "\\\\server\\share\\x", "\\x", "C:\\x", "c:/x", ""] {
+        for absolute in [secret.as_str(), "/etc/passwd", ""] {
             let err = with(&[absolute], &[]).unwrap_err();
             assert!(err.contains(&format!("include `{absolute}`: not a path from the package's directory")), "{absolute}: {err}");
         }
-        // `..`, wherever it is and whichever way the separators lean.
-        for up in ["../secret.txt", "docs/../../secret.txt", "docs/../CHANGELOG.md", "docs\\..\\..\\secret.txt", ".."] {
+        // `..`, wherever it is.
+        for up in ["../secret.txt", "docs/../../secret.txt", "docs/../CHANGELOG.md", ".."] {
             let err = with(&[up], &[]).unwrap_err();
             assert!(err.contains("`..` leaves the package's directory"), "{up}: {err}");
         }
         assert!(with(&["missing.md"], &[]).unwrap_err().contains("include `missing.md`: no such file in"));
         assert!(with(&["docs"], &[]).unwrap_err().contains("include `docs`: no such file in"));
-        // A name with the separator of another system.
-        #[cfg(unix)]
+        // A name exFAT cannot hold.
         assert!(with(&["docs/back\\slash"], &[]).unwrap_err().contains("cannot be the name of a file in an archive"));
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            // A link out of the package, straight or through a directory.
-            symlink(dir.join("secret.txt"), pkg.join("NOTICE")).unwrap();
-            symlink(&dir, pkg.join("up")).unwrap();
-            symlink("docs/GUIDE.md", pkg.join("MANUAL.md")).unwrap();
-            symlink("nowhere", pkg.join("dangling")).unwrap();
-            for escape in ["NOTICE", "up/secret.txt"] {
-                let err = with(&[escape], &[]).unwrap_err();
-                assert!(err.contains(&format!("include `{escape}`: a symbolic link leads out of the package")), "{err}");
-            }
-            assert!(with(&["dangling"], &[]).unwrap_err().contains("no such file"));
-            // A link inside the package is the file it names, under the
-            // link's name.
-            let linked = with(&["MANUAL.md"], &[]).unwrap();
-            assert_eq!(linked.docs[1], Doc { name: "MANUAL.md".into(), path: pkg.canonicalize().unwrap().join("docs/GUIDE.md") });
+        use std::os::unix::fs::symlink;
+        // A link out of the package, straight or through a directory.
+        symlink(dir.join("secret.txt"), pkg.join("NOTICE")).unwrap();
+        symlink(&dir, pkg.join("up")).unwrap();
+        symlink("docs/GUIDE.md", pkg.join("MANUAL.md")).unwrap();
+        symlink("nowhere", pkg.join("dangling")).unwrap();
+        for escape in ["NOTICE", "up/secret.txt"] {
+            let err = with(&[escape], &[]).unwrap_err();
+            assert!(err.contains(&format!("include `{escape}`: a symbolic link leads out of the package")), "{err}");
         }
+        assert!(with(&["dangling"], &[]).unwrap_err().contains("no such file"));
+        // A link inside the package is the file it names, under the
+        // link's name.
+        let linked = with(&["MANUAL.md"], &[]).unwrap();
+        assert_eq!(linked.docs[1], Doc { name: "MANUAL.md".into(), path: pkg.canonicalize().unwrap().join("docs/GUIDE.md") });
 
         // Another file under a name the archive has: of a document, or of a
-        // binary (`demo`, `demo-admin`; `.exe` for Windows), whatever the case.
+        // binary (`demo`, `demo-admin`), whatever the case.
         let err = with(&["docs/README.md"], &[]).unwrap_err();
         assert!(err.contains("include `docs/README.md`: the archives already have a file named `README.md`"), "{err}");
         let err = with(&["docs/deep/demo"], &[]).unwrap_err();
         assert!(err.contains("`demo` is the name of a binary of the archive for aarch64-apple-darwin"), "{err}");
         let err = with(&["docs/Demo-Admin"], &["--targets", "linux-x64"]).unwrap_err();
         assert!(err.contains("`Demo-Admin` is the name of a binary of the archive for x86_64-unknown-linux-musl"), "{err}");
-        // Not the name of a binary there: `demo.exe`, or no archive at all.
-        with(&["docs/deep/demo"], &["--targets", "windows-x64"]).unwrap();
+        // Not the name of a binary there: `demo.wasm`, or no archive at all.
+        with(&["docs/deep/demo"], &["--targets", "wasi", "--format", "tar.gz"]).unwrap();
         with(&["docs/deep/demo"], &["--format", "none"]).unwrap();
-        fs::write(pkg.join("docs/demo.EXE"), "").unwrap();
-        assert!(with(&["docs/demo.EXE"], &["--targets", "linux-x64,windows-x64"]).unwrap_err().contains("archive for x86_64-pc-windows-msvc"));
+        fs::write(pkg.join("docs/demo.WASM"), "").unwrap();
+        assert!(with(&["docs/demo.WASM"], &["--targets", "linux-x64,wasi", "--format", "tar.gz"]).unwrap_err().contains("archive for wasm32-wasip1"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2490,11 +2424,11 @@ mod tests {
     #[test]
     fn archives_have_each_name_once() {
         let file = |name: &str| (name.to_string(), name.as_bytes().to_vec());
-        let entries = archive_entries("demo-1.0", vec![file("zeta"), file("alpha.exe")], vec![file("README.md"), file("LICENSE")]).unwrap();
+        let entries = archive_entries("demo-1.0", vec![file("zeta"), file("alpha")], vec![file("README.md"), file("LICENSE")]).unwrap();
         let listed: Vec<(&str, u32, bool)> = entries.iter().map(|e| (e.path.as_str(), e.mode, e.dir)).collect();
         assert_eq!(listed, [
             ("demo-1.0", 0o755, true),
-            ("demo-1.0/alpha.exe", 0o755, false),
+            ("demo-1.0/alpha", 0o755, false),
             ("demo-1.0/zeta", 0o755, false),
             ("demo-1.0/README.md", 0o644, false),
             ("demo-1.0/LICENSE", 0o644, false),
@@ -2674,12 +2608,9 @@ mod tests {
         if system(&dir, "tar", &["-xpzf", "a.tar.gz"]).is_some() {
             assert_eq!(fs::read(dir.join("demo-1.0.0-x/demo")).unwrap(), entries[1].data);
             assert_eq!(fs::read(dir.join("demo-1.0.0-x/README.md")).unwrap(), b"# demo\n");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = |name: &str| fs::metadata(dir.join("demo-1.0.0-x").join(name)).unwrap().permissions().mode() & 0o777;
-                assert_eq!((mode("demo"), mode("README.md")), (0o755, 0o644));
-            }
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |name: &str| fs::metadata(dir.join("demo-1.0.0-x").join(name)).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode("demo"), mode("README.md")), (0o755, 0o644));
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2831,11 +2762,8 @@ mod tests {
         if system(&dir, "unzip", &["-q", "a.zip"]).is_some() {
             assert_eq!(fs::read(dir.join("demo-1.0.0-x/demo")).unwrap(), entries[1].data);
             assert_eq!(fs::read(dir.join("demo-1.0.0-x/README.md")).unwrap(), b"# demo\n");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                assert_eq!(fs::metadata(dir.join("demo-1.0.0-x/demo")).unwrap().permissions().mode() & 0o777, 0o755);
-            }
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(dir.join("demo-1.0.0-x/demo")).unwrap().permissions().mode() & 0o777, 0o755);
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2914,7 +2842,6 @@ mod tests {
         names
     }
 
-    #[cfg(unix)]
     #[test]
     fn artifacts_replace_links_and_never_write_through_them() {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -2972,8 +2899,7 @@ mod tests {
         // Another artifact leaves it alone.
         publish(&dir, &[Packed { name: "b.zip".into(), data: b"b".to_vec(), executable: false }], false).unwrap();
         assert_eq!(sidecar(), Some(format!("{}  a.tar.gz\n", sha256::hex_of(b"three"))));
-        // Windows keeps the (empty) lock file: see `OutLock`'s `Drop`.
-        let names: Vec<String> = dir_names(&dir).into_iter().filter(|n| cfg!(unix) || n != ".SHA256SUMS.lock").collect();
+        let names = dir_names(&dir);
         assert_eq!(names, ["SHA256SUMS", "a.tar.gz", "a.tar.gz.sha256", "b.zip"]);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2999,7 +2925,6 @@ mod tests {
             waiter.join().unwrap();
         });
         assert!(entered.load(Ordering::SeqCst));
-        #[cfg(unix)]
         assert!(dir_names(&dir).is_empty());
 
         // Every run's lines are in SHA256SUMS, whoever wrote it last.
@@ -3019,15 +2944,12 @@ mod tests {
         for (hash, name) in text.lines().map(|l| parse_sum_line(l).unwrap()) {
             assert_eq!(hash, sha256::hex_of(name.as_bytes()));
         }
-        #[cfg(unix)]
-        {
-            assert_eq!(dir_names(&dir).len(), 49, "{:?}", dir_names(&dir));
-            // Not a lock that leads elsewhere.
-            std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join(".SHA256SUMS.lock")).unwrap();
-            let err = OutLock::acquire(&dir).unwrap_err();
-            assert!(err.contains(".SHA256SUMS.lock: not a file"), "{err}");
-            assert!(!dir.join("elsewhere").exists());
-        }
+        assert_eq!(dir_names(&dir).len(), 49, "{:?}", dir_names(&dir));
+        // Not a lock that leads elsewhere.
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join(".SHA256SUMS.lock")).unwrap();
+        let err = OutLock::acquire(&dir).unwrap_err();
+        assert!(err.contains(".SHA256SUMS.lock: not a file"), "{err}");
+        assert!(!dir.join("elsewhere").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3110,13 +3032,13 @@ mod tests {
     #[test]
     fn the_summary_lines_up() {
         let project = Project { name: "demo".into(), version: "1.0.0".into(), bins: strings(&["demo"]), ..Project::default() };
-        let plan = plan(&["--targets", "macos-arm64,windows-x64"], &project).unwrap();
+        let plan = plan(&["--targets", "macos-arm64,linux-x64"], &project).unwrap();
         let artifact = Artifact { name: "demo-1.0.0-aarch64-apple-darwin.tar.gz".into(), path: "/work/dist/x".into(), size: 312_400, sha256: "9f86d081884c7d65".repeat(4) };
         let outcomes = [Outcome { secs: 1.26, result: Ok(vec![artifact]) }, Outcome { secs: 12.0, result: Err("build failed (exit code 101)".into()) }];
         let expected = [
-            "  target                  artifact                                    size  sha256         time  status",
-            "  aarch64-apple-darwin    demo-1.0.0-aarch64-apple-darwin.tar.gz  312.4 kB  9f86d081884c   1.3s  ok",
-            "  x86_64-pc-windows-msvc  -                                              -  -             12.0s  FAILED: build failed (exit code 101)",
+            "  target                     artifact                                    size  sha256         time  status",
+            "  aarch64-apple-darwin       demo-1.0.0-aarch64-apple-darwin.tar.gz  312.4 kB  9f86d081884c   1.3s  ok",
+            "  x86_64-unknown-linux-musl  -                                              -  -             12.0s  FAILED: build failed (exit code 101)",
             "",
         ];
         assert_eq!(summary_table(&plan, &outcomes), expected.join("\n"));
@@ -3146,7 +3068,7 @@ mod tests {
         assert_eq!(run(&["wasm32", "--release"]), "build --target wasm32-unknown-unknown --release");
         assert_eq!(run(&["linux-x64", "test", "--release", "--", "--nocapture"]), "test --target x86_64-unknown-linux-musl --release -- --nocapture");
         assert_eq!(run(&["--target", "wasi", "check", "-p", "app"]), "check --target wasm32-wasip1 -p app");
-        assert_eq!(run(&["--target=windows-x64"]), "build --target x86_64-pc-windows-msvc");
+        assert_eq!(run(&["--target=linux-x64-gnu"]), "build --target x86_64-unknown-linux-gnu");
         assert_eq!(run(&["check", "--target", "x86_64-unknown-linux-gnu"]).as_str(), "check --target x86_64-unknown-linux-gnu");
         assert_eq!(run(&["+nightly", "macos", "run"]), "+nightly run --target aarch64-apple-darwin");
         assert_eq!(run(&["macos-arm64,linux-x64", "build"]), "build --target aarch64-apple-darwin --target x86_64-unknown-linux-musl");

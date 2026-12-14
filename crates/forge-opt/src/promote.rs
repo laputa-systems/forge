@@ -57,7 +57,7 @@
 //! spill, whose reload is the load it saved (`str::split`'s cursor around
 //! its `memchr`). A call off the path to the latches (the `grow_one` of a
 //! `Vec::push`) runs only on the turns that take it, except on x86-64: with
-//! six callee-saved registers (eight on Windows, ten on arm64), a value
+//! six callee-saved registers (ten on arm64), a value
 //! live across any call of the loop tends to live in a stack slot, whose
 //! reload is the load it saved (`miniz_oxide`'s `decompress_fast`). A loop
 //! keeps at most [`MAX_KEPT`] such values.

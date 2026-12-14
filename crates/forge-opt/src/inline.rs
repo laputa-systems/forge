@@ -2531,14 +2531,6 @@ fn inline_late_calls<'a>(m: &mut Module, lates: &[(FuncId, SmallVec<[FuncId; 2]>
     }
 }
 
-/// With MSVC C++ EH ([`ModuleDecls::msvc_eh`]), a body that catches is not
-/// copied into code that only an unwind edge reaches: inside cleanup code,
-/// its catch would need a catch funclet within a cleanup funclet, which
-/// `forge_codegen::wineh` does not build. Its own frame catches there.
-fn catches_in_pad(f: &Function, b: Block, body: &Function, decls: &ModuleDecls) -> bool {
-    decls.msvc_eh && forge_ir::unwind::catches(body) && forge_ir::unwind::cleanup_blocks(f).get(b.index()).copied().unwrap_or(false)
-}
-
 /// Inlines every call in `f` of a function `body_of` gives a body for (and,
 /// up to `max_depth` levels, such calls in the inlined bodies), except in
 /// cold blocks when `skip_cold`. Returns whether `f` changed.
@@ -2593,7 +2585,6 @@ fn inline_calls_of<'a>(
                     .filter(|body| {
                         target_features_compatible(caller_decl, f, decls.func(callee), body)
                             && call_matches_signature(f, i, args, &body.sig)
-                            && !catches_in_pad(f, b, body, decls)
                     })
                     .map(|body| (pos, i, body))
             }
@@ -5096,9 +5087,6 @@ fn inline_into(
                             capped_out.push(callee);
                         }
                     }
-                }
-                if choice.is_some() && catches_in_pad(f, b, &candidate.body, decls) {
-                    choice = None;
                 }
                 if let Some((cost, partial)) = choice {
                     let always = decls.func(callee).inline == InlineHint::Always;

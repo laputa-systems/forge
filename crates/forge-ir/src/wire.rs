@@ -771,8 +771,6 @@ pub(crate) fn write_signature<const COUNT: bool>(w: &mut Writer<'_, COUNT>, sig:
         CallConv::Default => 0u8,
         CallConv::Fast => 1,
         CallConv::Cold => 2,
-        CallConv::SysV64 => 3,
-        CallConv::Win64 => 4,
     };
     match sig.variadic_from {
         None => w.u8(cc),
@@ -797,8 +795,6 @@ pub(crate) fn read_signature(r: &mut Reader<'_>) -> io::Result<Signature> {
         0 => CallConv::Default,
         1 => CallConv::Fast,
         2 => CallConv::Cold,
-        3 => CallConv::SysV64,
-        4 => CallConv::Win64,
         _ => return Err(invalid()),
     };
     let variadic_from = if cc_byte & 0x80 != 0 { Some(r.varu16()?) } else { None };

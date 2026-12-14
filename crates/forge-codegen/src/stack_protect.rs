@@ -8,16 +8,14 @@
 //!   8-byte *canary* slot (a volatile store);
 //! * every `return` first reloads the canary (volatile) and the guard,
 //!   compares them and, when they differ, branches to one cold block that
-//!   calls the failure handler (`__stack_chk_fail()`, or
-//!   `__security_check_cookie(canary)` on Windows MSVC) and traps.
+//!   calls the failure handler (`__stack_chk_fail()`) and traps.
 //!
 //! The guard is read by a `call` of the reserved function id
 //! `libcall_func_id(LibCall::StackChkGuard)` with signature `() -> i64`. It
 //! is not a call: the ISA lowers it in place to the platform's guard load
 //! ([`GUARD_CALL`]): `___stack_chk_guard` through the GOT on Darwin,
-//! `__stack_chk_guard` through the GOT on Linux AArch64 and directly on
-//! MinGW, `%fs:0x28` on
-//! Linux x86-64, `__security_cookie` on Windows MSVC.
+//! `__stack_chk_guard` through the GOT on Linux AArch64, `%fs:0x28` on
+//! Linux x86-64.
 //!
 //! The ISA's frame layout puts the canary slot above every other stack slot
 //! (right below the callee-saved registers, the saved frame pointer and the
@@ -37,16 +35,6 @@ pub const GUARD_CALL: LibCall = LibCall::StackChkGuard;
 /// Smallest buffer `StackProtector::Basic` protects (LLVM's
 /// `ssp-buffer-size`).
 pub const BASIC_BUFFER_SIZE: u32 = 8;
-
-/// The failure handler of a target.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum FailHandler {
-    /// `__stack_chk_fail()` (Darwin, Linux, MinGW).
-    StackChkFail,
-    /// `__security_check_cookie(canary)` (Windows MSVC): it compares the
-    /// argument with `__security_cookie` and reports the failure.
-    SecurityCheckCookie,
-}
 
 /// Does `f` get a canary? `Basic` looks for a stack slot shaped like a
 /// byte buffer (alignment 1, at least [`BASIC_BUFFER_SIZE`] bytes),
@@ -75,7 +63,7 @@ pub fn is_guard_call(f: &Function, inst: Inst) -> bool {
 
 /// The protected copy of `f` and its canary slot, or `None` when `f` needs
 /// no canary (see [`needs_canary`]) or never returns.
-pub fn protect(f: &Function, fail: FailHandler) -> Option<(Function, StackSlot)> {
+pub fn protect(f: &Function) -> Option<(Function, StackSlot)> {
     if !needs_canary(f) {
         return None;
     }
@@ -106,17 +94,9 @@ pub fn protect(f: &Function, fail: FailHandler) -> Option<(Function, StackSlot)>
     // The shared failure block.
     let fail_block = g.create_block();
     g.blocks[fail_block.index()].cold = true;
-    let fail_args: Vec<Value> = match fail {
-        FailHandler::StackChkFail => Vec::new(),
-        FailHandler::SecurityCheckCookie => vec![g.append_block_param(fail_block, Type::I64)],
-    };
-    let (handler, sig) = match fail {
-        FailHandler::StackChkFail => (LibCall::StackChkFail, Signature::new(&[], &[])),
-        FailHandler::SecurityCheckCookie => (LibCall::SecurityCheckCookie, Signature::new(&[Type::I64], &[])),
-    };
-    debug_assert_eq!(crate::legalize::libcall_signature(handler), sig);
-    let args = g.make_list(&fail_args);
-    let call = g.make_inst(InstData::Call { callee: libcall_func_id(handler), args }, &[]);
+    let handler = LibCall::StackChkFail;
+    debug_assert_eq!(crate::legalize::libcall_signature(handler), Signature::new(&[], &[]));
+    let call = g.make_inst(InstData::Call { callee: libcall_func_id(handler), args: ValueList::EMPTY }, &[]);
     let trap = g.make_inst(InstData::Trap { code: TrapCode(0) }, &[]);
     g.blocks[fail_block.index()].insts.extend([call, trap]);
 
@@ -142,8 +122,7 @@ pub fn protect(f: &Function, fail: FailHandler) -> Option<(Function, StackSlot)>
         let guard = g.first_result(load_guard);
         let cmp = g.make_inst(InstData::Icmp { cc: IntCC::Ne, args: [canary, guard] }, &[Type::I8]);
         let smashed = g.first_result(cmp);
-        let then_args: &[Value] = if fail_args.is_empty() { &[] } else { &[canary] };
-        let then_dest = g.block_call(fail_block, then_args);
+        let then_dest = g.block_call(fail_block, &[]);
         let else_dest = g.block_call(ok, &[]);
         let br = g.make_inst(InstData::Brif { cond: smashed, then_dest, else_dest }, &[]);
         g.blocks[b.index()].insts.extend([addr_inst, canary_inst, load_guard, cmp, br]);
@@ -199,14 +178,14 @@ mod tests {
         ] {
             let f = parse(&body(mode, slots));
             assert_eq!(needs_canary(&f), want, "{mode} {slots}");
-            assert_eq!(protect(&f, FailHandler::StackChkFail).is_some(), want);
+            assert_eq!(protect(&f).is_some(), want);
         }
     }
 
     #[test]
     fn every_return_checks_the_canary() {
         let f = parse(&body("all", ""));
-        let (g, slot) = protect(&f, FailHandler::StackChkFail).unwrap();
+        let (g, slot) = protect(&f).unwrap();
         assert_eq!(g.slots[slot.index()], StackSlotData { size: 8, align: 8 });
         // Entry: guard -> canary slot.
         let entry = g.entry_block().unwrap();
@@ -231,20 +210,8 @@ mod tests {
     }
 
     #[test]
-    fn windows_handler_receives_the_canary() {
-        let f = parse(&body("all", ""));
-        let (g, _) = protect(&f, FailHandler::SecurityCheckCookie).unwrap();
-        let fail = *g.layout.last().unwrap();
-        assert_eq!(g.block_params(fail).len(), 1);
-        let call = g.block_insts(fail)[0];
-        let InstData::Call { callee, args } = *g.inst(call) else { panic!() };
-        assert_eq!(callee, libcall_func_id(LibCall::SecurityCheckCookie));
-        assert_eq!(g.list(args), g.block_params(fail));
-    }
-
-    #[test]
     fn functions_without_returns_are_left_alone() {
         let f = parse("func @f() export {\n  stack_protector all\nblock0:\n  trap 0\n}\n");
-        assert!(protect(&f, FailHandler::StackChkFail).is_none());
+        assert!(protect(&f).is_none());
     }
 }

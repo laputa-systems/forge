@@ -331,10 +331,9 @@ impl FunctionCache {
                 | ((d.personality.is_some() as u8) << 3)
                 | ((d.ptr_32 as u8) << 4)
                 | ((d.wasm_simd() as u8) << 5)
-                | ((d.commute_float_nans as u8) << 6)
-                | ((d.msvc_eh as u8) << 7);
+                | ((d.commute_float_nans as u8) << 6);
             w.u8(flags);
-            // The flags byte above is full. Bit 0: x86-64-specific cost
+            // A second flags byte. Bit 0: x86-64-specific cost
             // decisions (`tagsplit` in the early pipeline, the vectorizers
             // in the late one, both cached per function).
             w.u8(d.x86_64 as u8);
@@ -955,7 +954,7 @@ mod tests {
         // on the same body: each must give the body another key, or the body
         // recorded above is restored for a module it was not optimized for.
         type Flip = (&'static str, fn(&mut Module));
-        let flips: [Flip; 9] = [
+        let flips: [Flip; 8] = [
             ("unwind", |m| m.decls.unwind = true),
             ("unreachable_traps", |m| m.decls.unreachable_traps = true),
             ("no_trap_after_noreturn", |m| m.decls.no_trap_after_noreturn = true),
@@ -963,7 +962,6 @@ mod tests {
             ("personality", |m| m.decls.personality = Some(FuncId::new(1))),
             ("ptr_32", |m| m.decls.ptr_32 = true),
             ("wasm_simd", |m| m.decls.wasm_features.insert(crate::WasmFeatures::SIMD128)),
-            ("msvc_eh", |m| m.decls.msvc_eh = true),
             ("x86_64", |m| m.decls.x86_64 = true),
         ];
         for (name, flip) in flips {

@@ -126,22 +126,6 @@ fn macho_header_symbol_is_not_given_the_space_before_text() {
 }
 
 #[test]
-fn coff_objects() {
-    let triple = forge::Triple::parse("x86_64-pc-windows-msvc").unwrap();
-    let isa = forge_x86_64::isa(triple);
-    let mut m = module();
-    forge::optimize_module(&mut m, forge::OptLevel::O0);
-    let (funcs, _) = forge::compile_functions(&*isa, &m, 1).unwrap();
-    let obj = forge::codegen_object(&*isa, &m, &funcs);
-    let bin = parse(&obj).unwrap();
-    assert_eq!(bin.format, "COFF object");
-    assert_eq!(bin.arch, "x86_64");
-    let r = Report::of("t.obj", &bin);
-    assert!(r.sections.iter().any(|s| s.name.starts_with(".text") && s.kind == "code"), "{:?}", r.sections);
-    check_functions(&r);
-}
-
-#[test]
 fn wasm_objects() {
     let bin = parse(&object("wasm32-unknown-unknown")).unwrap();
     assert_eq!(bin.format, "WebAssembly");
@@ -481,123 +465,8 @@ fn elf32_files() {
     assert_eq!(f, [("my_app::big", 0x40), ("other::small", 0x20), ("other::ifunc", 8)]);
 }
 
-/// A PE32+ image with a COFF symbol table (as MinGW leaves it), and the
-/// same image without (MSVC's: symbols are in the PDB).
-#[test]
-fn pe_images() {
-    let build = |with_symbols: bool| {
-        let pe = 0x80;
-        let opt = 240;
-        let table = pe + 24 + opt;
-        let mut f = vec![0u8; 0x400];
-        f[..2].copy_from_slice(b"MZ");
-        put32(&mut f, 0x3c, pe as u32);
-        f[pe..pe + 4].copy_from_slice(b"PE\0\0");
-        put16(&mut f, pe + 4, 0x8664);
-        put16(&mut f, pe + 6, 3);
-        put16(&mut f, pe + 20, opt as u16);
-        put16(&mut f, pe + 24, 0x20b);
-        for (i, (name, vsize, raw, flags)) in
-            [(".text", 0x150u32, 0x200u32, 0x6000_0020u32), (".rdata", 0x40, 0x200, 0x4000_0040), (".bss", 0x80, 0, 0xc000_0080)].iter().enumerate()
-        {
-            let o = table + i * 40;
-            f[o..o + name.len()].copy_from_slice(name.as_bytes());
-            put32(&mut f, o + 8, *vsize);
-            put32(&mut f, o + 16, *raw);
-            put32(&mut f, o + 36, *flags);
-        }
-        if with_symbols {
-            let symptr = 0x300;
-            put32(&mut f, pe + 4 + 8, symptr as u32);
-            put32(&mut f, pe + 4 + 12, 3);
-            let strtab = symptr + 3 * 18;
-            let names = [BIG.as_bytes(), b"\0", SMALL.as_bytes(), b"\0"].concat();
-            f.resize(strtab + 4 + names.len(), 0);
-            put32(&mut f, strtab, (4 + names.len()) as u32);
-            f[strtab + 4..].copy_from_slice(&names);
-            for (i, (name_off, value, sec)) in [(4u32, 0x0u32, 1u16), (4 + BIG.len() as u32 + 1, 0x100, 1), (0, 0x10, 2)].iter().enumerate() {
-                let o = symptr + i * 18;
-                if *name_off == 0 {
-                    f[o..o + 4].copy_from_slice(b"data");
-                } else {
-                    put32(&mut f, o + 4, *name_off);
-                }
-                put32(&mut f, o + 8, *value);
-                put16(&mut f, o + 12, *sec);
-                put16(&mut f, o + 14, 0x20);
-                f[o + 16] = 2;
-            }
-        }
-        f
-    };
-    let bin = parse(&build(true)).unwrap();
-    assert_eq!((bin.format.as_str(), bin.arch.as_str()), ("PE32+", "x86_64"));
-    let r = Report::of("t.exe", &bin);
-    let s: Vec<(&str, u64, &str)> = r.sections.iter().map(|s| (s.name.as_str(), s.size, s.kind.as_str())).collect();
-    assert_eq!(s, [(".text", 0x150, "code"), (".rdata", 0x40, "rodata"), (".bss", 0x80, "bss")]);
-    let f: Vec<(&str, u64)> = r.functions.iter().map(|f| (f.name.as_str(), f.size)).collect();
-    assert_eq!(f, [("my_app::big", 0x100), ("other::small", 0x50)]);
-    let bare = parse(&build(false)).unwrap();
-    assert!(bare.symbols.is_empty());
-    assert!(bare.note.as_deref().is_some_and(|n| n.contains("PDB")), "{:?}", bare.note);
-}
-
-/// A bigobj COFF object (`ANON_OBJECT_HEADER_BIGOBJ`): no COFF header, a
-/// 32-bit section count, and 20-byte symbol entries with 32-bit section
-/// numbers.
-#[test]
-fn bigobj_coff() {
-    let symptr = 56 + 2 * 40;
-    let names = b"a_very_long_function_name\0";
-    let mut f = vec![0u8; 56];
-    put16(&mut f, 2, 0xffff);
-    put16(&mut f, 4, 2);
-    put16(&mut f, 6, 0x8664);
-    f[12..28].copy_from_slice(&[0xc7, 0xa1, 0xba, 0xd1, 0xee, 0xba, 0xa9, 0x4b, 0xaf, 0x20, 0xfa, 0xf6, 0x6a, 0xa4, 0xdc, 0xb8]);
-    put32(&mut f, 44, 2); // sections
-    put32(&mut f, 48, symptr as u32);
-    put32(&mut f, 52, 5); // symbol entries, the section symbol's aux record included
-    f.resize(symptr + 5 * 20, 0);
-    for (i, (name, raw, flags)) in [(".text", 0x40u32, 0x6050_0020u32), (".data", 0x10, 0xC030_0040)].iter().enumerate() {
-        let o = 56 + i * 40;
-        f[o..o + name.len()].copy_from_slice(name.as_bytes());
-        put32(&mut f, o + 16, *raw);
-        put32(&mut f, o + 36, *flags);
-    }
-    f.extend_from_slice(&((4 + names.len()) as u32).to_le_bytes());
-    f.extend_from_slice(names);
-    let sym = |f: &mut [u8], i: usize, name: &[u8], value: u32, sec: u32, class: u8, aux: u8| {
-        let o = symptr + i * 20;
-        if name.len() > 8 {
-            put32(f, o + 4, 4);
-        } else {
-            f[o..o + name.len()].copy_from_slice(name);
-        }
-        put32(f, o + 8, value);
-        put32(f, o + 12, sec);
-        f[o + 18] = class;
-        f[o + 19] = aux;
-    };
-    sym(&mut f, 0, b".text", 0, 1, 3, 1);
-    sym(&mut f, 2, b"main", 0, 1, 2, 0);
-    sym(&mut f, 3, b"a_very_long_function_name", 0x10, 1, 2, 0);
-    sym(&mut f, 4, b"helper", 0x20, 1, 3, 0);
-    let bin = parse(&f).unwrap();
-    assert_eq!((bin.format.as_str(), bin.arch.as_str()), ("COFF object", "x86_64"));
-    let r = Report::of("t.obj", &bin);
-    let s: Vec<(&str, u64, &str)> = r.sections.iter().map(|s| (s.name.as_str(), s.size, s.kind.as_str())).collect();
-    assert_eq!(s, [(".text", 0x40, "code"), (".data", 0x10, "data")]);
-    let funcs: Vec<(&str, u64)> = r.functions.iter().map(|f| (f.name.as_str(), f.size)).collect();
-    assert_eq!(funcs, [("helper", 0x20), ("a_very_long_function_name", 0x10), ("main", 0x10)]);
-    // A symbol table cut in the middle of an entry.
-    let mut cut = f.clone();
-    cut.truncate(symptr + 3 * 20 + 5);
-    assert!(parse(&cut).is_err());
-}
-
 /// This test executable: a real linked program, with std in it.
 #[test]
-#[cfg_attr(target_env = "msvc", ignore = "MSVC keeps function symbols in the PDB, which `forge size` does not read")]
 fn the_running_executable() {
     let exe = std::env::current_exe().unwrap();
     let r = analyze(&exe).unwrap();
@@ -877,31 +746,6 @@ fn malformed_macho() {
     assert!(parse(&fat(good.len() as u32 + 1)).is_err());
 }
 
-#[test]
-fn malformed_coff() {
-    let triple = forge::Triple::parse("x86_64-pc-windows-msvc").unwrap();
-    let isa = forge_x86_64::isa(triple);
-    let mut m = module();
-    forge::optimize_module(&mut m, forge::OptLevel::O0);
-    let (funcs, _) = forge::compile_functions(&*isa, &m, 1).unwrap();
-    let good = forge::codegen_object(&*isa, &m, &funcs);
-    let (symptr, nsyms) = (get32(&good, 8) as usize, get32(&good, 12) as usize);
-    // The string table says it is only its size field: long names are
-    // empty, not read past it (our Rust names are long: no functions).
-    let mut cut = good.clone();
-    put32(&mut cut, symptr + nsyms * 18, 4);
-    let r = Report::of("t.obj", &parse(&cut).unwrap());
-    assert!(r.functions.iter().all(|f| !f.name.contains("my_app")), "{:?}", r.functions);
-    // A symbol table past the end of the file.
-    let mut bad = good.clone();
-    put32(&mut bad, 8, u32::MAX - 4);
-    assert!(parse(&bad).is_err());
-    // An optional header that puts the sections past the end.
-    let mut bad = good.clone();
-    put16(&mut bad, 16, u16::MAX);
-    assert!(parse(&bad).is_err());
-}
-
 /// More functions than `-n` shows: the baseline keeps all of them, and a
 /// binary compared with its own baseline has not changed.
 #[test]
@@ -995,7 +839,7 @@ fn fat_of(thin: &[u8]) -> Vec<u8> {
 fn binaries_survive_adversarial_input() {
     use crate::fuzz::{adversarial, no_panic};
     let macho = object("aarch64-apple-darwin");
-    let mut seeds = vec![
+    let seeds = vec![
         object("x86_64-unknown-linux-gnu"),
         object("aarch64-unknown-linux-gnu"),
         fat_of(&macho),
@@ -1003,12 +847,6 @@ fn binaries_survive_adversarial_input() {
         object("wasm32-unknown-unknown"),
         component(),
     ];
-    let triple = forge::Triple::parse("x86_64-pc-windows-msvc").unwrap();
-    let isa = forge_x86_64::isa(triple);
-    let mut m = module();
-    forge::optimize_module(&mut m, forge::OptLevel::O0);
-    let (funcs, _) = forge::compile_functions(&*isa, &m, 1).unwrap();
-    seeds.push(forge::codegen_object(&*isa, &m, &funcs));
     for (k, seed) in seeds.iter().enumerate() {
         assert!(parse(seed).is_ok(), "seed {k}");
         for input in adversarial(seed, 1500, 0xb1f + k as u64) {
@@ -1029,16 +867,11 @@ fn huge_counts_and_offsets_are_refused() {
     macho.resize(32, 0xff);
     let mut fat = 0xcafe_babe_u32.to_be_bytes().to_vec();
     fat.extend_from_slice(&[0x7f, 0xff, 0xff, 0xff]);
-    let mut coff = vec![0x64, 0x86, 0xff, 0xff];
-    coff.resize(20, 0xff);
-    let mut pe = b"MZ".to_vec();
-    pe.resize(0x40, 0);
-    pe[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
     let mut wasm = b"\0asm\x01\0\0\0\x00".to_vec();
     wasm.extend_from_slice(&[0xff; 10]);
     let mut component = b"\0asm\x0d\0\x01\0\x01".to_vec();
     component.extend_from_slice(&[0xff; 10]);
-    for input in [elf, macho, fat, coff, pe, wasm, component] {
+    for input in [elf, macho, fat, wasm, component] {
         assert!(no_panic("size::binfmt::parse", &input, || parse(&input)).is_err(), "{input:02x?}");
     }
 }

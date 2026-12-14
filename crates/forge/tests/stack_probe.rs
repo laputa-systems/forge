@@ -14,7 +14,7 @@ use forge::ir::parse::parse_module;
 
 /// `str xzr, [sp]`
 const A64_PROBE_SP: u32 = 0xf900_03ff;
-/// `sub sp, sp, #1, lsl #12` (4 KiB page on Linux/Windows)
+/// `sub sp, sp, #1, lsl #12` (4 KiB page on Linux)
 const A64_SUB_PAGE: u32 = 0xd140_07ff;
 /// `sub sp, sp, #4, lsl #12` (16 KiB page on Darwin)
 const A64_SUB_PAGE_DARWIN: u32 = 0xd140_13ff;
@@ -57,7 +57,7 @@ fn count(code: &[u8], pat: &[u8]) -> usize {
     code.windows(pat.len()).filter(|w| *w == pat).count()
 }
 
-const A64: [&str; 3] = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"];
+const A64: [&str; 2] = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"];
 const X86: [&str; 2] = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"];
 
 #[test]
@@ -85,15 +85,13 @@ fn frames_past_the_unprobed_limit_touch_their_bottom() {
 
 #[test]
 fn page_multiples_and_residuals_are_probed() {
-    // 3 pages (4 KiB) and a 4000-byte residual (~16 KiB total): on Linux and
-    // Windows, one probe per 4 KiB page plus one for the residual; on Darwin
+    // 3 pages (4 KiB) and a 4000-byte residual (~16 KiB total): on Linux,
+    // one probe per 4 KiB page plus one for the residual; on Darwin
     // (16 KiB hardware guard pages), a single probe at the bottom suffices.
     let size = 3 * 4096 + 4000 - 32;
-    for t in ["aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"] {
-        let w = a64_words(&compile(&frame_ir(size, 16), t));
-        assert_eq!(w.iter().filter(|&&w| w == A64_SUB_PAGE).count(), 3, "{t}: {w:08x?}");
-        assert_eq!(w.iter().filter(|&&w| w == A64_PROBE_SP).count(), 4, "{t}: {w:08x?}");
-    }
+    let w = a64_words(&compile(&frame_ir(size, 16), "aarch64-unknown-linux-gnu"));
+    assert_eq!(w.iter().filter(|&&w| w == A64_SUB_PAGE).count(), 3, "{w:08x?}");
+    assert_eq!(w.iter().filter(|&&w| w == A64_PROBE_SP).count(), 4, "{w:08x?}");
     let w_darwin_small = a64_words(&compile(&frame_ir(size, 16), "aarch64-apple-darwin"));
     assert_eq!(w_darwin_small.iter().filter(|&&w| w == A64_SUB_PAGE_DARWIN).count(), 0, "{w_darwin_small:08x?}");
     assert_eq!(w_darwin_small.iter().filter(|&&w| w == A64_PROBE_SP).count(), 1, "{w_darwin_small:08x?}");
@@ -219,9 +217,6 @@ int main(void) {
 
 #[test]
 fn a_frame_larger_than_the_stack_faults_on_the_guard_page() {
-    if common::test_triple().contains("windows") {
-        return;
-    }
     require_cc!();
     // [victim: 1 MiB, shared with the parent][guard page][stack: 128 KiB].
     // The child runs a 256 KiB frame at the top of the stack; without

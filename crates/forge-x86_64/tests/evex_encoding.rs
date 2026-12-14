@@ -574,7 +574,7 @@ fn objdump() -> Option<PathBuf> {
     let sysroot = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
     std::fs::read_dir(sysroot.join("lib/rustlib"))
         .ok()?
-        .filter_map(|e| Some(e.ok()?.path().join("bin").join(format!("llvm-objdump{}", std::env::consts::EXE_SUFFIX))))
+        .filter_map(|e| Some(e.ok()?.path().join("bin").join("llvm-objdump")))
         .find(|p| runs(p))
 }
 

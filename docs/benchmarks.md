@@ -32,7 +32,6 @@ Forge is 42× faster than Cargo and 2.6× faster than MBX on the second worktree
 
 | Binary | LLVM 23.1.5 | **Forge** | Change |
 |---|---:|---:|---:|
-| `synbench`, Windows `.exe` | 3.43 MB | **1.64 MB** | **−52.1%** |
 | `realworld`, macOS | 2.07 MB | **1.64 MB** | **−20.8%** |
 
 ### Run time vs LLVM 23.1.5

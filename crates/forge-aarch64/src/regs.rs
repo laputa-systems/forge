@@ -92,7 +92,7 @@ pub fn partially_saved() -> PRegSet {
 }
 
 /// The allocator's registers. `x18`: the platform leaves x18 to the
-/// program (Linux; Darwin and Windows reserve it). LR comes last:
+/// program (Linux; Darwin reserves it). LR comes last:
 /// calls clobber it like any caller-saved register, and a function that
 /// gives it a value saves it on entry in its frame record (see
 /// `layout_frame`), so it costs no more than a callee-saved register.

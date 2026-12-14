@@ -3,7 +3,7 @@
 //! Outlines maximal single-entry zero-count cold regions from hot functions
 //! (`pgo_entry_count > 0`) into separate internal cold functions (`*.cold.<N>`)
 //! placed in the cold text section (`__TEXT,__text_cold` on Mach-O,
-//! `.text.unlikely.<sym>` on ELF, `.text$z` on COFF).
+//! `.text.unlikely.<sym>` on ELF).
 //!
 //! Handles both:
 //! * **Terminal cold regions** (panics, assertions, error returns, traps) with
@@ -695,11 +695,11 @@ fn build_cold_function(f: &Function, plan: &RegionPlan, cold_name: &str) -> (Fun
         }
         ExitKind::Diverge => {
             sig.returns = Vec::new();
-            sig.call_conv = if f.sig.call_conv == CallConv::Win64 { CallConv::Win64 } else { CallConv::default() };
+            sig.call_conv = CallConv::default();
         }
         ExitKind::Rejoin(x) => {
             sig.returns = f.block_params(x).iter().map(|&p| AbiParam::new(f.value_type(p))).collect();
-            sig.call_conv = if f.sig.call_conv == CallConv::Win64 { CallConv::Win64 } else { CallConv::default() };
+            sig.call_conv = CallConv::default();
         }
     }
 

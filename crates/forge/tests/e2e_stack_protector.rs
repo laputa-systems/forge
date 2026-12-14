@@ -74,7 +74,7 @@ fn build(triple: &str, opt: forge::OptLevel) -> PathBuf {
     let obj = forge::compile_module(m, &opts).unwrap();
     let dir = common::tmpdir();
     let tag = format!("stack-protector-{triple}-{opt:?}-{}", std::process::id());
-    let (o, c, exe) = (dir.join(format!("{tag}.o")), dir.join(format!("{tag}.c")), dir.join(format!("{tag}.exe")));
+    let (o, c, exe) = (dir.join(format!("{tag}.o")), dir.join(format!("{tag}.c")), dir.join(&tag));
     std::fs::write(&o, obj).unwrap();
     std::fs::write(&c, C).unwrap();
     let cc = std::env::var("FORGE_TEST_CC").unwrap_or_else(|_| "cc".into());
@@ -99,21 +99,14 @@ fn run(exe: &PathBuf, args: &[&str]) -> Output {
 fn assert_aborted(out: &Output, what: &str) {
     assert!(!out.status.success(), "{what}: the overflow went unnoticed: {}", String::from_utf8_lossy(&out.stdout));
     assert!(out.stdout.is_empty(), "{what}: returned through a smashed frame: {}", String::from_utf8_lossy(&out.stdout));
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        // `__stack_chk_fail` reports and calls `abort()`.
-        assert_eq!(out.status.signal(), Some(6), "{what}: expected SIGABRT from __stack_chk_fail, got {:?}", out.status);
-    }
+    use std::os::unix::process::ExitStatusExt;
+    // `__stack_chk_fail` reports and calls `abort()`.
+    assert_eq!(out.status.signal(), Some(6), "{what}: expected SIGABRT from __stack_chk_fail, got {:?}", out.status);
 }
 
 #[test]
 fn canary_overwrite_calls_stack_chk_fail() {
     require_cc!();
-    if common::test_triple().contains("windows") {
-        // Windows has `__security_check_cookie` and its own failure path.
-        return;
-    }
     let triple = common::test_triple();
     for opt in [forge::OptLevel::O0, forge::OptLevel::O2] {
         let exe = build(&triple, opt);

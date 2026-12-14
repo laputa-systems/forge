@@ -13,8 +13,8 @@
 //!
 //! Blobs are content-addressed, so identical outputs are stored once.
 //! Manifests are addressed by the unit's inputs (see `wrapper.rs`). Files
-//! enter and leave the store as copy-on-write clones on APFS, Linux
-//! filesystems with reflink support and Windows ReFS volumes (Dev Drives):
+//! enter and leave the store as copy-on-write clones on APFS and Linux
+//! filesystems with reflink support:
 //! the project's `target/` and the store share the same disk blocks, so
 //! neither can corrupt the other. Where cloning is unsupported (or across
 //! volumes), Forge falls back to a copy.
@@ -34,15 +34,12 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::ffi::CString;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, Read, Seek, Write};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::os::unix::ffi::OsStrExt;
-#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -98,7 +95,6 @@ pub fn link_mode() -> LinkMode {
 
 /// Per-output restore policy passed by callers such as the rustc wrapper.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(not(unix), allow(dead_code))]
 pub enum RestorePolicy {
     /// Allow read-only (`0444`) hardlinking of non-empty `.rlib` and `.forge-lto`
     /// outputs, including sharing an already-linked (`nlink > 1`) blob when the
@@ -121,7 +117,6 @@ pub enum RestorePolicy {
 
 /// Per-output ingest policy passed by callers such as the rustc wrapper.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(not(unix), allow(dead_code))]
 pub enum IngestPolicy {
     /// Allow read-only (`0444`) hard-link-back on non-reflink filesystems for
     /// non-empty, non-executable `.rlib` and `.forge-lto` outputs, including
@@ -172,7 +167,6 @@ pub(crate) fn hardlink_eligible_path(path: &Path) -> bool {
 /// unit kind (`--crate-type bin` with `build_script_*` crate name, or
 /// `--crate-type proc-macro`, never `--test`, `cdylib`, `dylib`, or final user
 /// binaries) before selecting `AllowSharedExecHardlink`.
-#[cfg(unix)]
 pub(crate) fn hardlink_exec_eligible_path(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
@@ -184,7 +178,6 @@ pub(crate) fn hardlink_exec_eligible_path(path: &Path) -> bool {
     }
 }
 
-#[cfg(unix)]
 fn running_as_root() -> bool {
     // SAFETY: `geteuid` has no preconditions and always succeeds.
     unsafe { libc::geteuid() == 0 }
@@ -193,7 +186,6 @@ fn running_as_root() -> bool {
 /// In-process cache of whether reflink (`FICLONE` / `clonefile`) is supported
 /// for a `(src_dev, dst_dev)` filesystem pair so non-reflink filesystems such
 /// as Linux `ext4` do not pay a failing `FICLONE` ioctl on every artifact.
-#[cfg(unix)]
 mod reflink_cache {
     use std::collections::HashMap;
     use std::io;
@@ -236,23 +228,15 @@ mod reflink_cache {
 /// filesystem clock (which can otherwise make a restored artifact appear up to
 /// 4 ms newer than Cargo's `.fingerprint` file created immediately afterward).
 fn touch_file_now(file: &fs::File) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        // SAFETY: `file` holds a valid open descriptor and NULL requests `UTIME_NOW`.
-        if unsafe { libc::futimens(file.as_raw_fd(), std::ptr::null()) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        file.set_modified(SystemTime::now())
+    use std::os::fd::AsRawFd;
+    // SAFETY: `file` holds a valid open descriptor and NULL requests `UTIME_NOW`.
+    if unsafe { libc::futimens(file.as_raw_fd(), std::ptr::null()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
-#[cfg(unix)]
 fn path_dev(path: &Path) -> Option<u64> {
     if let Ok(md) = fs::symlink_metadata(path) {
         return Some(md.dev());
@@ -309,198 +293,6 @@ fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
     result
 }
 
-/// Block clone on volumes that share blocks between files (ReFS, which a
-/// Dev Drive uses): the new file points at the same clusters until either
-/// side writes to them.
-#[cfg(windows)]
-fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
-    if link_mode() == LinkMode::Copy {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    block_clone::clone(src, dst)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn clone_file(_src: &Path, _dst: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
-#[cfg(windows)]
-mod block_clone {
-    use std::ffi::c_void;
-    use std::fs;
-    use std::io;
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::windows::io::AsRawHandle;
-    use std::path::Path;
-
-    unsafe extern "system" {
-        fn GetVolumeInformationByHandleW(
-            file: *mut c_void, name: *mut u16, name_len: u32, serial: *mut u32,
-            max_component: *mut u32, flags: *mut u32, fs_name: *mut u16, fs_name_len: u32,
-        ) -> i32;
-        fn DeviceIoControl(
-            device: *mut c_void, code: u32, input: *const c_void, input_len: u32,
-            output: *mut c_void, output_len: u32, returned: *mut u32, overlapped: *mut c_void,
-        ) -> i32;
-    }
-
-    const FILE_SUPPORTS_BLOCK_REFCOUNTING: u32 = 0x0800_0000;
-    const FSCTL_GET_INTEGRITY_INFORMATION: u32 = 0x0009_027C;
-    const FSCTL_SET_INTEGRITY_INFORMATION: u32 = 0x0009_C280;
-    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
-    const FSCTL_DUPLICATE_EXTENTS_TO_FILE: u32 = 0x0009_8344;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-    const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x0200;
-    /// A volume's serial number and whether it shares blocks between
-    /// files, if it could be asked.
-    pub(super) type Volume = Option<(u32, bool)>;
-    /// `ERROR_NOT_SAME_DEVICE`: what [`super::is_exdev`] looks for.
-    pub(super) const ERROR_NOT_SAME_DEVICE: i32 = 17;
-    /// One request clones less than 4 GiB. A whole number of clusters.
-    const CHUNK: u64 = 1 << 30;
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct IntegrityInformation {
-        checksum_algorithm: u16,
-        reserved: u16,
-        flags: u32,
-        checksum_chunk_size: u32,
-        cluster_size: u32,
-    }
-
-    #[repr(C)]
-    struct SetIntegrityInformation {
-        checksum_algorithm: u16,
-        reserved: u16,
-        flags: u32,
-    }
-
-    #[repr(C)]
-    struct DuplicateExtentsData {
-        file_handle: *mut c_void,
-        source_offset: i64,
-        target_offset: i64,
-        byte_count: i64,
-    }
-
-    fn control<I, O>(file: &fs::File, code: u32, input: Option<&I>, output: Option<&mut O>) -> io::Result<()> {
-        let (input, input_len) = input.map_or((std::ptr::null(), 0), |i| (i as *const I as *const c_void, size_of::<I>() as u32));
-        let (output, output_len) = output.map_or((std::ptr::null_mut(), 0), |o| (o as *mut O as *mut c_void, size_of::<O>() as u32));
-        let mut returned = 0;
-        // SAFETY: the buffers match the lengths passed and outlive the
-        // synchronous call; the handle stays open for its duration.
-        let ok = unsafe {
-            DeviceIoControl(file.as_raw_handle(), code, input, input_len, output, output_len, &mut returned, std::ptr::null_mut())
-        };
-        if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-    }
-
-    /// The serial number of the volume holding `file`, and whether that
-    /// volume can share blocks between files.
-    fn volume(file: &fs::File) -> io::Result<(u32, bool)> {
-        let (mut serial, mut flags) = (0, 0);
-        // SAFETY: the handle is open, and the call writes only the two
-        // integers passed; every other buffer is null with a zero length.
-        let ok = unsafe {
-            GetVolumeInformationByHandleW(
-                file.as_raw_handle(), std::ptr::null_mut(), 0, &mut serial,
-                std::ptr::null_mut(), &mut flags, std::ptr::null_mut(), 0,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok((serial, flags & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0))
-    }
-
-    /// [`volume`] for the nearest existing ancestor of `path` (links followed).
-    pub(super) fn path_volume(path: &Path) -> Option<(u32, bool)> {
-        let abs = std::path::absolute(path).ok()?;
-        let dir = abs.ancestors().find_map(|p| {
-            fs::File::options().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(p).ok()
-        })?;
-        volume(&dir).ok()
-    }
-
-    fn integrity(file: &fs::File) -> io::Result<IntegrityInformation> {
-        let mut info = IntegrityInformation::default();
-        control::<(), _>(file, FSCTL_GET_INTEGRITY_INFORMATION, None, Some(&mut info))?;
-        Ok(info)
-    }
-
-    /// Clones the regular file `src` (never what a link at it points to)
-    /// into a new file `dst` on the same volume, with `src`'s modification
-    /// time and read-only attribute. Fails with `Unsupported` where either
-    /// volume cannot share blocks, and with `ERROR_NOT_SAME_DEVICE` across
-    /// two volumes that both can. Leaves nothing at `dst` on failure.
-    pub(super) fn clone(src: &Path, dst: &Path) -> io::Result<()> {
-        let from = fs::File::options().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(src)?;
-        let md = from.metadata()?;
-        if !md.is_file() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a regular file"));
-        }
-        let (serial, shares_blocks) = volume(&from)?;
-        if !shares_blocks {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        let source = integrity(&from)?;
-        let to = fs::File::options().read(true).write(true).create_new(true).open(dst)?;
-        let result = (|| {
-            let (to_serial, to_shares_blocks) = volume(&to)?;
-            if to_serial != serial {
-                return Err(if to_shares_blocks {
-                    io::Error::from_raw_os_error(ERROR_NOT_SAME_DEVICE)
-                } else {
-                    io::ErrorKind::Unsupported.into()
-                });
-            }
-            // Both files must agree on sparseness and integrity streams,
-            // and the target needs its final size before the clone.
-            if md.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
-                control::<(), ()>(&to, FSCTL_SET_SPARSE, None, None)?;
-            }
-            let target = integrity(&to)?;
-            if (target.checksum_algorithm, target.flags) != (source.checksum_algorithm, source.flags) {
-                let set = SetIntegrityInformation { checksum_algorithm: source.checksum_algorithm, reserved: 0, flags: source.flags };
-                control::<_, ()>(&to, FSCTL_SET_INTEGRITY_INFORMATION, Some(&set), None)?;
-            }
-            let len = md.len();
-            to.set_len(len)?;
-            // Offsets and lengths are whole clusters. The last one may run
-            // past the end of the file; the file keeps the length set above.
-            let cluster = u64::from(source.cluster_size);
-            if !CHUNK.is_multiple_of(cluster) {
-                return Err(io::ErrorKind::Unsupported.into());
-            }
-            let end = len.div_ceil(cluster) * cluster;
-            let mut offset = 0;
-            while offset < end {
-                let count = (end - offset).min(CHUNK);
-                let request = DuplicateExtentsData {
-                    file_handle: from.as_raw_handle(),
-                    source_offset: offset as i64,
-                    target_offset: offset as i64,
-                    byte_count: count as i64,
-                };
-                control::<_, ()>(&to, FSCTL_DUPLICATE_EXTENTS_TO_FILE, Some(&request), None)?;
-                offset += count;
-            }
-            // Like `clonefile`, keep the modification time: callers rely on it.
-            to.set_modified(md.modified()?)?;
-            to.set_permissions(md.permissions())
-        })();
-        if result.is_err() {
-            drop(to);
-            let _ = fs::remove_file(dst);
-        }
-        result
-    }
-}
-
 #[cfg(target_os = "macos")]
 fn can_replace_clone(path: &Path) -> bool {
     use std::ffi::{c_char, c_int, c_void};
@@ -549,34 +341,21 @@ fn no_file_flags(md: &fs::Metadata) -> bool {
 }
 
 /// Non-macOS Unix keeps no BSD `st_flags` in `stat`.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 fn no_file_flags(_md: &fs::Metadata) -> bool {
     true
 }
 
 /// Copy-on-write clone of `src` at `dst` (which must not exist), or a plain
 /// copy where the filesystem cannot clone.
-#[cfg(unix)]
 pub fn clone_or_copy(src: &Path, dst: &Path) -> io::Result<Method> {
     clone_or_copy_with(src, dst, || clone_file(src, dst), || {})
 }
 
-#[cfg(unix)]
 fn is_exdev(err: &io::Error) -> bool {
     err.raw_os_error() == Some(libc::EXDEV)
 }
 
-#[cfg(windows)]
-fn is_exdev(err: &io::Error) -> bool {
-    err.raw_os_error() == Some(block_clone::ERROR_NOT_SAME_DEVICE)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn is_exdev(_err: &io::Error) -> bool {
-    false
-}
-
-#[cfg(any(unix, test))]
 fn clone_or_copy_with(
     src: &Path,
     dst: &Path,
@@ -603,7 +382,6 @@ pub fn copy_new(src: &Path, dst: &Path) -> io::Result<u64> {
     let perms = from.metadata()?.permissions();
     let mut options = fs::File::options();
     options.write(true).create_new(true);
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, perms.mode() & 0o777);
     let mut to = options.open(dst)?;
     let result = io::copy(&mut from, &mut to).and_then(|n| to.set_permissions(perms).map(|()| n));
@@ -631,13 +409,9 @@ pub(crate) fn open_regular(path: &Path) -> io::Result<fs::File> {
 fn open_nonblocking(path: &Path, no_follow: bool) -> io::Result<fs::File> {
     let mut options = fs::File::options();
     options.read(true);
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK | if no_follow { libc::O_NOFOLLOW } else { 0 });
-    #[cfg(not(unix))]
-    let _ = no_follow;
     let file = options.open(path);
     // ELOOP: the last component is a symlink.
-    #[cfg(unix)]
     let file = file.map_err(|e| {
         if no_follow && e.raw_os_error() == Some(libc::ELOOP) {
             return io::Error::new(io::ErrorKind::InvalidData, "store entry is a symbolic link");
@@ -648,15 +422,12 @@ fn open_nonblocking(path: &Path, no_follow: bool) -> io::Result<fs::File> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not a regular store file"));
     }
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        let fd = file.as_raw_fd();
-        // SAFETY: `fd` is open for the lifetime of `file`.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
+    use std::os::fd::AsRawFd;
+    let fd = file.as_raw_fd();
+    // SAFETY: `fd` is open for the lifetime of `file`.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(file)
 }
@@ -667,7 +438,6 @@ fn open_nonblocking(path: &Path, no_follow: bool) -> io::Result<fs::File> {
 pub(crate) fn create_private_dir_all(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
-    #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir)
 }
@@ -677,7 +447,6 @@ pub(crate) fn create_private_dir_all(dir: &Path) -> io::Result<()> {
 pub(crate) fn create_private_file(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::File::options();
     options.write(true).create_new(true);
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)
 }
@@ -692,14 +461,11 @@ pub fn verify_on_read() -> bool {
 /// another timestamp? Linux stamps files with a clock that ticks every few
 /// milliseconds, and some filesystems only keep whole seconds.
 pub fn settled(md: &fs::Metadata, at: SystemTime) -> bool {
-    #[cfg(unix)]
     let changed = {
         use std::os::unix::fs::MetadataExt;
         let Ok(secs) = u64::try_from(md.ctime()) else { return false };
         UNIX_EPOCH + Duration::new(secs, md.ctime_nsec() as u32)
     };
-    #[cfg(not(unix))]
-    let Ok(changed) = md.modified() else { return false };
     let nanos = changed.duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     let margin = match nanos {
         0 => Duration::from_secs(2),
@@ -859,11 +625,6 @@ pub fn private_size(path: &Path) -> Option<u64> {
     })
 }
 
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-pub fn private_size(_path: &Path) -> Option<u64> {
-    None
-}
-
 pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -994,94 +755,34 @@ pub(crate) fn valid_replay(reference: &str) -> bool {
 
 const BLOB_TRANSITION_ATTEMPTS: usize = 3;
 
-/// Returns `true` when `err` indicates that a blob representation is absent or
-/// (when `allow_delete_pending` is true, i.e. on Windows NTFS) in
-/// `STATUS_DELETE_PENDING` while a concurrent `gc` compression or promotion
-/// unlinks it after publishing the alternate representation (`<sha>` <->
-/// `<sha>.zst`).
-///
-/// NTFS reports `ERROR_ACCESS_DENIED` (`PermissionDenied`, OS error 5) when
-/// opening a path that has been unlinked while another reader still holds an
-/// open handle. Callers falling through on this predicate must preserve any
-/// non-`NotFound` error if all retries and both representations fail.
-fn is_missing_or_delete_pending(err: &io::Error, allow_delete_pending: bool) -> bool {
-    err.kind() == io::ErrorKind::NotFound
-        || (allow_delete_pending && err.kind() == io::ErrorKind::PermissionDenied)
-}
-
-fn is_missing_or_win_delete_pending(err: &io::Error) -> bool {
-    is_missing_or_delete_pending(err, cfg!(windows))
-}
-
-/// Combines retryable raw/`.zst` lookup errors from a single attempt,
-/// preserving any non-`NotFound` error (such as Windows `PermissionDenied`)
-/// over `NotFound` so genuine access errors are never overwritten with
-/// `NotFound`.
-fn merge_retryable_blob_err(slot: &mut Option<io::Error>, err: io::Error) {
-    if slot.as_ref().is_none_or(|prev| prev.kind() == io::ErrorKind::NotFound) {
-        *slot = Some(err);
-    }
-}
-
-fn backoff_blob_retry(last_err: Option<&io::Error>, allow_delete_pending: bool) {
-    if allow_delete_pending && last_err.is_some_and(|e| e.kind() == io::ErrorKind::PermissionDenied) {
-        std::thread::sleep(Duration::from_millis(1));
-    } else {
-        std::thread::yield_now();
-    }
-}
-
 /// Tries `try_raw` then `try_zst` across concurrent `<sha>` <-> `<sha>.zst`
-/// transitions.
-///
-/// On Windows (`allow_delete_pending == true`), `PermissionDenied` on one
-/// representation falls through to the alternate representation (and retries)
-/// to tolerate NTFS `STATUS_DELETE_PENDING`. If every attempt fails, any
-/// non-`NotFound` error from the final pass is preserved rather than being
-/// overwritten by `NotFound`.
-///
-/// On Unix (`allow_delete_pending == false`), only `NotFound` falls through or
-/// retries; `PermissionDenied` fails immediately on the first attempt.
+/// transitions: only `NotFound` falls through or retries.
 fn retry_raw_or_compressed<T>(
     mut try_raw: impl FnMut() -> io::Result<T>,
     mut try_zst: impl FnMut() -> io::Result<T>,
-    allow_delete_pending: bool,
 ) -> io::Result<T> {
     let mut last_err = None;
     for attempt in 0..BLOB_TRANSITION_ATTEMPTS {
-        let mut iter_err = None;
         match try_raw() {
             Ok(val) => return Ok(val),
-            Err(e) if is_missing_or_delete_pending(&e, allow_delete_pending) => {
-                merge_retryable_blob_err(&mut iter_err, e);
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
         match try_zst() {
             Ok(val) => return Ok(val),
-            Err(e) if is_missing_or_delete_pending(&e, allow_delete_pending) => {
-                merge_retryable_blob_err(&mut iter_err, e);
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => last_err = Some(e),
             Err(e) => return Err(e),
         }
-        last_err = iter_err;
         if attempt + 1 < BLOB_TRANSITION_ATTEMPTS {
-            backoff_blob_retry(last_err.as_ref(), allow_delete_pending);
+            std::thread::yield_now();
         }
     }
     Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "blob not found")))
 }
 
-/// Checks whether a raw `<sha>` blob is genuinely live (not a Windows NTFS
-/// delete-pending directory entry whose metadata is still visible via
-/// `FindFirstFileW` while `CreateFileW` fails with `ERROR_ACCESS_DENIED`).
+/// Checks whether a raw `<sha>` blob is live.
 fn raw_blob_live(raw: &Path, expected_size: Option<u64>) -> bool {
-    let md = if cfg!(windows) {
-        open_regular(raw).and_then(|f| f.metadata())
-    } else {
-        fs::symlink_metadata(raw)
-    };
-    md.is_ok_and(|md| md.is_file() && expected_size.is_none_or(|sz| md.len() == sz))
+    fs::symlink_metadata(raw).is_ok_and(|md| md.is_file() && expected_size.is_none_or(|sz| md.len() == sz))
 }
 
 fn store_file_metadata(path: &Path, size: Option<u64>) -> io::Result<fs::Metadata> {
@@ -1969,17 +1670,6 @@ pub struct Store {
     note_exdev: bool,
     /// At most one `exdev` line per `Store` instance.
     exdev_logged: AtomicBool,
-    /// The store's volume: its serial number and whether it can share
-    /// blocks between files (see [`Store::clone_into`]).
-    #[cfg(windows)]
-    store_volume: std::sync::OnceLock<Option<(u32, bool)>>,
-    /// The volumes of the build directories seen so far.
-    #[cfg(windows)]
-    project_volumes: std::sync::Mutex<Vec<(PathBuf, block_clone::Volume)>>,
-    /// Whether a store that cannot share blocks has looked at the volume
-    /// of a build directory yet.
-    #[cfg(windows)]
-    project_volume_checked: AtomicBool,
 }
 
 pub(super) struct StagedOutput {
@@ -1987,11 +1677,9 @@ pub(super) struct StagedOutput {
     dest: PathBuf,
     method: Method,
     published: bool,
-    #[cfg(unix)]
     verified_metadata: Option<fs::Metadata>,
 }
 
-#[cfg(unix)]
 fn same_file_version(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     a.dev() == b.dev() && a.ino() == b.ino() && a.len() == b.len()
         && a.mtime() == b.mtime() && a.mtime_nsec() == b.mtime_nsec()
@@ -2004,7 +1692,6 @@ fn same_file_version(a: &fs::Metadata, b: &fs::Metadata) -> bool {
 /// Unlike [`same_file_version`], this ignores `st_ctime`, because POSIX
 /// `link(2)` and `unlink(2)` on any other worktree's hardlink to the same
 /// store blob legitimately advance `st_ctime` on the shared inode.
-#[cfg(unix)]
 fn same_readonly_hardlink(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     let a_mode = a.permissions().mode() & 0o7777;
     let b_mode = b.permissions().mode() & 0o7777;
@@ -2051,7 +1738,6 @@ impl Drop for FileLock {
 /// timeout — or on filesystems that reject `LOCK_EX` on `O_RDONLY` descriptors
 /// (such as Linux NFS) — returns `None` so the caller
 /// safely falls back to copying.
-#[cfg(unix)]
 fn try_lock_blob_bounded(file: fs::File, timeout: Duration) -> Option<FileLock> {
     let deadline = Instant::now() + timeout;
     let mut backoff = Duration::from_millis(1);
@@ -2072,19 +1758,16 @@ fn try_lock_blob_bounded(file: fs::File, timeout: Duration) -> Option<FileLock> 
 }
 
 impl StagedOutput {
-    #[cfg(unix)]
     pub(crate) fn method(&self) -> Method {
         self.method
     }
 
-    #[cfg(unix)]
     pub(crate) fn verified_mtime(&self) -> Option<SystemTime> {
         self.verified_metadata.as_ref()?.modified().ok()
     }
 
     /// Sets `mtime` on a freshly copied private staging file before
     /// publication, refreshing its verified metadata snapshot.
-    #[cfg(unix)]
     pub(crate) fn set_copied_mtime(&mut self, mtime: SystemTime) -> io::Result<()> {
         if self.method != Method::Copy {
             return Ok(());
@@ -2113,14 +1796,12 @@ impl StagedOutput {
         Ok(())
     }
 
-    #[cfg(any(unix, test))]
     pub fn publish(self) -> io::Result<(PathBuf, Method)> {
         let (dest, method, _) = self.publish_with_metadata()?;
         Ok((dest, method))
     }
 
     pub fn publish_with_metadata(mut self) -> io::Result<(PathBuf, Method, Option<fs::Metadata>)> {
-        #[cfg(unix)]
         let md = if let Some(verified) = self.verified_metadata.take()
             && let Ok(current) = fs::symlink_metadata(&self.tmp)
         {
@@ -2138,8 +1819,6 @@ impl StagedOutput {
         } else {
             None
         };
-        #[cfg(not(unix))]
-        let md = None;
         fs::rename(&self.tmp, &self.dest)?;
         self.published = true;
         Ok((std::mem::take(&mut self.dest), self.method, md))
@@ -2358,88 +2037,76 @@ impl StoreConfig {
 /// (not hardlinked), is owned by `geteuid()`, and is not writable by other
 /// users either.
 pub fn read_trusted_config(path: &Path) -> Result<Option<String>, String> {
-    #[cfg(unix)]
     return read_trusted_config_for(path, crate::trust::Writers::current());
-    #[cfg(not(unix))]
-    read_trusted_config_for(path)
 }
 
 /// [`read_trusted_config`] by the rules of `writers`.
-fn read_trusted_config_for(path: &Path, #[cfg(unix)] writers: &crate::trust::Writers) -> Result<Option<String>, String> {
+fn read_trusted_config_for(path: &Path, writers: &crate::trust::Writers) -> Result<Option<String>, String> {
     let mut options = fs::File::options();
     options.read(true);
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK | libc::O_NOFOLLOW);
     let mut file = match options.open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        #[cfg(unix)]
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
             return Err(format!("ignoring {}: symbolic link is not allowed", path.display()));
         }
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    #[cfg(not(unix))]
-    if fs::symlink_metadata(path).is_ok_and(|md| md.file_type().is_symlink()) {
-        return Err(format!("ignoring {}: symbolic link is not allowed", path.display()));
-    }
     let md = file.metadata().map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
     if !md.is_file() {
         return Err(format!("ignoring {}: not a regular file", path.display()));
     }
-    #[cfg(unix)]
-    {
-        let euid = writers.euid;
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-        let dir_md = fs::metadata(parent).map_err(|e| format!("cannot inspect {}: {e}", parent.display()))?;
-        if dir_md.uid() != euid {
-            return Err(format!(
-                "ignoring {}: directory {} is owned by uid {}, expected uid {euid}",
-                path.display(),
-                parent.display(),
-                dir_md.uid()
-            ));
-        }
-        let dir_mode = dir_md.mode() & 0o7777;
-        if writers.others_can_write(dir_mode, dir_md.gid()) {
-            return Err(format!(
-                "ignoring {}: directory {} is group- or world-writable (mode {:04o}; fix with `chmod 700 {}`)",
-                path.display(),
-                parent.display(),
-                dir_mode,
-                parent.display()
-            ));
-        }
-        if md.uid() != euid {
-            return Err(format!(
-                "ignoring {}: owned by uid {}, expected uid {euid}",
-                path.display(),
-                md.uid()
-            ));
-        }
-        if md.nlink() != 1 {
-            return Err(format!(
-                "ignoring {}: hard links are not allowed (link count {})",
-                path.display(),
-                md.nlink()
-            ));
-        }
-        let mode = md.mode() & 0o7777;
-        if writers.others_can_write(mode, md.gid()) {
-            return Err(format!(
-                "ignoring {}: group- or world-writable (mode {:04o}; fix with `chmod 600 {}`)",
-                path.display(),
-                mode,
-                path.display()
-            ));
-        }
-        use std::os::fd::AsRawFd;
-        let fd = file.as_raw_fd();
-        // SAFETY: `fd` is open for the lifetime of `file`.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
-            return Err(format!("cannot read {}: {}", path.display(), io::Error::last_os_error()));
-        }
+    let euid = writers.euid;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let dir_md = fs::metadata(parent).map_err(|e| format!("cannot inspect {}: {e}", parent.display()))?;
+    if dir_md.uid() != euid {
+        return Err(format!(
+            "ignoring {}: directory {} is owned by uid {}, expected uid {euid}",
+            path.display(),
+            parent.display(),
+            dir_md.uid()
+        ));
+    }
+    let dir_mode = dir_md.mode() & 0o7777;
+    if writers.others_can_write(dir_mode, dir_md.gid()) {
+        return Err(format!(
+            "ignoring {}: directory {} is group- or world-writable (mode {:04o}; fix with `chmod 700 {}`)",
+            path.display(),
+            parent.display(),
+            dir_mode,
+            parent.display()
+        ));
+    }
+    if md.uid() != euid {
+        return Err(format!(
+            "ignoring {}: owned by uid {}, expected uid {euid}",
+            path.display(),
+            md.uid()
+        ));
+    }
+    if md.nlink() != 1 {
+        return Err(format!(
+            "ignoring {}: hard links are not allowed (link count {})",
+            path.display(),
+            md.nlink()
+        ));
+    }
+    let mode = md.mode() & 0o7777;
+    if writers.others_can_write(mode, md.gid()) {
+        return Err(format!(
+            "ignoring {}: group- or world-writable (mode {:04o}; fix with `chmod 600 {}`)",
+            path.display(),
+            mode,
+            path.display()
+        ));
+    }
+    use std::os::fd::AsRawFd;
+    let fd = file.as_raw_fd();
+    // SAFETY: `fd` is open for the lifetime of `file`.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+        return Err(format!("cannot read {}: {}", path.display(), io::Error::last_os_error()));
     }
     let mut bytes = Vec::new();
     (&mut file)
@@ -2518,52 +2185,49 @@ pub fn load_trusted_s3_config(home: &Path) -> Result<Option<crate::s3::S3StoreCo
 /// [`load_trusted_config_strict`].
 pub fn save_store_config(home: &Path, cfg: &StoreConfig) -> io::Result<()> {
     create_private_dir_all(home)?;
-    #[cfg(unix)]
-    {
-        // SAFETY: `geteuid` has no preconditions and cannot fail.
-        let euid = unsafe { libc::geteuid() };
-        let md = fs::symlink_metadata(home)?;
-        let dir_md = if md.file_type().is_symlink() {
-            if md.uid() != euid {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!(
-                        "directory {} is owned by uid {}, expected uid {euid} (fix ownership and run `chmod 700 {}`)",
-                        home.display(),
-                        md.uid(),
-                        home.display()
-                    ),
-                ));
-            }
-            fs::metadata(home)?
-        } else {
-            md
-        };
-        if dir_md.uid() != euid {
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let md = fs::symlink_metadata(home)?;
+    let dir_md = if md.file_type().is_symlink() {
+        if md.uid() != euid {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
                     "directory {} is owned by uid {}, expected uid {euid} (fix ownership and run `chmod 700 {}`)",
                     home.display(),
-                    dir_md.uid(),
+                    md.uid(),
                     home.display()
                 ),
             ));
         }
-        let mode = dir_md.mode() & 0o7777;
-        if mode & 0o022 != 0 {
-            fs::set_permissions(home, fs::Permissions::from_mode(0o700)).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!(
-                        "directory {} is group- or world-writable (mode {:04o}) and could not be tightened to 0700: {e} (fix with `chmod 700 {}`)",
-                        home.display(),
-                        mode,
-                        home.display()
-                    ),
-                )
-            })?;
-        }
+        fs::metadata(home)?
+    } else {
+        md
+    };
+    if dir_md.uid() != euid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "directory {} is owned by uid {}, expected uid {euid} (fix ownership and run `chmod 700 {}`)",
+                home.display(),
+                dir_md.uid(),
+                home.display()
+            ),
+        ));
+    }
+    let mode = dir_md.mode() & 0o7777;
+    if mode & 0o022 != 0 {
+        fs::set_permissions(home, fs::Permissions::from_mode(0o700)).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "directory {} is group- or world-writable (mode {:04o}) and could not be tightened to 0700: {e} (fix with `chmod 700 {}`)",
+                    home.display(),
+                    mode,
+                    home.display()
+                ),
+            )
+        })?;
     }
     let dest = config_path(home);
     let text = cfg.to_toml();
@@ -2593,9 +2257,6 @@ fn expand_tilde(raw: &str) -> PathBuf {
     if raw == "~" {
         return std::env::home_dir().unwrap_or_else(|| PathBuf::from(raw));
     }
-    #[cfg(windows)]
-    let rest = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"));
-    #[cfg(not(windows))]
     let rest = raw.strip_prefix("~/");
     if let Some(rest) = rest
         && let Some(home) = std::env::home_dir()
@@ -2744,29 +2405,12 @@ pub fn resolve_root_with_env(home: &Path, cwd: &Path, env_store: Option<&OsStr>)
 
 /// Returns `true` on Unix when `a` and `b` reside on different filesystems
 /// (`st_dev` mismatch), walking each path up to its nearest existing ancestor.
-#[cfg(unix)]
 pub fn different_filesystems(a: &Path, b: &Path) -> bool {
     let dev = |path: &Path| {
         let abs = std::path::absolute(path).ok()?;
         abs.ancestors().find_map(|p| fs::metadata(p).ok().map(|m| m.dev()))
     };
     matches!((dev(a), dev(b)), (Some(da), Some(db)) if da != db)
-}
-
-/// Returns `true` on Windows when `a` and `b` are on different volumes and
-/// `b`'s can share blocks between files (a Dev Drive): only there would
-/// moving the store next to `b` let builds clone instead of copy.
-#[cfg(windows)]
-pub fn different_filesystems(a: &Path, b: &Path) -> bool {
-    matches!(
-        (block_clone::path_volume(a), block_clone::path_volume(b)),
-        (Some((va, _)), Some((vb, true))) if va != vb
-    )
-}
-
-#[cfg(not(any(unix, windows)))]
-pub fn different_filesystems(_a: &Path, _b: &Path) -> bool {
-    false
 }
 
 pub(crate) fn temp_sibling(path: &Path) -> PathBuf {
@@ -2818,7 +2462,6 @@ impl Store {
 
     /// Clones `src` to the new file `dst`, one of them in the store and the
     /// other in the directory of `project`, the build's side.
-    #[cfg(unix)]
     fn clone_into(&self, src: &Path, dst: &Path, _project: &Path) -> io::Result<()> {
         if link_mode() == LinkMode::Copy {
             return Err(io::ErrorKind::Unsupported.into());
@@ -2851,51 +2494,6 @@ impl Store {
         }
     }
 
-    #[cfg(not(any(unix, windows)))]
-    fn clone_into(&self, src: &Path, dst: &Path, _project: &Path) -> io::Result<()> {
-        clone_file(src, dst)
-    }
-
-    /// Windows decides from the two volumes, each looked up once, so that a
-    /// clone that cannot work costs no file created and removed again: the
-    /// store's must share blocks, and the project's must be the same one.
-    /// A project on a volume that shares blocks but is another one fails
-    /// like a clone across devices, and the build then says to move the
-    /// store; a store that cannot clone says so at most once.
-    #[cfg(windows)]
-    fn clone_into(&self, src: &Path, dst: &Path, project: &Path) -> io::Result<()> {
-        if link_mode() == LinkMode::Copy {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        let dir = project.parent().unwrap_or(project);
-        let other_device = || io::Error::from_raw_os_error(block_clone::ERROR_NOT_SAME_DEVICE);
-        match *self.store_volume.get_or_init(|| block_clone::path_volume(&self.root)) {
-            Some((store, true)) => match self.project_volume(dir) {
-                Some((serial, true)) if serial == store => clone_file(src, dst),
-                Some((_, true)) => Err(other_device()),
-                _ => Err(io::ErrorKind::Unsupported.into()),
-            },
-            // The usual Dev Drive setup: projects on the Dev Drive, the
-            // store in the user's profile on the system drive.
-            _ if !self.project_volume_checked.swap(true, Ordering::Relaxed)
-                && block_clone::path_volume(dir).is_some_and(|(_, shares)| shares) => Err(other_device()),
-            _ => Err(io::ErrorKind::Unsupported.into()),
-        }
-    }
-
-    /// [`block_clone::path_volume`] of a build directory, remembered: a
-    /// wrapper writes the outputs of one unit, nearly always to one place.
-    #[cfg(windows)]
-    fn project_volume(&self, dir: &Path) -> Option<(u32, bool)> {
-        let mut seen = self.project_volumes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, volume)) = seen.iter().find(|(known, _)| known == dir) {
-            return *volume;
-        }
-        let volume = block_clone::path_volume(dir);
-        seen.push((dir.to_path_buf(), volume));
-        volume
-    }
-
     /// Records a single `exdev\t<store_path>` entry in `__FORGE_SESSION` when a
     /// Rust store clone fails with `EXDEV`. The front-end prints the hint once
     /// after the build (gated on `!parsed.quiet && !run`), keeping wrapper stderr clean
@@ -2906,14 +2504,13 @@ impl Store {
         }
         let Some(session) = std::env::var_os("__FORGE_SESSION") else { return };
         let path = self.store_dir().to_string_lossy().replace(['\t', '\r', '\n'], " ");
-        if let Ok(mut f) = fs::File::options().create(!cfg!(windows)).append(true).open(session) {
+        if let Ok(mut f) = fs::File::options().create(true).append(true).open(session) {
             let _ = f.write_all(format!("exdev\t{path}\n").as_bytes());
         }
     }
 
     /// Disables cross-device session notes on this `Store` (used for the C/C++
     /// native object cache, which is not moved by `forge store config set --project`).
-    #[cfg(unix)]
     pub fn without_exdev_note(mut self) -> Self {
         self.note_exdev = false;
         self
@@ -2990,12 +2587,6 @@ impl Store {
             saw_invalid_data: AtomicBool::new(false),
             note_exdev: true,
             exdev_logged: AtomicBool::new(false),
-            #[cfg(windows)]
-            store_volume: std::sync::OnceLock::new(),
-            #[cfg(windows)]
-            project_volumes: std::sync::Mutex::new(Vec::new()),
-            #[cfg(windows)]
-            project_volume_checked: AtomicBool::new(false),
         }
     }
 
@@ -3009,7 +2600,6 @@ impl Store {
         if link_mode() == LinkMode::Copy || different_filesystems(&self.root, out_dir) {
             return true;
         }
-        #[cfg(unix)]
         if let Some((sd, td)) = path_dev(&self.root).zip(path_dev(out_dir))
             && reflink_cache::get(sd, td) == Some(false)
         {
@@ -3066,7 +2656,7 @@ impl Store {
 
     /// Opens for reading and writing the regular file at `path` in the store
     /// (`what` in errors), created private as `create` says: never through a
-    /// link or a reparse point, nor into a FIFO.
+    /// link, nor into a FIFO.
     fn open_private_file(&self, path: &Path, create: Create, what: &str) -> io::Result<fs::File> {
         self.open_private_file_with(path, create, false, what)
     }
@@ -3085,26 +2675,16 @@ impl Store {
                 options.create_new(true);
             }
         }
-        #[cfg(unix)]
-        {
-            // A FIFO planted here must not hang the open: it fails the check
-            // below. (`flock` blocks or not by its own flag, not this one.)
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-        }
+        // A FIFO planted here must not hang the open: it fails the check
+        // below. (`flock` blocks or not by its own flag, not this one.)
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         let file = if create != Create::No {
             self.with_store_parent(path, || options.open(path))
         } else {
             self.check_parent(path)?;
             options.open(path)
         };
-        #[cfg(unix)]
         let file = file.map_err(|e| {
             if e.raw_os_error() == Some(libc::ELOOP) {
                 return io::Error::new(io::ErrorKind::InvalidData, format!("{what} is a symbolic link"));
@@ -3113,14 +2693,6 @@ impl Store {
         });
         let file = file?;
         let md = file.metadata()?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-            if (md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{what} is a reparse point")));
-            }
-        }
         if !md.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{what} is not a regular file")));
         }
@@ -3145,14 +2717,11 @@ impl Store {
                     // Verify our locked fd still refers to the live path on disk
                     // in case a concurrent `Store::gc` unlinked it right between
                     // `open` and `try_lock`.
-                    #[cfg(unix)]
                     let still_linked = {
                         let fd_md = file.metadata()?;
                         fs::symlink_metadata(&path)
                             .is_ok_and(|p_md| p_md.dev() == fd_md.dev() && p_md.ino() == fd_md.ino())
                     };
-                    #[cfg(not(unix))]
-                    let still_linked = true;
                     if !still_linked {
                         let _ = file.unlock();
                         continue;
@@ -3192,17 +2761,8 @@ impl Store {
                     continue;
                 };
                 if file.try_lock().is_ok() {
-                    #[cfg(unix)]
-                    {
-                        let _ = fs::remove_file(&path);
-                        let _ = file.unlock();
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        let _ = file.unlock();
-                        drop(file);
-                        let _ = fs::remove_file(&path);
-                    }
+                    let _ = fs::remove_file(&path);
+                    let _ = file.unlock();
                 }
             }
             let _ = fs::remove_dir(&shard_path);
@@ -3373,11 +2933,7 @@ impl Store {
         // blob so their outputs can share one set of blocks.
         let result = (|| {
             let mode = link_mode();
-            let try_clone = if cfg!(unix) {
-                mode == LinkMode::Auto
-            } else {
-                mode != LinkMode::Copy
-            };
+            let try_clone = mode == LinkMode::Auto;
             let mut cloned = false;
             if try_clone && fs::symlink_metadata(file).is_ok_and(|md| md.is_file()) {
                 match self.with_store_parent(&tmp, || self.clone_into(file, &tmp, file)) {
@@ -3387,7 +2943,6 @@ impl Store {
                 }
             }
             if !cloned {
-                #[cfg(unix)]
                 if let Some(method) = self.try_relink_new_output(file, &blob, &tmp, sha, expected_len, policy, expected_md) {
                     return Ok(method);
                 }
@@ -3454,7 +3009,6 @@ impl Store {
         if expected_len.is_some_and(|len| src.len() != len) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "store file truncated or incorrect size"));
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let shared = if link_mode() == LinkMode::Auto {
             match self.reclone_output(file, blob, sha, &src) {
                 Ok(()) => true,
@@ -3467,15 +3021,9 @@ impl Store {
         } else {
             false
         };
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let shared = {
-            let _ = file;
-            false
-        };
         if shared {
             return Ok(Method::Clone);
         }
-        #[cfg(unix)]
         match self.relink_output(file, blob, sha, &src, policy, expected_md) {
             Ok(true) => return Ok(Method::Hardlink),
             Ok(false) => {}
@@ -3485,8 +3033,6 @@ impl Store {
             }
             Err(_) => {}
         }
-        #[cfg(not(unix))]
-        let _ = (policy, expected_md);
         if self.verify_reads || self.saw_invalid_data.load(Ordering::Relaxed) {
             read_verified_file(blob, sha, src.len(), &mut Vec::new())?;
         } else {
@@ -3510,7 +3056,6 @@ impl Store {
     ///
     /// Fail-safe: any precondition failure or error restores `file`'s mode and
     /// returns `None` so the caller falls back cleanly to the copy path.
-    #[cfg(unix)]
     #[allow(clippy::too_many_arguments)]
     fn try_relink_new_output(
         &self,
@@ -3668,7 +3213,6 @@ impl Store {
     /// atomically replace `file` with a verified read-only (`0444` or `0555`)
     /// hardlink to `blob` via sibling temp hardlink + rename, without ever
     /// mutating `blob`'s `mtime`.
-    #[cfg(unix)]
     fn relink_output(
         &self,
         file: &Path,
@@ -3840,7 +3384,6 @@ impl Store {
         result
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn reclone_output(&self, file: &Path, blob: &Path, sha: &str, src: &fs::Metadata) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
 
@@ -3969,7 +3512,7 @@ impl Store {
             }
             Ok(())
         };
-        retry_raw_or_compressed(check_raw, check_zst, cfg!(windows)).is_ok()
+        retry_raw_or_compressed(check_raw, check_zst).is_ok()
     }
 
     /// Returns the uncompressed byte length of blob `sha` in local L1 if it
@@ -3993,7 +3536,6 @@ impl Store {
                 }
             },
             || compressed_blob_size(&zst, sha),
-            cfg!(windows),
         )
         .ok()
     }
@@ -4025,7 +3567,6 @@ impl Store {
         let err = match retry_raw_or_compressed(
             || verified_bytes(&blob, sha),
             || read_verified_compressed_bytes(&zst, sha, None),
-            cfg!(windows),
         ) {
             Ok(data) => return Ok(data),
             Err(e) => e,
@@ -4053,21 +3594,13 @@ impl Store {
         }
         let raw = self.blob_path(sha);
         self.check_parent(&raw)?;
-        let raw_present = if cfg!(windows) {
-            raw_blob_live(&raw, None)
-        } else {
-            fs::symlink_metadata(&raw).is_ok()
-        };
-        if raw_present {
+        if fs::symlink_metadata(&raw).is_ok() {
             return Ok(None);
         }
         let zst = self.compressed_blob_path(sha);
         let file = match open_regular(&zst) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) if is_missing_or_win_delete_pending(&e) && raw_blob_live(&raw, None) => {
-                return Ok(None);
-            }
             Err(e) => {
                 self.on_read_failure(sha, &e);
                 return Err(e);
@@ -4115,7 +3648,6 @@ impl Store {
         let zst = self.compressed_blob_path(sha);
         self.check_parent(&zst)?;
         let mut saw_zst = false;
-        let mut last_zst_err = None;
         for attempt in 0..BLOB_TRANSITION_ATTEMPTS {
             match fs::symlink_metadata(&zst) {
                 Ok(md) if md.is_file() => {
@@ -4123,24 +3655,18 @@ impl Store {
                     break;
                 }
                 Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "not a regular store file")),
-                Err(e) if is_missing_or_win_delete_pending(&e) => {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     if raw_blob_live(&raw, None) {
                         return Ok(PromoteResult::Promoted);
                     }
-                    last_zst_err = Some(e);
                     if attempt + 1 < BLOB_TRANSITION_ATTEMPTS {
-                        backoff_blob_retry(last_zst_err.as_ref(), cfg!(windows));
+                        std::thread::yield_now();
                     }
                 }
                 Err(e) => return Err(e),
             }
         }
         if !saw_zst {
-            if let Some(e) = last_zst_err
-                && e.kind() != io::ErrorKind::NotFound
-            {
-                return Err(e);
-            }
             return Ok(PromoteResult::NotFound);
         }
         // Hold shared `gc.lock` while publishing raw and unlinking `.zst` so
@@ -4156,14 +3682,8 @@ impl Store {
         }
         let zst_file = match open_regular(&zst) {
             Ok(f) => f,
-            Err(e) if is_missing_or_win_delete_pending(&e) => {
-                if raw_blob_live(&raw, None) {
-                    return Ok(PromoteResult::Promoted);
-                }
-                if e.kind() != io::ErrorKind::NotFound {
-                    return Err(e);
-                }
-                return Ok(PromoteResult::NotFound);
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(if raw_blob_live(&raw, None) { PromoteResult::Promoted } else { PromoteResult::NotFound });
             }
             Err(e) => return Err(e),
         };
@@ -4203,17 +3723,6 @@ impl Store {
             Err(_) => self.with_store_parent(&raw, || fs::rename(&tmp, &raw)),
         };
         let _ = fs::remove_file(&tmp);
-        if let Err(e) = &publish_res
-            && cfg!(windows)
-            && e.kind() == io::ErrorKind::PermissionDenied
-        {
-            // On Windows NTFS, `raw` can still be in `STATUS_DELETE_PENDING`
-            // while another reader holds an open handle on the just-compressed
-            // raw file, causing `hard_link`/`rename` onto `raw` to fail with
-            // `ERROR_ACCESS_DENIED`. Leave `<sha>.zst` intact and let the
-            // caller stream directly from `<sha>.zst`.
-            return Ok(PromoteResult::GcBusy);
-        }
         publish_res?;
         let _ = fs::remove_file(&zst);
         Ok(PromoteResult::Promoted)
@@ -4353,7 +3862,6 @@ impl Store {
             let lock_path = crate_path.join(lock_name);
             let mut opts = fs::File::options();
             opts.write(true).create_new(true);
-            #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o644);
             match opts.open(&lock_path) {
                 Ok(_) => {}
@@ -4393,7 +3901,6 @@ impl Store {
         match retry_raw_or_compressed(
             || open_regular(blob).map(OpenedBlob::Raw),
             || open_regular(&zst).map(OpenedBlob::Compressed),
-            cfg!(windows),
         )? {
             OpenedBlob::Raw(mut from) => {
                 if from.metadata()?.len() != expected_size {
@@ -4422,7 +3929,6 @@ impl Store {
         }
     }
 
-    #[cfg(unix)]
     #[allow(clippy::too_many_arguments)]
     fn try_stage_hardlink(
         &self,
@@ -4532,7 +4038,6 @@ impl Store {
         Ok(Some(staged))
     }
 
-    #[cfg(unix)]
     fn stage_verified_with_policy(
         &self,
         output: &Output,
@@ -4704,78 +4209,6 @@ impl Store {
         Ok(staged)
     }
 
-    #[cfg(not(unix))]
-    fn stage_verified_with_policy(
-        &self,
-        output: &Output,
-        dest: PathBuf,
-        bytes: &mut Vec<u8>,
-        _policy: RestorePolicy,
-        _min_mtime: Option<SystemTime>,
-    ) -> io::Result<StagedOutput> {
-        let blob = self.blob_path(&output.sha);
-        self.check_parent(&blob)?;
-        let have_raw = match store_file_metadata(&blob, Some(output.size)) {
-            Ok(_) => true,
-            Err(e) if is_missing_or_win_delete_pending(&e) => {
-                match self.promote_compressed_blob(&output.sha, Some(output.size))? {
-                    PromoteResult::Promoted => match store_file_metadata(&blob, Some(output.size)) {
-                        Ok(_) => true,
-                        Err(e) if is_missing_or_win_delete_pending(&e) => false,
-                        Err(e) => return Err(e),
-                    },
-                    PromoteResult::GcBusy => false,
-                    PromoteResult::NotFound => return Err(e),
-                }
-            }
-            Err(e) => return Err(e),
-        };
-        let (tmp, new_file) = loop {
-            let tmp = temp_sibling(&dest);
-            if tmp == dest { continue; }
-            if have_raw {
-                match with_parent(&tmp, || self.clone_into(&blob, &tmp, &dest)) {
-                    Ok(()) => break (tmp, None),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(e) if is_exdev(&e) => self.note_cross_device(),
-                    Err(_) => {}
-                }
-            }
-            match with_parent(&tmp, || fs::File::create_new(&tmp)) {
-                Ok(file) => break (tmp, Some(file)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        };
-        let method = if new_file.is_some() { Method::Copy } else { Method::Clone };
-        let staged = StagedOutput {
-            tmp,
-            dest,
-            method,
-            published: false,
-        };
-        if let Some(mut to) = new_file {
-            // Stream-copy (or direct zstd decompress when `gc` holds the
-            // exclusive lock) and verify BLAKE3 in a single pass directly into
-            // the newly created temporary file (including `.exe` and `.dll` on
-            // Windows) so non-cloned restores avoid a double read and never
-            // publish unverified bytes.
-            self.stream_blob_to_file(&blob, &output.sha, output.size, &mut to, bytes)?;
-            #[cfg(windows)]
-            touch_file_now(&to)?;
-        } else {
-            let mut file = open_regular(&staged.tmp)?;
-            if file.metadata()?.len() != output.size {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "store file truncated or incorrect size"));
-            }
-            verify_file_stream(&mut file, &output.sha, output.size, bytes)?;
-            drop(file);
-            #[cfg(windows)]
-            touch_file_now(&fs::File::options().write(true).open(&staged.tmp)?)?;
-        }
-        Ok(staged)
-    }
-
     fn unit_dir(&self, k1: &str) -> PathBuf {
         let shard = k1.get(..2).filter(|_| valid_blob_id(k1)).unwrap_or("invalid");
         self.root.join("units").join(shard).join(k1)
@@ -4927,7 +4360,6 @@ impl Store {
         let mut options = fs::File::options();
         options.write(true);
         // A FIFO planted here must not hang the open: it fails the check below.
-        #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
         let _ = options.open(manifest).and_then(|f| {
             if !f.metadata()?.is_file() {
@@ -4941,11 +4373,8 @@ impl Store {
         let line = format!("{kind}\t{bytes}\t{ms}\t{}\n", method.name());
         let mut options = fs::File::options();
         options.create(true).append(true);
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
         if self.check_dirs(&self.root).is_err() {
             return;
         }
@@ -5499,7 +4928,6 @@ impl Store {
         if !now.duration_since(blob_mtime).is_ok_and(|age| age >= cold_age) {
             return Ok(None);
         }
-        #[cfg(unix)]
         let (orig_dev, orig_ino, priv_bytes) = {
             if md.nlink() != 1 {
                 return Ok(None);
@@ -5519,8 +4947,6 @@ impl Store {
             }
             (md.dev(), md.ino(), priv_bytes)
         };
-        #[cfg(not(unix))]
-        let priv_bytes: Option<u64> = None;
 
         let mut tmp_guard = TempFileGuard::new(self.tmp_path());
         let tmp_file = match self.with_store_parent(&tmp_guard.path, || create_private_file(&tmp_guard.path)) {
@@ -5531,7 +4957,6 @@ impl Store {
             Ok(res) => res,
             Err(_) => return Ok(None),
         };
-        // Release the read handle before taking any lock or unlinking on Windows.
         drop(blob_file);
 
         let baseline = priv_bytes.map_or(raw_len, |p| raw_len.min(p));
@@ -5557,7 +4982,6 @@ impl Store {
             Ok(f) => f,
             Err(_) => return Ok(None),
         };
-        #[cfg(unix)]
         let commit_file = {
             // Never race a concurrent reader inside `try_stage_hardlink`.
             if commit_file.try_lock().is_err() {
@@ -5576,23 +5000,20 @@ impl Store {
         if !now.duration_since(cur_mtime).is_ok_and(|age| age >= cold_age) {
             return Ok(None);
         }
-        #[cfg(unix)]
+        if cur_md.nlink() != 1 || cur_md.dev() != orig_dev || cur_md.ino() != orig_ino {
+            return Ok(None);
+        }
+        let Ok(path_md) = fs::symlink_metadata(raw_path) else {
+            return Ok(None);
+        };
+        if path_md.dev() != orig_dev || path_md.ino() != orig_ino {
+            return Ok(None);
+        }
+        let allocated = cur_md.blocks().saturating_mul(512);
+        if let Some(p) = private_size(raw_path)
+            && (p == 0 || (allocated > 0 && p < allocated))
         {
-            if cur_md.nlink() != 1 || cur_md.dev() != orig_dev || cur_md.ino() != orig_ino {
-                return Ok(None);
-            }
-            let Ok(path_md) = fs::symlink_metadata(raw_path) else {
-                return Ok(None);
-            };
-            if path_md.dev() != orig_dev || path_md.ino() != orig_ino {
-                return Ok(None);
-            }
-            let allocated = cur_md.blocks().saturating_mul(512);
-            if let Some(p) = private_size(raw_path)
-                && (p == 0 || (allocated > 0 && p < allocated))
-            {
-                return Ok(None);
-            }
+            return Ok(None);
         }
 
         if self.with_store_parent(&zst_path, || fs::rename(&tmp_guard.path, &zst_path)).is_err() {
@@ -5600,25 +5021,14 @@ impl Store {
         }
         tmp_guard.disarm();
 
-        #[cfg(unix)]
-        {
-            let still_unshared = commit_file.metadata().is_ok_and(|cur| {
-                cur.is_file() && cur.nlink() == 1 && cur.dev() == orig_dev && cur.ino() == orig_ino
-            }) && fs::symlink_metadata(raw_path).is_ok_and(|cur| {
-                cur.dev() == orig_dev && cur.ino() == orig_ino
-            });
-            if !still_unshared || fs::remove_file(raw_path).is_err() {
-                let _ = fs::remove_file(&zst_path);
-                return Ok(None);
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            drop(commit_file);
-            if fs::remove_file(raw_path).is_err() {
-                let _ = fs::remove_file(&zst_path);
-                return Ok(None);
-            }
+        let still_unshared = commit_file.metadata().is_ok_and(|cur| {
+            cur.is_file() && cur.nlink() == 1 && cur.dev() == orig_dev && cur.ino() == orig_ino
+        }) && fs::symlink_metadata(raw_path).is_ok_and(|cur| {
+            cur.dev() == orig_dev && cur.ino() == orig_ino
+        });
+        if !still_unshared || fs::remove_file(raw_path).is_err() {
+            let _ = fs::remove_file(&zst_path);
+            return Ok(None);
         }
         Ok(Some((zst_path, zst_len)))
     }
@@ -6202,7 +5612,6 @@ fn legacy_v1_bytes(legacy: &Path) -> u64 {
 /// directories and `stats.log`), every file and link that has not changed
 /// for [`LEGACY_V1_GRACE`], then the directories left empty, `legacy`
 /// included. Never follows a link or a junction: one is removed itself.
-#[cfg(unix)]
 fn gc_legacy_v1(legacy: &Path, now: SystemTime, report: &mut GcReport) {
     use std::ffi::{CStr, CString};
     use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
@@ -6347,40 +5756,6 @@ fn gc_legacy_v1(legacy: &Path, now: SystemTime, report: &mut GcReport) {
     let _ = fs::remove_dir(legacy);
 }
 
-/// The [`gc_legacy_v1`] of Unix, with paths: `symlink_metadata` reports a
-/// junction as a link, never as a directory.
-#[cfg(not(unix))]
-fn gc_legacy_v1(legacy: &Path, now: SystemTime, report: &mut GcReport) {
-    fn sweep_entry(path: &Path, now: SystemTime, depth: usize, report: &mut GcReport) {
-        let Ok(md) = fs::symlink_metadata(path) else { return };
-        if md.is_dir() {
-            if depth < MAX_LEGACY_DEPTH {
-                for entry in read_dir_entries(path) {
-                    sweep_entry(&entry.path(), now, depth + 1, report);
-                }
-            }
-            let _ = fs::remove_dir(path);
-        } else if legacy_v1_expired(md.modified().ok(), now) {
-            if md.is_file() {
-                if fs::remove_file(path).is_ok() {
-                    report.bytes_freed += md.len();
-                }
-            } else {
-                // A link to a file or a directory, or a junction: the link goes.
-                let _ = fs::remove_file(path).or_else(|_| fs::remove_dir(path));
-            }
-        }
-    }
-
-    if !is_legacy_v1(legacy) {
-        return;
-    }
-    for name in LEGACY_V1_DIRS.iter().chain([&LEGACY_V1_STATS_LOG]) {
-        sweep_entry(&legacy.join(name), now, 0, report);
-    }
-    let _ = fs::remove_dir(legacy);
-}
-
 fn read_dir_entries(dir: &Path) -> Vec<fs::DirEntry> {
     fs::read_dir(dir).map(|rd| rd.flatten().collect()).unwrap_or_default()
 }
@@ -6391,7 +5766,7 @@ fn list_dir(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
 }
 
 // The configured store is the root. Its inventory and GC must not descend
-// through directory links (including Windows junctions) inside the store.
+// through directory links inside the store.
 fn root_entries(dir: &Path) -> Vec<fs::DirEntry> {
     if fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
         read_dir_entries(dir)
@@ -6412,7 +5787,6 @@ fn shard_entries(root: &Path) -> impl Iterator<Item = fs::DirEntry> + use<> {
     root_entries(root).into_iter().flat_map(child_entries)
 }
 
-// On Windows the directory enumeration already supplies regular file sizes.
 // Preserve the existing accounting for links. Eviction reads live timestamps.
 fn entry_size(entry: &fs::DirEntry) -> Option<u64> {
     let md = entry.metadata().ok()?;
@@ -6693,7 +6067,6 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn store_directories_and_files_are_private() {
         let dir = test_dir("store-private");
@@ -6716,7 +6089,6 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn store_entries_that_are_links_are_not_followed() {
         let dir = test_dir("store-links");
@@ -6757,7 +6129,6 @@ mod tests {
     /// Every directory of the layout is checked: a shard, a unit directory,
     /// `tmp`, the quarantine or `v1` itself that is a link never leads a
     /// read, a write or a move out of the store.
-    #[cfg(unix)]
     #[test]
     fn store_directories_that_are_links_are_not_followed() {
         use std::os::unix::fs::symlink;
@@ -6840,7 +6211,6 @@ mod tests {
     }
 
     /// A FIFO where a blob belongs neither hangs a restore nor a copy.
-    #[cfg(unix)]
     #[test]
     fn a_fifo_in_a_blob_slot_does_not_hang() {
         use std::os::unix::ffi::OsStrExt as _;
@@ -6886,7 +6256,6 @@ mod tests {
     }
 
     /// A FIFO where a manifest belongs does not hang `touch`.
-    #[cfg(unix)]
     #[test]
     fn a_fifo_at_a_manifest_does_not_hang() {
         use std::os::unix::ffi::OsStrExt as _;
@@ -6926,7 +6295,6 @@ mod tests {
 
     /// A FIFO where the stats log belongs neither hangs a build logging a
     /// hit nor `forge store status`.
-    #[cfg(unix)]
     #[test]
     fn a_fifo_at_the_stats_log_does_not_hang() {
         use std::os::unix::ffi::OsStrExt as _;
@@ -6967,7 +6335,6 @@ mod tests {
     }
 
     /// A directory verify cannot list is a problem, never a clean result.
-    #[cfg(unix)]
     #[test]
     fn verify_reports_directories_it_cannot_read() {
         let dir = test_dir("store-verify-unreadable");
@@ -7013,12 +6380,11 @@ mod tests {
         fs::create_dir_all(&stray).unwrap();
         let misplaced = store.blob_path(&good.outputs[0].sha).with_file_name("f".repeat(64));
         fs::write(&misplaced, b"x").unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("good"), store.root.join("units/ee")).unwrap();
 
         let dry = store.verify(true);
         assert_eq!((dry.blobs_bad, dry.units_bad, dry.quarantined), (1, 2, 0), "{:?}", dry.problems);
-        assert_eq!(dry.problems.len(), if cfg!(unix) { 6 } else { 5 }, "{:?}", dry.problems);
+        assert_eq!(dry.problems.len(), 6, "{:?}", dry.problems);
         assert!(blob.exists() && garbled.exists() && stray.exists());
 
         let fixed = store.verify(false);
@@ -7086,7 +6452,6 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"compiled bytes");
         let md = fs::metadata(&dest).unwrap();
         assert!(md.modified().unwrap() >= before, "materialized files must look freshly built");
-        #[cfg(unix)]
         assert_eq!(md.permissions().mode() & 0o111, 0o111);
         // Writing to the project's file must not change the stored blob.
         fs::write(&dest, b"overwritten by the project").unwrap();
@@ -7100,7 +6465,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn restore_stamps_only_the_verified_staged_version() {
         let dir = test_dir("restore-staged-version");
@@ -7137,7 +6501,7 @@ mod tests {
         let store = Store::open(&deep.join("store")).unwrap();
         let bytes = b"compiled artifact";
         let sha = store.ingest_bytes(bytes).unwrap();
-        for suffix in [".rlib", ".exe"] {
+        for suffix in [".rlib", ".rmeta"] {
             let name = "x".repeat(255 - suffix.len()) + suffix;
             let dest = deep.join("target/release/deps").join(name);
             materialize(&store, &sha, &dest, true).unwrap();
@@ -7584,7 +6948,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn hardlink_restore_allowlists_only_nonempty_rlibs_with_readonly_mode() {
         const NAME: &str = "store::tests::hardlink_restore_allowlists_only_nonempty_rlibs_with_readonly_mode";
@@ -7657,7 +7020,6 @@ mod tests {
             ("build_script_build", true, 0o755),
             ("libproc.so", true, 0o755),
             ("libproc.dylib", true, 0o755),
-            ("proc.dll", false, 0o644),
             ("libstatic.a", false, 0o644),
             ("unit.dwo", false, 0o644),
             ("unit.ll", false, 0o644),
@@ -7703,7 +7065,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn relink_ingest_hardlinks_eligible_rlib_and_forge_lto_preserving_mtime() {
         const NAME: &str = "store::tests::relink_ingest_hardlinks_eligible_rlib_and_forge_lto_preserving_mtime";
@@ -7843,7 +7204,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn relink_ingest_two_worktrees_share_inode_without_mutating_mtime() {
         const NAME: &str = "store::tests::relink_ingest_two_worktrees_share_inode_without_mutating_mtime";
@@ -7939,7 +7299,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn try_stage_hardlink_reuses_older_shared_rlib_and_forge_lto_when_allow_shared() {
         const NAME: &str = "store::tests::try_stage_hardlink_reuses_older_shared_rlib_and_forge_lto_when_allow_shared";
@@ -8031,7 +7390,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn concurrent_hardlink_restores_tolerate_shared_inode_ctime_updates() {
         const NAME: &str = "store::tests::concurrent_hardlink_restores_tolerate_shared_inode_ctime_updates";
@@ -8136,7 +7494,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn exec_hardlink_ingest_and_restore_shares_0555_blobs_and_enforces_mtime_and_allowlist() {
         const NAME: &str = "store::tests::exec_hardlink_ingest_and_restore_shares_0555_blobs_and_enforces_mtime_and_allowlist";
@@ -8371,7 +7728,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn auto_mode_does_not_hardlink_exec_outputs_on_non_reflink_fs() {
         const NAME: &str = "store::tests::auto_mode_does_not_hardlink_exec_outputs_on_non_reflink_fs";
@@ -8490,7 +7846,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn reflink_cache_does_not_cache_per_file_einval() {
         assert!(reflink_cache::is_unsupported_error(&io::Error::from_raw_os_error(libc::EOPNOTSUPP)));
@@ -8499,7 +7854,6 @@ mod tests {
         assert!(!reflink_cache::is_unsupported_error(&io::Error::from_raw_os_error(libc::EEXIST)));
     }
 
-    #[cfg(unix)]
     #[test]
     fn link_mode_copy_forces_single_pass_copy_and_rejects_corrupted_blob() {
         const NAME: &str = "store::tests::link_mode_copy_forces_single_pass_copy_and_rejects_corrupted_blob";
@@ -8543,7 +7897,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn independent_outputs_share_the_existing_blob() {
         let dir = test_dir("reclone");
@@ -8594,11 +7947,7 @@ mod tests {
         let sha = store.ingest_bytes(b"one blob").unwrap();
         let shard = store.blob_path(&sha).parent().unwrap().to_owned();
         let alias = shard.with_file_name("alias");
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&shard, &alias).unwrap();
-        #[cfg(windows)]
-        assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/j"])
-            .arg(&alias).arg(&shard).status().unwrap().success());
         assert_eq!(store.status().blobs, 1);
         assert!(root_entries(&alias).is_empty());
         fs::remove_dir_all(dir).unwrap();
@@ -8741,7 +8090,6 @@ mod tests {
     }
 
     /// Backdates `link` itself, never what it points to.
-    #[cfg(unix)]
     fn backdate_link(link: &Path, age: Duration) {
         use std::os::unix::ffi::OsStrExt;
         let secs = (SystemTime::now() - age).duration_since(UNIX_EPOCH).unwrap().as_secs();
@@ -8752,7 +8100,6 @@ mod tests {
         assert_eq!(rc, 0, "{}", io::Error::last_os_error());
     }
 
-    #[cfg(unix)]
     #[test]
     fn gc_never_follows_symlinks_in_legacy_v1() {
         let dir = test_dir("gc-legacy-v1-symlinks");
@@ -8853,7 +8200,6 @@ mod tests {
 
     /// A unit directory `gc` cannot list hides units whose files are still
     /// in use: the collection fails instead of removing them as unreferenced.
-    #[cfg(unix)]
     #[test]
     fn gc_removes_nothing_when_it_cannot_list_every_unit() {
         use std::os::unix::fs::PermissionsExt;
@@ -8886,7 +8232,6 @@ mod tests {
     /// A unit whose manifest can be neither read nor removed is not a
     /// collection's to sweep: the files it names may still be in use, and
     /// an unreadable manifest does not say which ones.
-    #[cfg(unix)]
     #[test]
     fn gc_fails_instead_of_removing_the_files_of_an_unreadable_manifest() {
         use std::os::unix::fs::PermissionsExt;
@@ -8963,7 +8308,6 @@ mod tests {
 
     /// `max_size` bounds what `verify` quarantined too: quarantined files go
     /// in the units' LRU order, and a quarantined link is not followed.
-    #[cfg(unix)]
     #[test]
     fn quarantine_shares_the_size_budget() {
         let dir = test_dir("gc-quarantine");
@@ -9076,7 +8420,6 @@ mod tests {
     /// A key record is a regular file in directories of the store: a link
     /// or a directory in its place, or a linked directory on its way, is
     /// no record, and a link is neither followed nor counted.
-    #[cfg(unix)]
     #[test]
     fn key_records_are_files_in_the_store_never_links() {
         let dir = test_dir("key-record-links");
@@ -9362,7 +8705,6 @@ mod tests {
 
     /// An incremental record a collection cannot read may name blobs that
     /// are still in use. It is not a collection's to sweep.
-    #[cfg(unix)]
     #[test]
     fn gc_fails_instead_of_sweeping_blobs_of_an_unreadable_incremental_record() {
         use std::os::unix::fs::PermissionsExt;
@@ -9426,7 +8768,6 @@ mod tests {
     /// A lock is free as soon as its holder lets go of it, whoever else
     /// still has its open file: a child forked meanwhile by another thread
     /// has it until its `exec`, as the clones have it here.
-    #[cfg(unix)]
     #[test]
     fn a_released_lock_is_free_while_its_open_file_is_shared() {
         let dir = test_dir("gc-lock-shared-file");
@@ -9825,10 +9166,6 @@ mod tests {
         assert_eq!(r_sibling.source, StoreSource::ProjectConfig(projects_canon));
 
         // Nonexistent path matches lexically by components, respecting boundaries.
-        // `home.join` keeps a rooted path as is on Unix and gives it `home`'s
-        // drive on Windows, as the resolver does for the key. A bare rooted
-        // project path would take the current directory's drive instead.
-        // Intentional rooted joins: inherit `home`'s drive on Windows while staying rooted on Unix.
         #[allow(clippy::join_absolute_paths)]
         {
             let r_nonexistent = resolve_root_with_env(&home, &home.join("/nonexistent/a/b/sub"), None);
@@ -9883,7 +9220,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn unix_config_security_checks_and_atomic_write() {
         let dir = test_dir("store-config-security");
@@ -9973,7 +9309,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn save_store_config_tightens_group_writable_home_to_0700() {
         let dir = test_dir("store-config-tighten-home");
@@ -10001,227 +9336,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A fresh directory on a volume that shares blocks between files
-    /// (a Dev Drive), named by `FORGE_TEST_BLOCK_CLONE_DIR`. The tests that
-    /// need one pass without checking anything where it is unset.
-    #[cfg(windows)]
-    fn block_clone_dir(name: &str) -> Option<PathBuf> {
-        let root = PathBuf::from(std::env::var_os("FORGE_TEST_BLOCK_CLONE_DIR")?);
-        let dir = root.join(format!("forge-tool-test-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        assert!(block_clone::path_volume(&dir).is_some_and(|(_, shares)| shares), "{} cannot share blocks", dir.display());
-        Some(dir)
-    }
-
-    #[cfg(windows)]
-    fn pattern(len: usize, seed: u64) -> Vec<u8> {
-        let mut x = seed | 1;
-        (0..len).map(|_| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            x as u8
-        }).collect()
-    }
-
-    /// Runs the calling test again in a child process with `env` set; the
-    /// variables are process-wide.
-    #[cfg(windows)]
-    fn rerun_with(name: &str, env: &[(&str, &std::ffi::OsStr)]) {
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.args([name, "--exact", "--test-threads=1"]);
-        for (key, value) in env {
-            cmd.env(key, value);
-        }
-        let out = cmd.output().unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_volumes_without_shared_blocks_copy() {
-        let dir = test_dir("win-no-block-clone");
-        if block_clone::path_volume(&dir).is_none_or(|(_, shares)| shares) {
-            return;
-        }
-        let bytes = pattern(64 * 1024 + 5, 1);
-        let (src, dst) = (dir.join("src"), dir.join("dst"));
-        fs::write(&src, &bytes).unwrap();
-        assert_eq!(clone_file(&src, &dst).unwrap_err().kind(), io::ErrorKind::Unsupported);
-        assert!(fs::symlink_metadata(&dst).is_err(), "a failed clone leaves nothing behind");
-        assert_eq!(clone_or_copy_with(&src, &dst, || clone_file(&src, &dst), || panic!("not across volumes")).unwrap(), Method::Copy);
-        assert_eq!(fs::read(&dst).unwrap(), bytes);
-
-        let store = Store::open(&dir.join("store")).unwrap();
-        let sha = hash::hex_of(&bytes);
-        assert_eq!(store.ingest_file(&src, &sha).unwrap(), Method::Copy);
-        for name in ["libx.rlib", "x.dll"] {
-            assert_eq!(materialize(&store, &sha, &dir.join(name), false).unwrap(), Method::Copy);
-            assert_eq!(fs::read(dir.join(name)).unwrap(), bytes);
-        }
-        assert!(!different_filesystems(&dir.join("store"), &dir.join("target/nonexistent")));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_block_clone_shares_extents_and_keeps_files_apart() {
-        let Some(dir) = block_clone_dir("win-block-clone") else { return };
-        let modified = SystemTime::now() - Duration::from_secs(3600);
-        // Empty, under one cluster, whole clusters, a partial last cluster,
-        // and more than one request's worth would need 1 GiB: not here.
-        for (i, len) in [0, 1, 4096, 3 * 4096 + 123, 5 * 1024 * 1024 + 7].into_iter().enumerate() {
-            let bytes = pattern(len, i as u64 + 2);
-            let (src, dst) = (dir.join(format!("src{i}")), dir.join(format!("dst{i}")));
-            fs::write(&src, &bytes).unwrap();
-            fs::File::options().write(true).open(&src).unwrap().set_modified(modified).unwrap();
-            clone_file(&src, &dst).unwrap();
-            assert_eq!(fs::read(&dst).unwrap(), bytes, "{len} bytes");
-            assert_eq!(fs::metadata(&dst).unwrap().modified().unwrap(), fs::metadata(&src).unwrap().modified().unwrap());
-            if len > 0 {
-                // Writing to the clone leaves the original alone.
-                let mut edited = bytes.clone();
-                edited[len / 2] ^= 0xff;
-                fs::File::options().write(true).open(&dst).unwrap().write_all(&edited).unwrap();
-                assert_eq!(fs::read(&src).unwrap(), bytes);
-                assert_eq!(fs::read(&dst).unwrap(), edited);
-            }
-        }
-
-        // The clone points at the source's clusters (reference count 2).
-        let (big, shared) = (dir.join("big"), dir.join("shared"));
-        fs::write(&big, pattern(4 * 1024 * 1024, 9)).unwrap();
-        clone_file(&big, &shared).unwrap();
-        if let Ok(out) = std::process::Command::new("fsutil").args(["file", "queryExtentsAndRefCounts"]).arg(&shared).output()
-            && out.status.success()
-        {
-            let text = String::from_utf8_lossy(&out.stdout);
-            assert!(text.contains("Ref: 0x2"), "{text}");
-        }
-
-        // The read-only attribute comes along.
-        let ro = dir.join("ro");
-        fs::write(&ro, b"read only").unwrap();
-        let mut perms = fs::metadata(&ro).unwrap().permissions();
-        perms.set_readonly(true);
-        fs::set_permissions(&ro, perms).unwrap();
-        clone_file(&ro, &dir.join("ro-clone")).unwrap();
-        assert!(fs::metadata(dir.join("ro-clone")).unwrap().permissions().readonly());
-
-        // Never replaces an entry, never clones a directory or a link.
-        let keep = dir.join("keep");
-        fs::write(&keep, b"keep").unwrap();
-        assert_eq!(clone_file(&big, &keep).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(&keep).unwrap(), b"keep");
-        assert!(clone_file(&dir, &dir.join("from-dir")).is_err());
-        assert!(fs::symlink_metadata(dir.join("from-dir")).is_err());
-        let link = dir.join("link");
-        if std::os::windows::fs::symlink_file(&big, &link).is_ok() {
-            assert!(clone_file(&link, &dir.join("from-link")).is_err());
-            assert!(fs::symlink_metadata(dir.join("from-link")).is_err(), "a failed clone leaves nothing behind");
-        }
-
-        for path in [&ro, &dir.join("ro-clone")] {
-            let mut perms = fs::metadata(path).unwrap().permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            fs::set_permissions(path, perms).unwrap();
-        }
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_store_on_a_dev_drive_clones_in_and_out() {
-        let Some(dir) = block_clone_dir("win-store-clone") else { return };
-        let store = Store::open(&dir.join("store")).unwrap();
-        let bytes = pattern(256 * 1024 + 9, 11);
-        let sha = hash::hex_of(&bytes);
-        let out = dir.join("target/debug/deps/libx.rlib");
-        fs::create_dir_all(out.parent().unwrap()).unwrap();
-        fs::write(&out, &bytes).unwrap();
-        let expect = if std::env::var_os("FORGE_STORE_NO_CLONE").is_some() { Method::Copy } else { Method::Clone };
-        assert_eq!(store.ingest_file(&out, &sha).unwrap(), expect);
-        let before = SystemTime::now() - Duration::from_secs(2);
-        // Executables and DLLs too: a clone is a native copy of the blob.
-        for name in ["libx.rlib", "x.exe", "x.dll"] {
-            let dest = dir.join("restored").join(name);
-            fs::create_dir_all(dest.parent().unwrap()).unwrap();
-            assert_eq!(materialize(&store, &sha, &dest, false).unwrap(), expect, "{name}");
-            assert_eq!(fs::read(&dest).unwrap(), bytes);
-            assert!(fs::metadata(&dest).unwrap().modified().unwrap() >= before, "materialized files must look freshly built");
-            fs::write(&dest, b"edited").unwrap();
-        }
-        assert_eq!(fs::read(store.blob_path(&sha)).unwrap(), bytes, "restored files never alias the store");
-
-        // A build on a volume that cannot share blocks copies, both ways.
-        let elsewhere = test_dir("win-store-clone-ntfs");
-        if block_clone::path_volume(&elsewhere).is_some_and(|(_, shares)| !shares) {
-            let other = pattern(70_000, 12);
-            fs::write(elsewhere.join("liby.rlib"), &other).unwrap();
-            assert_eq!(store.ingest_file(&elsewhere.join("liby.rlib"), &hash::hex_of(&other)).unwrap(), Method::Copy);
-            assert_eq!(materialize(&store, &sha, &elsewhere.join("x.dll"), false).unwrap(), Method::Copy);
-            assert_eq!(fs::read(elsewhere.join("x.dll")).unwrap(), bytes);
-        }
-        let _ = fs::remove_dir_all(&elsewhere);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_no_clone_env_forces_copies_on_a_dev_drive() {
-        const NAME: &str = "store::tests::windows_no_clone_env_forces_copies_on_a_dev_drive";
-        if std::env::var_os("FORGE_TEST_BLOCK_CLONE_DIR").is_none() {
-            return;
-        }
-        if std::env::var_os("FORGE_STORE_NO_CLONE").is_none() {
-            return rerun_with(NAME, &[("FORGE_STORE_NO_CLONE", "1".as_ref())]);
-        }
-        let dir = block_clone_dir("win-no-clone").unwrap();
-        let (src, dst) = (dir.join("src"), dir.join("dst"));
-        fs::write(&src, b"bytes").unwrap();
-        assert_eq!(clone_file(&src, &dst).unwrap_err().kind(), io::ErrorKind::Unsupported);
-        assert!(fs::symlink_metadata(&dst).is_err());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_store_off_the_dev_drive_says_so_once() {
-        const NAME: &str = "store::tests::windows_store_off_the_dev_drive_says_so_once";
-        let Some(project) = block_clone_dir("win-store-elsewhere") else { return };
-        let dir = test_dir("win-store-elsewhere");
-        if block_clone::path_volume(&dir).is_none_or(|(_, shares)| shares) {
-            return;
-        }
-        let Some(session) = std::env::var_os("__FORGE_SESSION") else {
-            let session = dir.join("session");
-            fs::write(&session, "").unwrap();
-            rerun_with(NAME, &[("__FORGE_SESSION", session.as_os_str())]);
-            // One line, naming the child's store.
-            let log = fs::read_to_string(&session).unwrap();
-            assert!(log.starts_with("exdev\t") && log.ends_with("-win-store-elsewhere\\store\n") && log.lines().count() == 1, "{log}");
-            let _ = fs::remove_dir_all(&dir);
-            let _ = fs::remove_dir_all(&project);
-            return;
-        };
-        assert!(different_filesystems(&dir.join("store"), &project.join("target")));
-        assert!(!different_filesystems(&project.join("store"), &dir.join("target")));
-        assert!(!different_filesystems(&project.join("store"), &project.join("target")));
-        let store = Store::open(&dir.join("store")).unwrap();
-        for i in 0..3u8 {
-            let file = project.join(format!("out{i}"));
-            fs::write(&file, [i; 100]).unwrap();
-            assert_eq!(store.ingest_file(&file, &hash::hex_of(&[i; 100])).unwrap(), Method::Copy);
-        }
-        let _ = session;
-        let _ = fs::remove_dir_all(&project);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
     #[test]
     fn different_filesystems_detects_same_and_distinct_mounts() {
         let dir = test_dir("store-diff-fs");
@@ -10265,7 +9379,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn exdev_note_records_to_session_log_with_empty_stderr_and_skips_native() {
         const NAME: &str = "store::tests::exdev_note_records_to_session_log_with_empty_stderr_and_skips_native";
@@ -10392,7 +9505,6 @@ mod tests {
         let store = Store::open(&dir.join("store")).unwrap();
         let k1 = "f".repeat(64);
 
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut leader = match store.try_inflight_lock(&k1).unwrap() {
             InflightLock::Leader(g) => g,
             InflightLock::Waiter(_) => panic!("expected leader"),
@@ -10412,42 +9524,38 @@ mod tests {
 
         // 2. On Unix, a stopped (`SIGSTOP` / `^Z`) leader triggers fast fallback
         //    well before `max_wait`.
-        #[cfg(unix)]
-        {
-            use std::process::Command;
-            let mut stopped_child = Command::new("sleep").arg("60").spawn().unwrap();
-            let pid = stopped_child.id();
-            assert!(
-                Command::new("sh")
-                    .args(["-c", &format!("kill -STOP {pid}")])
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            // Record the stopped child's PID as the lock holder.
-            write_inflight_state(&mut leader.file, pid, "running");
+        use std::process::Command;
+        let mut stopped_child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = stopped_child.id();
+        assert!(
+            Command::new("sh")
+                .args(["-c", &format!("kill -STOP {pid}")])
+                .status()
+                .unwrap()
+                .success()
+        );
+        // Record the stopped child's PID as the lock holder.
+        write_inflight_state(&mut leader.file, pid, "running");
 
-            let waiter2 = match store.try_inflight_lock(&k1).unwrap() {
-                InflightLock::Waiter(w) => w,
-                InflightLock::Leader(_) => panic!("expected waiter"),
-            };
-            let t = Instant::now();
-            let res2 = waiter2
-                .wait_with_timeouts(Duration::from_secs(30), Duration::from_millis(40), Duration::from_millis(120))
-                .unwrap();
-            let _ = Command::new("sh").args(["-c", &format!("kill -CONT {pid}")]).status();
-            let _ = stopped_child.kill();
-            let _ = stopped_child.wait();
+        let waiter2 = match store.try_inflight_lock(&k1).unwrap() {
+            InflightLock::Waiter(w) => w,
+            InflightLock::Leader(_) => panic!("expected waiter"),
+        };
+        let t = Instant::now();
+        let res2 = waiter2
+            .wait_with_timeouts(Duration::from_secs(30), Duration::from_millis(40), Duration::from_millis(120))
+            .unwrap();
+        let _ = Command::new("sh").args(["-c", &format!("kill -CONT {pid}")]).status();
+        let _ = stopped_child.kill();
+        let _ = stopped_child.wait();
 
-            assert_eq!(res2, WaitResult::TimedOutOrStopped);
-            assert!(t.elapsed() < Duration::from_secs(5), "waiter did not bail out promptly on stopped leader");
-        }
+        assert_eq!(res2, WaitResult::TimedOutOrStopped);
+        assert!(t.elapsed() < Duration::from_secs(5), "waiter did not bail out promptly on stopped leader");
 
         drop(leader);
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn inflight_lock_rejects_fifo_and_symlink() {
         use std::os::unix::ffi::OsStrExt as _;
@@ -10639,12 +9747,9 @@ mod tests {
         assert_eq!(fs::read(restored_dir.join("dep-graph.bin")).unwrap(), dep_bytes);
         assert_eq!(fs::read(restored_dir.join("cgu0.o")).unwrap(), obj_bytes);
         assert!(incr_dir.join(&session.crate_dir).join("s-1000-2000.lock").is_file());
-        #[cfg(unix)]
-        {
-            let md = fs::symlink_metadata(restored_dir.join("cgu0.o")).unwrap();
-            assert_eq!(md.permissions().mode() & 0o777, 0o644);
-            assert_eq!(md.nlink(), 1, "incremental session files must never be hardlinked");
-        }
+        let md = fs::symlink_metadata(restored_dir.join("cgu0.o")).unwrap();
+        assert_eq!(md.permissions().mode() & 0o777, 0o644);
+        assert_eq!(md.nlink(), 1, "incremental session files must never be hardlinked");
 
         // Restoring again into a directory that already has a finalized session is a no-op (never clobbers).
         let sentinel_dir = dir.join("wt3/target/debug/incremental").join(&session.crate_dir).join("s-local-1-9999");
@@ -10713,15 +9818,12 @@ mod tests {
     }
 
     fn set_mtime(path: &Path, time: SystemTime) {
-        #[cfg(unix)]
-        {
-            let orig_mode = fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
-            if orig_mode & 0o200 == 0 {
-                fs::set_permissions(path, fs::Permissions::from_mode(orig_mode | 0o200)).unwrap();
-                fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
-                fs::set_permissions(path, fs::Permissions::from_mode(orig_mode)).unwrap();
-                return;
-            }
+        let orig_mode = fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+        if orig_mode & 0o200 == 0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(orig_mode | 0o200)).unwrap();
+            fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(orig_mode)).unwrap();
+            return;
         }
         fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
     }
@@ -10836,7 +9938,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn gc_skips_hardlinked_and_cow_shared_cold_blobs_until_unshared() {
         let dir = test_dir("cold-zstd-shared");
@@ -11141,7 +10242,6 @@ mod tests {
 
     #[test]
     fn gc_compression_and_concurrent_restore_race_zero_not_found() {
-        #[cfg(unix)]
         const NAME: &str = "store::tests::gc_compression_and_concurrent_restore_race_zero_not_found";
         let run_stress = |tag: &str| {
             let dir = test_dir(tag);
@@ -11183,10 +10283,7 @@ mod tests {
                     let store = Store::new(&root);
                     let opts = GcOpts { older_than: None, max_bytes: None, all: false };
                     let age_manifest = |p: &Path| {
-                        #[cfg(unix)]
                         let opened = fs::File::open(p);
-                        #[cfg(not(unix))]
-                        let opened = fs::File::options().write(true).open(p);
                         if let Ok(f) = opened {
                             let _ = f.set_modified(cold);
                         }
@@ -11195,17 +10292,12 @@ mod tests {
                         // Only backdate an unshared raw blob (`nlink == 1`) under its
                         // per-blob lock so we simulate 24h passing without mutating
                         // `mtime` on an actively hardlinked inode mid-verification.
-                        #[cfg(unix)]
                         if let Ok(f) = fs::File::open(p)
                             && f.try_lock().is_ok()
                             && f.metadata().is_ok_and(|md| md.nlink() == 1)
                         {
                             let _ = f.set_modified(cold);
                             let _ = f.unlock();
-                        }
-                        #[cfg(not(unix))]
-                        if let Ok(f) = fs::File::options().write(true).open(p) {
-                            let _ = f.set_modified(cold);
                         }
                     };
                     while !stop.load(Ordering::Acquire) {
@@ -11332,7 +10424,6 @@ mod tests {
         // Run under the current process's link mode (default `auto`, or `hardlink` when re-exec'd).
         run_stress("cold-zstd-race");
 
-        #[cfg(unix)]
         if std::env::var("FORGE_STORE_LINK_MODE").ok().as_deref() != Some("hardlink") {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([NAME, "--exact", "--test-threads=1"])
@@ -11438,108 +10529,12 @@ mod tests {
     }
 
     #[test]
-    fn raw_or_compressed_fallback_handles_win_delete_pending_and_preserves_permission_denied() {
+    fn raw_or_compressed_fallback_preserves_permission_denied() {
         let not_found = || io::Error::new(io::ErrorKind::NotFound, "missing");
         let perm_denied = || io::Error::new(io::ErrorKind::PermissionDenied, "access denied");
         let invalid_data = || io::Error::new(io::ErrorKind::InvalidData, "corrupt");
 
-        assert!(is_missing_or_delete_pending(&not_found(), false));
-        assert!(is_missing_or_delete_pending(&not_found(), true));
-        assert!(!is_missing_or_delete_pending(&perm_denied(), false));
-        assert!(is_missing_or_delete_pending(&perm_denied(), true));
-        assert!(!is_missing_or_delete_pending(&invalid_data(), false));
-        assert!(!is_missing_or_delete_pending(&invalid_data(), true));
-        assert_eq!(is_missing_or_win_delete_pending(&perm_denied()), cfg!(windows));
-
-        // Windows mode: raw `PermissionDenied` (NTFS delete-pending) falls through to `.zst`
-        // immediately on attempt 0 without retrying.
-        let (mut raw_calls, mut zst_calls) = (0usize, 0usize);
-        let res = retry_raw_or_compressed(
-            || {
-                raw_calls += 1;
-                Err(perm_denied())
-            },
-            || {
-                zst_calls += 1;
-                Ok("from-zst")
-            },
-            true,
-        );
-        assert_eq!(res.unwrap(), "from-zst");
-        assert_eq!((raw_calls, zst_calls), (1, 1));
-
-        // Windows mode: raw `NotFound` then `.zst` `PermissionDenied` (delete-pending during
-        // promotion) retries and succeeds when raw becomes readable.
-        let (mut raw_calls, mut zst_calls) = (0usize, 0usize);
-        let res = retry_raw_or_compressed(
-            || {
-                raw_calls += 1;
-                if raw_calls == 1 { Err(not_found()) } else { Ok("from-raw") }
-            },
-            || {
-                zst_calls += 1;
-                Err(perm_denied())
-            },
-            true,
-        );
-        assert_eq!(res.unwrap(), "from-raw");
-        assert_eq!((raw_calls, zst_calls), (2, 1));
-
-        // Windows mode soundness: genuine `PermissionDenied` on raw with missing `.zst`
-        // MUST preserve `PermissionDenied` (never overwritten by `NotFound`).
-        let (mut raw_calls, mut zst_calls) = (0usize, 0usize);
-        let err = retry_raw_or_compressed::<()>(
-            || {
-                raw_calls += 1;
-                Err(perm_denied())
-            },
-            || {
-                zst_calls += 1;
-                Err(not_found())
-            },
-            true,
-        )
-        .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!((raw_calls, zst_calls), (BLOB_TRANSITION_ATTEMPTS, BLOB_TRANSITION_ATTEMPTS));
-
-        // Windows mode soundness: missing raw with genuine `PermissionDenied` on `.zst`
-        // MUST preserve `PermissionDenied`.
-        let err = retry_raw_or_compressed::<()>(|| Err(not_found()), || Err(perm_denied()), true).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-
-        // Windows mode soundness: non-retryable corruption on `.zst` fails immediately.
-        let (mut raw_calls, mut zst_calls) = (0usize, 0usize);
-        let err = retry_raw_or_compressed::<()>(
-            || {
-                raw_calls += 1;
-                Err(perm_denied())
-            },
-            || {
-                zst_calls += 1;
-                Err(invalid_data())
-            },
-            true,
-        )
-        .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert_eq!((raw_calls, zst_calls), (1, 1));
-
-        // Windows mode: transient delete-pending on raw that completes deletion into `NotFound`
-        // on subsequent retries surfaces `NotFound`.
-        let mut raw_calls = 0usize;
-        let err = retry_raw_or_compressed::<()>(
-            || {
-                raw_calls += 1;
-                if raw_calls == 1 { Err(perm_denied()) } else { Err(not_found()) }
-            },
-            || Err(not_found()),
-            true,
-        )
-        .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
-
-        // Unix mode: genuine `PermissionDenied` on raw fails immediately without falling
+        // Genuine `PermissionDenied` on raw fails immediately without falling
         // through to `.zst` or retrying.
         let (mut raw_calls, mut zst_calls) = (0usize, 0usize);
         let err = retry_raw_or_compressed(
@@ -11549,15 +10544,14 @@ mod tests {
             },
             || {
                 zst_calls += 1;
-                Ok("should-not-fallback-on-unix")
+                Ok("should-not-fallback")
             },
-            false,
         )
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!((raw_calls, zst_calls), (1, 0));
 
-        // Unix mode: `NotFound` on raw and `PermissionDenied` on `.zst` fails immediately.
+        // `NotFound` on raw and `PermissionDenied` on `.zst` fails immediately.
         let (mut raw_calls, mut zst_calls) = (0usize, 0usize);
         let err = retry_raw_or_compressed::<()>(
             || {
@@ -11568,14 +10562,28 @@ mod tests {
                 zst_calls += 1;
                 Err(perm_denied())
             },
-            false,
         )
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!((raw_calls, zst_calls), (1, 1));
 
-        // Unix end-to-end check: unreadable raw blob surfaces `PermissionDenied` immediately.
-        #[cfg(unix)]
+        // Non-retryable corruption on `.zst` fails immediately.
+        let (mut raw_calls, mut zst_calls) = (0usize, 0usize);
+        let err = retry_raw_or_compressed::<()>(
+            || {
+                raw_calls += 1;
+                Err(not_found())
+            },
+            || {
+                zst_calls += 1;
+                Err(invalid_data())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!((raw_calls, zst_calls), (1, 1));
+
+        // End-to-end check: unreadable raw blob surfaces `PermissionDenied` immediately.
         if !running_as_root() {
             let dir = test_dir("blob-perm-denied-unix");
             let store = Store::open(&dir.join("store")).unwrap();

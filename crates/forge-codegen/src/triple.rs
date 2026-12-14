@@ -14,7 +14,6 @@ pub enum OperatingSystem {
     /// macOS.
     Darwin,
     Linux,
-    Windows,
     Wasi,
     Unknown,
 }
@@ -23,7 +22,6 @@ pub enum OperatingSystem {
 pub enum BinaryFormat {
     MachO,
     Elf,
-    Coff,
     Wasm,
 }
 
@@ -71,7 +69,6 @@ impl Triple {
                     break;
                 }
                 "linux" => os = OperatingSystem::Linux,
-                "windows" => os = OperatingSystem::Windows,
                 "wasi" | "wasip" => os = OperatingSystem::Wasi,
                 _ => continue,
             }
@@ -88,7 +85,6 @@ impl Triple {
         } else {
             match os {
                 OperatingSystem::Darwin => BinaryFormat::MachO,
-                OperatingSystem::Windows => BinaryFormat::Coff,
                 _ => BinaryFormat::Elf,
             }
         };
@@ -101,10 +97,6 @@ impl Triple {
             "aarch64-apple-darwin"
         } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
             "aarch64-unknown-linux-gnu"
-        } else if cfg!(all(target_arch = "x86_64", windows, target_env = "gnu")) {
-            "x86_64-pc-windows-gnu"
-        } else if cfg!(all(target_arch = "x86_64", windows, target_env = "msvc")) {
-            "x86_64-pc-windows-msvc"
         } else {
             "x86_64-unknown-linux-gnu"
         };
@@ -113,10 +105,6 @@ impl Triple {
 
     pub fn is_darwin(&self) -> bool {
         self.os == OperatingSystem::Darwin
-    }
-
-    pub fn is_msvc(&self) -> bool {
-        self.os == OperatingSystem::Windows && self.text.split('-').any(|p| p == "msvc")
     }
 }
 
@@ -138,10 +126,6 @@ mod tests {
         assert_eq!(t.format, BinaryFormat::MachO);
         let t = Triple::parse("x86_64-unknown-linux-gnu").unwrap();
         assert_eq!(t.format, BinaryFormat::Elf);
-        let t = Triple::parse("x86_64-pc-windows-msvc").unwrap();
-        assert_eq!((t.arch, t.os, t.format), (Arch::X86_64, OperatingSystem::Windows, BinaryFormat::Coff));
-        assert!(t.is_msvc());
-        assert!(!Triple::parse("x86_64-pc-windows-gnu").unwrap().is_msvc());
         let t = Triple::parse("wasm32-unknown-unknown").unwrap();
         assert_eq!((t.arch, t.os, t.format), (Arch::Wasm32, OperatingSystem::Unknown, BinaryFormat::Wasm));
         let t = Triple::parse("wasm32-wasip1").unwrap();

@@ -53,10 +53,6 @@ pub struct CompileOptions {
     /// allocator: calls whose alignment is known to be small enough (after
     /// optimization) call the C function directly.
     pub system_alloc: Option<SystemAlloc>,
-    /// Rust statics visible to other input modules but private to the final
-    /// executable. Resolve them after optimization to preserve its inlining
-    /// decisions for code that remains live.
-    pub private_statics: Vec<String>,
     /// How freely shared bodies are copied (see [`InlinePolicy`]).
     pub inline_policy: InlinePolicy,
     /// ELF thread-local models the output allows (the default, general dynamic, is always valid).
@@ -99,7 +95,6 @@ impl Default for CompileOptions {
             threads: 0,
             function_sections: true,
             import_redirects: Vec::new(),
-            private_statics: Vec::new(),
             inline_policy: InlinePolicy::Default,
             system_alloc: None,
             tls: TlsOptions::default(),
@@ -143,22 +138,6 @@ pub fn lookup_isa_with_tls(triple: &str, tls: TlsOptions) -> Result<Box<dyn Targ
         (Arch::Aarch64, Os::Darwin | Os::Linux) => Ok(forge_aarch64::isa(t)),
         (Arch::X86_64, Os::Linux) => Ok(forge_x86_64::isa_with_tls(t, tls)),
         (Arch::Wasm32, Os::Unknown | Os::Wasi) => Ok(forge_wasm::isa(t)),
-        (Arch::X86_64, Os::Windows) if matches!(triple, "x86_64-pc-windows-gnu" | "x86_64-pc-windows-msvc") => {
-            if std::env::var("FORGE_EXPERIMENTAL_WINDOWS").as_deref() != Ok("1") {
-                return Err(Error(format!("target `{triple}` is experimental in Forge: set FORGE_EXPERIMENTAL_WINDOWS=1 to use it")));
-            }
-            Ok(forge_x86_64::isa(t))
-        }
-        // Windows ARM64 is opt-in while SEH and DLL data support are incomplete.
-        (Arch::Aarch64, Os::Windows) if t.text.contains("msvc") => {
-            if std::env::var("FORGE_EXPERIMENTAL_WINDOWS").is_ok_and(|v| v == "1") {
-                Ok(forge_aarch64::isa(t))
-            } else {
-                Err(Error(format!(
-                    "target `{triple}` is experimental in Forge: set FORGE_EXPERIMENTAL_WINDOWS=1 to use it"
-                )))
-            }
-        }
         _ => Err(Error(format!(
             "target `{triple}` is not supported by Forge yet (supported: aarch64-apple-darwin, aarch64-unknown-linux-gnu, aarch64-unknown-linux-musl, x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl, wasm32-unknown-unknown, wasm32-wasip1, wasm32-wasip1-threads, wasm32-wasip2)"
         ))),
@@ -242,7 +221,6 @@ pub fn compile_module_hooked(
     let pgo_target = match isa.triple().format {
         codegen::BinaryFormat::MachO => Some(forge_opt::pgo::PgoTarget::MachO),
         codegen::BinaryFormat::Elf => Some(forge_opt::pgo::PgoTarget::Elf),
-        codegen::BinaryFormat::Coff => Some(forge_opt::pgo::PgoTarget::Coff),
         codegen::BinaryFormat::Wasm => None,
     };
     let pre_opt_pgo = after_inline.is_none() && !matches!(opts.pgo, PgoMode::Off);
@@ -297,14 +275,6 @@ pub fn compile_module_hooked(
     }
     for (from, to) in &opts.import_redirects {
         module.decls.redirect_import(from, to);
-    }
-    if !opts.private_statics.is_empty() {
-        for name in &opts.private_statics {
-            if let Some(id) = module.decls.data_by_name(name) {
-                module.decls.datas[id.index()].linkage = ir::Linkage::Local;
-            }
-        }
-        forge_opt::inline::remove_dead_functions(&mut module);
     }
     let pgo_layout = match &opts.pgo {
         PgoMode::Off => None,
@@ -422,7 +392,6 @@ pub fn compile_module_deferred_with_marker(
     let mut marker = Err("deferred module was not written".to_owned());
     let started = phase_start();
     module.decls.x86_64 = opts.triple.starts_with("x86_64-");
-    module.decls.msvc_eh = opts.triple.ends_with("-windows-msvc");
     forge_opt::optimize_module_early_with_policy(&mut module, opts.opt_level, opts.inline_policy, &mut |m| marker = after_inline(m));
     add_phase_time(&OPT_NANOS, started);
     stub_object(&*isa, &marker.map_err(Error)?)
@@ -438,8 +407,8 @@ pub fn deferred_symbol(rlib: &std::path::Path, crate_marker: Option<&str>) -> Op
     let archive = ArchiveFile::parse(&file).ok()?;
     archive.symbols().ok()??.flatten().find_map(|symbol| {
         let name = std::str::from_utf8(symbol.name()).ok()?;
-        // Mach-O decorates the marker with a leading underscore. ELF and
-        // AMD64 COFF record its IR spelling directly in the archive index.
+        // Mach-O decorates the marker with a leading underscore. ELF records
+        // its IR spelling directly in the archive index.
         let name = [name, name.strip_prefix('_')?].into_iter().find(|s| s.starts_with(DEFERRED_SYMBOL_PREFIX))?;
         let matches_crate = crate_marker.is_none_or(|marker| {
             name == marker || name.strip_prefix(marker).and_then(|s| s.strip_prefix('_'))
@@ -732,7 +701,6 @@ block7:
                     function_sections: false,
                     import_redirects: Vec::new(),
                     system_alloc: None,
-                    private_statics: Vec::new(),
                     inline_policy: Default::default(),
                     tls: Default::default(),
                     static_reloc: false,

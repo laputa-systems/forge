@@ -55,9 +55,7 @@ mod front;
 mod fuzz;
 mod hash;
 mod install;
-#[cfg(unix)]
 mod native_cache;
-#[cfg(unix)]
 mod native_objects;
 mod power;
 mod private_tmp;
@@ -69,10 +67,8 @@ mod size;
 mod store;
 mod test_runner;
 mod timings;
-#[cfg(unix)]
 mod trust;
 mod watch;
-#[cfg(unix)]
 mod worktree;
 mod wrapper;
 
@@ -146,7 +142,7 @@ fn usage_text() -> &'static str {
          \x20 forge worktree seed [FROM] [--force]   clone another worktree's dependencies into target (Unix)\n\
          \x20 forge dist [--targets LIST] [--out-dir DIR] [--format auto|tar.gz|zip|none] [--dry-run] [--json]\n\
          \x20                                    build the package for each target (macos-arm64, linux-x64,\n\
-         \x20                                    windows-x64, wasi, all-desktop, a triple...) and pack the\n\
+         \x20                                    wasi, all-desktop, a triple...) and pack the\n\
          \x20                                    release archives with SHA256SUMS (forge dist --help)\n\
          \x20 forge cross TARGET [build|check|test|...]   that cargo command for the target (linux-x64, wasm32...)\n\
          \x20 forge setup [--backend PATH]       install the plugin and forge under ~/.forge\n\
@@ -500,7 +496,7 @@ fn toolchain_objdump(target_libdir: &Path) -> Option<PathBuf> {
     let tool = target_libdir
         .parent()?
         .join("bin")
-        .join(format!("llvm-objdump{}", std::env::consts::EXE_SUFFIX));
+        .join("llvm-objdump");
     tool.is_file().then_some(tool)
 }
 
@@ -523,7 +519,7 @@ fn objdump_is_found_beside_the_active_target_libraries() {
     assert_eq!(toolchain_objdump(&libdir), None);
     let bin = target.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let tool = bin.join(format!("llvm-objdump{}", std::env::consts::EXE_SUFFIX));
+    let tool = bin.join("llvm-objdump");
     std::fs::write(&tool, b"").unwrap();
     assert_eq!(toolchain_objdump(&libdir), Some(tool));
     std::fs::remove_dir_all(root).unwrap();
@@ -590,21 +586,6 @@ fn write_output(path: &str, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("cannot write to stdout: {e}"))
 }
 
-/// CPU time of the calling thread (robust against machine load).
-#[cfg(windows)]
-fn thread_cpu_secs() -> f64 {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentThread() -> *mut std::ffi::c_void;
-        fn GetThreadTimes(thread: *mut std::ffi::c_void, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
-    }
-    let (mut created, mut exited, mut kernel, mut user) = (0, 0, 0, 0);
-    // FILETIMEs are pairs of 32-bit words counting 100 ns ticks.
-    unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
-    (kernel + user) as f64 * 1e-7
-}
-
-#[cfg(unix)]
 fn thread_cpu_secs() -> f64 {
     #[repr(C)]
     struct Timespec {
@@ -774,42 +755,17 @@ fn gen_big(n: usize) -> String {
 
 fn rustc_like(arg: &str) -> bool {
     let name = std::path::Path::new(arg).file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if cfg!(windows) {
-        name.eq_ignore_ascii_case("rustc.exe") || name.eq_ignore_ascii_case("clippy-driver.exe")
-    } else {
-        matches!(name, "rustc" | "clippy-driver")
-    }
+    matches!(name, "rustc" | "clippy-driver")
 }
 
 #[test]
 fn wrapper_recognizes_native_compiler_names() {
-    assert!(rustc_like(&format!("bin/rustc{}", std::env::consts::EXE_SUFFIX)));
-    assert_eq!(rustc_like("bin/Rustc.EXE"), cfg!(windows));
-    assert_eq!(rustc_like("bin/CLIPPY-driver.Exe"), cfg!(windows));
-    assert!(!rustc_like("bin/rustc.exe.bak"));
+    assert!(rustc_like("bin/rustc"));
+    assert!(!rustc_like("bin/rustc.bak"));
 }
 
 fn child_exit_code(code: i32) -> ExitCode {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::ExitCodeExt;
-        // ExitStatus::code exposes the DWORD as i32, including NTSTATUS
-        // failures with the high bit set. Preserve all 32 bits for Cargo.
-        ExitCode::from_raw(code as u32)
-    }
-    #[cfg(not(windows))]
-    {
-        ExitCode::from(code.clamp(0, 255) as u8)
-    }
-}
-
-#[cfg(windows)]
-#[test]
-fn child_status_preserves_the_windows_exit_code() {
-    use std::os::windows::process::ExitCodeExt;
-    for raw in [0, 101, 256, 0xc000_0005, 0xc000_0409] {
-        assert_eq!(child_exit_code(raw as i32), ExitCode::from_raw(raw));
-    }
+    ExitCode::from(code.clamp(0, 255) as u8)
 }
 
 fn dist_or_cross_args(argv: &[String]) -> Option<(&str, Vec<String>)> {
@@ -862,11 +818,11 @@ fn starts_rustdoc(first: &std::ffi::OsStr) -> bool {
 
 #[test]
 fn rustdoc_starts_with_options_or_an_argfile() {
-    for first in ["--test", "-vV", "--crate-name", "@/tmp/cargo-argfile.38Ntxh", r"@C:\Users\RUNNER~1\AppData\Local\Temp\cargo-argfile.38Ntxh"] {
+    for first in ["--test", "-vV", "--crate-name", "@/tmp/cargo-argfile.38Ntxh"] {
         assert!(starts_rustdoc(first.as_ref()), "{first}");
     }
     // A rustc wrapper's first argument is the compiler.
-    for first in ["/home/u/.rustup/toolchains/nightly/bin/rustc", "rustc", r"C:\Users\u\.rustup\toolchains\nightly\bin\rustc.exe", "build", "+nightly", ""] {
+    for first in ["/home/u/.rustup/toolchains/nightly/bin/rustc", "rustc", "build", "+nightly", ""] {
         assert!(!starts_rustdoc(first.as_ref()), "{first}");
     }
 }
@@ -936,14 +892,12 @@ fn main() -> ExitCode {
     // output goes away (`forge ... | head`) returns EPIPE and every
     // `println!` panics on it. Die quietly instead, as the other Unix
     // programs do: the reader asked for less output.
-    #[cfg(unix)]
     unsafe {
         // SAFETY: the disposition of SIGPIPE is set once, before any thread runs.
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let mut args = std::env::args_os();
     let argv0 = args.next();
-    #[cfg(unix)]
     if let Some(status) = argv0.as_deref().and_then(|name| native_cache::run(name, &mut args)) {
         return ExitCode::from(status);
     }
@@ -987,14 +941,8 @@ fn main() -> ExitCode {
         // but not after `--`, which hands the rest to Cargo.
         Some("bench") if argv.iter().skip(1).take_while(|a| *a != "--").any(|a| a.ends_with(".fir")) => {}
         Some("store") => return child_exit_code(front::store_cmd(&argv[1..])),
-        #[cfg(unix)]
         Some("worktree") => return child_exit_code(worktree::cmd(&argv[1..])),
         // Not cargo's either: cargo would only say it has no such command.
-        #[cfg(not(unix))]
-        Some("worktree") => {
-            eprintln!("forge: `forge worktree seed` is only available on Unix");
-            return ExitCode::FAILURE;
-        }
         Some("du") => return child_exit_code(front::du_cmd(&argv[1..])),
         Some("doctor") => return child_exit_code(doctor::run(&argv[1..])),
         Some("audit") => return child_exit_code(audit::run(&argv[1..])),

@@ -9,7 +9,6 @@
 //!   callee-saved pushes        <- rbp - 8, rbp - 16, ... (rbx, r12-r15)
 //!   scratch slots, IR slots
 //!   spill slots                (8-byte units from a 16-byte aligned base)
-//!   nonvolatile XMM saves      (Win64: 16-byte slots for used xmm6-xmm15)
 //!   outgoing stack args        <- rsp
 //! ```
 //!
@@ -19,10 +18,8 @@
 //! uses, moves rsp for its slots, and addresses everything from rsp (the
 //! DWARF CFI describes the pushes; see `Frame::fp`).
 //!
-//! Scratch registers: r11 and the per-function SSE scratch register
-//! (`Frame::xscratch`) are never allocated. Win64 functions use xmm5 unless a
-//! SysV call or inline-asm operand conflicts, and fall back to xmm15 otherwise;
-//! other functions use xmm15. r11 is the parallel-move cycle breaker
+//! Scratch registers: r11 and xmm15 are never allocated. r11 is the
+//! parallel-move cycle breaker
 //! ([`Loc::Scratch`]) and the temp of instruction expansions; allocator edits
 //! never use it as a temp (stack to stack moves go through the SSE scratch
 //! register), so a cycle in progress is never disturbed.
@@ -54,6 +51,7 @@ const R11H: u8 = 11;
 
 const RSPH: u8 = 4;
 const RBPH: u8 = 5;
+const XSCRATCH: u8 = 15;
 
 /// `FORGE_DUMP_MIR=1` prints the machine code before register allocation.
 fn dump_enabled() -> bool {
@@ -95,7 +93,6 @@ enum FixKind {
 /// Per-thread emission scratch.
 #[derive(Default)]
 pub struct EmitCtx {
-    seh_record: Vec<u8>,
     /// End byte offset of the prologue described by `cfi_rows`.
     prologue_end: u32,
     /// The DWARF CFA rules of a frame, at code offsets: its prologue and
@@ -150,44 +147,7 @@ pub struct EmitCtx {
     /// `FORGE_RELAX_VERIFY`: per branch ordinal, the forward branch is
     /// short (the function is emitted again that way and compared).
     short_br: Vec<bool>,
-    /// MSVC C++ EH ([`forge_codegen::wineh`]): the function is the parent
-    /// of funclets, or one of them.
-    pub eh: Option<EhFrame>,
-    /// What the funclet assembly needs back (with `eh`).
-    pub eh_out: EhOut,
 }
-
-/// The frame of a function with MSVC funclets ([`EmitCtx::eh`]).
-#[derive(Clone, Debug)]
-pub enum EhFrame {
-    /// The parent: its frame gets an UnwindHelp word, which the prologue
-    /// sets to -2, and the funclets' slots.
-    Parent,
-    /// A funclet. It keeps the parent's establisher frame (rdx at entry)
-    /// in rbp and finds the parent's slots, which are its IR slots, at
-    /// these offsets from it.
-    Funclet { parent_slot_off: Vec<u32> },
-}
-
-/// Code positions of a function compiled with [`EmitCtx::eh`].
-#[derive(Clone, Debug, Default)]
-pub struct EhOut {
-    /// `(offset, length, IR block of the pad)` of each invoking call.
-    pub call_sites: Vec<(u32, u32, u32)>,
-    /// Offset of each IR block's code (by block index; `NONE`: none).
-    pub block_off: Vec<u32>,
-    /// Offset of each stack slot (IR slots first) from the final rsp.
-    pub slot_off: Vec<u32>,
-    /// Bytes of the callee-saved pushes, rbp's included, and of the locals:
-    /// the final rsp plus this is the return address's place.
-    pub frame_size: u32,
-    /// The parent's UnwindHelp slot (an extra slot) and its offset.
-    pub unwind_help_slot: Option<u32>,
-    pub unwind_help: u32,
-}
-
-/// `EhOut::block_off` of a block without code.
-pub const NO_BLOCK: u32 = NONE;
 
 /// Constant arrays after the code, each distinct one once.
 #[derive(Default)]
@@ -243,11 +203,6 @@ impl ValueTables {
 }
 
 struct Frame {
-    /// Target uses Windows COFF/SEH framing and unwind records.
-    win64: bool,
-    /// Function uses the Win64 calling convention (including off Windows).
-    win64_abi: bool,
-    msvc: bool,
     /// Function target features enable AVX (`+avx` or higher): allowlisted
     /// legacy SSE ops are re-encoded as VEX.128 (`L=0`).
     avx: bool,
@@ -265,7 +220,6 @@ struct Frame {
     /// receives a `v256`/`v512` in `ymm`/`zmm`: emit `vzeroupper` before
     /// non-YMM calls, tail calls, and returns.
     needs_vzeroupper: bool,
-    xscratch: u8,
     needs_frame: bool,
     /// The prologue builds the rbp frame record (`push rbp; mov rbp, rsp`).
     /// Without it (`needs_frame` and not `fp`: an ELF leaf function), the
@@ -274,21 +228,11 @@ struct Frame {
     fp: bool,
     /// Callee-saved registers in push order.
     saved: Vec<PReg>,
-    /// Nonvolatile XMM registers and their offsets above the final rsp.
-    saved_xmm: Vec<(u8, u32)>,
     /// Bytes below the callee-saved area.
     locals: u64,
     realign: u32,
     /// Offset of each 8-byte spill unit above the final rsp.
     spill_off: Vec<u64>,
-    /// An MSVC funclet: rbp holds the parent's establisher frame, and the
-    /// function's IR stack slots are the parent's, at these offsets from
-    /// it. Everything else of the funclet is addressed from rsp.
-    funclet: bool,
-    parent_slots: Vec<u32>,
-    /// The parent of MSVC funclets: offset of its UnwindHelp word, which
-    /// the prologue sets to -2.
-    unwind_help: Option<u32>,
 }
 
 /// A change of the DWARF CFA rules of a frame, at a code offset
@@ -303,9 +247,6 @@ enum CfiRow {
     CfaRsp(u32),
     /// The register (DWARF number) is saved at CFA - this.
     Saved(u8, u64),
-    /// The register (DWARF number) is saved at rsp + this (a realigned
-    /// frame: the CFA is no fixed distance from rsp).
-    SavedAboveRsp(u8, u32),
     /// The register (DWARF number) holds the caller's value again.
     Restored(u8),
     /// An epilogue starts: keeps the rules of the body.
@@ -331,7 +272,6 @@ struct U64ToFStub {
 }
 
 struct Emitter<'a> {
-    seh_record: &'a mut Vec<u8>,
     prologue_end: &'a mut u32,
     cfi_rows: &'a mut Vec<(u32, CfiRow)>,
     insts: &'a [MInst],
@@ -365,11 +305,11 @@ struct Emitter<'a> {
     /// The flags are dead at the gap whose edits are being emitted: a
     /// rematerialized zero may be an `xor` (2-3 bytes instead of 5-6).
     gap_flags_live: bool,
-    /// The selected SSE scratch register holds the float value of a parallel
+    /// The SSE scratch register holds the float value of a parallel
     /// move.
     xscratch_busy: bool,
     /// Cached sign mask currently in `xmm15` (`(sz, abs)`), valid within one
-    /// block when `frame.xscratch == 15`.
+    /// block.
     xscratch_mask: Option<(FSz, bool)>,
     rsp_bias: i32,
     num_insts: u32,
@@ -428,7 +368,7 @@ const STACK_PROBE_PAGE: u32 = 4096;
 const STACK_PROBE_MAX_UNPROBED: u32 = 1024;
 /// Largest frame: rsp/rbp displacements are i32.
 const X86_FRAME_MAX: u64 = 0x7fff_0000;
-/// Upper bound for non-Win64 frames with multi-gigabyte stack slots whose
+/// Upper bound for frames with multi-gigabyte stack slots whose
 /// accessed base offsets still fit within `i32` displacements from `rsp`/`rbp`.
 const X86_HUGE_FRAME_MAX: u64 = 1u64 << 40;
 
@@ -458,11 +398,6 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
             }
         }
     }
-    ec.eh_out = EhOut::default();
-    if matches!(ec.eh, Some(EhFrame::Parent)) {
-        lc.extra_slots.push((8, 8));
-        ec.eh_out.unwind_help_slot = Some((f.slots.len() + lc.extra_slots.len() - 1) as u32);
-    }
     machine_dce(lc, &mut ec.dce_uses, &mut ec.scratch_bool, &mut ec.scratch_u32);
     // `env` has `xmm16..xmm31` exactly when the function allocates them.
     build_ra_func(lc, ec, env.allocatable[1].contains(&crate::regs::simd(16)))?;
@@ -471,9 +406,6 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
     apply_allocations(lc, &ec.ra_out);
     elide_dead_remat_defs(lc, &mut ec.remat_def, &ec.ra_out.dead_remat_defs);
     let frame = layout_frame(lc, ec, env, f, decls)?;
-    if lc.win64 && frame.realign > 0 {
-        return Err(CodegenError::Unsupported("over-aligned Win64 frame".into()));
-    }
     ec.tails_from = NONE;
     compute_forwarding(lc, ec);
     // Edge blocks whose moves can run before the branch into them become
@@ -528,13 +460,7 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
     ec.slot_off = slot_off;
     ec.short_br = short_br;
     let (num_insts, call_sites, loop_align) = r?;
-    let unwind = if lc.win64 {
-        if frame.needs_frame {
-            UnwindInfo::WindowsX64 { record: ec.seh_record.clone(), code_len: ec.code.len() as u32, ranges: Vec::new(), cxx: None }
-        } else {
-            UnwindInfo::None
-        }
-    } else if frame.needs_frame {
+    let unwind = if frame.needs_frame {
         UnwindInfo::DwarfCfi(encode_cfi_rows(&ec.cfi_rows, ec.code.len() as u32))
     } else {
         UnwindInfo::DwarfCfi(Vec::new())
@@ -557,21 +483,7 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
     // Landing pads: the call-site table (the pool after the code is never
     // a return address; the table covers it all the same).
     let mut lsda = Vec::new();
-    if ec.eh.is_some() {
-        // The funclet assembly turns these into the C++ EH tables.
-        let out = &mut ec.eh_out;
-        for &(start, len, pad, _) in call_sites.iter() {
-            if start == NONE {
-                return err("landing pad without code");
-            }
-            let block = lc.order_block.get(pad as usize).copied().ok_or_else(|| CodegenError::Invalid("landing pad without a block".into()))?;
-            out.call_sites.push((start, len, block));
-        }
-        out.block_off = lc.mblock_of.iter().map(|&m| if m == NONE { NONE } else { ec.label_off[ec.forward[m as usize] as usize] }).collect();
-        out.slot_off = ec.slot_off.iter().map(|&o| o as u32).collect();
-        out.frame_size = 8 + 8 * frame.saved.len() as u32 + frame.locals as u32;
-        out.unwind_help = frame.unwind_help.unwrap_or(0);
-    } else if !call_sites.is_empty() {
+    if !call_sites.is_empty() {
         let mut sites = Vec::with_capacity(call_sites.len());
         for &(start, len, pad, catch) in call_sites.iter() {
             let pad = ec.label_off[ec.forward[pad as usize] as usize];
@@ -758,9 +670,7 @@ fn emit_relaxed(
             ));
         }
     }
-    let min_off = if lc.win64 && frame.needs_frame && ec.seh_record.len() >= 2 {
-        u32::from(ec.seh_record[1])
-    } else if has_irregular_saves(frame) {
+    let min_off = if frame.needs_frame && !frame.fp {
         ec.prologue_end
     } else if let Some(p) = shrink {
         ec.label_off[lc.mblocks[p.post_blocks[0]].id as usize]
@@ -806,7 +716,6 @@ fn emit_once(
     ec.loop_header_of.clear();
     ec.loop_header_of.resize(total_labels, NONE);
     let mut em = Emitter {
-        seh_record: &mut ec.seh_record,
         prologue_end: &mut ec.prologue_end,
         cfi_rows: &mut ec.cfi_rows,
         insts: &lc.insts,
@@ -1650,7 +1559,7 @@ fn unsigned_result(mi: MInst, widths: &[u32]) -> Option<(Reg, u32)> {
         MInst::Setcc { rd, .. } | MInst::VexPtest256 { rd, .. } => (rd, 1),
         MInst::Bit { rd, .. } => (rd, 7),
         MInst::VExtr { rd, size, .. } => (rd, 8 << size),
-        MInst::Load { op, rd, .. } | MInst::LoadSymbol { op, rd, .. } | MInst::LoadTable { op, rd, .. } => (rd, match op {
+        MInst::Load { op, rd, .. } | MInst::LoadTable { op, rd, .. } => (rd, match op {
             LoadOp::U8 => 8,
             LoadOp::U16 => 16,
             LoadOp::U32 | LoadOp::S8L | LoadOp::S16L => 32,
@@ -2416,28 +2325,9 @@ fn slot_of(mi: &MInst) -> Option<u32> {
 /// without a record (see [`Frame::fp`]) is addressed from rsp alone: its
 /// only short window is the one above rsp.
 fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, decls: &forge_ir::ModuleDecls) -> R<Frame> {
-    let win64 = crate::abi::uses_win64(&f.sig, lc.win64);
-    // A SysV call may overwrite registers that a Win64 caller expects back,
-    // even when this function allocated no value to them.
-    let calls_sysv = win64 && lc.call_infos.iter().any(|call| call.clobbers.contains(xmm(15)));
-    let used = if win64 && calls_sysv { ec.ra_out.used.union(call_clobbers(false)) } else { ec.ra_out.used };
-    let used = used.union(lc.asm_regs);
-    // XMM5 is an incoming/outgoing SysV argument and may also be an inline-asm
-    // operand on Win64. XMM15 is reserved in both register environments and
-    // saved when the Windows ABI requires it.
-    let xscratch = if win64 && !calls_sysv && !lc.asm_regs.contains(xmm(5)) { 5 } else { 15 };
-    let used = if win64 && xscratch == 15 { used.with(xmm(15)) } else { used };
-    let saved: Vec<PReg> = saved_gprs(win64).iter().copied().filter(|&p| used.contains(p)).collect();
-    let mut outgoing = align_up(lc.outgoing_size, 16);
-    let mut saved_xmm = Vec::new();
-    if win64 {
-        for r in 6..16 {
-            if used.contains(xmm(r)) {
-                saved_xmm.push((r, outgoing));
-                outgoing += 16;
-            }
-        }
-    }
+    let used = ec.ra_out.used.union(lc.asm_regs);
+    let saved: Vec<PReg> = CALLEE_SAVED.iter().copied().filter(|&p| used.contains(p)).collect();
+    let outgoing = align_up(lc.outgoing_size, 16);
     let nunits = ec.ra_out.num_spill_slots as usize;
     // Spill units: accesses, and whether unit s+k+1 goes with unit s+k
     // (contiguous 16-byte or 32-byte vector spill slot).
@@ -2461,22 +2351,7 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
             }
         }
     }
-    // A funclet's IR slots are the parent's: none of them is in its frame.
-    let funclet = matches!(ec.eh, Some(EhFrame::Funclet { .. }));
-    let mut slots: Vec<(u32, u32)> = f
-        .slots
-        .iter()
-        .map(|s| if funclet { (0, 1) } else { (s.size, s.align) })
-        .chain(lc.extra_slots.iter().copied())
-        .collect();
-    if lc.win64 {
-        for (size, align) in &mut slots {
-            if *align > 16 {
-                *size = size.checked_add(*align - 16).ok_or_else(|| CodegenError::Abi("stack slot too large".into()))?;
-                *align = 16;
-            }
-        }
-    }
+    let slots: Vec<(u32, u32)> = f.slots.iter().map(|s| (s.size, s.align)).chain(lc.extra_slots.iter().copied()).collect();
     let mut scount = vec![0u32; slots.len()];
     for mi in &lc.insts {
         if let Some(sl) = slot_of(mi)
@@ -2502,7 +2377,7 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
         }
         u += 1;
         // Vector spill slots (16B, 32B or 64B) sit on 16-byte stack alignment
-        // (never >16B so Win64 frames are never realigned; spills use unaligned vmovups).
+        // (never >16B, so spills never realign rsp: they use unaligned vmovups).
         // A 64-byte slot also starts at a multiple of 64 from rsp: its
         // `EVEX` displacement then fits one byte (`disp8*64`) up to 8 KiB.
         // That is an offset, not an alignment of rsp, which stays 16 bytes.
@@ -2514,17 +2389,7 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
     let nir = f.slots.len();
     let ir_size: Vec<u32> = slots[..nir].iter().map(|s| s.0).collect();
     let ir_align: Vec<u32> = slots[..nir].iter().map(|s| s.1.max(1)).collect();
-    // The pieces of a function with funclets share the parent's slots, and
-    // the parent's own code does not show where a funclet reads them: give
-    // each slot its own memory there.
-    let coloring = if ec.eh.is_some() {
-        forge_codegen::stack_slots::SlotColoring {
-            group_of: (0..nir as u32).collect(),
-            groups: ir_size.iter().copied().zip(ir_align.iter().copied()).collect(),
-        }
-    } else {
-        forge_codegen::stack_slots::color_stack_slots(f, decls, lc.canary_slot, &ir_size, &ir_align)
-    };
+    let coloring = forge_codegen::stack_slots::color_stack_slots(f, decls, lc.canary_slot, &ir_size, &ir_align);
     let canary_group = canary.filter(|&c| c < nir).map(|c| coloring.group_of[c] as usize);
     let mut gcount = vec![0u32; coloring.groups.len()];
     for i in 0..nir {
@@ -2548,30 +2413,23 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
     // A function that calls nothing (tail calls aside) needs no frame
     // record on ELF, where the CFI describes rsp-based frames: it pushes
     // what it saves and addresses its slots from rsp, like LLVM's leaf
-    // functions. Win64 keeps its SEH frames; over-aligned slots and
-    // the stack protector keep theirs too, and so does a frame of a page
+    // functions. Over-aligned slots and the stack protector keep theirs
+    // too, and so does a frame of a page
     // or more (see `fp` below) or one whose slots are reached in fewer
     // bytes from rbp (see `rsp_only`).
-    let leaf = !(lc.has_calls
-        || win64
-        || lc.win64
-        || funclet
-        || realign > 0
-        || lc.canary_slot.is_some()
-        || ec.eh.is_some());
+    let leaf = !(lc.has_calls || realign > 0 || lc.canary_slot.is_some());
     // The frame size from which a leaf keeps its record: the prologue
     // probes it page by page.
     let leaf_max = u64::from(STACK_PROBE_PAGE) - 8;
-    let frame_max = if lc.win64 || funclet { X86_FRAME_MAX } else { X86_HUGE_FRAME_MAX };
     let too_big = || CodegenError::Abi(format!("stack frame of `{}` exceeds 2 GiB", f.name));
     let raw_sum = items.iter().try_fold(outgoing as u64, |o, &(_, size, align, _)| {
         if u64::from(align) > X86_FRAME_MAX {
             return None;
         }
         let next = o.checked_add(u64::from(size))?;
-        (next <= frame_max).then_some(next)
+        (next <= X86_HUGE_FRAME_MAX).then_some(next)
     });
-    if raw_sum.is_none_or(|t| t + canary_bytes as u64 + 8 * saved.len() as u64 + u64::from(realign) > frame_max) {
+    if raw_sum.is_none_or(|t| t + canary_bytes as u64 + 8 * saved.len() as u64 + u64::from(realign) > X86_HUGE_FRAME_MAX) {
         return Err(too_big());
     }
     // 0: bottom window, 1: middle, 2: top window.
@@ -2641,14 +2499,14 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
     ec.slot_off.clear();
     ec.slot_off.resize(slots.len(), 0);
     // Every rsp/rbp-relative access takes an i32 displacement: reject frames
-    // past `frame_max` and (for multi-gigabyte non-Win64 frames) verify every
+    // past `X86_HUGE_FRAME_MAX` and (for multi-gigabyte frames) verify every
     // accessed offset stays within an i32 displacement from rsp or rbp.
     let total = seq.iter().try_fold(outgoing as u64, |o, &i| {
         let (_, size, align, _) = items[i];
         let end = align_up_u64(o, align as u64) + size as u64;
-        (end <= frame_max).then_some(end)
+        (end <= X86_HUGE_FRAME_MAX).then_some(end)
     });
-    if total.is_none_or(|t| t + 8 + 16 + 8 * saved.len() as u64 + u64::from(realign) > frame_max) {
+    if total.is_none_or(|t| t + 8 + 16 + 8 * saved.len() as u64 + u64::from(realign) > X86_HUGE_FRAME_MAX) {
         return Err(too_big());
     }
     let mut off = outgoing as u64;
@@ -2682,7 +2540,7 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
     }
     // An over-aligned slot realigns rsp: that prologue is needed even when
     // nothing else is kept on the stack (a zero-sized slot alone).
-    let needs_frame = lc.has_calls || off > 0 || !saved.is_empty() || funclet || realign > 0;
+    let needs_frame = lc.has_calls || off > 0 || !saved.is_empty() || realign > 0;
     let fp = needs_frame && (!rsp_only || align_up_u64(off, 16) >= leaf_max);
     // After `push rbp` the stack is 16-byte aligned; keep it so below the
     // callee-saved pushes. Without the record, the return address and the
@@ -2695,7 +2553,7 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
     if locals > X86_FRAME_MAX {
         let can_address = |o: i64| -> bool {
             let from_rsp = o >= 0 && o <= X86_FRAME_MAX as i64;
-            let from_rbp = fp && realign == 0 && !funclet && {
+            let from_rbp = fp && realign == 0 && {
                 let d = o - (locals as i64 + 8 * saved.len() as i64);
                 (-(X86_FRAME_MAX as i64)..=0).contains(&d)
             };
@@ -2704,11 +2562,6 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
         let unit_bytes = 8 * vec_units as i64;
         for &o in &spill_off {
             if !can_address(o as i64) || !can_address(o as i64 + unit_bytes) {
-                return Err(too_big());
-            }
-        }
-        for &(_, o) in &saved_xmm {
-            if !can_address(i64::from(o)) {
                 return Err(too_big());
             }
         }
@@ -2726,13 +2579,8 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
             }
         }
     }
-    let (funclet, parent_slots) = match &ec.eh {
-        Some(EhFrame::Funclet { parent_slot_off }) => (true, parent_slot_off.clone()),
-        _ => (false, Vec::new()),
-    };
-    let unwind_help = ec.eh_out.unwind_help_slot.map(|k| ec.slot_off[k as usize] as u32);
     let (ymm, zmm) = (lc.ymm, lc.zmm);
-    let sysv_wide_param = !win64 && f.sig.params.iter().any(|p| matches!(p.ty, forge_ir::Type::V256 | forge_ir::Type::V512));
+    let wide_param = f.sig.params.iter().any(|p| matches!(p.ty, forge_ir::Type::V256 | forge_ir::Type::V512));
     let edit_uses_ymm = (ymm || zmm)
         && ec.ra_out.edits.iter().any(|e| {
             e.class == RegClass::Vector
@@ -2751,43 +2599,25 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
                 }
         });
     let needs_vzeroupper = lc.avx
-        && (sysv_wide_param
+        && (wide_param
             || lc.has_v256_call_ret
             || lc.has_v512_call_ret
             || edit_uses_ymm
             || lc.insts.iter().any(|mi| inst_uses_ymm(mi, ymm || zmm)));
     Ok(Frame {
-        win64: lc.win64,
-        win64_abi: win64,
-        msvc: lc.msvc,
         avx: lc.avx,
         avx2: lc.avx2,
         ymm,
         zmm,
         features: lc.features,
         needs_vzeroupper,
-        xscratch,
         needs_frame,
         fp,
         saved,
-        saved_xmm,
         locals,
         realign,
         spill_off,
-        funclet,
-        parent_slots,
-        unwind_help,
     })
-}
-
-/// A frame that saves anything other than up to five of rbx and r12..r15
-/// below rbp.
-fn has_irregular_saves(fr: &Frame) -> bool {
-    fr.needs_frame
-        && (!fr.fp
-            || !fr.saved_xmm.is_empty()
-            || fr.saved.len() > 5
-            || fr.saved.iter().any(|&p| !matches!(p.0, 3 | 12 | 13 | 14 | 15)))
 }
 
 fn cfi_uleb(out: &mut Vec<u8>, mut v: u64) {
@@ -2799,18 +2629,6 @@ fn cfi_uleb(out: &mut Vec<u8>, mut v: u64) {
         }
         out.push(b);
         if v == 0 {
-            break;
-        }
-    }
-}
-
-fn cfi_sleb(out: &mut Vec<u8>, mut v: i64) {
-    loop {
-        let b = (v & 0x7f) as u8;
-        v >>= 7;
-        let done = (v == 0 && b & 0x40 == 0) || (v == -1 && b & 0x40 != 0);
-        out.push(if done { b } else { b | 0x80 });
-        if done {
             break;
         }
     }
@@ -2868,16 +2686,6 @@ fn encode_cfi_rows(rows: &[(u32, CfiRow)], code_len: u32) -> Vec<u8> {
             CfiRow::Saved(reg, off) => {
                 cfi_advance(&mut out, &mut last_pc, at);
                 cfi_offset(&mut out, reg, off);
-            }
-            CfiRow::SavedAboveRsp(reg, off) => {
-                cfi_advance(&mut out, &mut last_pc, at);
-                let mut expr = Vec::with_capacity(8);
-                expr.push(0x77); // DW_OP_breg7 (rsp)
-                cfi_sleb(&mut expr, i64::from(off));
-                out.push(0x10); // DW_CFA_expression
-                cfi_uleb(&mut out, u64::from(reg));
-                cfi_uleb(&mut out, expr.len() as u64);
-                out.extend_from_slice(&expr);
             }
             CfiRow::Restored(reg) => {
                 cfi_advance(&mut out, &mut last_pc, at);
@@ -3496,17 +3304,6 @@ fn emit_body(
                 em.setcc_zeroed = true;
             }
             em.emit_inst(&mi, next, forward, &lc.jt_targets, flags_live)?;
-            if em.frame.win64 && matches!(mi, MInst::Call { .. } | MInst::CallInd { .. }) {
-                // The Windows unwinder classifies a caller by its return PC.
-                // Keep a byte before an epilogue or a block boundary. These
-                // instructions always emit body code, even without RA edits.
-                let body_follows = i + 1 < mb.end && matches!(lc.insts[i as usize + 1],
-                    MInst::Load { .. } | MInst::Store { .. } | MInst::StoreImm { .. }
-                    | MInst::Cmp { .. } | MInst::CmpImm { .. } | MInst::CmpMem { .. } | MInst::CmpMemImm { .. }
-                    | MInst::Test { .. } | MInst::TestImm { .. } | MInst::TestMem { .. } | MInst::TestMemImm { .. }
-                    | MInst::Call { .. } | MInst::CallInd { .. });
-                if !body_follows { em.b(0x90); }
-            }
         }
         if em.code.len() as u32 > block_start {
             prev_fallthrough_ir_block = mb.ir_block;
@@ -3531,7 +3328,6 @@ fn emit_body(
 fn inst_uses_ymm(mi: &MInst, wide: bool) -> bool {
     match *mi {
         MInst::Load { op: LoadOp::V256 | LoadOp::V512, .. }
-        | MInst::LoadSymbol { op: LoadOp::V256 | LoadOp::V512, .. }
         | MInst::LoadTable { op: LoadOp::V256 | LoadOp::V512, .. }
         | MInst::Store { op: StoreOp::V256 | StoreOp::V512, .. }
         | MInst::VConst512 { .. }
@@ -3942,7 +3738,7 @@ impl Emitter<'_> {
             self.vmov_upper(d, a);
         }
         self.xscratch_mask = None;
-        let x = self.frame.xscratch;
+        let x = XSCRATCH;
         let at = self.vmovups256_ld(x, Mem::rip());
         self.pool_fix.push((at as u32, idx));
         self.evex_rr(&evex::VPTERNLOGQ, ll, hw5(d), hw5(other), x, imm, Mask::NONE);
@@ -4393,7 +4189,7 @@ impl Emitter<'_> {
     /// Memory operand for the frame location `off` bytes above the final rsp.
     fn sp_mem(&self, off: i64) -> Mem {
         let f = self.frame;
-        if f.fp && f.realign == 0 && !f.funclet {
+        if f.fp && f.realign == 0 {
             let d = off - (f.locals as i64 + 8 * f.saved.len() as i64);
             if (-128..=127).contains(&d) || (off > 127 && i32::try_from(d).is_ok()) {
                 return Mem::base(RBPH, d as i32);
@@ -4401,12 +4197,8 @@ impl Emitter<'_> {
         }
         Mem::base(RSPH, off as i32 + self.rsp_bias)
     }
-    /// A stack slot: the parent's, from rbp, for an IR slot of a funclet.
     fn slot_mem(&self, slot: u32, off: i32) -> Mem {
-        match self.frame.parent_slots.get(slot as usize) {
-            Some(&p) => Mem::base(RBPH, (p as i64 + off as i64) as i32),
-            None => self.sp_mem(self.slot_off[slot as usize] as i64 + off as i64),
-        }
+        self.sp_mem(self.slot_off[slot as usize] as i64 + off as i64)
     }
     fn spill(&self, s: u32) -> Mem {
         self.sp_mem(self.frame.spill_off[s as usize] as i64)
@@ -4440,10 +4232,6 @@ impl Emitter<'_> {
     fn prologue(&mut self) {
         let fr = self.frame;
         if !fr.needs_frame {
-            return;
-        }
-        if fr.win64 {
-            self.win64_prologue();
             return;
         }
         if !fr.fp {
@@ -4516,16 +4304,6 @@ impl Emitter<'_> {
                 }
             }
         }
-        for &(reg, off) in &fr.saved_xmm {
-            self.sse_m(sse::MOVUPS_ST, reg, self.sp_mem(i64::from(off)));
-            let dw = 17 + reg; // xmm0..15 = DWARF 17..32
-            let row = if fr.realign == 0 {
-                CfiRow::Saved(dw, 16 + fr.locals + 8 * fr.saved.len() as u64 - u64::from(off))
-            } else {
-                CfiRow::SavedAboveRsp(dw, off)
-            };
-            self.cfi_rows.push((self.pos(), row));
-        }
         *self.prologue_end = self.pos();
     }
 
@@ -4560,87 +4338,6 @@ impl Emitter<'_> {
         enc::rm(self.code, 0, false, 0x85, RSPH, Mem::base(RSPH, 0), false);
     }
 
-    /// Encode unwind operations at the end of the instructions they describe.
-    /// With a fixed rsp, unwind needs only the pushes and the stack allocation.
-    fn win64_prologue(&mut self) {
-        let fr = self.frame;
-        let mut pushes = Vec::new();
-        if fr.funclet {
-            // mov [rsp+16], rdx: the parent's establisher frame, where
-            // `__CxxFrameHandler3` looks for it from a catch funclet's
-            // frame (`HandlerType::dispFrame`).
-            enc::rm(self.code, 0, true, 0x89, hw(RDX), Mem::base(RSPH, 16), false);
-        }
-        self.push(RBPH);
-        pushes.push([self.pos() as u8, RBPH << 4]); // UWOP_PUSH_NONVOL
-        if !fr.funclet {
-            self.mov_rr(Sz::Q, RBPH, RSPH);
-        }
-        for &reg in &fr.saved {
-            self.push(hw(reg));
-            pushes.push([self.pos() as u8, hw(reg) << 4]);
-        }
-        let size = fr.locals as u32;
-        if size >= 4096 {
-            self.mov_ri(hw(RAX), u64::from(size));
-            self.unwind_barriers.push(self.pos());
-            self.b(0xe8);
-            let at = self.code.len();
-            enc::imm32(self.code, 0);
-            let probe = if fr.msvc { forge_codegen::LibCall::WinChkstkMsvc } else { forge_codegen::LibCall::WinChkstk };
-            self.reloc(at, RelocKind::X86CallPc32, RelocTarget::LibCall(probe), 0);
-        }
-        if size != 0 {
-            self.grp1_ri(5, Sz::Q, RSPH, size as i32);
-        }
-        let allocation_end = self.pos() as u8;
-        let mut saves = Vec::new();
-        for &(reg, off) in &fr.saved_xmm {
-            self.sse_m(sse::MOVUPS_ST, reg, self.sp_mem(i64::from(off)));
-            saves.push((self.pos() as u8, reg, off));
-        }
-        let end = self.pos() as u8;
-        let rec = &mut self.seh_record;
-        rec.clear();
-        rec.extend_from_slice(&[1, end, 0, 0]); // version, prologue length, count, frame register
-        for (pc, reg, offset) in saves.into_iter().rev() {
-            if let Ok(scaled) = u16::try_from(offset / 16) {
-                rec.extend_from_slice(&[pc, reg << 4 | 8]); // UWOP_SAVE_XMM128
-                rec.extend_from_slice(&scaled.to_le_bytes());
-            } else {
-                rec.extend_from_slice(&[pc, reg << 4 | 9]); // UWOP_SAVE_XMM128_FAR
-                rec.extend_from_slice(&offset.to_le_bytes());
-            }
-        }
-        match size {
-            0 => {}
-            8..=128 => rec.extend_from_slice(&[allocation_end, (((size / 8 - 1) as u8) << 4) | 2]), // ALLOC_SMALL
-            129..=524280 => {
-                rec.extend_from_slice(&[allocation_end, 1]); // ALLOC_LARGE, scaled u16
-                rec.extend_from_slice(&((size / 8) as u16).to_le_bytes());
-            }
-            _ => {
-                rec.extend_from_slice(&[allocation_end, 0x11]); // ALLOC_LARGE, unscaled u32
-                rec.extend_from_slice(&size.to_le_bytes());
-            }
-        }
-        for op in pushes.into_iter().rev() {
-            rec.extend_from_slice(&op);
-        }
-        rec[2] = ((rec.len() - 4) / 2) as u8;
-        rec.resize(rec.len().next_multiple_of(4), 0);
-        if fr.funclet {
-            // The parent's frame, for its slots.
-            self.mov_rr(Sz::Q, RBPH, hw(RDX));
-        }
-        if let Some(off) = fr.unwind_help {
-            // mov qword [UnwindHelp], -2
-            let m = self.sp_mem(i64::from(off));
-            enc::rm(self.code, 0, true, 0xC7, 0, m, false);
-            enc::imm32(self.code, -2);
-        }
-    }
-
     /// Undoes the prologue. On ELF the CFI describes each step (and
     /// `end_epilogue` the code after the `ret` or the jump): each register
     /// holds the caller's value again once restored, and the CFA moves
@@ -4653,12 +4350,6 @@ impl Emitter<'_> {
         let cfi = self.epilogue_cfi();
         if cfi {
             self.cfi_rows.push((self.pos(), CfiRow::Remember));
-        }
-        for &(reg, off) in &fr.saved_xmm {
-            self.sse_m(sse::MOVUPS, reg, self.sp_mem(i64::from(off)));
-            if cfi {
-                self.cfi_rows.push((self.pos(), CfiRow::Restored(17 + reg)));
-            }
         }
         if !fr.fp {
             let mut cfa = 8 + 8 * fr.saved.len() as u32;
@@ -4675,10 +4366,7 @@ impl Emitter<'_> {
             }
             return;
         }
-        if fr.win64 {
-            // The x64 unwinder recognizes add rsp, imm; pop...; ret.
-            if fr.locals > 0 { self.grp1_ri(0, Sz::Q, RSPH, fr.locals as i32); }
-        } else if fr.locals > 0 || fr.realign > 0 {
+        if fr.locals > 0 || fr.realign > 0 {
             if fr.saved.is_empty() {
                 self.mov_rr(Sz::Q, RSPH, RBPH);
             } else {
@@ -4699,9 +4387,9 @@ impl Emitter<'_> {
         }
     }
 
-    /// The CFI describes the epilogues: a frame on ELF (Win64 has SEH).
+    /// The CFI describes the epilogues of a frame.
     fn epilogue_cfi(&self) -> bool {
-        self.frame.needs_frame && !self.frame.win64
+        self.frame.needs_frame
     }
 
     /// After the `ret` or the jump that ends an epilogue: the code after it
@@ -4724,7 +4412,7 @@ impl Emitter<'_> {
         // register and back).
         // 128-bit cycles go through a spill slot, never the scratch.
         let fscratch = class == RegClass::Float;
-        let scratch = if fscratch { xmm(self.frame.xscratch) } else { R11 };
+        let scratch = if fscratch { XMM15 } else { R11 };
         let reg_of = |l: Loc| match l {
             Loc::Reg(p) => Some(p),
             Loc::Scratch => Some(scratch),
@@ -4781,7 +4469,7 @@ impl Emitter<'_> {
                         // Unaligned 64-byte spill, like the 32-byte one.
                         self.vmovups512_st(hw(a), m);
                     } else if self.frame.ymm {
-                        // Unaligned 32-byte spill (Win64 frames keep 16-byte stack alignment).
+                        // Unaligned 32-byte spill (rsp keeps 16-byte alignment).
                         self.vmovups256_st(hw(a), m);
                     } else {
                         self.sse_m(sse::MOVUPS_ST, hw(a), m);
@@ -4827,18 +4515,18 @@ impl Emitter<'_> {
                     }
                 } else if class == RegClass::Vector {
                     if self.frame.zmm {
-                        self.vmovups512_ld(self.frame.xscratch, ms);
-                        self.vmovups512_st(self.frame.xscratch, md);
+                        self.vmovups512_ld(XSCRATCH, ms);
+                        self.vmovups512_st(XSCRATCH, md);
                     } else if self.frame.ymm {
-                        self.vmovups256_ld(self.frame.xscratch, ms);
-                        self.vmovups256_st(self.frame.xscratch, md);
+                        self.vmovups256_ld(XSCRATCH, ms);
+                        self.vmovups256_st(XSCRATCH, md);
                     } else {
-                        self.sse_m(sse::MOVUPS, self.frame.xscratch, ms);
-                        self.sse_m(sse::MOVUPS_ST, self.frame.xscratch, md);
+                        self.sse_m(sse::MOVUPS, XSCRATCH, ms);
+                        self.sse_m(sse::MOVUPS_ST, XSCRATCH, md);
                     }
                 } else {
-                    self.movq_load(self.frame.xscratch, ms);
-                    self.movq_store(self.frame.xscratch, md);
+                    self.movq_load(XSCRATCH, ms);
+                    self.movq_store(XSCRATCH, md);
                 }
             }
         }
@@ -4917,9 +4605,9 @@ impl Emitter<'_> {
                 self.store_imm64(hi, bits[1]);
             }
             (MInst::VConst { bits, .. }, Loc::Stack(s)) => {
-                self.vconst(self.frame.xscratch, bits);
+                self.vconst(XSCRATCH, bits);
                 let m = self.spill(s);
-                self.sse_m(sse::MOVUPS_ST, self.frame.xscratch, m);
+                self.sse_m(sse::MOVUPS_ST, XSCRATCH, m);
             }
             (MInst::VConst256 { bits, .. }, Loc::Reg(p)) => self.vconst256(hw(p), bits),
             (MInst::VConst256 { bits, .. }, Loc::Stack(s)) if self.xscratch_busy => {
@@ -4931,9 +4619,9 @@ impl Emitter<'_> {
                 }
             }
             (MInst::VConst256 { bits, .. }, Loc::Stack(s)) => {
-                self.vconst256(self.frame.xscratch, bits);
+                self.vconst256(XSCRATCH, bits);
                 let m = self.spill(s);
-                self.vmovups256_st(self.frame.xscratch, m);
+                self.vmovups256_st(XSCRATCH, m);
             }
             (MInst::VConst512 { idx, .. }, Loc::Reg(p)) => self.vconst512(hw5(p), self.consts512[idx as usize]),
             (MInst::VConst512 { idx, .. }, Loc::Stack(s)) if self.xscratch_busy => {
@@ -4945,9 +4633,9 @@ impl Emitter<'_> {
                 }
             }
             (MInst::VConst512 { idx, .. }, Loc::Stack(s)) => {
-                self.vconst512(self.frame.xscratch, self.consts512[idx as usize]);
+                self.vconst512(XSCRATCH, self.consts512[idx as usize]);
                 let m = self.spill(s);
-                self.vmovups512_st(self.frame.xscratch, m);
+                self.vmovups512_st(XSCRATCH, m);
             }
             (MInst::StackAddr { slot, off, .. }, Loc::Reg(p)) => {
                 let m = self.amode(AMode::Slot { slot, off });
@@ -5106,28 +4794,26 @@ impl Emitter<'_> {
             op(self, rd);
         } else {
             self.xscratch_mask = None;
-            self.movaps(self.frame.xscratch, rn);
-            op(self, self.frame.xscratch);
-            self.movaps(rd, self.frame.xscratch);
+            self.movaps(XSCRATCH, rn);
+            op(self, XSCRATCH);
+            self.movaps(rd, XSCRATCH);
         }
     }
 
     /// Set the SSE scratch register to the sign mask (`abs`: its complement) of every lane.
     fn sign_mask(&mut self, sz: FSz, abs: bool) {
-        if self.frame.xscratch == 15 && self.xscratch_mask == Some((sz, abs)) {
+        if self.xscratch_mask == Some((sz, abs)) {
             return;
         }
-        self.sse(sse::PCMPEQD, self.frame.xscratch, self.frame.xscratch);
+        self.sse(sse::PCMPEQD, XSCRATCH, XSCRATCH);
         let (op, n) = match sz {
             FSz::H => (sse::PSHIFTW, 15),
             FSz::S => (sse::PSHIFTD, 31),
             FSz::D => (sse::PSHIFTQ, 63),
         };
         let (ext, amt) = if abs { (2, 1) } else { (6, n) };
-        self.vshift_imm(op, ext, self.frame.xscratch, self.frame.xscratch, amt);
-        if self.frame.xscratch == 15 {
-            self.xscratch_mask = Some((sz, abs));
-        }
+        self.vshift_imm(op, ext, XSCRATCH, XSCRATCH, amt);
+        self.xscratch_mask = Some((sz, abs));
     }
 
     /// The displacement field of a branch to `label` (or to the offset
@@ -5579,10 +5265,6 @@ impl Emitter<'_> {
                 self.code.extend_from_slice(&[0; 4]);
                 self.reloc(at, RelocKind::X86TpOff32, target, i64::from(offset));
             }
-            MInst::LoadSymbol { op, rd, target, offset } => {
-                let at = self.load_reg(op, h(rd), Mem::rip());
-                self.reloc(at, RelocKind::X86PcRel32, target, i64::from(offset));
-            }
             MInst::Store { op: op @ (StoreOp::V128 | StoreOp::V256 | StoreOp::V512), rs, mem } if up(rs) => {
                 let m = self.amode(mem);
                 let ll = match op {
@@ -5798,7 +5480,7 @@ impl Emitter<'_> {
                 } else {
                     // `rd` holds another input: work in the scratch register.
                     self.xscratch_mask = None;
-                    let x = self.frame.xscratch;
+                    let x = XSCRATCH;
                     copy(self, x, a);
                     self.evex_rr(op, ll, x, b, c, imm, Mask::NONE);
                     copy(self, d, x);
@@ -5846,7 +5528,7 @@ impl Emitter<'_> {
                     KMode::Merge => {
                         // `rd` holds another input: work in the scratch register.
                         self.xscratch_mask = None;
-                        let x = self.frame.xscratch;
+                        let x = XSCRATCH;
                         copy(self, x, s);
                         self.evex_rr(op, ll, x, n, m, imm, Mask::merge(1));
                         copy(self, d, x);
@@ -6146,16 +5828,16 @@ impl Emitter<'_> {
                 let op = if abs { sse::ANDPS } else { sse::XORPS };
                 let (d, n) = (h(rd), h(rn));
                 self.movaps(d, n);
-                self.sse(op, d, self.frame.xscratch);
+                self.sse(op, d, XSCRATCH);
             }
             MInst::FCopysign { sz, rd, rn, rm } => {
                 let (d, n, m) = (h(rd), h(rn), h(rm));
                 self.sign_mask(sz, false);
                 self.xscratch_mask = None;
-                self.movaps(d, self.frame.xscratch);
+                self.movaps(d, XSCRATCH);
                 self.sse(sse::ANDPS, d, m);
-                self.sse(sse::ANDNPS, self.frame.xscratch, n);
-                self.sse(sse::ORPS, d, self.frame.xscratch);
+                self.sse(sse::ANDNPS, XSCRATCH, n);
+                self.sse(sse::ORPS, d, XSCRATCH);
             }
             MInst::FMinMax { max, sz, rd, rn, rm } => {
                 self.xscratch_mask = None;
@@ -6169,11 +5851,11 @@ impl Emitter<'_> {
                 };
                 self.sse(cmp, a, b);
                 let nan = self.jcc8(Cc::P);
-                self.movaps(self.frame.xscratch, b);
-                self.sse(op, self.frame.xscratch, a);
+                self.movaps(XSCRATCH, b);
+                self.sse(op, XSCRATCH, a);
                 self.movaps(d, a);
                 self.sse(op, d, b);
-                self.sse(if max { sse::ANDPS } else { sse::ORPS }, d, self.frame.xscratch);
+                self.sse(if max { sse::ANDPS } else { sse::ORPS }, d, XSCRATCH);
                 let done = self.jmp8();
                 // A NaN operand: the other one; of two NaNs the first,
                 // quieted, as the vector form and the reference do
@@ -6182,9 +5864,9 @@ impl Emitter<'_> {
                 self.sse(cmp, b, b);
                 self.movaps(d, b);
                 let done2 = self.jcc8(Cc::Np);
-                self.sse(sse::XORPS, self.frame.xscratch, self.frame.xscratch);
+                self.sse(sse::XORPS, XSCRATCH, XSCRATCH);
                 self.movaps(d, a);
-                self.sse(sub, d, self.frame.xscratch);
+                self.sse(sub, d, XSCRATCH);
                 self.bind8(done);
                 self.bind8(done2);
             }
@@ -6192,14 +5874,14 @@ impl Emitter<'_> {
                 let (d, n) = (h(rd), h(rn));
                 self.sign_mask(sz, false);
                 self.xscratch_mask = None;
-                self.sse(sse::ANDPS, self.frame.xscratch, n);
+                self.sse(sse::ANDPS, XSCRATCH, n);
                 let (c, add, round) = match sz {
                     FSz::H => unreachable!("f16 round is promoted to f32"),
                     FSz::S => (0x3EFF_FFFFu64, sse::ADDSS, sse::ROUNDSS),
                     FSz::D => (0x3FDF_FFFF_FFFF_FFFFu64, sse::ADDSD, sse::ROUNDSD),
                 };
                 self.fconst(sz, d, c);
-                self.sse(sse::ORPS, d, self.frame.xscratch);
+                self.sse(sse::ORPS, d, XSCRATCH);
                 self.sse(add, d, n);
                 self.sse(round, d, d);
                 self.b(0x0B);
@@ -6352,35 +6034,22 @@ impl Emitter<'_> {
             }
             MInst::TlsAddr { target, .. } => {
                 self.xscratch_mask = None;
-                if self.frame.needs_vzeroupper && !self.frame.win64 {
+                if self.frame.needs_vzeroupper {
                     enc::vzeroupper(self.code);
                 }
                 self.unwind_barriers.push(self.pos());
-                if self.frame.win64 {
-                    // eax = module TLS slot, rcx = TEB.ThreadLocalStoragePointer.
-                    let at = self.code.len() + 2;
-                    self.code.extend_from_slice(&[0x8b, 0x05, 0, 0, 0, 0]);
-                    self.reloc(at, RelocKind::X86PcRel32, RelocTarget::LibCall(forge_codegen::LibCall::WinTlsIndex), 0);
-                    self.code.extend_from_slice(&[0x65, 0x48, 0x8b, 0x0c, 0x25, 0x58, 0, 0, 0]);
-                    self.code.extend_from_slice(&[0x48, 0x8b, 0x04, 0xc1]); // mov rax, [rcx+rax*8]
-                    self.code.extend_from_slice(&[0x48, 0x8d, 0x80]); // lea rax, [rax+disp32]
-                    let at = self.code.len();
-                    enc::imm32(self.code, 0);
-                    self.reloc(at, RelocKind::X86SecRel32, target, 0);
-                } else {
-                    // ELF general dynamic, in the fixed 16-byte form linkers
-                    // relax to initial-exec or local-exec in executables:
-                    //   data16 lea rdi, [rip + sym@TLSGD]
-                    //   data16 data16 rex.W call __tls_get_addr@PLT
-                    self.code.extend_from_slice(&[0x66, 0x48, 0x8D, 0x3D]);
-                    let at = self.code.len();
-                    enc::imm32(self.code, 0);
-                    self.reloc(at, RelocKind::X86TlsGd, target, 0);
-                    self.code.extend_from_slice(&[0x66, 0x66, 0x48, 0xE8]);
-                    let at = self.code.len();
-                    enc::imm32(self.code, 0);
-                    self.reloc(at, RelocKind::X86CallPc32, RelocTarget::LibCall(forge_codegen::LibCall::TlsGetAddr), 0);
-                }
+                // ELF general dynamic, in the fixed 16-byte form linkers
+                // relax to initial-exec or local-exec in executables:
+                //   data16 lea rdi, [rip + sym@TLSGD]
+                //   data16 data16 rex.W call __tls_get_addr@PLT
+                self.code.extend_from_slice(&[0x66, 0x48, 0x8D, 0x3D]);
+                let at = self.code.len();
+                enc::imm32(self.code, 0);
+                self.reloc(at, RelocKind::X86TlsGd, target, 0);
+                self.code.extend_from_slice(&[0x66, 0x66, 0x48, 0xE8]);
+                let at = self.code.len();
+                enc::imm32(self.code, 0);
+                self.reloc(at, RelocKind::X86CallPc32, RelocTarget::LibCall(forge_codegen::LibCall::TlsGetAddr), 0);
             }
             MInst::TlsExec { rd, target, initial } => {
                 let d = h(rd);
@@ -6421,11 +6090,10 @@ impl Emitter<'_> {
                 self.finish_call(start, self.infos[info as usize].nounwind);
             }
             // rbx is callee-saved and `cpuid` writes it: r8 keeps it.
-            MInst::RawCall { kind: 0, win64_args, .. } => {
+            MInst::RawCall { kind: 0, .. } => {
                 self.unwind_barriers.push(self.pos());
-                let (leaf, subleaf) = if win64_args { (RCX, RDX) } else { (RDI, RSI) };
-                self.mov_rr(Sz::L, hw(RAX), hw(leaf));
-                self.mov_rr(Sz::L, hw(RCX), hw(subleaf));
+                self.mov_rr(Sz::L, hw(RAX), hw(RDI));
+                self.mov_rr(Sz::L, hw(RCX), hw(RSI));
                 self.code.extend_from_slice(&[
                 0x49, 0x89, 0xD8, // mov r8, rbx
                 0x0F, 0xA2, // cpuid
@@ -6438,9 +6106,9 @@ impl Emitter<'_> {
                 0x4C, 0x89, 0xC3, // mov rbx, r8
                 ]);
             }
-            MInst::RawCall { win64_args, .. } => {
+            MInst::RawCall { .. } => {
                 self.unwind_barriers.push(self.pos());
-                if !win64_args { self.mov_rr(Sz::L, hw(RCX), hw(RDI)); }
+                self.mov_rr(Sz::L, hw(RCX), hw(RDI));
                 self.code.extend_from_slice(&[
                 0x0F, 0x01, 0xD0, // xgetbv
                 0x89, 0xC0, // mov eax, eax
@@ -6566,7 +6234,7 @@ impl Emitter<'_> {
                     r = R11H;
                 }
                 self.epilogue();
-                enc::rr(self.code, 0, self.frame.win64, 0xFF, 4, r, 0);
+                enc::rr(self.code, 0, false, 0xFF, 4, r, 0);
                 self.end_epilogue();
                 self.dead_end = self.pos();
             }
@@ -6578,17 +6246,13 @@ impl Emitter<'_> {
                 // The epilogue moves rsp and restores rbp and the saved
                 // registers: an address made of those is read before it.
                 let restored = |r: u8| r == RSPH || (self.frame.needs_frame && (r == RBPH || self.frame.saved.iter().any(|&p| hw(p) == r)));
-                // The x64 unwinder takes a `jmp [mem]` ending a framed
-                // epilogue only with ModRM mod=00: no displacement, and no
-                // rbp/r13 base (whose mod=00 encoding means something else).
-                let unwindable = !(self.frame.win64 && self.frame.needs_frame) || (m.disp == 0 && m.base & 7 != 5);
-                if restored(m.base) || restored(m.index) || !unwindable {
+                if restored(m.base) || restored(m.index) {
                     enc::rm(self.code, 0, true, 0x8B, R11H, m, false);
                     self.epilogue();
-                    enc::rr(self.code, 0, self.frame.win64, 0xFF, 4, R11H, 0);
+                    enc::rr(self.code, 0, false, 0xFF, 4, R11H, 0);
                 } else {
                     self.epilogue();
-                    enc::rm(self.code, 0, self.frame.win64, 0xFF, 4, m, false);
+                    enc::rm(self.code, 0, false, 0xFF, 4, m, false);
                 }
                 self.end_epilogue();
                 self.dead_end = self.pos();
@@ -6779,8 +6443,8 @@ impl Emitter<'_> {
             let done = self.jcc8(Cc::No);
             self.sse(ucomis, n, n);
             let nan = self.jcc8(Cc::P);
-            self.sse(sse::XORPS, self.frame.xscratch, self.frame.xscratch);
-            self.sse(ucomis, n, self.frame.xscratch);
+            self.sse(sse::XORPS, XSCRATCH, XSCRATCH);
+            self.sse(ucomis, n, XSCRATCH);
             let done2 = self.jcc8(Cc::Be);
             self.mov_ri(d, if isz == Sz::Q { i64::MAX as u64 } else { i32::MAX as u64 });
             let done3 = self.jmp8();
@@ -6794,8 +6458,8 @@ impl Emitter<'_> {
             self.mov_rr(Sz::L, R11H, d);
             self.grp1_rr(7, Sz::Q, R11H, d);
             let done = self.jcc8(Cc::E);
-            self.sse(sse::XORPS, self.frame.xscratch, self.frame.xscratch);
-            self.sse(ucomis, n, self.frame.xscratch);
+            self.sse(sse::XORPS, XSCRATCH, XSCRATCH);
+            self.sse(ucomis, n, XSCRATCH);
             self.mov_ri(d, 0);
             let done2 = self.jcc8(Cc::Be);
             self.mov_ri(d, u32::MAX as u64);
@@ -6811,22 +6475,22 @@ impl Emitter<'_> {
             match fsz {
                 FSz::S => {
                     self.mov_ri(R11H, 0xDF00_0000);
-                    self.movdq_to_xmm(false, self.frame.xscratch, R11H);
-                    self.sse(sse::ADDSS, self.frame.xscratch, n);
-                    self.movdq_from_xmm(false, self.frame.xscratch, R11H);
+                    self.movdq_to_xmm(false, XSCRATCH, R11H);
+                    self.sse(sse::ADDSS, XSCRATCH, n);
+                    self.movdq_from_xmm(false, XSCRATCH, R11H);
                     self.test_rr(Sz::L, R11H, R11H);
                 }
                 FSz::D => {
                     self.mov_ri(R11H, 0xC3E0_0000_0000_0000);
-                    self.movdq_to_xmm(true, self.frame.xscratch, R11H);
-                    self.sse(sse::ADDSD, self.frame.xscratch, n);
-                    self.movdq_from_xmm(true, self.frame.xscratch, R11H);
+                    self.movdq_to_xmm(true, XSCRATCH, R11H);
+                    self.sse(sse::ADDSD, XSCRATCH, n);
+                    self.movdq_from_xmm(true, XSCRATCH, R11H);
                     self.test_rr(Sz::Q, R11H, R11H);
                 }
                 FSz::H => unreachable!("f16 int conversions lower through f32"),
             }
             let zero2 = self.jcc8(Cc::S);
-            self.cvttf2si(Sz::Q, fsz, d, self.frame.xscratch);
+            self.cvttf2si(Sz::Q, fsz, d, XSCRATCH);
             self.test_rr(Sz::Q, d, d);
             let max = self.jcc8(Cc::S);
             // btc d, 63
@@ -7074,7 +6738,7 @@ impl Emitter<'_> {
                 // Chunks of the widest vector the function already holds
                 // (`copy_chunk`) and narrower ones down to 16 bytes, then
                 // one 16-byte chunk overlapping the one before.
-                let x = self.frame.xscratch;
+                let x = XSCRATCH;
                 let chunk = |me: &mut Self, w: i32, off: i32| match w {
                     64 => {
                         me.vmovdqu512_ld(x, s(off));
@@ -7125,18 +6789,18 @@ impl Emitter<'_> {
             MemKind::Move => {
                 // Everything is read before anything is written.
                 if len == 16 {
-                    self.sse_m(sse::MOVUPS, self.frame.xscratch, s(0));
-                    self.sse_m(sse::MOVUPS_ST, self.frame.xscratch, d(0));
+                    self.sse_m(sse::MOVUPS, XSCRATCH, s(0));
+                    self.sse_m(sse::MOVUPS_ST, XSCRATCH, d(0));
                 } else if len >= 8 {
                     self.loadz(Sz::Q, R11H, s(0));
-                    self.movq_load(self.frame.xscratch, s(len - 8));
+                    self.movq_load(XSCRATCH, s(len - 8));
                     self.store(Sz::Q, R11H, d(0));
-                    self.movq_store(self.frame.xscratch, d(len - 8));
+                    self.movq_store(XSCRATCH, d(len - 8));
                 } else if len >= 4 {
                     self.loadz(Sz::L, R11H, s(0));
-                    self.movd_load(self.frame.xscratch, s(len - 4));
+                    self.movd_load(XSCRATCH, s(len - 4));
                     self.store(Sz::L, R11H, d(0));
-                    self.movd_store(self.frame.xscratch, d(len - 4));
+                    self.movd_store(XSCRATCH, d(len - 4));
                 } else {
                     let sz = if len == 2 { Sz::W } else { Sz::B };
                     self.loadz(sz, R11H, s(0));
@@ -7145,15 +6809,15 @@ impl Emitter<'_> {
             }
             MemKind::Set => {
                 if len >= 16 {
-                    self.movdq_to_xmm(true, self.frame.xscratch, src);
-                    self.sse(sse::PUNPCKLQDQ, self.frame.xscratch, self.frame.xscratch);
+                    self.movdq_to_xmm(true, XSCRATCH, src);
+                    self.sse(sse::PUNPCKLQDQ, XSCRATCH, XSCRATCH);
                     let mut off = 0;
                     while len - off >= 16 {
-                        self.sse_m(sse::MOVUPS_ST, self.frame.xscratch, d(off));
+                        self.sse_m(sse::MOVUPS_ST, XSCRATCH, d(off));
                         off += 16;
                     }
                     if off < len {
-                        self.sse_m(sse::MOVUPS_ST, self.frame.xscratch, d(len - 16));
+                        self.sse_m(sse::MOVUPS_ST, XSCRATCH, d(len - 16));
                     }
                     return;
                 }
@@ -7191,33 +6855,24 @@ pub fn encode_inst_avx(mi: &MInst, flags_live: bool, avx2: bool, ymm: bool) -> R
 
 fn encode_inst_with(mi: &MInst, flags_live: bool, features: crate::X86Features, ymm: bool) -> Result<Vec<u8>, CodegenError> {
     let frame = Frame {
-        win64: false,
-        win64_abi: false,
-        msvc: false,
         avx: features.avx,
         avx2: features.avx2,
         ymm,
         zmm: features.avx512f,
         features,
         needs_vzeroupper: false,
-        xscratch: 15,
         needs_frame: false,
         fp: false,
         saved: Vec::new(),
-        saved_xmm: Vec::new(),
         locals: 0,
         realign: 0,
         spill_off: Vec::new(),
-        funclet: false,
-        parent_slots: Vec::new(),
-        unwind_help: None,
     };
     let infos = [CallInfo::default()];
     let (mut code, mut fixups, mut relocs, mut pool, mut pool_fix) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut lines = Vec::new();
     let mut prologue_end = 0;
     let mut em = Emitter {
-        seh_record: &mut Vec::new(),
         prologue_end: &mut prologue_end,
         cfi_rows: &mut Vec::new(),
         insts: std::slice::from_ref(mi),

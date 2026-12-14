@@ -133,10 +133,6 @@ unsafe extern "C" fn quad(n: c_int, mut ap: ...) -> (f128, f64, f128) {
 }
 
 #[cfg(target_arch = "x86_64")]
-unsafe extern "win64" {
-    fn c_ms_sum(n: c_int, ...) -> i64;
-}
-#[cfg(target_arch = "x86_64")]
 unsafe extern "sysv64" {
     fn c_sysv_sum(n: c_int, ...) -> i64;
 }
@@ -191,8 +187,6 @@ fn main() {
                 assert_eq!(r, (x, -1, y, -2), "skip {skip}");
                 println!("wide {skip} {r:?}");
             }
-            println!("{}", c_ms_sum(6, 1i64, 2i64, 3i64, 4i64, 5i64, 6i64, 7.5f64));
-            println!("{}", c_ms_sum(1, 1i64, 7.5f64));
             println!("{}", c_sysv_sum(8, 1i64, 2i64, 3i64, 4i64, 5i64, 6i64, 7i64, 8i64, 7.5f64));
         }
         #[cfg(all(target_arch = "x86_64", not(target_vendor = "apple"), version("1.100")))]

@@ -37,7 +37,7 @@ enum RegKind {
     Vec(VecWidth),
     /// AVX-512 opmask `k1..k7`, staged with `kmovq` when the function has
     /// AVX-512BW (`wide`: rustc admits 32- and 64-bit `kreg` values only then)
-    /// and `kmovw` otherwise. Volatile on SysV and Win64.
+    /// and `kmovw` otherwise. Volatile on SysV.
     Mask { wide: bool },
 }
 
@@ -165,7 +165,7 @@ fn parse_reg_index(s: &str, limit: u32) -> Option<u32> {
 enum Clobber {
     /// Tracked in `ops` (and `used` masks): GPR `0..15` or XMM `0..15`.
     Tracked(Reg),
-    /// Upper vector register `16..31`: volatile on SysV & Win64 (not tracked in `ops`),
+    /// Upper vector register `16..31`: volatile on SysV (not tracked in `ops`),
     /// but still occupies bit `n` in the vector `used` masks during allocation.
     UpperVec(u32),
     /// Opmask `k0..7`: volatile and never live across a Forge instruction, so
@@ -315,11 +315,11 @@ impl Exits {
 /// input/output staging can be tested directly. With `label` operands it
 /// returns in rax which one the code jumped to (see `exit_stubs`), recorded
 /// in its frame: the code keeps every register.
-fn wrapper(body: &str, ops: &[Op], inputs: &[bool], outputs: &[bool], att: bool, win64: bool, exits: Exits) -> String {
-    let buffer = if win64 { "rcx" } else { "rdi" };
+fn wrapper(body: &str, ops: &[Op], inputs: &[bool], outputs: &[bool], att: bool, exits: Exits) -> String {
+    let buffer = "rdi";
     let (buf_offs, _) = buffer_layout(ops, inputs, outputs);
     let any_wide_vec = ops.iter().any(|o| matches!(o, Op::Reg(r) if r.is_wide_vector()));
-    let preserved: &[u32] = if win64 { &[3, 6, 7, 12, 13, 14, 15] } else { &[3, 12, 13, 14, 15] };
+    let preserved: &[u32] = &[3, 12, 13, 14, 15];
     let saved: Vec<u32> = preserved.iter().copied()
         .filter(|n| {
             ops.iter()
@@ -327,13 +327,7 @@ fn wrapper(body: &str, ops: &[Op], inputs: &[bool], outputs: &[bool], att: bool,
         })
         .collect();
     // Buffer pointer at -8, callee saves from -16, then output staging.
-    let vectors: Vec<_> = (6..16)
-        .filter(|n| win64 && ops.iter().any(|op| matches!(op, Op::Reg(r) if r.is_vector() && r.n == *n)))
-        .collect();
-    let gp_end = 16 + 8 * saved.len();
-    let vec_base = gp_end.next_multiple_of(16);
-    let staging = if vectors.is_empty() { gp_end } else { vec_base + 16 * vectors.len() };
-    let mut stage_cursor = staging;
+    let mut stage_cursor = 16 + 8 * saved.len();
     let mut stage_offs = vec![0usize; ops.len()];
     for (i, op) in ops.iter().enumerate() {
         let Op::Reg(r) = op else { continue };
@@ -347,28 +341,14 @@ fn wrapper(body: &str, ops: &[Op], inputs: &[bool], outputs: &[bool], att: bool,
         stage_cursor += 8;
         stage_cursor
     });
-    let shadow = if win64 { 32 } else { 0 };
-    let frame = (stage_cursor + shadow).next_multiple_of(16);
-    let mut w = if win64 {
-        format!("\t.intel_syntax noprefix\n\tpush rbp\n\t.seh_pushreg rbp\n\tmov rbp, rsp\n\tsub rsp, {frame}\n\t.seh_stackalloc {frame}\n")
-    } else {
-        format!("\t.intel_syntax noprefix\n\t.cfi_startproc\n\tpush rbp\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset rbp, -16\n\tmov rbp, rsp\n\t.cfi_def_cfa_register rbp\n\tsub rsp, {frame}\n")
-    };
+    let frame = stage_cursor.next_multiple_of(16);
+    let mut w = format!("\t.intel_syntax noprefix\n\t.cfi_startproc\n\tpush rbp\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset rbp, -16\n\tmov rbp, rsp\n\t.cfi_def_cfa_register rbp\n\tsub rsp, {frame}\n");
     for (k, n) in saved.iter().enumerate() {
         let off = 16 + 8 * k;
         let reg = GPRS[*n as usize];
         let _ = writeln!(w, "\tmov qword ptr [rbp - {off}], {reg}");
-        if win64 {
-            let _ = writeln!(w, "\t.seh_savereg {reg}, {}", frame - off);
-        } else {
-            let _ = writeln!(w, "\t.cfi_offset {reg}, -{}", off + 16);
-        }
+        let _ = writeln!(w, "\t.cfi_offset {reg}, -{}", off + 16);
     }
-    for (k, n) in vectors.iter().enumerate() {
-        let off = vec_base + 16 * (k + 1);
-        let _ = writeln!(w, "\tmovdqu xmmword ptr [rbp - {off}], xmm{n}\n\t.seh_savexmm xmm{n}, {}", frame - off);
-    }
-    if win64 { w.push_str("\t.seh_endprologue\n"); }
     let _ = writeln!(w, "\tmov qword ptr [rbp - 8], {buffer}");
     // Load the input that overwrites the buffer register last.
     for last in [false, true] {
@@ -451,43 +431,20 @@ fn wrapper(body: &str, ops: &[Op], inputs: &[bool], outputs: &[bool], att: bool,
             }
         }
     }
-    // Clear upper YMM/ZMM state before legacy SSE restores (Win64 xmm6..15) or return.
+    // Clear upper YMM/ZMM state before return.
     if any_wide_vec {
         w.push_str("\tvzeroupper\n");
-    }
-    for (k, n) in vectors.iter().enumerate() {
-        let off = vec_base + 16 * (k + 1);
-        let _ = writeln!(w, "\tmovdqu xmm{n}, xmmword ptr [rbp - {off}]");
     }
     for (k, n) in saved.iter().enumerate().rev() {
         let reg = GPRS[*n as usize];
         let _ = writeln!(w, "\tmov {reg}, qword ptr [rbp - {}]", 16 + 8 * k);
-        if !win64 { let _ = writeln!(w, "\t.cfi_restore {reg}"); }
+        let _ = writeln!(w, "\t.cfi_restore {reg}");
     }
     if let Some(off) = selector {
         let _ = writeln!(w, "\tmov rax, qword ptr [rbp - {off}]");
     }
-    if win64 {
-        let _ = writeln!(w, "\tadd rsp, {frame}\n\tpop rbp\n\tret\n\t.att_syntax prefix");
-    } else {
-        w.push_str("\tmov rsp, rbp\n\tpop rbp\n\t.cfi_def_cfa rsp, 8\n\t.cfi_restore rbp\n\tret\n\t.cfi_endproc\n\t.att_syntax prefix\n");
-    }
+    w.push_str("\tmov rsp, rbp\n\tpop rbp\n\t.cfi_def_cfa rsp, 8\n\t.cfi_restore rbp\n\tret\n\t.cfi_endproc\n\t.att_syntax prefix\n");
     w
-}
-
-/// A Win64 helper in its own `discard` COMDAT, with its unwind records.
-/// For MSVC (assembled by clang) the COMDAT is named after the helper: clang
-/// then makes `.pdata` / `.xdata` associative to it, so they go when the
-/// linker keeps another object's copy. With `.linkonce` they are plain
-/// sections, which lld-link refuses ("relocation against symbol in discarded
-/// section"). GNU as only takes `.linkonce`.
-fn coff_wrapper(sym: &str, body: &str, msvc: bool) -> String {
-    let section = if msvc {
-        format!("\t.section .text${sym},\"xr\",discard,{sym}\n")
-    } else {
-        format!("\t.section .text${sym},\"xr\"\n\t.linkonce discard\n")
-    };
-    format!("{section}\t.globl {sym}\n\t.p2align 4\n\t.seh_proc {sym}\n{sym}:\n{body}\n\t.seh_endproc\n")
 }
 
 /// Joins a directional label reference that Intel syntax spells with a space,
@@ -546,9 +503,8 @@ pub(crate) fn codegen<'tcx>(
     if fx.tcx.sess.target.arch != rustc_target::spec::Arch::X86_64 {
         return None;
     }
-    let win64 = crate::is_win64(&fx.tcx.sess.target);
     let elf = fx.tcx.sess.target.binary_format == rustc_target::spec::BinaryFormat::Elf;
-    if !win64 && !elf {
+    if !elf {
         return None;
     }
     let mut exits = Exits { labels: 0, local: local_label_prefix(false) };
@@ -710,11 +666,6 @@ pub(crate) fn codegen<'tcx>(
             )
         })
         .collect();
-    // std's Windows fast-fail template spells the immediate with LLVM's
-    // dollar escaping. GAS Intel syntax takes the unprefixed immediate.
-    if win64 && !att && body.trim() == "int $$0x29" {
-        body = "int 0x29".into();
-    }
     if !att {
         body = gas_directional_labels(&body);
     }
@@ -738,7 +689,7 @@ pub(crate) fn codegen<'tcx>(
     for s in &syms {
         fx.mcx.asm_syms.push(s.name.clone());
     }
-    let w = wrapper(&body, &ops, &inputs, &outputs, att, win64, exits);
+    let w = wrapper(&body, &ops, &inputs, &outputs, att, exits);
     let may_unwind = options.contains(InlineAsmOptions::MAY_UNWIND);
     let name = super::out_of_line_wrapper_name(
         if may_unwind { "__forge_asm_x86_unwind_" } else { "__forge_asm_x86_" },
@@ -747,13 +698,9 @@ pub(crate) fn codegen<'tcx>(
     );
     let w = unique_exit_labels(&w, &name);
     let sym = name.clone();
-    let text = if win64 {
-        coff_wrapper(&sym, &w, fx.tcx.sess.target.is_like_msvc)
-    } else {
-        format!(
-            "\t.section .text.{sym},\"axG\",@progbits,{sym},comdat\n\t.weak {sym}\n\t.hidden {sym}\n\t.type {sym},@function\n\t.p2align 4\n{sym}:\n{w}\t.size {sym}, .-{sym}\n"
-        )
-    };
+    let text = format!(
+        "\t.section .text.{sym},\"axG\",@progbits,{sym},comdat\n\t.weak {sym}\n\t.hidden {sym}\n\t.type {sym},@function\n\t.p2align 4\n{sym}:\n{w}\t.size {sym}, .-{sym}\n"
+    );
     enum OutKind {
         Scalar(Type),
         WideVec,
@@ -887,17 +834,6 @@ mod tests {
     }
 
     #[test]
-    fn win64_helpers_live_in_a_discard_comdat() {
-        let msvc = coff_wrapper("__forge_asm_x86_1", "\tret", true);
-        assert!(msvc.starts_with("\t.section .text$__forge_asm_x86_1,\"xr\",discard,__forge_asm_x86_1\n"), "{msvc}");
-        assert!(!msvc.contains(".linkonce"), "{msvc}");
-        let gnu = coff_wrapper("__forge_asm_x86_1", "\tret", false);
-        assert!(gnu.starts_with("\t.section .text$__forge_asm_x86_1,\"xr\"\n\t.linkonce discard\n"), "{gnu}");
-        for text in [msvc, gnu] {
-            assert!(text.contains("\t.seh_proc __forge_asm_x86_1\n__forge_asm_x86_1:\n\tret\n\t.seh_endproc\n"), "{text}");
-        }
-    }
-    #[test]
     fn register_aliases_and_modifiers() {
         assert_eq!(explicit("ax"), explicit("eax"));
         assert_eq!(explicit("dx"), explicit("rdx"));
@@ -935,7 +871,7 @@ mod tests {
             &regs,
             &[true, true, true, true, false],
             &[false, true, true, true, true],
-            false, false, Exits::NONE,
+            false, Exits::NONE,
         );
         assert!(
             w.find("mov rdx, qword ptr [rdi + 16]").unwrap()
@@ -954,46 +890,45 @@ mod tests {
     fn label_wrapper_records_its_exit_in_the_frame_and_returns_it() {
         use super::super::label_tests::{assert_exits_are_local, clang};
         let ops = ["r10", "rax", "r12"].map(|n| Op::Reg(explicit(n).unwrap()));
-        for (triple, win64) in [("x86_64-unknown-linux-gnu", false), ("x86_64-pc-windows-msvc", true)] {
-            let local = local_label_prefix(false);
-            let body = format!("lea rax, [r10 + r10]\nmov r12, rax\ntest r10, r10\njz {}\njs {}", exit_label(local, 1), exit_label(local, 2));
-            let w = wrapper(&body, &ops, &[true, false, false], &[false, true, true], false, win64, Exits { labels: 2, local });
-            // Saved r12 at -16, staged rax and r12 at -40 and -56: the record is the next slot.
-            let record = |k: usize| format!("\tmov qword ptr [rbp - 64], {k}\n");
-            let end = format!("{local}forge_asm_exit_end");
-            let stubs = format!(
-                "{}\tjmp {end}\n{}:\n{}\tjmp {end}\n{}:\n{}{end}:\n",
-                record(0),
-                exit_label(local, 1),
-                record(1),
-                exit_label(local, 2),
-                record(2)
-            );
-            let at = w.find(&stubs).unwrap_or_else(|| panic!("{w}"));
-            // The stubs follow the template, in Intel syntax, and every way out stages the outputs.
-            assert!(w[..at].ends_with(&format!("{body}\n\t.intel_syntax noprefix\n")), "{w}");
-            let staged = at + stubs.len();
-            assert!(w[staged..].starts_with("\tmov qword ptr [rbp - 40], rax\n\tmov qword ptr [rbp - 56], r12\n"), "{w}");
-            // The record is the return value, read once the outputs are in the buffer.
-            let load = "\tmov rax, qword ptr [rbp - 64]\n";
-            let ret = w.find(load).unwrap_or_else(|| panic!("{w}"));
-            assert!(ret > w.find("mov qword ptr [rax + 32], rdx").unwrap(), "{w}");
-            assert!(w[ret + load.len()..].contains("\tret\n") && !w[ret + load.len()..].contains("rax"), "{w}");
-            assert!(w.contains(&format!("sub rsp, {}\n", if win64 { 96 } else { 64 })), "{w}");
+        let local = local_label_prefix(false);
+        let body = format!("lea rax, [r10 + r10]\nmov r12, rax\ntest r10, r10\njz {}\njs {}", exit_label(local, 1), exit_label(local, 2));
+        let w = wrapper(&body, &ops, &[true, false, false], &[false, true, true], false, Exits { labels: 2, local });
+        // Saved r12 at -16, staged rax and r12 at -40 and -56: the record is the next slot.
+        let record = |k: usize| format!("\tmov qword ptr [rbp - 64], {k}\n");
+        let end = format!("{local}forge_asm_exit_end");
+        let stubs = format!(
+            "{}\tjmp {end}\n{}:\n{}\tjmp {end}\n{}:\n{}{end}:\n",
+            record(0),
+            exit_label(local, 1),
+            record(1),
+            exit_label(local, 2),
+            record(2)
+        );
+        let at = w.find(&stubs).unwrap_or_else(|| panic!("{w}"));
+        // The stubs follow the template, in Intel syntax, and every way out stages the outputs.
+        assert!(w[..at].ends_with(&format!("{body}\n\t.intel_syntax noprefix\n")), "{w}");
+        let staged = at + stubs.len();
+        assert!(w[staged..].starts_with("\tmov qword ptr [rbp - 40], rax\n\tmov qword ptr [rbp - 56], r12\n"), "{w}");
+        // The record is the return value, read once the outputs are in the buffer.
+        let load = "\tmov rax, qword ptr [rbp - 64]\n";
+        let ret = w.find(load).unwrap_or_else(|| panic!("{w}"));
+        assert!(ret > w.find("mov qword ptr [rax + 32], rdx").unwrap(), "{w}");
+        assert!(w[ret + load.len()..].contains("\tret\n") && !w[ret + load.len()..].contains("rax"), "{w}");
+        assert!(w.contains("sub rsp, 64\n"), "{w}");
 
-            // Two copies in one file, as two blocks of a crate: the labels are each wrapper's own.
-            let names = ["__forge_asm_x86_00000000000000aa", "__forge_asm_x86_00000000000000bb"];
-            let text: String = names
-                .iter()
-                .map(|name| {
-                    let w = unique_exit_labels(&w, name);
-                    assert!(w.contains(&format!("{local}forge_asm_exit_{}_end:\n", &name[16..])), "{w}");
-                    if win64 { coff_wrapper(name, &w, true) } else { format!("\t.text\n{}:\n{w}", crate::asm_symbol_name(name, false)) }
-                })
-                .collect();
-            let Some(object) = clang(triple, &text) else { return };
-            assert_exits_are_local(triple, &object);
-        }
+        // Two copies in one file, as two blocks of a crate: the labels are each wrapper's own.
+        let names = ["__forge_asm_x86_00000000000000aa", "__forge_asm_x86_00000000000000bb"];
+        let text: String = names
+            .iter()
+            .map(|name| {
+                let w = unique_exit_labels(&w, name);
+                assert!(w.contains(&format!("{local}forge_asm_exit_{}_end:\n", &name[16..])), "{w}");
+                format!("\t.text\n{}:\n{w}", crate::asm_symbol_name(name, false))
+            })
+            .collect();
+        let triple = "x86_64-unknown-linux-gnu";
+        let Some(object) = clang(triple, &text) else { return };
+        assert_exits_are_local(triple, &object);
     }
     #[test]
     fn explicit_clobbers_alias_and_ignore_soundly() {
@@ -1043,22 +978,6 @@ mod tests {
         }
     }
     #[test]
-    fn win64_wrapper_saves_xmm6_for_wide_vector_clobber_without_loads_or_stores() {
-        for clobber in ["ymm6", "zmm6"] {
-            let Some(Clobber::Tracked(reg)) = explicit_clobber(clobber) else {
-                panic!("expected tracked clobber for {clobber}");
-            };
-            let ops = [Op::Reg(reg)];
-            let w = wrapper("vpxor ymm6, ymm6, ymm6", &ops, &[false], &[false], false, true, Exits::NONE);
-            assert!(w.contains("movdqu xmmword ptr [rbp - "), "{w}");
-            assert!(w.contains(", xmm6\n\t.seh_savexmm xmm6, "), "{w}");
-            assert!(w.contains("movdqu xmm6, xmmword ptr [rbp - "), "{w}");
-            assert!(!w.contains("[rcx + "), "clobber must not emit input load: {w}");
-            assert!(!w.contains("mov rax, qword ptr [rbp - 8]"), "clobber must not emit output writeback: {w}");
-            assert!(!w.contains("vzeroupper"), "clobber-only wrapper must stay SSE2-safe: {w}");
-        }
-    }
-    #[test]
     fn zmm_vpdpbusd_and_ymm_wrappers_stage_and_assemble() {
         use object::Object;
         // Exact rten-gemm #242 pattern: vpdpbusd zmm0, zmm1, zmm2 (inout, in, in).
@@ -1069,7 +988,6 @@ mod tests {
             &[true, true, true],
             &[true, false, false],
             false,
-            false,
             Exits::NONE,
         );
         assert!(w_sysv.contains("vmovdqu64 zmm0, zmmword ptr [rdi + 0]"), "{w_sysv}");
@@ -1079,33 +997,8 @@ mod tests {
         assert!(w_sysv.contains("mov qword ptr [rax + 56], rdx"), "{w_sysv}");
         assert!(w_sysv.contains("\tvzeroupper\n"), "{w_sysv}");
 
-        // Win64 with callee-saved zmm6 + upper zmm16: saves/restores xmm6 around vzeroupper.
-        let win_ops = ["zmm6", "zmm16", "ymm7"].map(|n| Op::Reg(explicit(n).unwrap()));
-        let w_win = wrapper(
-            "vpdpbusd zmm6, zmm6, zmm16",
-            &win_ops,
-            &[true, true, true],
-            &[true, false, true],
-            false,
-            true,
-            Exits::NONE,
-        );
-        assert!(w_win.contains(".seh_savexmm xmm6, "), "{w_win}");
-        assert!(w_win.contains(".seh_savexmm xmm7, "), "{w_win}");
-        assert!(!w_win.contains("xmm16"), "zmm16 is volatile on Win64: {w_win}");
-        assert!(w_win.contains("vmovdqu64 zmm6, zmmword ptr [rcx + 0]"), "{w_win}");
-        assert!(w_win.contains("vmovdqu64 zmm16, zmmword ptr [rcx + 64]"), "{w_win}");
-        assert!(w_win.contains("vmovdqu ymm7, ymmword ptr [rcx + 128]"), "{w_win}");
-        assert!(w_win.contains("vmovdqu ymmword ptr [rbp - "), "{w_win}");
-        let vzu = w_win.find("\tvzeroupper\n").expect("must emit vzeroupper");
-        let restore_xmm6 = w_win.find("movdqu xmm6, xmmword ptr [rbp - ").expect("must restore xmm6");
-        assert!(vzu < restore_xmm6, "vzeroupper must precede legacy SSE xmm6 restore: {w_win}");
-
-        // Assemble both wrappers with the system assembler when clang is available.
-        let targets = [
-            ("x86_64-unknown-linux-gnu", format!("\t.text\n\t.globl f\nf:\n{w_sysv}")),
-            ("x86_64-pc-windows-msvc", coff_wrapper("__forge_test_zmm", &w_win, true)),
-        ];
+        // Assemble the wrapper with the system assembler when clang is available.
+        let targets = [("x86_64-unknown-linux-gnu", format!("\t.text\n\t.globl f\nf:\n{w_sysv}"))];
         if std::process::Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success()) {
             let dir = super::inline::TempDir::new().expect("create private temp dir");
             for (triple, asm_src) in targets {
@@ -1151,21 +1044,18 @@ mod tests {
         let k1 = Reg { kind: RegKind::Mask { wide: false }, n: 1 };
         let ops = [Op::Reg(k3), Op::Reg(k1), Op::Reg(explicit("rcx").unwrap())];
         let body = "kandq k3, k3, k1\n\tkmovq rax, k3";
-        for win64 in [false, true] {
-            let w = wrapper(body, &ops, &[true, true, true], &[true, false, false], false, win64, Exits::NONE);
-            let buffer = if win64 { "rcx" } else { "rdi" };
-            assert!(w.contains(&format!("kmovq k3, qword ptr [{buffer} + 0]")), "{w}");
-            assert!(w.contains(&format!("kmovw k1, word ptr [{buffer} + 16]")), "{w}");
-            assert!(w.contains("kmovq qword ptr [rbp - "), "{w}");
-            assert!(w.find("kmovw k1").unwrap() < w.find("mov rcx, qword ptr").unwrap(), "the buffer register loads last: {w}");
-            // Opmasks are volatile: k3 and k1 save neither rbx nor rcx, and need no vzeroupper.
-            assert!(!w.contains("], rbx"), "{w}");
-            assert!(!w.contains("vzeroupper"), "{w}");
-            let triple = if win64 { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" };
-            let text = if win64 { coff_wrapper("__forge_test_kreg", &w, true) } else { format!("\t.text\n\t.globl f\nf:\n{w}") };
-            let Some(object) = clang(triple, &text) else { continue };
-            assert_eq!(object::File::parse(&*object).unwrap().architecture(), object::Architecture::X86_64);
-        }
+        let w = wrapper(body, &ops, &[true, true, true], &[true, false, false], false, Exits::NONE);
+        assert!(w.contains(&format!("kmovq k3, qword ptr [rdi + 0]")), "{w}");
+        assert!(w.contains(&format!("kmovw k1, word ptr [rdi + 16]")), "{w}");
+        assert!(w.contains("kmovq qword ptr [rbp - "), "{w}");
+        assert!(w.find("kmovw k1").unwrap() < w.find("mov rcx, qword ptr").unwrap(), "the buffer register loads last: {w}");
+        // Opmasks are volatile: k3 and k1 save neither rbx nor rcx, and need no vzeroupper.
+        assert!(!w.contains("], rbx"), "{w}");
+        assert!(!w.contains("vzeroupper"), "{w}");
+        let triple = "x86_64-unknown-linux-gnu";
+        let text = format!("\t.text\n\t.globl f\nf:\n{w}");
+        let Some(object) = clang(triple, &text) else { return };
+        assert_eq!(object::File::parse(&*object).unwrap().architecture(), object::Architecture::X86_64);
     }
     #[test]
     fn phase_aware_allocation_respects_early_clobbers_and_allows_clobber_abi_inputs() {
@@ -1355,7 +1245,7 @@ mod tests {
 \tpop rbx";
         assert!(!inline::reads_frame(body));
 
-        let w = wrapper(body, &ops, &inputs, &outputs, false, false, Exits::NONE);
+        let w = wrapper(body, &ops, &inputs, &outputs, false, Exits::NONE);
         // Frame base is rbp; callee-saved r12..r15 are saved & restored; rbx is
         // preserved by the template's own push/pop below the wrapper frame.
         for reg in ["r12", "r13", "r14", "r15"] {
@@ -1406,37 +1296,9 @@ mod tests {
     }
 }
 
-/// The MinGW x64 Rust target guarantees cmpxchg16b. Write the observed
-/// pair back to expected on both paths, just like the outlined AArch64 CAS.
-pub(crate) fn win64_compare_exchange_128(fx: &mut FunctionCx<'_, '_, '_>, ptr: Value, expected: Value, desired: Value) {
-    const NAME: &str = "__forge_win64_cmpxchg16b";
-    if !fx.mcx.asm.iter().any(|(name, _)| name == NAME) {
-        let body = r#"
-    .intel_syntax noprefix
-    push rbx
-    .seh_pushreg rbx
-    .seh_endprologue
-    mov r10, rcx
-    mov r11, rdx
-    mov rax, [r11]
-    mov rdx, [r11 + 8]
-    mov rbx, [r8]
-    mov rcx, [r8 + 8]
-    lock cmpxchg16b [r10]
-    mov [r11], rax
-    mov [r11 + 8], rdx
-    pop rbx
-    ret
-    .att_syntax prefix
-"#;
-        fx.mcx.asm.push((NAME.into(), coff_wrapper(NAME, body, fx.tcx.sess.target.is_like_msvc)));
-    }
-    fx.lib_call(NAME, &[Type::PTR; 3], &[], &[ptr, expected, desired]);
-}
-
 /// `lock cmpxchg16b` for the System V ABI (Linux, macOS): `*ptr == *expected`
 /// stores `*desired`, and the observed pair goes back to `expected` on both
-/// paths, as in [`win64_compare_exchange_128`]. Rust reaches a 128-bit
+/// paths, just like the outlined AArch64 CAS. Rust reaches a 128-bit
 /// compare-exchange on x86-64 through `core::arch::x86_64::cmpxchg16b`, whose
 /// caller guarantees the instruction (`target_feature(enable =
 /// "cmpxchg16b")`, selected at run time by `is_x86_feature_detected!`), as
@@ -1456,15 +1318,10 @@ pub(crate) fn sysv_compare_exchange_128(fx: &mut FunctionCx<'_, '_, '_>, ptr: Va
 
 /// Conversion of contiguous half/float lanes. Extension needs baseline x86
 /// only; explicit F16C truncation uses packed chunks and a bounded scalar tail.
-fn f16_body(from_half: bool, lanes: u64, rounding: u8, win64: bool) -> String {
+fn f16_body(from_half: bool, lanes: u64, rounding: u8) -> String {
     let mut s = String::from("\t.intel_syntax noprefix\n");
-    let (src, dst, end) = if win64 {
-        s.push_str("\t.seh_endprologue\n\tmov r10, rcx\n\tmov r11, rdx\n");
-        ("r10", "r11", "")
-    } else {
-        s.push_str("\t.cfi_startproc\n");
-        ("rdi", "rsi", "\t.cfi_endproc\n")
-    };
+    s.push_str("\t.cfi_startproc\n");
+    let (src, dst, end) = ("rdi", "rsi", "\t.cfi_endproc\n");
     if from_half {
         // Baseline x86-64: simd_cast does not itself promise F16C. Every
         // binary16 value is exactly representable in f32; normalize the
@@ -1505,16 +1362,11 @@ pub(crate) fn f16_convert(
         lanes
     );
     if !fx.mcx.asm.iter().any(|(n, _)| *n == name) {
-        let win64 = crate::is_win64(&fx.tcx.sess.target);
-        let w = f16_body(from_half, lanes, rounding, win64);
+        let w = f16_body(from_half, lanes, rounding);
         let sym = name.clone();
-        let text = if win64 {
-            coff_wrapper(&sym, &w, fx.tcx.sess.target.is_like_msvc)
-        } else {
-            format!(
-                "\t.section .text.{sym},\"axG\",@progbits,{sym},comdat\n\t.weak {sym}\n\t.hidden {sym}\n\t.type {sym},@function\n\t.p2align 4\n{sym}:\n{w}\t.size {sym}, .-{sym}\n"
-            )
-        };
+        let text = format!(
+            "\t.section .text.{sym},\"axG\",@progbits,{sym},comdat\n\t.weak {sym}\n\t.hidden {sym}\n\t.type {sym},@function\n\t.p2align 4\n{sym}:\n{w}\t.size {sym}, .-{sym}\n"
+        );
         fx.mcx.asm.push((name.clone(), text));
     }
     fx.lib_call(&name, &[Type::PTR, Type::PTR], &[], &[src, dst]);
@@ -1526,12 +1378,12 @@ mod half_tests {
     #[test]
     fn half_conversion_chunks_tails_and_rounding() {
         for lanes in 1..=9 {
-            let s = f16_body(true, lanes, 0, false);
+            let s = f16_body(true, lanes, 0);
             assert!(!s.contains("vcvtph2ps"));
             assert!(s.contains("lea ecx, [rax + 1023]\n\tshr ecx, 1\n\tand ecx, 512\n\tor eax, ecx\n\tshl eax, 13"), "signaling NaNs are quieted");
             assert!(s.contains("word ptr [rdi + r9*2]"));
             assert!(s.contains(&format!("cmp r9, {lanes}")));
-            let s = f16_body(false, lanes, 3, false);
+            let s = f16_body(false, lanes, 3);
             assert_eq!(
                 s.matches("vcvtps2ph xmm0, xmm0, 3").count() as u64,
                 lanes / 4 + lanes % 4

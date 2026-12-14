@@ -12,11 +12,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-#[cfg(unix)]
 use std::io::Write;
-#[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::io::{self, Read};
@@ -31,12 +28,10 @@ use crate::hash::{self, Hasher};
 use crate::store::{self, GcOpts, Store, human, parse_size};
 use crate::wrapper::{ConfigScope, FORGE_TARGETS, HOST_TARGET};
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 pub(crate) const PLUGIN: &str = "librustc_codegen_forge.dylib";
 #[cfg(target_os = "linux")]
 pub(crate) const PLUGIN: &str = "librustc_codegen_forge.so";
-#[cfg(windows)]
-pub(crate) const PLUGIN: &str = "rustc_codegen_forge.dll";
 
 /// Can Forge compile the host's proc-macros (`--host-macros`) here: the
 /// shared libraries rustc loads into itself. Where it can, it does unless
@@ -50,7 +45,6 @@ const HOST_MACRO_HOST: bool = cfg!(any(
 /// host running `os` ([`std::env::consts::OS`]).
 pub(crate) fn plugin_file_name(os: &str) -> &'static str {
     match os {
-        "windows" => "rustc_codegen_forge.dll",
         "macos" => "librustc_codegen_forge.dylib",
         _ => "librustc_codegen_forge.so",
     }
@@ -340,7 +334,6 @@ fn profile_package_name(spec: &str) -> &str {
 
 fn is_deferred_target(t: &str) -> bool {
     t == "aarch64-apple-darwin"
-        || (t.starts_with("x86_64-") && t.contains("-windows-"))
         || ((t.starts_with("x86_64-") || t.starts_with("aarch64-"))
             && (t.ends_with("-linux-gnu") || t.ends_with("-linux-musl")))
 }
@@ -830,7 +823,7 @@ fn all_profile_dirs(target_dir: &Path, prof: &str, targets: &[String], host: &st
     dirs.push(target_dir.join(prof));
     for t in targets {
         let triple_dir = if t == "host-tuple" {
-            if host.is_empty() || host.contains(['/', '\\']) || matches!(host, "." | "..") {
+            if host.is_empty() || host.contains('/') || matches!(host, "." | "..") {
                 return None;
             }
             OsStr::new(host)
@@ -1081,7 +1074,7 @@ fn home() -> PathBuf {
 /// the user. Not the first `cargo` on PATH: that may be another shim.
 pub(super) fn proxy(tool: &str) -> PathBuf {
     let cargo_home = std::env::var_os("CARGO_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cargo"));
-    let p = cargo_home.join("bin").join(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
+    let p = cargo_home.join("bin").join(tool);
     if p.exists() { p } else { PathBuf::from(tool) }
 }
 
@@ -1113,7 +1106,6 @@ pub(crate) fn same_program(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
     // Hard links (how rustup installs its proxies) are one file: no need
     // to read twice the ~20 MB of `rustup` in every build to know it.
-    #[cfg(unix)]
     if (ma.dev(), ma.ino()) == (mb.dev(), mb.ino()) {
         return true;
     }
@@ -1195,7 +1187,7 @@ impl LinkTools {
 }
 
 fn tool_in(dir: &Path, name: &str) -> PathBuf {
-    dir.join("bin").join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    dir.join("bin").join(name)
 }
 
 fn rustc_version(rustc: &Path) -> Option<String> {
@@ -1229,11 +1221,8 @@ fn tool_cache(tool: &Path, name: &str) -> Option<PathBuf> {
     let mut h = Hasher::derive_key("forge store v2 tool version");
     h.field(tool.as_os_str().as_encoded_bytes());
     h.field(format!("{} {:?} {:?}", md.len(), md.modified().ok(), md.permissions()));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        h.field(format!("{} {} {}.{}", md.dev(), md.ino(), md.ctime(), md.ctime_nsec()));
-    }
+    use std::os::unix::fs::MetadataExt;
+    h.field(format!("{} {} {}.{}", md.dev(), md.ino(), md.ctime(), md.ctime_nsec()));
     Some(store::forge_home().join("cache").join(format!("{name}-{}", &h.hex()[..24])))
 }
 
@@ -1303,21 +1292,7 @@ fn resolve_tool(spec: &OsStr) -> Option<PathBuf> {
     }
     let path_var = std::env::var_os("PATH")?;
     let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
-    #[cfg(unix)]
-    {
-        crate::native_cache::find(&dirs, spec)
-    }
-    #[cfg(not(unix))]
-    {
-        let exe = if p.extension().is_none() && !std::env::consts::EXE_SUFFIX.is_empty() {
-            let mut s = spec.to_os_string();
-            s.push(std::env::consts::EXE_SUFFIX);
-            PathBuf::from(s)
-        } else {
-            p.to_path_buf()
-        };
-        dirs.iter().map(|d| d.join(&exe)).find(|c| c.is_file())
-    }
+    crate::native_cache::find(&dirs, spec)
 }
 
 /// Locate `rustup` only when it is on `PATH` or when `rustup_home/toolchains`
@@ -1347,7 +1322,7 @@ fn find_path_toolchain(source: Source) -> Option<Toolchain> {
         .filter(|v| !v.is_empty())
         .and_then(|v| resolve_tool(&v))
         .or_else(|| {
-            let sibling = rustc.with_file_name(format!("cargo{}", std::env::consts::EXE_SUFFIX));
+            let sibling = rustc.with_file_name("cargo");
             sibling.is_file().then_some(sibling)
         })
         .or_else(|| resolve_tool(OsStr::new("cargo")))?;
@@ -1367,12 +1342,12 @@ pub(crate) fn toolchain_installed(rustup_home: &Path, name: &str) -> bool {
 
 fn find_toolchain_for(explicit: Option<&str>, plugins: &[PathBuf], project_channel: Option<&str>) -> Result<Toolchain, String> {
     if let Some(cargo) = std::env::var_os("FORGE_CARGO").map(PathBuf::from) {
-        let rustc = std::env::var_os("FORGE_RUSTC").map(PathBuf::from).unwrap_or_else(|| cargo.with_file_name(format!("rustc{}", std::env::consts::EXE_SUFFIX)));
+        let rustc = std::env::var_os("FORGE_RUSTC").map(PathBuf::from).unwrap_or_else(|| cargo.with_file_name("rustc"));
         return Toolchain::new(cargo, rustc, Source::ForgeCargo).ok_or_else(|| "FORGE_CARGO / FORGE_RUSTC do not point to a working toolchain".to_string());
     }
     if let Some(rustc) = std::env::var_os("FORGE_RUSTC").map(PathBuf::from) {
         let cargo = {
-            let sibling = rustc.with_file_name(format!("cargo{}", std::env::consts::EXE_SUFFIX));
+            let sibling = rustc.with_file_name("cargo");
             sibling
                 .is_file()
                 .then_some(sibling)
@@ -1591,7 +1566,7 @@ fn elf_plugin_driver(data: &[u8]) -> Option<String> {
 
 fn scan_plugin_driver(data: &[u8]) -> Option<String> {
     // An ELF plugin says exactly: its dynamic section (never fall back to a
-    // raw byte scan on ELF files). Mach-O and PE: the name is near the start.
+    // raw byte scan on ELF files). Mach-O: the name is near the start.
     if data.starts_with(b"\x7fELF") {
         return elf_plugin_driver(data);
     }
@@ -1609,22 +1584,14 @@ fn scan_plugin_driver(data: &[u8]) -> Option<String> {
 }
 
 fn plugin_meta_key(canon: &Path, md: &fs::Metadata) -> Option<String> {
-    #[cfg(unix)]
-    {
-        let mut h = Hasher::derive_key("forge store v2 plugin meta");
-        h.field(canon.as_os_str().as_encoded_bytes());
-        h.field(md.dev().to_string());
-        h.field(md.ino().to_string());
-        h.field(md.len().to_string());
-        h.field(format!("{}:{}", md.mtime(), md.mtime_nsec()));
-        h.field(format!("{}:{}", md.ctime(), md.ctime_nsec()));
-        Some(h.hex())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (canon, md);
-        None
-    }
+    let mut h = Hasher::derive_key("forge store v2 plugin meta");
+    h.field(canon.as_os_str().as_encoded_bytes());
+    h.field(md.dev().to_string());
+    h.field(md.ino().to_string());
+    h.field(md.len().to_string());
+    h.field(format!("{}:{}", md.mtime(), md.mtime_nsec()));
+    h.field(format!("{}:{}", md.ctime(), md.ctime_nsec()));
+    Some(h.hex())
 }
 
 fn valid_plugin_digest(digest: &str) -> bool {
@@ -1804,15 +1771,9 @@ pub(crate) fn allow_untrusted_plugin() -> bool {
 /// home directory may belong to the owner unmapped files show as (see
 /// `trust.rs`). Anything that cannot be inspected is untrusted. Load the
 /// returned path, not `path`: no one else can change what it leads to.
-#[cfg(unix)]
 pub(crate) fn trusted_plugin(path: &Path) -> Result<PathBuf, String> {
     resolve_trusted(path, false, crate::trust::Writers::current())
         .map_err(|why| format!("the Forge plugin is untrusted: {why}"))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn trusted_plugin(path: &Path) -> Result<PathBuf, String> {
-    Ok(path.to_path_buf())
 }
 
 /// Why another local user could replace the plugin at `path`, or `None`
@@ -1823,25 +1784,18 @@ pub(crate) fn untrusted_plugin(path: &Path) -> Option<String> {
 
 /// Why another local user could change what is in the directory `dir`, or
 /// the resolved trusted path (the rules of [`trusted_plugin`]).
-#[cfg(unix)]
 pub(crate) fn trusted_dir(dir: &Path) -> Result<PathBuf, String> {
     resolve_trusted(dir, true, crate::trust::Writers::current())
 }
 
-#[cfg(not(unix))]
-pub(crate) fn trusted_dir(dir: &Path) -> Result<PathBuf, String> {
-    Ok(dir.to_path_buf())
-}
-
 /// Why another local user could change what is in the directory `dir`, or
 /// `None` (the rules of [`trusted_plugin`]).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn untrusted_dir(dir: &Path) -> Option<String> {
     trusted_dir(dir).err()
 }
 
 /// [`trusted_plugin`] (`want_dir`: of a directory) by the rules of `writers`.
-#[cfg(unix)]
 fn resolve_trusted(path: &Path, want_dir: bool, writers: &crate::trust::Writers) -> Result<PathBuf, String> {
     use std::path::Component;
     let check = |p: &Path, md: &fs::Metadata| -> Result<(), String> {
@@ -2397,12 +2351,6 @@ fn forge_backend(args: &CargoArgs, tc: &Toolchain) -> Result<(PathBuf, Vec<Strin
             *t = tc.host().to_owned();
         }
     }
-    if let Some(t) = targets.iter().map(String::as_str).chain(targets.is_empty().then_some(tc.host()))
-        .find(|t| crate::wrapper::is_experimental_windows(t))
-        && !crate::wrapper::supported_target(t)
-    {
-        return Err(Llvm::Expected(crate::wrapper::WINDOWS_OPT_IN.into()));
-    }
     if let Some(t) = targets.iter().find(|t| !crate::wrapper::supported_target(t)) {
         return Err(Llvm::Expected(format!("the Forge backend only targets {} (not {t})", FORGE_TARGETS.join(", "))));
     }
@@ -2882,7 +2830,6 @@ fn compiled_anything(log: &str) -> bool {
 fn auto_gc_roots(store_root: &Path) -> Vec<PathBuf> {
     vec![
         store_root.to_path_buf(),
-        #[cfg(unix)]
         crate::native_objects::default_root(),
     ]
 }
@@ -2911,14 +2858,7 @@ fn collect_after_build(store_root: &Path) {
         .stderr(std::process::Stdio::null());
     // Out of the terminal's process group: a Ctrl-C meant for the next
     // command does not stop a collection halfway.
-    #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    #[cfg(windows)]
-    {
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-    }
     if let Ok(mut child) = cmd.spawn() {
         // Reaped here when this process outlives it; adopted by init otherwise.
         std::thread::spawn(move || child.wait());
@@ -3701,17 +3641,6 @@ fn set_config_ids(cmd: &mut Command) {
     }
 }
 
-#[cfg(windows)]
-fn windows_session(path: &Path) -> std::io::Result<fs::File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-    // Windows closes this non-inherited handle even when the front-end is
-    // terminated before Cargo exits. A live wrapper can still append.
-    fs::File::options().write(true).create_new(true)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(path)
-        .or_else(|_| fs::File::create_new(path))
-}
-
 /// A fresh private directory for one build's session, and the log in it.
 /// The log's siblings (`wrapper::link_tools_file`, `wrapper::memo_dir`)
 /// are named after it, so they land in the same directory.
@@ -3840,7 +3769,6 @@ fn profile_dir_name(profile: &str) -> Option<&str> {
 }
 
 const FP_SCAN_CACHE_FILE: &str = ".forge-fp-scan";
-#[cfg(unix)]
 const FP_SCAN_CACHE_MAGIC: &[u8; 5] = b"FFPS\x02";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3855,7 +3783,6 @@ struct FileStamp {
 }
 
 impl FileStamp {
-    #[cfg(unix)]
     fn from_metadata(md: &fs::Metadata) -> Option<Self> {
         Some(Self {
             dev: md.dev(),
@@ -3868,12 +3795,6 @@ impl FileStamp {
         })
     }
 
-    #[cfg(not(unix))]
-    fn from_metadata(_md: &fs::Metadata) -> Option<Self> {
-        None
-    }
-
-    #[cfg(unix)]
     fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.dev.to_le_bytes());
         out.extend_from_slice(&self.ino.to_le_bytes());
@@ -3884,7 +3805,6 @@ impl FileStamp {
         out.extend_from_slice(&self.ctime_nsec.to_le_bytes());
     }
 
-    #[cfg(unix)]
     fn decode(bytes: &[u8], pos: &mut usize) -> Option<Self> {
         let take_u64 = |pos: &mut usize| -> Option<u64> {
             let slice: [u8; 8] = bytes.get(*pos..*pos + 8)?.try_into().ok()?;
@@ -3918,7 +3838,6 @@ enum WatchedDirKind {
     FpClassic = 4,
 }
 
-#[cfg(unix)]
 impl WatchedDirKind {
     fn from_u8(v: u8) -> Option<Self> {
         match v {
@@ -3932,28 +3851,24 @@ impl WatchedDirKind {
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 struct WatchedDir {
     kind: WatchedDirKind,
     rel_path: OsString,
     stamp: Option<FileStamp>,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 struct WatchedUnit {
     dir_idx: u32,
     dep_name: OsString,
     stamp: FileStamp,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 struct FpScanCache {
     non_forge_lib_hashes: Vec<u64>,
     dirs: Vec<WatchedDir>,
     units: Vec<WatchedUnit>,
 }
 
-#[cfg(unix)]
 impl FpScanCache {
     fn encode(&self) -> Option<Vec<u8>> {
         let mut out = Vec::with_capacity(self.dirs.len() * 96 + self.units.len() * 80 + 64);
@@ -4053,7 +3968,6 @@ impl FpScanCache {
     }
 }
 
-#[cfg(unix)]
 fn write_fp_scan_cache(profile_dir: &Path, cache: &FpScanCache) {
     let Some(bytes) = cache.encode() else { return };
     let path = profile_dir.join(FP_SCAN_CACHE_FILE);
@@ -4074,9 +3988,6 @@ fn write_fp_scan_cache(profile_dir: &Path, cache: &FpScanCache) {
         let _ = fs::remove_file(tmp);
     }
 }
-
-#[cfg(not(unix))]
-fn write_fp_scan_cache(_profile_dir: &Path, _cache: &FpScanCache) {}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ScanOutcome {
@@ -4164,11 +4075,10 @@ fn is_proc_macro_dylib(path: &Path) -> bool {
     let cache = proc_macro_cache_file(path);
     if let Ok(md) = fs::metadata(path)
         && store::settled(&md, started)
-        && let Some(cur_stamp) = crate::wrapper::extern_stamp(&md)
         && let Ok(text) = fs::read_to_string(&cache)
         && let Some(rest) = text.trim_end().strip_prefix("1\t")
         && let Some((flag, recorded_stamp)) = rest.split_once('\t')
-        && recorded_stamp == cur_stamp
+        && recorded_stamp == crate::wrapper::extern_stamp(&md)
     {
         match flag {
             "0" => return false,
@@ -4210,13 +4120,13 @@ fn classify_artifact_paths(paths: impl IntoIterator<Item = PathBuf>, fp_stem: &s
 
     for path in paths {
         let Some(name) = path.file_name().and_then(OsStr::to_str) else { continue };
-        if name.starts_with('.') || name.ends_with(".dll.lib") {
+        if name.starts_with('.') {
             continue;
         }
         match path.extension().and_then(OsStr::to_str) {
-            Some("d" | "pdb" | "dwp" | "forge-lto" | "o" | "obj" | "exp") => {}
+            Some("d" | "dwp" | "forge-lto" | "o") => {}
             Some("rmeta") => has_rmeta = true,
-            Some("dylib" | "so" | "dll") => {
+            Some("dylib" | "so") => {
                 has_codegen = true;
                 dylib_artifact = Some(path);
             }
@@ -4324,7 +4234,6 @@ fn discover_units_in_fp_dir(
     }
 }
 
-#[cfg(unix)]
 fn try_fp_scan_cache(profile_dir: &Path, scan_started: SystemTime) -> bool {
     let cache_path = profile_dir.join(FP_SCAN_CACHE_FILE);
     let Ok(raw) = fs::read(&cache_path) else { return false };
@@ -4467,11 +4376,6 @@ fn try_fp_scan_cache(profile_dir: &Path, scan_started: SystemTime) -> bool {
     true
 }
 
-#[cfg(not(unix))]
-fn try_fp_scan_cache(_profile_dir: &Path, _scan_started: SystemTime) -> bool {
-    false
-}
-
 fn index_classic_depfiles(dir: &Path, is_example: bool, map: &mut HashMap<(bool, String), PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
@@ -4564,7 +4468,7 @@ struct ScanPart {
 
 impl ScanPart {
     fn new(scan_started: SystemTime) -> ScanPart {
-        ScanPart { dirs: Vec::new(), found: DiscoverState { scan_started, all_settled: cfg!(unix), units: Vec::new() } }
+        ScanPart { dirs: Vec::new(), found: DiscoverState { scan_started, all_settled: true, units: Vec::new() } }
     }
 
     /// Watches the directory `rel_path` (`md`: its metadata, `None` when it
@@ -5023,11 +4927,6 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
     } else {
         session_path.as_deref().map_or(LinkTools(None), LinkTools::find)
     };
-    #[cfg(windows)]
-    let owner = session_path.as_deref().and_then(|path| windows_session(path).ok());
-    #[cfg(windows)]
-    let session = owner.as_ref().and(session_path.as_deref());
-    #[cfg(not(windows))]
     let session = session_path.as_deref();
     let read_log = || session.and_then(|path| fs::read_to_string(path).ok()).unwrap_or_default();
     let mut cmd = Command::new(&tc.cargo);
@@ -5039,7 +4938,7 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
     // each of the hundreds of rustc processes.
     let bin = tc.rustc.parent().unwrap_or(Path::new(""));
     cmd.env("RUSTC", &tc.rustc);
-    let rustdoc = bin.join(format!("rustdoc{}", std::env::consts::EXE_SUFFIX));
+    let rustdoc = bin.join("rustdoc");
     cmd.env_remove("__FORGE_RUSTDOC").env_remove("__FORGE_RUSTDOC_BACKEND_FLAG");
     if rustdoc.exists() {
         cmd.env("RUSTDOC", &rustdoc);
@@ -5059,12 +4958,6 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let path = std::env::join_paths(std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path))).unwrap_or(path);
-    #[cfg(windows)]
-    let native_cache_root: Option<PathBuf> = {
-        cmd.env("PATH", path);
-        None
-    };
-    #[cfg(unix)]
     let native_cache_root = crate::native_cache::configure(&mut cmd, path, parsed.no_store);
     if let Some(lib) = bin.parent().map(|t| t.join("lib")) {
         let old = std::env::var("DYLD_FALLBACK_LIBRARY_PATH").ok().filter(|v| !v.is_empty());
@@ -5383,13 +5276,12 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
         .env_remove("__FORGE_FRESH_PROFILE")
         .env_remove("__FORGE_RELOCATE")
         .env_remove("__FORGE_ALLOW_UNSTABLE_REMAP");
-    if cfg!(unix)
-        && crate::store::link_mode() == crate::store::LinkMode::Hardlink
+    if crate::store::link_mode() == crate::store::LinkMode::Hardlink
         && fresh_profile_target(parsed, &cwd, &project_dir, &tc, elsewhere, temp_target.is_some(), backend_targets.as_deref())
     {
         cmd.env("__FORGE_FRESH_PROFILE", "1");
     }
-    let relocate = cfg!(unix) && !elsewhere && std::env::var("FORGE_RELOCATE_WORKSPACE").map_or(true, |v| v != "0");
+    let relocate = !elsewhere && std::env::var("FORGE_RELOCATE_WORKSPACE").map_or(true, |v| v != "0");
     if relocate {
         // What rustc writes depends on it: cargo must compile again when it
         // changes (see `compilation_config`).
@@ -5690,10 +5582,7 @@ pub fn run_cargo(parsed: &CargoArgs, kind: Kind, install_bins: bool) -> CargoRun
 fn finish(status: std::io::Result<std::process::ExitStatus>) -> i32 {
     match status {
         // Killed by a signal: 128 + its number, as cargo and the shells say.
-        #[cfg(unix)]
         Ok(s) => s.code().unwrap_or_else(|| 128 + std::os::unix::process::ExitStatusExt::signal(&s).unwrap_or(1)),
-        #[cfg(not(unix))]
-        Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
             eprintln!("forge: cannot run cargo: {e}");
             127
@@ -6244,7 +6133,6 @@ pub fn store_cmd(args: &[String]) -> i32 {
                 println!("                 {} copied (the filesystem cannot clone, or the store is on another volume)", human(st.hit_bytes_copied));
             }
             println!("                 {} of the store shares its blocks with the target dir that built it", human(st.put_bytes_cloned));
-            #[cfg(unix)]
             let native_legacy_bytes = {
                 let native = Store::new(&crate::native_objects::default_root()).status();
                 println!(
@@ -6253,8 +6141,6 @@ pub fn store_cmd(args: &[String]) -> i32 {
                 );
                 native.legacy_bytes
             };
-            #[cfg(not(unix))]
-            let native_legacy_bytes = 0;
             let legacy_bytes = st.legacy_bytes + native_legacy_bytes;
             if legacy_bytes > 0 {
                 println!("legacy v1        {} left by an older Forge (`forge store gc` removes it)", human(legacy_bytes));
@@ -6351,29 +6237,26 @@ pub fn store_cmd(args: &[String]) -> i32 {
                     human(r.bytes_left)
                 );
             }
-            #[cfg(unix)]
-            {
-                let native = crate::native_objects::default_root();
-                let r = match Store::new(&native).gc(&opts) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        eprintln!("forge: cannot collect the C/C++ object cache at {}: {e}", native.display());
-                        return 1;
-                    }
-                };
-                if r.blobs_compressed > 0 {
-                    println!(
-                        "removed {} C/C++ objects ({}); compressed {} cold ({} saved); {} left ({})",
-                        r.units_removed,
-                        human(r.bytes_freed),
-                        r.blobs_compressed,
-                        human(r.bytes_compressed_saved),
-                        r.units_kept,
-                        human(r.bytes_left)
-                    );
-                } else {
-                    println!("removed {} C/C++ objects ({}); {} left ({})", r.units_removed, human(r.bytes_freed), r.units_kept, human(r.bytes_left));
+            let native = crate::native_objects::default_root();
+            let r = match Store::new(&native).gc(&opts) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("forge: cannot collect the C/C++ object cache at {}: {e}", native.display());
+                    return 1;
                 }
+            };
+            if r.blobs_compressed > 0 {
+                println!(
+                    "removed {} C/C++ objects ({}); compressed {} cold ({} saved); {} left ({})",
+                    r.units_removed,
+                    human(r.bytes_freed),
+                    r.blobs_compressed,
+                    human(r.bytes_compressed_saved),
+                    r.units_kept,
+                    human(r.bytes_left)
+                );
+            } else {
+                println!("removed {} C/C++ objects ({}); {} left ({})", r.units_removed, human(r.bytes_freed), r.units_kept, human(r.bytes_left));
             }
         }
         Some("verify") => {
@@ -6386,7 +6269,6 @@ pub fn store_cmd(args: &[String]) -> i32 {
                 }
             };
             let stores = vec![("store", root.clone())];
-            #[cfg(unix)]
             let stores = [stores, vec![("C/C++ objects", crate::native_objects::default_root())]].concat();
             let (mut problems, mut moved, mut gone, mut left) = (0, 0, 0, 0);
             for (what, root) in stores {
@@ -6445,7 +6327,6 @@ pub fn store_cmd(args: &[String]) -> i32 {
 /// owns it and alone counts it: `private` is the part the OS reports no clone
 /// shares, and its blocks turn exclusive once all of the inode's links have
 /// been seen inside that operand.
-#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Copy)]
 struct DuInode {
     owner: usize,
@@ -6462,7 +6343,6 @@ struct DuInode {
 /// that operand: a link left outside keeps them alive, so deleting the
 /// directory would free nothing. `private_size` cannot see this itself, as
 /// APFS reports the same private size for every link to an inode.
-#[cfg(unix)]
 fn du_walk(dir: &Path, op: usize, inodes: &mut HashMap<(u64, u64), DuInode>, total: &mut (u64, u64, bool)) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
@@ -6497,23 +6377,6 @@ fn du_walk(dir: &Path, op: usize, inodes: &mut HashMap<(u64, u64), DuInode>, tot
     }
 }
 
-/// Windows has no inode to tell hard links apart.
-#[cfg(not(unix))]
-fn du_walk(dir: &Path, _op: usize, _inodes: &mut HashMap<(u64, u64), DuInode>, total: &mut (u64, u64, bool)) {
-    fn walk(dir: &Path, total: &mut (u64, u64, bool)) {
-        let Ok(rd) = fs::read_dir(dir) else { return };
-        for e in rd.flatten() {
-            let Ok(md) = fs::symlink_metadata(e.path()) else { continue };
-            if md.is_dir() {
-                walk(&e.path(), total);
-            } else if md.is_file() {
-                total.0 += md.len();
-            }
-        }
-    }
-    walk(dir, total);
-}
-
 /// `forge du [DIR]`: what a directory really costs on disk, given that
 /// cloned files share their blocks with the store.
 pub fn du_cmd(args: &[String]) -> i32 {
@@ -6537,11 +6400,7 @@ pub fn du_cmd(args: &[String]) -> i32 {
     for (op, dir) in dirs.iter().enumerate() {
         let mut total = (0, 0, false);
         du_walk(dir, op, &mut inodes, &mut total);
-        #[cfg(windows)]
-        println!("{}: {} across files", dir.display(), human(total.0));
-        #[cfg(unix)]
         println!("{}: {} allocated across files, {} shared with clones, {} exclusive to individual files", dir.display(), human(total.0), human(total.0.saturating_sub(total.1)), human(total.1));
-        #[cfg(unix)]
         if total.2 {
             println!("  (this filesystem does not report shared blocks)");
         }
@@ -6752,7 +6611,7 @@ pub fn setup_cmd(args: &[String]) -> i32 {
         return 1;
     }
 
-    let bin = bin_dir.join(format!("forge{}", std::env::consts::EXE_SUFFIX));
+    let bin = bin_dir.join("forge");
     // Where each plugin went, and whether it is a new one (not the plugin
     // already in that slot, installed again in place).
     let mut installed: Vec<(PathBuf, Toolchain, Marker, bool)> = Vec::with_capacity(resolved.len());
@@ -6845,12 +6704,9 @@ fn install_binary(source: &Path, dest: &Path) -> std::io::Result<()> {
     let copy = |from: &Path, to: &Path| -> std::io::Result<()> {
         let tmp = store::temp_sibling(to);
         let result = store::copy_new(from, &tmp).and_then(|_| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = fs::metadata(&tmp)?.permissions().mode();
-                fs::set_permissions(&tmp, fs::Permissions::from_mode(mode & 0o755))?;
-            }
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&tmp)?.permissions().mode();
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(mode & 0o755))?;
             fs::rename(&tmp, to)
         });
         if result.is_err() {
@@ -6860,13 +6716,6 @@ fn install_binary(source: &Path, dest: &Path) -> std::io::Result<()> {
     };
     copy(source, dest)?;
     // The GNU release package keeps the matching DWARF beside each binary.
-    #[cfg(windows)]
-    {
-        let debug = source.with_added_extension("debug");
-        if debug.is_file() {
-            copy(&debug, &dest.with_added_extension("debug"))?;
-        }
-    }
     Ok(())
 }
 
@@ -6952,7 +6801,6 @@ mod tests {
     fn the_linux_plugin_is_a_shared_object() {
         assert_eq!(plugin_file_name("linux"), "librustc_codegen_forge.so");
         assert_eq!(plugin_file_name("macos"), "librustc_codegen_forge.dylib");
-        assert_eq!(plugin_file_name("windows"), "rustc_codegen_forge.dll");
         assert_eq!(PLUGIN, plugin_file_name(std::env::consts::OS));
         #[cfg(target_os = "linux")]
         assert!(PLUGIN.ends_with(".so"));
@@ -7025,7 +6873,6 @@ mod tests {
         assert_eq!(HOST_TARGET, "x86_64-unknown-linux-musl");
     }
 
-    #[cfg(unix)]
     #[test]
     fn plugins_other_users_could_replace_are_untrusted() {
         use std::os::unix::fs::PermissionsExt;
@@ -7121,7 +6968,6 @@ mod tests {
     /// The usual places on this machine pass with the real rules: root's
     /// directories, `/tmp` (a link to `/private/tmp` on macOS), the temporary
     /// directory (under `/var`, a link to `/private/var` on macOS) and home.
-    #[cfg(unix)]
     #[test]
     fn standard_directories_are_trusted() {
         let temp = std::env::temp_dir();
@@ -7164,7 +7010,6 @@ mod tests {
         for sibling in [crate::wrapper::link_tools_file(&log), crate::wrapper::memo_dir(&log)] {
             assert_eq!(sibling.parent(), Some(dir.path()), "{}", sibling.display());
         }
-        #[cfg(unix)]
         assert_eq!(fs::metadata(dir.path()).unwrap().mode() & 0o777, 0o700);
         let (other, _) = private_session().unwrap();
         assert_ne!(other.path(), dir.path());
@@ -7173,21 +7018,6 @@ mod tests {
         assert!(!path.exists());
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn session_handle_removes_log_without_frontend_cleanup() {
-        use std::io::Write;
-        let dir = store::test_dir("session-owner");
-        let path = dir.join("session");
-        let owner = windows_session(&path).unwrap();
-        fs::File::options().append(true).open(&path).unwrap().write_all(b"unit").unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"unit");
-        drop(owner);
-        assert!(!path.exists());
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[cfg(unix)]
     #[test]
     fn selected_rustup_toolchain_wins_over_a_newer_nightly_directory() {
         use std::os::unix::fs::PermissionsExt;
@@ -7256,7 +7086,6 @@ mod tests {
         assert!(!marker.built_for(&tc(&version.replace("8eb778d04094", "6181cc4f077f"))));
     }
 
-    #[cfg(unix)]
     #[test]
     fn toolchain_with_driver_prefers_patch_pin_over_minor_channel() {
         use std::os::unix::fs::PermissionsExt;
@@ -7324,7 +7153,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_rustc_without_the_parallel_frontend_keeps_one_thread() {
         use std::os::unix::fs::PermissionsExt;
@@ -7416,7 +7244,6 @@ mod tests {
     /// `du` counts one inode once, and calls its blocks exclusive only when
     /// every link is inside the directory: a hard link kept elsewhere still
     /// holds the blocks, so deleting the directory frees nothing.
-    #[cfg(unix)]
     #[test]
     fn du_counts_hard_links_once_and_only_exclusive_when_all_links_are_inside() {
         let dir = store::test_dir("du-hardlinks");
@@ -7457,7 +7284,6 @@ mod tests {
     /// A link made while the walk runs raises `nlink` after the file's first
     /// link was seen. Its blocks still count as exclusive at most once, so the
     /// exclusive bytes never exceed the allocated ones.
-    #[cfg(unix)]
     #[test]
     fn du_counts_exclusive_blocks_once_when_a_link_appears_mid_walk() {
         let dir = store::test_dir("du-link-mid-walk");
@@ -7478,7 +7304,6 @@ mod tests {
 
     /// Operands share one inode map: the first one to reach a file owns it,
     /// and later ones neither count its blocks nor call them exclusive.
-    #[cfg(unix)]
     #[test]
     fn du_counts_a_file_linked_into_two_operands_in_the_first_only() {
         let dir = store::test_dir("du-operands");
@@ -7586,9 +7411,6 @@ mod tests {
 
         let config = root.join("targets.toml");
         fs::write(&config, "build.target = ['one', 'two']").unwrap();
-        #[cfg(windows)]
-        fs::hard_link(&config, parent.join("config.toml")).unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&config, parent.join("config.toml")).unwrap();
         assert_eq!(read(None).unwrap(), ["one", "two"]);
         assert!(read(Some(OsStr::new("three"))).is_none());
@@ -7658,7 +7480,7 @@ mod tests {
             assert_eq!(linux_gnu_no_lld_env(host, v1_100, false), None, "{host}");
         }
         // Non-Linux-GNU hosts never set `__FORGE_NO_LLD` (keeps `compilation_config` untouched).
-        for host in ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+        for host in ["aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
             assert_eq!(linux_gnu_no_lld_env(host, v1_100, true), None, "{host}");
         }
         // Linux GNU hosts: only x86_64 on Rust 1.90+ asks wrapper to also pass `-Clinker-features=-lld`.
@@ -7921,27 +7743,27 @@ mod tests {
             assert_eq!(args[1], "src/lib.rs");
             args.iter().any(|arg| arg == backend_flag)
         };
-        let msvc = crate::wrapper::WINDOWS_MSVC;
-        let gnu = crate::wrapper::WINDOWS_GNU;
-        // MSVC keeps the backend when it unwinds, like every other target.
-        assert!(keeps_backend(gnu, &["--target", msvc]));
-        assert!(keeps_backend(msvc, &[]));
-        assert!(keeps_backend(gnu, &["--target=x86_64-pc-windows-msvc", "-Cpanic=abort"]));
-        assert!(keeps_backend(msvc, &["-C", "panic=abort"]));
-        assert!(keeps_backend(msvc, &["-Cpanic=abort", "--codegen=panic=unwind"]));
+        let arm = "aarch64-unknown-linux-gnu";
+        let x64 = "x86_64-unknown-linux-gnu";
+        // Native targets keep the backend, whether they unwind or abort.
+        assert!(keeps_backend(x64, &["--target", arm]));
+        assert!(keeps_backend(arm, &[]));
+        assert!(keeps_backend(x64, &["--target=aarch64-unknown-linux-gnu", "-Cpanic=abort"]));
+        assert!(keeps_backend(arm, &["-C", "panic=abort"]));
+        assert!(keeps_backend(arm, &["-Cpanic=abort", "--codegen=panic=unwind"]));
         // wasm32 doc tests that unwind are LLVM's, unless they do with
         // exception handling.
-        assert!(!keeps_backend(gnu, &["--target=wasm32-unknown-unknown"]));
-        assert!(keeps_backend(gnu, &["--target=wasm32-unknown-unknown", "-Ctarget-feature=+exception-handling"]));
-        assert!(keeps_backend(gnu, &["--target=wasm32-wasip1", "-C", "target-cpu=bleeding-edge"]));
-        assert!(!keeps_backend(gnu, &["--target=wasm32-wasip1", "-Ctarget-feature=+exception-handling", "-Ctarget-feature=-exception-handling"]));
+        assert!(!keeps_backend(x64, &["--target=wasm32-unknown-unknown"]));
+        assert!(keeps_backend(x64, &["--target=wasm32-unknown-unknown", "-Ctarget-feature=+exception-handling"]));
+        assert!(keeps_backend(x64, &["--target=wasm32-wasip1", "-C", "target-cpu=bleeding-edge"]));
+        assert!(!keeps_backend(x64, &["--target=wasm32-wasip1", "-Ctarget-feature=+exception-handling", "-Ctarget-feature=-exception-handling"]));
         assert!(mentions_wasm_exception_handling("-Cpanic=unwind -Ctarget-feature=+simd128,+exception-handling"));
         assert!(mentions_wasm_exception_handling("rustflags = [\"-Ctarget-cpu=bleeding-edge\"]"));
         assert!(!mentions_wasm_exception_handling("-Cpanic=unwind -Ctarget-feature=-exception-handling"));
-        assert!(keeps_backend(gnu, &["--target=wasm32-wasip1", "-Cpanic=abort"]));
-        assert!(!keeps_backend(gnu, &["--target=wasm32-wasip1", "-Cpanic=abort", "--codegen=panic=unwind"]));
+        assert!(keeps_backend(x64, &["--target=wasm32-wasip1", "-Cpanic=abort"]));
+        assert!(!keeps_backend(x64, &["--target=wasm32-wasip1", "-Cpanic=abort", "--codegen=panic=unwind"]));
         // So are the ones that ask for WebAssembly 1.0 (MVP) code.
-        let wasm = |flags: &[&str]| keeps_backend(gnu, &[&["--target=wasm32-wasip1", "-Cpanic=abort"], flags].concat());
+        let wasm = |flags: &[&str]| keeps_backend(x64, &[&["--target=wasm32-wasip1", "-Cpanic=abort"], flags].concat());
         assert!(wasm(&["-Ctarget-cpu=generic", "-Ctarget-feature=+simd128"]));
         assert!(wasm(&["-C", "target-feature=-simd128"]));
         assert!(!wasm(&["-Ctarget-cpu=mvp"]));
@@ -7959,7 +7781,7 @@ mod tests {
         assert!(wasm(&["-Ctarget-feature=-bulk-memory,+bulk-memory"]));
         assert!(!wasm(&["-Ctarget-feature=+bulk-memory,-bulk-memory"]));
         // Another target's flags are not read as WebAssembly's.
-        assert!(keeps_backend(msvc, &["-Ctarget-cpu=mvp", "-Ctarget-feature=-sign-ext"]));
+        assert!(keeps_backend(arm, &["-Ctarget-cpu=mvp", "-Ctarget-feature=-sign-ext"]));
     }
 
     #[test]
@@ -8168,7 +7990,6 @@ mod tests {
             b"main.rs",
             &[("app", b"bin"), ("app.d", b"")],
         );
-        #[cfg_attr(not(unix), allow(unused_variables))]
         let (target_bin_forge, target_bin_forge_dep) = add_fg(
             "other", "8888888888888888", "bin-other", 80,
             r#"{"profile":300,"deps":[]}"#,
@@ -8188,25 +8009,22 @@ mod tests {
         assert!(!target_bin_cargo.exists() && !target_bin_dep.exists(), "plain-cargo target bin hash+dep must be invalidated");
 
         // Second clean pass writes `.forge-fp-scan`, and third pass hits it directly.
-        #[cfg(unix)]
-        {
-            std::thread::sleep(Duration::from_millis(25));
-            assert_eq!(invalidate_plain_cargo_units(&fg), ScanOutcome::CleanWritten);
-            assert!(fg.join(FP_SCAN_CACHE_FILE).is_file());
-            assert_eq!(invalidate_plain_cargo_units(&fg), ScanOutcome::CacheHit);
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(invalidate_plain_cargo_units(&fg), ScanOutcome::CleanWritten);
+        assert!(fg.join(FP_SCAN_CACHE_FILE).is_file());
+        assert_eq!(invalidate_plain_cargo_units(&fg), ScanOutcome::CacheHit);
 
-            // Editing a single Forge-built unit hits the incremental cache path.
-            fs::write(&target_bin_forge_dep, b"main.rs\0__FORGE_CONFIG_ID\0cafebabe").unwrap();
-            std::thread::sleep(Duration::from_millis(25));
-            assert_eq!(invalidate_plain_cargo_units(&fg), ScanOutcome::CacheHit);
-            assert!(target_bin_forge.exists());
+        // Editing a single Forge-built unit hits the incremental cache path.
+        fs::write(&target_bin_forge_dep, b"main.rs\0__FORGE_CONFIG_ID\0cafebabe").unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(invalidate_plain_cargo_units(&fg), ScanOutcome::CacheHit);
+        assert!(target_bin_forge.exists());
 
-            // Switching to plain-cargo on that unit misses the cache and invalidates it.
-            fs::write(&target_bin_forge_dep, b"main.rs").unwrap();
-            std::thread::sleep(Duration::from_millis(25));
-            assert_eq!(invalidate_plain_cargo_units(&fg), ScanOutcome::NeedsPostBuildRefresh);
-            assert!(!target_bin_forge.exists() && !target_bin_forge_dep.exists());
-        }
+        // Switching to plain-cargo on that unit misses the cache and invalidates it.
+        fs::write(&target_bin_forge_dep, b"main.rs").unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(invalidate_plain_cargo_units(&fg), ScanOutcome::NeedsPostBuildRefresh);
+        assert!(!target_bin_forge.exists() && !target_bin_forge_dep.exists());
 
 
         // 2. Classic layout (`.fingerprint/<pkg>-<hash>/` + `deps/`).
@@ -8378,45 +8196,42 @@ mod tests {
             assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::NeedsPostBuildRefresh);
             kept(&units);
 
-            #[cfg(unix)]
-            {
-                let mut units = units;
-                std::thread::sleep(Duration::from_millis(25));
-                assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CleanWritten);
-                assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CacheHit);
+            let mut units = units;
+            std::thread::sleep(Duration::from_millis(25));
+            assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CleanWritten);
+            assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CacheHit);
 
-                // Forge compiles a unit at the end of the list again: the
-                // cache answers, past the first thread's range.
-                let last_forge = (0..count).rev().find(|&i| kind(i) == Unit::Forge).unwrap();
-                fs::write(&units[last_forge].1, b"lib.rs\0__FORGE_CONFIG_ID\0cafebabe").unwrap();
-                std::thread::sleep(Duration::from_millis(25));
-                assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CacheHit);
-                kept(&units);
+            // Forge compiles a unit at the end of the list again: the
+            // cache answers, past the first thread's range.
+            let last_forge = (0..count).rev().find(|&i| kind(i) == Unit::Forge).unwrap();
+            fs::write(&units[last_forge].1, b"lib.rs\0__FORGE_CONFIG_ID\0cafebabe").unwrap();
+            std::thread::sleep(Duration::from_millis(25));
+            assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CacheHit);
+            kept(&units);
 
-                // Plain cargo compiles it, writing its files in place (no
-                // directory changes): the scan sees it and invalidates it.
-                fs::write(&units[last_forge].1, b"lib.rs").unwrap();
-                units[last_forge].2 = Unit::Plain;
-                std::thread::sleep(Duration::from_millis(25));
-                assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::NeedsPostBuildRefresh);
-                kept(&units);
-                std::thread::sleep(Duration::from_millis(25));
-                assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CleanWritten);
+            // Plain cargo compiles it, writing its files in place (no
+            // directory changes): the scan sees it and invalidates it.
+            fs::write(&units[last_forge].1, b"lib.rs").unwrap();
+            units[last_forge].2 = Unit::Plain;
+            std::thread::sleep(Duration::from_millis(25));
+            assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::NeedsPostBuildRefresh);
+            kept(&units);
+            std::thread::sleep(Duration::from_millis(25));
+            assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CleanWritten);
 
-                // A new unit of a package plain cargo compiled (a new hash
-                // directory), and a new package: the scan starts over and
-                // finds both, and leaves the rest as it was.
-                let (hash, dep) = add(&profile, classic, 1, "ffffffffffff0001", Unit::Plain);
-                units.push((hash, dep, Unit::Plain));
-                let (hash, dep) = add(&profile, classic, count, "ffffffffffff0002", Unit::Plain);
-                units.push((hash, dep, Unit::Plain));
-                std::thread::sleep(Duration::from_millis(25));
-                assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::NeedsPostBuildRefresh);
-                kept(&units);
-                std::thread::sleep(Duration::from_millis(25));
-                assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CleanWritten);
-                assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CacheHit);
-            }
+            // A new unit of a package plain cargo compiled (a new hash
+            // directory), and a new package: the scan starts over and
+            // finds both, and leaves the rest as it was.
+            let (hash, dep) = add(&profile, classic, 1, "ffffffffffff0001", Unit::Plain);
+            units.push((hash, dep, Unit::Plain));
+            let (hash, dep) = add(&profile, classic, count, "ffffffffffff0002", Unit::Plain);
+            units.push((hash, dep, Unit::Plain));
+            std::thread::sleep(Duration::from_millis(25));
+            assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::NeedsPostBuildRefresh);
+            kept(&units);
+            std::thread::sleep(Duration::from_millis(25));
+            assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CleanWritten);
+            assert_eq!(invalidate_plain_cargo_units(&profile), ScanOutcome::CacheHit);
         }
         fs::remove_dir_all(dir).unwrap();
     }
@@ -8861,10 +8676,6 @@ mod tests {
             "x86_64-unknown-linux-musl",
             "aarch64-unknown-linux-gnu",
             "aarch64-unknown-linux-musl",
-            "x86_64-pc-windows-msvc",
-            "x86_64-pc-windows-gnu",
-            "x86_64-pc-windows-gnullvm",
-            "x86_64-uwp-windows-msvc",
         ] {
             assert!(is_deferred_target(yes), "{yes}");
         }
@@ -8875,7 +8686,6 @@ mod tests {
             "wasm32-unknown-unknown",
             "wasm32-wasip1",
             "i686-unknown-linux-gnu",
-            "aarch64-pc-windows-msvc",
         ] {
             assert!(!is_deferred_target(no), "{no}");
         }
@@ -8912,7 +8722,7 @@ mod tests {
 
         let config = toml_edit::Document::parse(r#"
             target.wasm32-wasip1.runner = "wasmtime  run --dir=."
-            target.'cfg(windows)'.runner = "wine"
+            target.'cfg(target_os = "macos")'.runner = "wine"
             target.'cfg(unix)'.linker = "cc"
             target.'cfg(unix)'.runner = ["env", "A=1 2"]
             target.x86_64-unknown-linux-gnu.linker = "cc"
@@ -8922,7 +8732,7 @@ mod tests {
         assert_eq!(runner_in(&config, cwd, "wasm32-wasip1", never), words(&["wasmtime", "run", "--dir=."]));
         // A table without a runner leaves it to the cfg ones; an array keeps its words whole.
         assert_eq!(runner_in(&config, cwd, "x86_64-unknown-linux-gnu", unix), words(&["env", "A=1 2"]));
-        assert_eq!(runner_in(&config, cwd, "x86_64-pc-windows-msvc", || vec!["windows".to_string()]), words(&["wine"]));
+        assert_eq!(runner_in(&config, cwd, "aarch64-apple-darwin", || vec!["target_os=\"macos\"".to_string()]), words(&["wine"]));
         assert_eq!(runner_in(&config, cwd, "thumbv7em-none-eabi", Vec::new), None);
         // Nothing to run with: no runner at all.
         let none = toml_edit::Document::parse(r#"
@@ -8985,7 +8795,6 @@ mod tests {
     /// A tool replaced by another of the same length and modification time
     /// (renamed over it, as when a toolchain directory is moved) is asked
     /// again, not answered from the first one's cache.
-    #[cfg(unix)]
     #[test]
     fn a_replaced_tool_is_not_answered_from_the_cache() {
         use std::os::unix::fs::PermissionsExt;
@@ -9195,12 +9004,9 @@ mod tests {
         assert!(!profile_dir_is_fresh(&file_prof));
 
         // Symlinked profile directory or subdirectory fails closed on Unix.
-        #[cfg(unix)]
-        {
-            let link_prof = target.join("link-release");
-            std::os::unix::fs::symlink(&release, &link_prof).unwrap();
-            assert!(!profile_dir_is_fresh(&link_prof));
-        }
+        let link_prof = target.join("link-release");
+        std::os::unix::fs::symlink(&release, &link_prof).unwrap();
+        assert!(!profile_dir_is_fresh(&link_prof));
 
         // `all_profile_dirs` always includes the host profile dir even when `--target` is set.
         assert_eq!(

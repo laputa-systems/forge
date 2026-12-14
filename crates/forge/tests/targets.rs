@@ -34,14 +34,10 @@ fn darwin_writes_macho() {
 fn deferred_optimization_uses_target_architecture() {
     let module = forge::ir::parse::parse_module(IR).unwrap();
     let unix = [("x86_64-unknown-linux-gnu", true), ("aarch64-apple-darwin", false)];
-    let windows = [("x86_64-pc-windows-msvc", true), ("x86_64-pc-windows-gnu", true)];
-    let windows_enabled = std::env::var("FORGE_EXPERIMENTAL_WINDOWS").as_deref() == Ok("1");
-    let windows = windows.into_iter().filter(|_| windows_enabled);
-    for (triple, x86_64) in unix.into_iter().chain(windows) {
+    for (triple, x86_64) in unix {
         let opts = forge::CompileOptions { triple: triple.to_owned(), opt_level: forge::OptLevel::O2, verify: true, ..Default::default() };
         let mut check = |optimized: &forge::ir::Module| {
             assert_eq!(optimized.decls.x86_64, x86_64, "{triple}");
-            assert_eq!(optimized.decls.msvc_eh, triple.ends_with("-windows-msvc"), "{triple}");
             let f = optimized.body(optimized.decls.func_by_name("f").unwrap()).unwrap();
             assert!(f.pre_opt, "{triple}");
         };
@@ -257,7 +253,7 @@ fn wasm32_wasip2_objects_keep_component_type_custom_sections() {
 
 #[test]
 fn unsupported_targets_are_refused() {
-    for t in ["aarch64-unknown-none", "aarch64-unknown-freebsd", "aarch64-unknown-uefi", "x86_64-apple-darwin", "aarch64-apple-ios", "riscv64gc-unknown-linux-gnu", "powerpc64-unknown-linux-gnu"] {
+    for t in ["aarch64-unknown-none", "aarch64-unknown-freebsd", "aarch64-unknown-uefi", "x86_64-apple-darwin", "aarch64-apple-ios", "riscv64gc-unknown-linux-gnu", "powerpc64-unknown-linux-gnu", "aarch64-pc-windows-msvc", "x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"] {
         let err = match forge::lookup_isa(t) {
             Ok(_) => panic!("{t} was accepted"),
             Err(e) => e.to_string(),
@@ -265,54 +261,6 @@ fn unsupported_targets_are_refused() {
         assert!(err.contains("unsupported") || err.contains("not supported"), "{t}: {err}");
         assert!(compile(t).is_err(), "{t}");
     }
-}
-
-#[test]
-fn windows_is_opt_in() {
-    if std::env::var("FORGE_EXPERIMENTAL_WINDOWS").is_ok() {
-        return;
-    }
-    for triple in ["aarch64-pc-windows-msvc", "x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"] {
-        let err = compile(triple).unwrap_err().to_string();
-        assert!(err.contains("experimental") && err.contains("FORGE_EXPERIMENTAL_WINDOWS"), "{triple}: {err}");
-    }
-}
-
-#[test]
-fn x86_64_windows_msvc_writes_coff() {
-    let test = "x86_64_windows_msvc_writes_coff";
-    if std::env::var("FORGE_EXPERIMENTAL_WINDOWS").as_deref() != Ok("1") {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test])
-            .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    let ir = r#"
-decl @touch(ptr) import
-data @tl local tls align 8 = "\07\00\00\00\00\00\00\00"
-func @big(i64) -> i64 export {
-  ss0 = slot 8192 align 16
-block0(x: i64):
-  p = stack_addr ss0
-  call @touch(p)
-  tp = tls_addr @tl
-  tv = load.i64 tp
-  r = iadd tv, x
-  return r
-}
-"#;
-    let m = forge::ir::parse::parse_module(ir).unwrap();
-    let opts = forge::CompileOptions { triple: "x86_64-pc-windows-msvc".to_string(), verify: true, threads: 1, ..Default::default() };
-    let obj = forge::compile_module(m, &opts).unwrap();
-    // COFF machine type IMAGE_FILE_MACHINE_AMD64 (0x8664, little-endian).
-    assert_eq!(&obj[..2], &0x8664u16.to_le_bytes());
-    let find = |n: &[u8]| obj.windows(n.len()).any(|w| w == n);
-    assert!(find(b".pdata") && find(b".xdata") && find(b".tls$"));
-    assert!(find(b"_tls_index") && find(b"__chkstk"));
-    assert!(!find(b"___chkstk_ms"));
 }
 
 #[test]

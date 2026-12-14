@@ -1,5 +1,4 @@
 //! The built-in C object cache, through an alias of the forge binary.
-#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::symlink;

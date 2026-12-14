@@ -96,7 +96,6 @@ pub(crate) enum Role {
     Link {
         paths: Vec<PathBuf>,
         helpers: Vec<AssemblyHelper>,
-        localize_statics: bool,
         exports: Option<Exports>,
         opaque_crates: usize,
         is_dylib: bool,
@@ -590,7 +589,7 @@ const LLVM_BITCODE_WRAPPER_MAGIC: &[u8; 4] = &[0xde, 0xc0, 0x17, 0x0b];
 ///
 /// * On Darwin/Mach-O, normal symbols carry a leading `_` prefix that Forge IR
 ///   omits, while verbatim non-underscored symbols carry a `\x01` marker in IR.
-/// * On ELF and 64-bit COFF, object-file and canonical IR names match directly.
+/// * On ELF, object-file and canonical IR names match directly.
 fn object_symbol_to_canonical(name: &str, darwin: bool) -> String {
     if darwin {
         match name.strip_prefix('_') {
@@ -615,7 +614,6 @@ pub(crate) fn scan_opaque_rlib_refs(rlib: &Path, target: &rustc_target::spec::Ta
     let format = match target.binary_format {
         rustc_target::spec::BinaryFormat::Elf => object::BinaryFormat::Elf,
         rustc_target::spec::BinaryFormat::MachO => object::BinaryFormat::MachO,
-        rustc_target::spec::BinaryFormat::Coff => object::BinaryFormat::Coff,
         _ => return Err(()),
     };
     scan_opaque_rlib_refs_for(rlib, format, target.is_like_darwin)
@@ -655,17 +653,7 @@ fn scan_opaque_rlib_refs_for(rlib: &Path, format: object::BinaryFormat, darwin: 
         if is_llvm_bitcode(bytes) || bytes.starts_with(b"!<arch>\n") || bytes.starts_with(b"!<thin>\n") {
             return Err(());
         }
-        // Windows COFF short import library entries (Sig1=0, Sig2=0xFFFF,
-        // Version=0) carry no undefined references back into Rust crates.
-        // AnonObject headers with Version >= 1 (e.g. MSVC `/GL` LTCG or
-        // BigObj) fall through to `object::File::parse` so LTCG `.obj`
-        // members are rejected instead of silently skipped.
-        if format == object::BinaryFormat::Coff
-            && bytes.starts_with(&[0x00, 0x00, 0xff, 0xff, 0x00, 0x00])
-        {
-            continue;
-        }
-        let is_object_member = name.ends_with(b".o") || name.ends_with(b".obj") || name.ends_with(b".bc");
+        let is_object_member = name.ends_with(b".o") || name.ends_with(b".bc");
         let obj = match object::File::parse(bytes) {
             Ok(obj) if obj.format() == format && obj.kind() == ObjectKind::Relocatable => obj,
             _ if is_object_member => return Err(()),
@@ -699,11 +687,6 @@ fn scan_opaque_rlib_refs_for(rlib: &Path, format: object::BinaryFormat, darwin: 
                     strong_defs.insert(canonical);
                 }
             } else if is_undef_ref {
-                if format == object::BinaryFormat::Coff
-                    && let Some(stripped) = canonical.strip_prefix("__imp_")
-                {
-                    undef_refs.insert(stripped.to_string());
-                }
                 undef_refs.insert(canonical);
             }
         }
@@ -939,7 +922,7 @@ fn read_linked_drop_sidecars(
 /// Prepares `crate_info.linked_symbols` and `crate_info.exported_symbols` for
 /// a `CrateType::Dylib` before `rustc_codegen_ssa::back::link::link_binary`
 /// generates `symbols.o` and the linker's export list (`-exported_symbols_list`
-/// on Mach-O, `--version-script` on ELF, `.def` on COFF):
+/// on Mach-O, `--version-script` on ELF):
 ///
 /// 1. Removes from `crate_info.linked_symbols[&CrateType::Dylib]` ONLY the
 ///    symbols that whole-program LTO internalized or pruned from merged crates
@@ -1013,7 +996,6 @@ fn deferred_target(target: &rustc_target::spec::Target) -> bool {
     use rustc_abi::Endian;
     use rustc_target::spec::{Arch, Env, Os};
     target.is_like_darwin
-        || crate::is_win64(target)
         || (matches!(target.os, Os::Linux)
             && matches!(target.env, Env::Gnu | Env::Musl)
             && matches!(target.arch, Arch::AArch64 | Arch::X86_64)
@@ -1165,15 +1147,10 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
         if opaque_crates > 0 {
             exports = exports.with_opaque_boundary(boundary_refs);
         }
-        return Role::Link { paths: deps, helpers, localize_statics: false, exports: Some(exports), opaque_crates, is_dylib: dylib };
+        return Role::Link { paths: deps, helpers, exports: Some(exports), opaque_crates, is_dylib: dylib };
     }
-    let localize_statics = crate::is_win64(&tcx.sess.target)
-        && tcx.sess.opts.debuginfo == rustc_session::config::DebugInfo::None
-        && tcx.sess.opts.cg.link_dead_code != Some(true)
-        && !tcx.sess.opts.unstable_opts.export_executable_symbols
-        && tcx.sess.opts.cg.link_args.is_empty();
     let exports = (!boundary_refs.is_empty()).then(|| Exports::opaque_boundary(boundary_refs));
-    Role::Link { paths: deps, helpers, localize_statics, exports, opaque_crates, is_dylib: false }
+    Role::Link { paths: deps, helpers, exports, opaque_crates, is_dylib: false }
 }
 
 // ---- libraries without native code ----
@@ -2532,7 +2509,7 @@ fn is_known_forge_env(name: &str) -> bool {
     const KNOWN: &[&str] = &[
         "FORGE_LTO", "FORGE_DYLIB_LTO", "FORGE_DYLIB_EXPORTS", "FORGE_LAZY_LIBS", "FORGE_TIME", "FORGE_STORE", "FORGE_STORE_NO_CLONE", "FORGE_STORE_LINK_MODE", "FORGE_STORE_VERIFY", "FORGE_STORE_INCREMENTAL", "FORGE_HOME", "FORGE_BACKEND",
         "FORGE_ALLOW_UNTRUSTED_BACKEND", "FORGE_CARGO", "FORGE_RUSTC",
-        "FORGE_THREADS", "FORGE_VERBOSE", "FORGE_KEY_TRACE", "FORGE_NO_PROBE_CACHE", "FORGE_BUILD_STD", "FORGE_EXPERIMENTAL_WINDOWS",
+        "FORGE_THREADS", "FORGE_VERBOSE", "FORGE_KEY_TRACE", "FORGE_NO_PROBE_CACHE", "FORGE_BUILD_STD",
         // These configure Cargo's native compiler cache or the Docker linker
         // and runner. The cached object precedes native assembly and linking.
         "FORGE_NATIVE_CACHE", "FORGE_LINUX_ARCH", "FORGE_LINUX_CC", "FORGE_LINUX_RUN",
@@ -2666,7 +2643,7 @@ pub(crate) fn cache_note(object: &Path, hint: &Path) {
 }
 
 /// Forge's object writer finishes ELF files with their section headers and
-/// Mach-O and COFF files with their symbol string table. The parser bounds
+/// Mach-O files with their symbol string table. The parser bounds
 /// checks the ELF headers. Its string tables are lazy: reading the first
 /// entry checks the range of the entire table against the mapped slice.
 fn complete_object(bytes: &[u8]) -> bool {
@@ -2678,7 +2655,6 @@ fn complete_object(bytes: &[u8]) -> bool {
     match file {
         File::Elf64(f) => !f.elf_section_table().is_empty(),
         File::MachO64(f) => f.macho_symbol_table().strings().get(0).is_ok(),
-        File::Coff(f) => f.coff_symbol_table().strings().get(0).is_ok(),
         _ => false,
     }
 }
@@ -2746,7 +2722,7 @@ fn store_link_mode_env_does_not_disable_lto_cache() {
 #[test]
 fn cached_object_requires_the_whole_file() {
     use object::{Architecture, BinaryFormat, Endianness, write};
-    for format in [BinaryFormat::MachO, BinaryFormat::Elf, BinaryFormat::Coff] {
+    for format in [BinaryFormat::MachO, BinaryFormat::Elf] {
         let mut obj = write::Object::new(format, Architecture::Aarch64, Endianness::Little);
         let text = obj.section_id(write::StandardSection::Text);
         obj.append_section_data(text, &[0; 16], 4);
@@ -3091,13 +3067,10 @@ fn prefetch_stays_within_the_threads_of_this_rustc() {
     run("running", &[("FORGE_CODEGEN_THREADS", "2")]);
     run("deferred", &[("CARGO_MAKEFLAGS", "-j --jobserver-fds=3,4 --jobserver-auth=3,4")]);
     // `-j1`: a jobserver without a token.
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-    {
-        let fifo = std::env::temp_dir().join(format!("forge-prefetch-fifo-{}", std::process::id()));
-        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-        run("deferred", &[("CARGO_MAKEFLAGS", &format!("-j --jobserver-auth=fifo:{}", fifo.display()))]);
-        std::fs::remove_file(fifo).unwrap();
-    }
+    let fifo = std::env::temp_dir().join(format!("forge-prefetch-fifo-{}", std::process::id()));
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    run("deferred", &[("CARGO_MAKEFLAGS", &format!("-j --jobserver-auth=fifo:{}", fifo.display()))]);
+    std::fs::remove_file(fifo).unwrap();
 }
 
 #[test]
@@ -3275,7 +3248,6 @@ fn statics_frozen_with_wasm_atomics_keep_their_atomic_loads() {
 /// `tests/run_forge_dylib_lto.sh` with the plugin `FORGE_BACKEND` names
 /// (skipped without one): helper rlibs, the Rust dylib built from their
 /// modules, and an executable linked against it.
-#[cfg(unix)]
 #[test]
 fn a_rust_dylib_links_its_rlibs_end_to_end() {
     let Some(plugin) = std::env::var_os("FORGE_BACKEND") else {
@@ -3451,7 +3423,6 @@ fn dylib_export_filter_parses_and_filters_contract() {
 /// remain protected), and a Rust dylib (`-C prefer-dynamic`): verifies via
 /// `object` and `nm` that ONLY matching symbols remain exported, the dylib
 /// links & runs cleanly, and malformed `FORGE_DYLIB_EXPORTS` fails cleanly.
-#[cfg(unix)]
 #[test]
 fn a_rust_dylib_with_filtered_exports_links_and_runs_end_to_end() {
     use std::process::Command;
@@ -3994,7 +3965,6 @@ fn linked_drop_sidecar_roundtrips_and_detects_corruption() {
 ///    still exporting ONLY symbols matching `FORGE_DYLIB_EXPORTS`.
 /// 2. Emits the unmatched-pattern warning once in `filter_dylib_link_exports`
 ///    even on the fallback path (and on `-Zlink-only`, not `-Zno-link`).
-#[cfg(unix)]
 #[test]
 fn a_rust_dylib_with_filtered_exports_preserves_used_constructors_and_warns_on_fallback() {
     use std::process::Command;
@@ -4463,7 +4433,6 @@ fn main() {
 ///    `__text`/`.text` while cold functions are placed in `__text_cold`/`.text.unlikely`,
 ///    verifies cross-section calls (hot -> cold -> hot) AND `panic=unwind` + `catch_unwind`
 ///    across both hot and cold text sections.
-#[cfg(unix)]
 #[test]
 fn native_pgo_executable_gen_use_cold_section_and_unwind_end_to_end() {
     use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
@@ -4759,7 +4728,6 @@ fn main() {
 /// `FORGE_LTO=1` + `FORGE_DYLIB_LTO=1` + `FORGE_DYLIB_EXPORTS=...`:
 /// verifies `.fprof` is flushed cleanly when the host exits, and that rebuilding
 /// with `FORGE_PGO_USE` separates hot vs cold functions cleanly across sections.
-#[cfg(unix)]
 #[test]
 fn native_pgo_rust_dylib_lto_gen_and_use_end_to_end() {
     use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
@@ -5038,7 +5006,6 @@ fn main() {
 /// clobbering, rejects explicit `.fprof` file paths and existing regular files
 /// for `FORGE_PGO_GEN`, and allows `FORGE_PGO_USE` to consume either a directory
 /// or a single `.fprof` file.
-#[cfg(unix)]
 #[test]
 fn native_pgo_multicrate_rlib_and_bin_directory_mode_end_to_end() {
     use std::process::Command;
@@ -5236,7 +5203,6 @@ fn main() {
 /// Verifies intra-function cold-region outlining (`*.cold.*` placed in `__text_cold` /
 /// `.text.unlikely.*`), hot-case switch peeling, and `panic=unwind` + `catch_unwind`
 /// through an outlined `*.cold.*` region with Drop guards in the hot caller frame.
-#[cfg(unix)]
 #[test]
 fn native_pgo_b3_b4_intra_fn_split_switch_peel_and_unwind_end_to_end() {
     use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
@@ -5466,7 +5432,6 @@ fn scan_opaque_rlib_refs_extracts_external_refs_across_formats() {
     for (format, arch, darwin) in [
         (BinaryFormat::Elf, Architecture::X86_64, false),
         (BinaryFormat::MachO, Architecture::Aarch64, true),
-        (BinaryFormat::Coff, Architecture::X86_64, false),
     ] {
         let sym = |name: &str| crate::asm_symbol_name(name, darwin).into_bytes();
 
@@ -5602,7 +5567,6 @@ fn scan_opaque_rlib_refs_rejects_bitcode_and_deferred_archives() {
     std::fs::write(&raw_bc, make_test_archive(&[("lib.rmeta", b"meta"), ("cgu0.rcgu.o", b"BC\xc0\xde\x35\x14\x00\x00")])).unwrap();
     assert_eq!(scan_opaque_rlib_refs_for(&raw_bc, BinaryFormat::Elf, false), Err(()));
     assert_eq!(scan_opaque_rlib_refs_for(&raw_bc, BinaryFormat::MachO, true), Err(()));
-    assert_eq!(scan_opaque_rlib_refs_for(&raw_bc, BinaryFormat::Coff, false), Err(()));
 
     // Bitcode wrapper (`\xde\xc0\x17\x0b`) in a `.rcgu.o` member must return Err(()).
     let wrapped_bc = dir.join("libwrapbc.rlib");
@@ -5678,7 +5642,6 @@ fn opaque_boundary_exports_protect_statics_and_distinguish_dylib() {
 /// under `FORGE_LTO=1`, `FORGE_LTO=1 FORGE_LTO_PRUNE=1`, `-C lto=thin`, and
 /// `-C lto=fat`, plus a real stock-LLVM `-C linker-plugin-lto` bitcode-only
 /// `.rlib` verifying `scan_opaque_rlib_refs` returns `Err(())` and falls back.
-#[cfg(unix)]
 #[test]
 fn partial_lto_across_opaque_llvm_crate_end_to_end() {
     use std::process::Command;
@@ -5965,10 +5928,6 @@ fn deferred_library_mode_and_targets_match_frontend() {
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-gnu",
         "aarch64-unknown-linux-musl",
-        "x86_64-pc-windows-msvc",
-        "x86_64-pc-windows-gnu",
-        "x86_64-pc-windows-gnullvm",
-        "x86_64-uwp-windows-msvc",
     ] {
         let target = Target::expect_builtin(&TargetTuple::from_tuple(yes));
         assert!(deferred_target(&target), "{yes}");
@@ -5980,7 +5939,6 @@ fn deferred_library_mode_and_targets_match_frontend() {
         "wasm32-unknown-unknown",
         "wasm32-wasip1",
         "i686-unknown-linux-gnu",
-        "aarch64-pc-windows-msvc",
     ] {
         let target = Target::expect_builtin(&TargetTuple::from_tuple(no));
         assert!(!deferred_target(&target), "{no}");
@@ -5992,7 +5950,7 @@ fn deferred_library_mode_and_targets_match_frontend() {
 /// inlining into baseline callers even under `#[inline(always)]`, while still
 /// allowing inlining into callers with a compatible feature superset and
 /// allowing baseline callees into `#[target_feature]` callers.
-#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[test]
 fn lto_blocks_cross_target_feature_inlining_end_to_end() {
     use std::process::Command;
@@ -6204,10 +6162,8 @@ pub(crate) fn relink_upstream_objects(sess: &rustc_session::Session, info: &mut 
         return;
     }
     let target = &sess.target;
-    // (GNU ld for ELF and for MinGW's COFF; not wasm-ld, ld64 or link.exe.)
-    let group = target.arch != rustc_target::spec::Arch::Wasm32
-        && (target.binary_format == rustc_target::spec::BinaryFormat::Elf
-            || (target.binary_format == rustc_target::spec::BinaryFormat::Coff && !target.is_like_msvc));
+    // (GNU ld for ELF; not wasm-ld or ld64.)
+    let group = target.arch != rustc_target::spec::Arch::Wasm32 && target.binary_format == rustc_target::spec::BinaryFormat::Elf;
     let arg = |a: &str| rustc_codegen_ssa::NativeLib {
         kind: NativeLibKind::LinkArg,
         name: rustc_span::Symbol::intern(a),

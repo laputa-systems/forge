@@ -24,8 +24,8 @@ env:
   # request must not hide behind its own cache hits.
   #
   # Bump to v0.2.0 right after that release: it brings zstd compression of
-  # the store (more units in the same cache size), scoped configuration ids
-  # and Windows support (the windows job below can then build with it too).
+  # the store (more units in the same cache size) and scoped configuration
+  # ids.
   # The SHA-256 of each archive is in .github/actions/setup-ci-forge: a new
   # version here needs its hashes there.
   #
@@ -96,14 +96,6 @@ jobs:
           PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
           TARGET: ${{ matrix.target }}
         run: tests/run_sse_convert.sh
-
-      - name: Test CodeView function names for x86_64-pc-windows-msvc on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: |
-          rustup target add --toolchain "$FORGE_TOOLCHAIN" x86_64-pc-windows-msvc
-          tests/run_codeview_names.sh
 
       - name: Test x86-64 SHA512 on Linux x86-64
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -537,71 +529,6 @@ jobs:
               *) seen="$seen$store " ;;
             esac
           done
-
-  # Plain cargo here: Windows targets are still experimental in the release
-  # the other jobs build with. With v0.2.0 as CI_FORGE_VERSION, this job can
-  # use scripts/ci/forge.sh and a store of its own too.
-  windows:
-    name: test (x86_64-pc-windows-msvc)
-    runs-on: windows-2025
-    timeout-minutes: 120
-    env:
-      # Windows targets are experimental and need opting in.
-      FORGE_EXPERIMENTAL_WINDOWS: "1"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-toolchain
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-registry-x86_64-pc-windows-msvc-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-registry-x86_64-pc-windows-msvc-
-
-      - name: cargo test
-        shell: bash
-        # The end-to-end tests link Forge's code with C and C++ drivers
-        # written for MinGW (POSIX headers, the GNU builtins, MinGW's
-        # struct returns), so they target x86_64-pc-windows-gnu with the
-        # runner's MinGW gcc (docs/engineering-notes.md, "Windows").
-        # The MSVC target is covered by the unit tests and the next steps.
-        env:
-          FORGE_TEST_TRIPLE: x86_64-pc-windows-gnu
-          FORGE_TEST_CC: gcc
-          FORGE_TEST_CXX: g++
-        run: |
-          gcc --version | head -1
-          cargo test --workspace --locked
-
-      - name: cargo test (MSVC e2e unwind)
-        shell: bash
-        env:
-          FORGE_TEST_TRIPLE: x86_64-pc-windows-msvc
-          FORGE_TEST_CC: clang --target=x86_64-pc-windows-msvc
-          FORGE_TEST_CXX: clang++ --target=x86_64-pc-windows-msvc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
-        run: |
-          clang++ --target=x86_64-pc-windows-msvc --version | head -1
-          cargo test --locked -p forge --test e2e_unwind
-
-      - name: cargo clippy
-        shell: bash
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Compare Forge with LLVM (scripts/windows/test-x64.ps1)
-        shell: pwsh
-        run: |
-          cargo build --locked -p rustc_codegen_forge
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/windows/test-x64.ps1 -Suite Smoke
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Compare Forge with LLVM unwind suite (scripts/windows/test-x64.ps1 -Suite Unwind)
-        shell: pwsh
-        run: |
-          ./scripts/windows/test-x64.ps1 -Suite Unwind
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # A musl Linux host (Alpine): the plugin on that host's dynamically linked
   # rustc, a static forge, and a program built with no LLVM fallback.

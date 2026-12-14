@@ -1676,7 +1676,7 @@ block0(v0: i64):
             (f, with(0, RelocKind::Arm64Page21, RelocTarget::Data(forge_ir::DataId::new(9999)))),
             (FuncId::new(9999), ret.clone()),
         ];
-        for target in ["aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "aarch64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"] {
+        for target in ["aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
             let triple = Triple::parse(target).unwrap();
             for (id, cf) in &bad_cases {
                 let r = std::panic::catch_unwind(|| crate::write_object(&triple, d, &[(*id, cf.clone())], &ObjectOptions::default()));
@@ -1716,10 +1716,8 @@ data @cells local data align 8 = "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\
             }).collect();
             assert_eq!(relocs, [(0, "optional_fn", 0), (8, "optional_data", 0)]);
         }
-        for target in ["aarch64-apple-darwin", "aarch64-pc-windows-msvc"] {
-            let err = crate::write_object(&Triple::parse(target).unwrap(), &m.decls, &[], &ObjectOptions::default()).unwrap_err();
-            assert!(err.0.contains("weak imports require ELF"));
-        }
+        let err = crate::write_object(&Triple::parse("aarch64-apple-darwin").unwrap(), &m.decls, &[], &ObjectOptions::default()).unwrap_err();
+        assert!(err.0.contains("weak imports require ELF"));
     }
 
     /// x86-64: relocation types (the 32-bit fields are relative to the end
@@ -2604,11 +2602,11 @@ block0:
     fn x86_64_dwarf_cfi_emits_eh_frame_fde() {
         let m = forge_ir::parse::parse_module(
             r#"
-func @win_plain() win64cc export {
+func @plain() export {
 block0:
   return
 }
-func @win_lsda() win64cc export {
+func @with_lsda() export {
 block0:
   return
 }
@@ -2618,7 +2616,7 @@ block0:
         let cfi = vec![0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x41, 0x84, 3, 0x41, 0x85, 4];
         let funcs = vec![
             (
-                m.decls.func_by_name("win_plain").unwrap(),
+                m.decls.func_by_name("plain").unwrap(),
                 CompiledFunction {
                     code: vec![0x55, 0x48, 0x89, 0xe5, 0x56, 0x57, 0x5f, 0x5e, 0x5d, 0xc3],
                     relocs: vec![],
@@ -2631,7 +2629,7 @@ block0:
                 },
             ),
             (
-                m.decls.func_by_name("win_lsda").unwrap(),
+                m.decls.func_by_name("with_lsda").unwrap(),
                 CompiledFunction {
                     code: vec![0x55, 0x48, 0x89, 0xe5, 0x56, 0x57, 0x5f, 0x5e, 0x5d, 0xc3],
                     relocs: vec![],

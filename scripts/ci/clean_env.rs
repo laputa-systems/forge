@@ -44,16 +44,7 @@ fn main() {
     exit(127);
 }
 
-#[cfg(unix)]
 fn run(cmd: &mut Command) -> std::io::Error {
     use std::os::unix::process::CommandExt;
     cmd.exec()
-}
-
-#[cfg(not(unix))]
-fn run(cmd: &mut Command) -> std::io::Error {
-    match cmd.status() {
-        Ok(status) => exit(status.code().unwrap_or(1)),
-        Err(error) => error,
-    }
 }

@@ -12,7 +12,6 @@ unsafe extern "C" {
     fn c_call_rust_m256i(a: __m256i, b: __m256i) -> __m256i;
 }
 
-#[cfg(not(target_os = "windows"))]
 unsafe extern "sysv64" {
     fn c_sysv_10_m256(
         v0: __m256, v1: __m256, v2: __m256, v3: __m256,
@@ -24,15 +23,6 @@ unsafe extern "sysv64" {
         v4: __m256, v5: __m256, v6: __m256, v7: __m256,
         v8: __m256, v9: __m256, scale: i64,
     ) -> __m256;
-}
-
-unsafe extern "win64" {
-    fn c_win64_m256(a: __m256, b: __m256, c: __m256, d: __m256, e: __m256) -> __m256;
-    fn c_win64_m256d(a: __m256d, b: __m256d) -> __m256d;
-    fn c_win64_m256i(a: __m256i, b: __m256i) -> __m256i;
-    fn c_win64_call_rust(a: __m256, b: __m256, c: __m256, d: __m256, e: __m256) -> __m256;
-    fn c_win64_call_rust_d(a: __m256d, b: __m256d) -> __m256d;
-    fn c_win64_call_rust_i(a: __m256i, b: __m256i) -> __m256i;
 }
 
 #[unsafe(no_mangle)]
@@ -69,27 +59,6 @@ pub extern "sysv64" fn rust_sysv_10_m256(
     }
 }
 
-#[unsafe(no_mangle)]
-#[inline(never)]
-pub extern "win64" fn rust_win64_m256(a: __m256, b: __m256, c: __m256, d: __m256, e: __m256) -> __m256 {
-    unsafe {
-        let ab = _mm256_fmadd_ps(a, b, c);
-        _mm256_add_ps(ab, _mm256_sub_ps(d, e))
-    }
-}
-
-#[unsafe(no_mangle)]
-#[inline(never)]
-pub extern "win64" fn rust_win64_m256d(a: __m256d, b: __m256d) -> __m256d {
-    unsafe { _mm256_fmadd_pd(a, b, _mm256_set1_pd(3.5)) }
-}
-
-#[unsafe(no_mangle)]
-#[inline(never)]
-pub extern "win64" fn rust_win64_m256i(a: __m256i, b: __m256i) -> __m256i {
-    unsafe { _mm256_add_epi32(a, b) }
-}
-
 fn to_f32s(v: __m256) -> [f32; 8] {
     let mut out = [0.0f32; 8];
     unsafe { _mm256_storeu_ps(out.as_mut_ptr(), v) };
@@ -113,8 +82,6 @@ fn main() {
         let a = _mm256_setr_ps(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
         let b = _mm256_setr_ps(2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);
         let c = _mm256_setr_ps(0.5, -0.5, 1.5, -1.5, 2.5, -2.5, 3.5, -3.5);
-        let d = _mm256_setr_ps(10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0);
-        let e = _mm256_setr_ps(1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0);
 
         let da = _mm256_setr_pd(1.5, -2.5, 3.5, -4.5);
         let db = _mm256_setr_pd(4.0, 2.0, -2.0, 0.5);
@@ -139,7 +106,6 @@ fn main() {
         assert_eq!(to_i32s(c_call_rust_m256i(ia, ib)), [18, 25, 40, 43, 62, 61, 84, 79]);
 
         // 2. Explicit SysV64 ABI: 10 __m256 args (8 regs + 2 32B-aligned stack args)
-        #[cfg(not(target_os = "windows"))]
         let sysv_val = {
             let v0 = _mm256_set1_ps(1.0);
             let v1 = _mm256_set1_ps(2.0);
@@ -157,20 +123,6 @@ fn main() {
             assert_eq!(sysv_r, [165.0; 8]);
             sysv_c[0]
         };
-        #[cfg(target_os = "windows")]
-        let sysv_val = 165.0f32;
-
-        // 3. Explicit Win64 ABI (ms_abi): 5 __m256 args (4 reg ptrs + 1 stack ptr), YMM0 return
-        let win_c = to_f32s(c_win64_m256(a, b, c, d, e));
-        let win_r = to_f32s(c_win64_call_rust(a, b, c, d, e));
-        assert_eq!(win_c, win_r);
-        let win_cd = to_f64s(c_win64_m256d(da, db));
-        let win_rd = to_f64s(c_win64_call_rust_d(da, db));
-        assert_eq!(win_cd, win_rd);
-        let win_ci = to_i32s(c_win64_m256i(ia, ib));
-        let win_ri = to_i32s(c_win64_call_rust_i(ia, ib));
-        assert_eq!(win_ci, win_ri);
-
-        println!("avx2_clang_interop: OK c={r_c_ps:?} sysv={sysv_val} win={win_c:?}");
+        println!("avx2_clang_interop: OK c={r_c_ps:?} sysv={sysv_val}");
     }
 }

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Bidirectional clang -mavx2 -mfma <-> Rust (Forge vs LLVM) ABI interop test
-# for __m256 / __m256d / __m256i across extern "C", "sysv64", and "win64".
+# for __m256 / __m256d / __m256i across extern "C" and "sysv64".
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOOLCHAIN=${FORGE_TOOLCHAIN:-$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")}

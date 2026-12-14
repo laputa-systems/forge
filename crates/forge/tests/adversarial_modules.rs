@@ -39,7 +39,7 @@ fn next(state: &mut u64) -> u64 {
 fn decoded_modules_compile_or_fail_cleanly() {
     let m = parse_module(SAMPLE).unwrap();
     let wire = sidecar::encode_wire_module(&m).unwrap();
-    let triples = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-unknown-linux-gnu"];
+    let triples = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
     let mut state = 0x0bad_5eed_u64;
     let (mut decoded, mut compiled) = (0, 0);
     let scale: usize = std::env::var("FORGE_FUZZ_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1);

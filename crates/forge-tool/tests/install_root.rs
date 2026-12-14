@@ -16,7 +16,7 @@ fn an_inline_install_table_selects_the_install_root() {
         .env("CARGO_HOME", dir.join("cargo-home")).env_remove("CARGO_INSTALL_ROOT")
         .env("CARGO_TARGET_DIR", dir.join("target")).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let bin = dir.join("installed/bin").join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let bin = dir.join("installed/bin").join("app");
     let installed = bin.is_file() && dir.join("installed/.crates2.json").is_file();
     let in_cargo_home = dir.join("cargo-home/.crates2.json").exists();
     fs::remove_dir_all(dir).unwrap();

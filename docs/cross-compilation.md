@@ -22,16 +22,7 @@ rustup target add --toolchain nightly-2026-11-13 <triple>
 | `wasm32-wasip1-threads` | — | `panic = "abort"`. Threads over a shared memory (see [WebAssembly](#webassembly)) |
 | `wasm32-wasip2` | `wasip2` | `panic = "abort"`. The output is a component (see [WASI 0.2 components](#wasi-02-components)) |
 
-That is nine targets. Two more are **experimental** and need `FORGE_EXPERIMENTAL_WINDOWS=1`:
-
-| Target | Short name | What else you need |
-|---|---|---|
-| `x86_64-pc-windows-msvc` | `windows-x64`, `windows-msvc`, `windows` | Windows SDK import libraries when cross-linking |
-| `x86_64-pc-windows-gnu` | `windows-gnu` | A MinGW-w64 toolchain |
-
-The backend can also compile `aarch64-pc-windows-msvc` behind the same flag, through plain Cargo with `-Zcodegen-backend` (`forge` does not route it). Panic unwinding is not supported there yet. Details: [Engineering notes → Windows ARM64 MSVC](engineering-notes.md#windows-arm64-msvc).
-
-`macos` is `macos-arm64`. Short names without an architecture use the host's: `linux` / `linux-musl`, `linux-gnu`, and `host`. `all-desktop` expands to `macos-arm64`, `linux-x64`, `linux-arm64` and `windows-x64`.
+`macos` is `macos-arm64`. Short names without an architecture use the host's: `linux` / `linux-musl`, `linux-gnu`, and `host`. `all-desktop` expands to `macos-arm64`, `linux-x64` and `linux-arm64`.
 
 During cross-compilation, build scripts and proc-macros (and their dependencies) are compiled for the host, because they run inside the compiler: build scripts with LLVM, proc-macros and their dependencies with Forge on macOS and Linux glibc hosts (with LLVM elsewhere, or with `--no-host-macros`).
 
@@ -54,15 +45,6 @@ forge build --release --target aarch64-unknown-linux-gnu
 ```
 
 On a Linux host, these are native targets and need nothing else. x86-64 code needs an x86-64-v2 CPU (SSE4.2, POPCNT).
-
-## Windows
-
-Set `FORGE_EXPERIMENTAL_WINDOWS=1` for both x64 targets.
-
-- **`x86_64-pc-windows-msvc`**: when you cross-link from macOS or Linux without an explicit `-Clinker`, `forge` passes `-Clinker=rust-lld` (`lld-link` flavor). Linking still needs the Windows SDK's import libraries, as any cross-link to MSVC does. `panic=unwind` uses MSVC C++ EH (`__CxxFrameHandler3` funclets), like rustc+LLVM.
-- **`x86_64-pc-windows-gnu`**: needs MinGW-w64. `panic=unwind` works (SEH with the MinGW personality). This target can also **host** Forge: `forge.exe` and `rustc_codegen_forge.dll` run on Windows x64.
-
-Windows host setup, packaging and test scripts are in [Engineering notes → Windows x64 GNU](engineering-notes.md#windows-x64-gnu).
 
 ## WebAssembly
 
@@ -174,7 +156,7 @@ RUSTFLAGS="-Cpanic=unwind -Ctarget-feature=+exception-handling" \
 ```sh
 forge cross linux-musl                     # forge build --target <host-arch>-unknown-linux-musl
 forge cross wasm32 check
-forge cross windows-x64 build --release
+forge cross linux-x64 build --release
 ```
 
 Runs any Cargo command with `--target`, using the short names above. Without a target, it behaves like `forge dist`.
@@ -194,7 +176,7 @@ forge dist: demo 1.2.3 (profile release) -> /work/demo/dist
   checksums: /work/demo/dist/SHA256SUMS
 ```
 
-- **Artifacts:** `<name>-<version>-<triple>.tar.gz`, `.zip` for Windows, and a bare `<bin>-<version>-<triple>.wasm` for WebAssembly. Binaries are stripped copies, and the target directory keeps the originals.
+- **Artifacts:** `<name>-<version>-<triple>.tar.gz`, and a bare `<bin>-<version>-<triple>.wasm` for WebAssembly. Binaries are stripped copies, and the target directory keeps the originals.
 - **`SHA256SUMS`** is always written and works with `sha256sum -c` and `shasum -a 256 -c`. It keeps lines from earlier runs whose files still exist, so you can build targets one machine at a time. `--checksums` also writes `<artifact>.sha256` files.
 - **Reproducible:** `forge` writes the archives itself, with no `tar` or `zip` needed. Entries are in a fixed order with no owner and one timestamp (`SOURCE_DATE_EPOCH`, otherwise 2006-07-24). The same binaries always produce the same checksums.
 - **Safe output:** artifacts are written under a temporary name and renamed into place. A symlink in the output directory is replaced, never written through. Concurrent runs that share an output directory take turns (`.SHA256SUMS.lock`).

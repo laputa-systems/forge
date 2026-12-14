@@ -164,12 +164,7 @@ block_exit:
 }
 
 #[test]
-fn windows_arm64_and_entry_slot_skip_shrink_wrapping() {
-    // Windows ARM64 SEH requires prologue at offset 0.
-    let (_, _, win_cf) = compile(EARLY_RET_IR, "aarch64-pc-windows-msvc");
-    assert!(matches!(win_cf.unwind, UnwindInfo::WindowsArm64 { .. }), "got {:?}", win_cf.unwind);
-    assert!(is_prologue_stp(words(&win_cf)[0]), "Win64 ARM64 must keep prologue at offset 0");
-
+fn an_entry_stack_slot_skips_shrink_wrapping() {
     // Entry touching a stack slot must not shrink-wrap.
     let slot_ir = r#"
 decl @slow(i64) -> i64 import

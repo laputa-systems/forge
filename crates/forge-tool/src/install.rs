@@ -571,8 +571,7 @@ fn shown(key: &str) -> String {
     }
 }
 
-/// The file path of the path part of a `file://` URL: `%20` is a space,
-/// and on Windows `/C:/dir` is `C:\dir`.
+/// The file path of the path part of a `file://` URL: `%20` is a space.
 fn url_path(path: &str) -> String {
     let mut bytes = Vec::with_capacity(path.len());
     let mut rest = path.as_bytes();
@@ -592,11 +591,7 @@ fn url_path(path: &str) -> String {
             }
         }
     }
-    let path = String::from_utf8_lossy(&bytes).into_owned();
-    match path.strip_prefix('/').filter(|p| cfg!(windows) && p.as_bytes().get(1) == Some(&b':')) {
-        Some(drive) => drive.replace('/', "\\"),
-        None => path,
-    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 struct BuiltBinary {
@@ -878,13 +873,13 @@ mod tests {
         assert_eq!(p.path, Path::new("app"));
         assert_eq!(p.root.as_deref(), Some(Path::new("/r")));
         assert_eq!(
-            p.build.join(" ").replace(std::path::MAIN_SEPARATOR, "/"),
+            p.build.join(" "),
             "build --target=aarch64-apple-darwin --features=a,b --features=c --bin=x --jobs=4 -q --release --manifest-path=app/Cargo.toml --message-format=json-render-diagnostics"
         );
         assert!(p.force && !p.no_track && p.profile == "release");
         assert_eq!(p.features.iter().map(String::as_str).collect::<Vec<_>>(), ["a", "b", "c"]);
         let p = plan("install --path=. --debug --no-track").unwrap();
-        assert_eq!(p.build.join(" ").replace(std::path::MAIN_SEPARATOR, "/"), "build --profile=dev --bins --manifest-path=./Cargo.toml --message-format=json-render-diagnostics");
+        assert_eq!(p.build.join(" "), "build --profile=dev --bins --manifest-path=./Cargo.toml --message-format=json-render-diagnostics");
         assert!(p.no_track);
         for flags in ["--bins --bin x", "--bin x --bins", "--bins --bins --bin x"] {
             let p = plan(&format!("install --path app {flags}")).unwrap();
@@ -928,8 +923,6 @@ mod tests {
         // As cargo shows it: the file path, not the URL's spelling of it.
         assert_eq!(shown("app 1.2.3 (path+file:///x/my%20dir%2525)"), "app v1.2.3 (/x/my dir%25)");
         assert_eq!(shown("app 1.2.3 (path+file:///x/100%zz%+1)"), "app v1.2.3 (/x/100%zz%+1)");
-        let drive = shown("app 1.2.3 (path+file:///C:/my%20dir/app)");
-        assert_eq!(drive, if cfg!(windows) { r"app v1.2.3 (C:\my dir\app)" } else { "app v1.2.3 (/C:/my dir/app)" });
     }
 
     #[test]
@@ -941,7 +934,6 @@ mod tests {
         for name in ["alpha", "beta"] {
             fs::write(project.join(format!("src/bin/{name}.rs")), "fn main() {}").unwrap();
         }
-        #[cfg(unix)]
         let project = {
             let link = tmp.path().join("linked");
             std::os::unix::fs::symlink(project, &link).unwrap();
@@ -1152,7 +1144,7 @@ mod tests {
         let bins: BTreeSet<String> = ["app".to_string()].into();
         let info = Json::parse(r#"{"bins":["app"]}"#).unwrap();
         assert_eq!(t.record("app 2.0.0 (path+file:///x/app)", &bins, info, &["app 1.0.0 (path+file:///x/app)".to_string()], &bins), ["ok"]);
-        assert!(is_file_name("rg") && is_file_name("rg.exe"));
+        assert!(is_file_name("rg") && is_file_name("rg.sh"));
         for bad in ["", ".", "..", "../x", "a/b", "/x", "a/"] {
             assert!(!is_file_name(bad), "{bad}");
         }
@@ -1212,7 +1204,6 @@ mod tests {
         assert_eq!(plain.cargo.last().unwrap(), "--locked");
     }
 
-    #[cfg(unix)]
     #[test]
     fn config_above_a_directory_link_is_visible() {
         let tmp = crate::private_tmp::PrivateDir::new("install-link").unwrap();

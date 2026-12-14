@@ -2,7 +2,6 @@
 //! test run in its own process.
 //!
 //! Compiles with LLVM, or with the plugin `FORGE_BACKEND` names.
-#![cfg(unix)]
 
 use std::fs;
 use std::path::PathBuf;

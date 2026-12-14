@@ -1805,33 +1805,6 @@ fn encodings_match_the_assembler() {
     check("main", &cases());
 }
 
-#[test]
-fn win64_return_pc_stays_outside_the_epilogue() {
-    // Taking a stack address prevents the final call from becoming a tail jump.
-    let ir = r#"
-decl @use(ptr) import
-decl @step() import
-func @calls() export {
-  ss0 = slot 8 align 8
-block0:
-  p = stack_addr ss0
-  call @use(p)
-  call @step()
-  return
-}
-"#;
-    let module = forge_ir::parse::parse_module(ir).unwrap();
-    let isa = forge_x86_64::isa(forge_codegen::Triple::parse("x86_64-pc-windows-gnu").unwrap());
-    let id = module.decls.func_by_name("calls").unwrap();
-    let body = module.bodies[id.index()].as_ref().unwrap();
-    let code = isa.compile_function(&module.decls, body, &mut Default::default()).unwrap();
-    let return_pcs: Vec<_> = code.relocs.iter()
-        .filter(|r| r.kind == forge_codegen::RelocKind::X86CallPc32)
-        .map(|r| code.code[r.offset as usize + 4])
-        .collect();
-    assert_eq!(return_pcs, [0xe8, 0x90]);
-}
-
 fn compile(ir: &str, triple: &str) -> forge_codegen::CompiledFunction {
     let module = forge_ir::parse::parse_module(ir).unwrap();
     forge_ir::verify::verify_module(&module).unwrap();
@@ -1841,8 +1814,6 @@ fn compile(ir: &str, triple: &str) -> forge_codegen::CompiledFunction {
 }
 
 const SYSV: &str = "x86_64-unknown-linux-gnu";
-const WIN64: &str = "x86_64-pc-windows-gnu";
-const WIN64_MSVC: &str = "x86_64-pc-windows-msvc";
 
 #[test]
 fn shifts_drop_only_masks_preserving_all_count_bits() {
@@ -1926,44 +1897,6 @@ block0(x: i64, y: i64, n: i64):
 }
 
 #[test]
-fn cold_win64_return_jumps_to_the_start_of_the_complete_epilogue() {
-    let ir = r#"
-decl @use(ptr) import
-func @f(i64) -> i32 export {
-  ss0 = slot 8 align 8
-block0(n: i64):
-  p = stack_addr ss0
-  brif n, block1, block2
-block1:
-  call @use(p)
-  x = iconst.i32 1
-  return x
-block2: cold
-  call @use(p)
-  y = iconst.i32 2
-  return y
-}
-"#;
-    let f = compile(ir, WIN64);
-    let forge_codegen::UnwindInfo::WindowsX64 { record, code_len, .. } = f.unwind else { panic!("missing SEH") };
-    assert_eq!(code_len as usize, f.code.len());
-    assert_eq!(record[0], 1);
-    let prologue_end = usize::from(record[1]);
-    assert_eq!(&f.code[prologue_end - 4..prologue_end - 1], [0x48, 0x83, 0xec]); // sub rsp,imm8
-    let locals = f.code[prologue_end - 1];
-    assert_eq!(&record[4..8], [record[1], ((locals / 8 - 1) << 4) | 2, 1, 0x50]);
-    let pcs: Vec<_> = f.relocs.iter().filter(|r| r.kind == forge_codegen::RelocKind::X86CallPc32)
-        .map(|r| f.code[r.offset as usize + 4]).collect();
-    assert_eq!(pcs, [0x90, 0x90]);
-    let restore = [0x48, 0x83, 0xc4, locals, 0x5d, 0xc3];
-    let exits: Vec<_> = f.code.windows(restore.len()).enumerate().filter(|(_, w)| *w == restore).map(|(i, _)| i).collect();
-    assert_eq!(exits.len(), 1, "{:02x?}", f.code);
-    assert_eq!(f.code[f.code.len() - 2], 0xeb);
-    let target = f.code.len() as isize + isize::from(*f.code.last().unwrap() as i8);
-    assert_eq!(target, exits[0] as isize);
-}
-
-#[test]
 fn products_and_tests_read_single_use_loads() {
     let product = |ty: &str, body: &str| compile(&format!("func @f(ptr, {ty}) -> {ty} export {{\nblock0(p: ptr, y: {ty}):\n{body}\n return r\n}}"), SYSV).code;
     // mov rax, rsi; imul rax, [rdi + 8]
@@ -2008,64 +1941,6 @@ fn products_and_tests_read_single_use_loads() {
 }
 
 #[test]
-fn win64_msvc_large_frame_calls_chkstk_and_emits_seh_unwind() {
-    let ir = r#"
-decl @touch(ptr) import
-func @big() -> i32 export {
-  ss0 = slot 8192 align 16
-block0:
-  p = stack_addr ss0
-  call @touch(p)
-  v = load.i32 p
-  return v
-}
-"#;
-    let msvc = compile(ir, WIN64_MSVC);
-    let gnu = compile(ir, WIN64);
-    assert!(msvc.relocs.iter().any(|r| r.target == forge_codegen::RelocTarget::LibCall(forge_codegen::LibCall::WinChkstkMsvc)));
-    assert!(!msvc.relocs.iter().any(|r| r.target == forge_codegen::RelocTarget::LibCall(forge_codegen::LibCall::WinChkstk)));
-    assert!(gnu.relocs.iter().any(|r| r.target == forge_codegen::RelocTarget::LibCall(forge_codegen::LibCall::WinChkstk)));
-    assert!(!gnu.relocs.iter().any(|r| r.target == forge_codegen::RelocTarget::LibCall(forge_codegen::LibCall::WinChkstkMsvc)));
-    let forge_codegen::UnwindInfo::WindowsX64 { record, code_len, .. } = &msvc.unwind else {
-        panic!("expected WindowsX64 unwind info");
-    };
-    assert_eq!(*code_len as usize, msvc.code.len());
-    assert_eq!(record[0], 1); // Version 1, Flags 0
-    // First unwind code is ALLOC_LARGE (opcode 1, info 0 = scaled u16).
-    assert_eq!(record[5] & 0x0f, 1);
-    let alloc_bytes = u32::from(u16::from_le_bytes([record[6], record[7]])) * 8;
-    assert!(alloc_bytes >= 8192 + 32, "expected frame >= 8224, got {alloc_bytes}");
-}
-
-#[test]
-fn win64_msvc_abi_tls_and_i128_libcall() {
-    let tls_ir = r#"
-data @tl local tls align 8 = "\07\00\00\00\00\00\00\00"
-func @read_tls() -> i64 export {
-block0:
-  p = tls_addr @tl
-  v = load.i64 p
-  return v
-}
-"#;
-    let cf = compile(tls_ir, WIN64_MSVC);
-    assert!(cf.relocs.iter().any(|r| r.target == forge_codegen::RelocTarget::LibCall(forge_codegen::LibCall::WinTlsIndex) && r.kind == forge_codegen::RelocKind::X86PcRel32));
-    assert!(cf.relocs.iter().any(|r| r.kind == forge_codegen::RelocKind::X86SecRel32));
-    // TEB.ThreadLocalStoragePointer load: mov rcx, gs:[0x58]
-    assert!(cf.code.windows(9).any(|w| w == [0x65, 0x48, 0x8b, 0x0c, 0x25, 0x58, 0, 0, 0]));
-
-    let div_ir = r#"
-func @div128(i128, i128) -> i128 export {
-block0(a: i128, b: i128):
-  q = sdiv a, b
-  return q
-}
-"#;
-    let div_cf = compile(div_ir, WIN64_MSVC);
-    assert!(div_cf.relocs.iter().any(|r| r.target == forge_codegen::RelocTarget::LibCall(forge_codegen::LibCall::Divti3) && r.kind == forge_codegen::RelocKind::X86CallPc32));
-}
-
-#[test]
 fn scalar_f16_encodings_and_baseline_sse2_lowering() {
     use forge_x86_64::emit::encode_inst;
     use forge_x86_64::regs::{RAX, RDI, xmm};
@@ -2101,16 +1976,10 @@ block0(a: f16, b: f16, d: f64, n: i32, p: ptr):
   return v
 }
 "#;
-    for triple in [
-        "x86_64-unknown-linux-gnu",
-        WIN64,
-        WIN64_MSVC,
-    ] {
-        let cf = compile(ir, triple);
-        assert!(cf.relocs.is_empty(), "{triple}: unexpected external relocations: {:?}", cf.relocs);
-        // Baseline SSE2 only: must never emit VEX-encoded F16C instructions (0xC4/0xC5).
-        assert!(!cf.code.is_empty(), "{triple}");
-    }
+    let cf = compile(ir, SYSV);
+    assert!(cf.relocs.is_empty(), "unexpected external relocations: {:?}", cf.relocs);
+    // Baseline SSE2 only: must never emit VEX-encoded F16C instructions (0xC4/0xC5).
+    assert!(!cf.code.is_empty());
 }
 
 #[test]
@@ -2150,7 +2019,7 @@ fn aesni_shani_crc32_exact_bytes_and_full_pipeline() {
     assert_eq!(encode_inst(&MInst::VAlu { op: sse::SHA256MSG2, comm: false, rd: Reg::preg(xmm(14)), rn: Reg::preg(xmm(14)), rm: Reg::preg(xmm(0)) }, false).unwrap(), [0x44, 0x0f, 0x38, 0xcd, 0xf0]);
     assert_eq!(encode_inst(&MInst::VAluImm { op: sse::SHA1RNDS4, rd: Reg::preg(xmm(10)), rn: Reg::preg(xmm(10)), rm: Reg::preg(xmm(11)), imm: 3 }, false).unwrap(), [0x45, 0x0f, 0x3a, 0xcc, 0xd3, 0x03]);
 
-    // 4. Full pipeline (lowering + regalloc + emission) across System V & Win64, including
+    // 4. Full pipeline (lowering + regalloc + emission), including
     // aliased operands and implicit xmm0 register pressure for sha256rnds2.
     let ir = r#"
 decl @__forge_x86_aesimc(v128) -> v128 import
@@ -2200,32 +2069,30 @@ block0(c0: i32, b: i8, w: i16, d: i32, q: i64):
   return c5
 }
 "#;
-    for triple in ["x86_64-unknown-linux-gnu", WIN64, WIN64_MSVC] {
-        let cf = compile(ir, triple);
-        assert!(cf.relocs.is_empty(), "{triple}: unexpected relocs: {:?}", cf.relocs);
-        for op in [
-            &[0x0f, 0x38, 0xdb][..], // aesimc
-            &[0x0f, 0x38, 0xdc],     // aesenc
-            &[0x0f, 0x38, 0xdd],     // aesenclast
-            &[0x0f, 0x38, 0xde],     // aesdec
-            &[0x0f, 0x38, 0xdf],     // aesdeclast
-            &[0x0f, 0x3a, 0xdf],     // aeskeygenassist
-            &[0x0f, 0x38, 0xc8],     // sha1nexte
-            &[0x0f, 0x38, 0xc9],     // sha1msg1
-            &[0x0f, 0x38, 0xca],     // sha1msg2
-            &[0x0f, 0x3a, 0xcc],     // sha1rnds4
-            &[0x0f, 0x38, 0xcc],     // sha256msg1
-            &[0x0f, 0x38, 0xcd],     // sha256msg2
-            &[0x0f, 0x38, 0xcb],     // sha256rnds2
-        ] {
-            assert!(cf.code.windows(op.len()).any(|w| w == op), "{triple}: missing opcode {op:02x?} in {:02x?}", cf.code);
-        }
-        let crc_cf = compile(crc_ir, triple);
-        assert!(crc_cf.relocs.is_empty(), "{triple}: unexpected crc relocs: {:?}", crc_cf.relocs);
-        assert!(crc_cf.code.windows(3).any(|w| w == [0x0f, 0x38, 0xf0]), "{triple}: missing crc32 r32, r8");
-        assert!(crc_cf.code.windows(2).any(|w| w == [0x66, 0xf2]), "{triple}: missing 66 f2 prefix for crc32 r32, r16");
-        assert!(crc_cf.code.windows(3).any(|w| w == [0x0f, 0x38, 0xf1]), "{triple}: missing crc32 r32/r64");
+    let cf = compile(ir, SYSV);
+    assert!(cf.relocs.is_empty(), "unexpected relocs: {:?}", cf.relocs);
+    for op in [
+        &[0x0f, 0x38, 0xdb][..], // aesimc
+        &[0x0f, 0x38, 0xdc],     // aesenc
+        &[0x0f, 0x38, 0xdd],     // aesenclast
+        &[0x0f, 0x38, 0xde],     // aesdec
+        &[0x0f, 0x38, 0xdf],     // aesdeclast
+        &[0x0f, 0x3a, 0xdf],     // aeskeygenassist
+        &[0x0f, 0x38, 0xc8],     // sha1nexte
+        &[0x0f, 0x38, 0xc9],     // sha1msg1
+        &[0x0f, 0x38, 0xca],     // sha1msg2
+        &[0x0f, 0x3a, 0xcc],     // sha1rnds4
+        &[0x0f, 0x38, 0xcc],     // sha256msg1
+        &[0x0f, 0x38, 0xcd],     // sha256msg2
+        &[0x0f, 0x38, 0xcb],     // sha256rnds2
+    ] {
+        assert!(cf.code.windows(op.len()).any(|w| w == op), "missing opcode {op:02x?} in {:02x?}", cf.code);
     }
+    let crc_cf = compile(crc_ir, SYSV);
+    assert!(crc_cf.relocs.is_empty(), "unexpected crc relocs: {:?}", crc_cf.relocs);
+    assert!(crc_cf.code.windows(3).any(|w| w == [0x0f, 0x38, 0xf0]), "missing crc32 r32, r8");
+    assert!(crc_cf.code.windows(2).any(|w| w == [0x66, 0xf2]), "missing 66 f2 prefix for crc32 r32, r16");
+    assert!(crc_cf.code.windows(3).any(|w| w == [0x0f, 0x38, 0xf1]), "missing crc32 r32/r64");
 }
 
 #[test]
@@ -2292,7 +2159,7 @@ fn bmi_ssse3_sse41_exact_bytes_and_full_pipeline() {
     assert_eq!(encode_inst(&MInst::VAluImm { op: sse::DPPD, rd: Reg::preg(xmm(14)), rn: Reg::preg(xmm(14)), rm: Reg::preg(xmm(15)), imm: 0x33 }, false).unwrap(), [0x66, 0x45, 0x0f, 0x3a, 0x41, 0xf7, 0x33]);
     assert_eq!(encode_inst(&MInst::VAluImm { op: sse::MPSADBW, rd: Reg::preg(xmm(1)), rn: Reg::preg(xmm(1)), rm: Reg::preg(xmm(9)), imm: 0x07 }, false).unwrap(), [0x66, 0x41, 0x0f, 0x3a, 0x42, 0xc9, 0x07]);
 
-    // Full pipeline (lowering + regalloc + emission) across System V & Win64.
+    // Full pipeline (lowering + regalloc + emission).
     let bmi_ir = r#"
 decl @__forge_x86_bextr_32(i32, i32) -> i32 import
 decl @__forge_x86_bextr_64(i64, i64) -> i64 import
@@ -2352,32 +2219,30 @@ block0(a: v128, b: v128):
   return r14
 }
 "#;
-    for triple in ["x86_64-unknown-linux-gnu", WIN64, WIN64_MSVC] {
-        let bmi_cf = compile(bmi_ir, triple);
-        assert!(bmi_cf.relocs.is_empty(), "{triple}: unexpected bmi relocs: {:?}", bmi_cf.relocs);
-        assert!(bmi_cf.code.iter().filter(|&&b| b == 0xc4).count() >= 8, "{triple}: expected 8 VEX instructions in {:02x?}", bmi_cf.code);
+    let bmi_cf = compile(bmi_ir, SYSV);
+    assert!(bmi_cf.relocs.is_empty(), "unexpected bmi relocs: {:?}", bmi_cf.relocs);
+    assert!(bmi_cf.code.iter().filter(|&&b| b == 0xc4).count() >= 8, "expected 8 VEX instructions in {:02x?}", bmi_cf.code);
 
-        let simd_cf = compile(simd_ir, triple);
-        assert!(simd_cf.relocs.is_empty(), "{triple}: unexpected simd relocs: {:?}", simd_cf.relocs);
-        for op in [
-            &[0x0f, 0x38, 0x08][..], // psignb
-            &[0x0f, 0x38, 0x09],     // psignw
-            &[0x0f, 0x38, 0x0a],     // psignd
-            &[0x0f, 0x38, 0x04],     // pmaddubsw
-            &[0x0f, 0x38, 0x0b],     // pmulhrsw
-            &[0x0f, 0x38, 0x2b],     // packusdw
-            &[0x0f, 0x38, 0x41],     // phminposuw
-            &[0x0f, 0x3a, 0x08],     // roundps
-            &[0x0f, 0x3a, 0x09],     // roundpd
-            &[0x0f, 0x3a, 0x0a],     // roundss
-            &[0x0f, 0x3a, 0x0b],     // roundsd
-            &[0x0f, 0x3a, 0x21],     // insertps
-            &[0x0f, 0x3a, 0x40],     // dpps
-            &[0x0f, 0x3a, 0x41],     // dppd
-            &[0x0f, 0x3a, 0x42],     // mpsadbw
-        ] {
-            assert!(simd_cf.code.windows(op.len()).any(|w| w == op), "{triple}: missing opcode {op:02x?} in {:02x?}", simd_cf.code);
-        }
+    let simd_cf = compile(simd_ir, SYSV);
+    assert!(simd_cf.relocs.is_empty(), "unexpected simd relocs: {:?}", simd_cf.relocs);
+    for op in [
+        &[0x0f, 0x38, 0x08][..], // psignb
+        &[0x0f, 0x38, 0x09],     // psignw
+        &[0x0f, 0x38, 0x0a],     // psignd
+        &[0x0f, 0x38, 0x04],     // pmaddubsw
+        &[0x0f, 0x38, 0x0b],     // pmulhrsw
+        &[0x0f, 0x38, 0x2b],     // packusdw
+        &[0x0f, 0x38, 0x41],     // phminposuw
+        &[0x0f, 0x3a, 0x08],     // roundps
+        &[0x0f, 0x3a, 0x09],     // roundpd
+        &[0x0f, 0x3a, 0x0a],     // roundss
+        &[0x0f, 0x3a, 0x0b],     // roundsd
+        &[0x0f, 0x3a, 0x21],     // insertps
+        &[0x0f, 0x3a, 0x40],     // dpps
+        &[0x0f, 0x3a, 0x41],     // dppd
+        &[0x0f, 0x3a, 0x42],     // mpsadbw
+    ] {
+        assert!(simd_cf.code.windows(op.len()).any(|w| w == op), "missing opcode {op:02x?} in {:02x?}", simd_cf.code);
     }
 }
 

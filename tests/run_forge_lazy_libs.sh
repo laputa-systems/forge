@@ -220,7 +220,7 @@ check "the host side's are not (the proc-macro links them)" "" "$(stubs $W/targe
 check "the executable runs" "$WANT" "$($D/app)"
 check "... and is the same file" "$(hash_file $T/app-eager)" "$(hash_file $D/app)"
 
-# A large rustc invocation on Windows arrives as @file while its smaller
+# A large rustc invocation arrives as @file while its smaller
 # dependencies used ordinary arguments. Rebuild only the root that way.
 echo >> "$W/app/src/main.rs"
 log=$(__CARGO_TEST_FORCE_ARGFILE=1 $FORGE build --release --target $TRIPLE -p app 2>&1)

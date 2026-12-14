@@ -234,28 +234,6 @@ pub fn hex(bytes: &[u8]) -> String {
     s
 }
 
-/// Windows CNG also accelerates large one-shot hashes on x86 processors
-/// without SHA instructions. Small key fields use the streaming hasher.
-#[cfg(windows)]
-fn system_digest(data: &[u8]) -> Option<[u8; 32]> {
-    #[link(name = "bcrypt")]
-    unsafe extern "system" {
-        fn BCryptHash(
-            algorithm: *mut std::ffi::c_void, secret: *const u8, secret_len: u32,
-            input: *const u8, input_len: u32, output: *mut u8, output_len: u32,
-        ) -> i32;
-    }
-    const BCRYPT_SHA256_ALG_HANDLE: *mut std::ffi::c_void = 0x41 as _;
-    let len = u32::try_from(data.len()).ok()?;
-    let mut digest = [0; 32];
-    // The Windows 10+ SHA-256 pseudo-handle needs no open or close. Both
-    // buffers live for the call and their lengths match the supplied sizes.
-    let status = unsafe {
-        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, data.as_ptr(), len, digest.as_mut_ptr(), 32)
-    };
-    (status >= 0).then_some(digest)
-}
-
 /// CommonCrypto is part of libSystem on macOS.
 #[cfg(target_os = "macos")]
 fn system_digest(data: &[u8]) -> Option<[u8; 32]> {
@@ -270,7 +248,7 @@ fn system_digest(data: &[u8]) -> Option<[u8; 32]> {
 }
 
 fn digest(data: &[u8]) -> [u8; 32] {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     if data.len() >= 16 * 1024 && let Some(digest) = system_digest(data) {
         return digest;
     }

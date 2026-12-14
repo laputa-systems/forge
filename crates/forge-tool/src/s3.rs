@@ -754,11 +754,7 @@ pub fn resolve_config_with_env(
             let shared_path = nonempty("AWS_SHARED_CREDENTIALS_FILE")
                 .map(PathBuf::from)
                 .or_else(|| {
-                    let home = if cfg!(windows) {
-                        nonempty("USERPROFILE").or_else(|| nonempty("HOME"))
-                    } else {
-                        nonempty("HOME")
-                    };
+                    let home = nonempty("HOME");
                     home.map(|h| PathBuf::from(h).join(".aws").join("credentials"))
                 });
             let profile = nonempty("AWS_PROFILE")
@@ -1717,7 +1713,6 @@ pub fn trip_breaker(session: Option<&Path>, reason: &str) -> bool {
     let path = breaker_file(s);
     let mut opts = fs::File::options();
     opts.write(true).create_new(true);
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     match opts.open(&path) {
         Ok(mut f) => {
@@ -2306,20 +2301,14 @@ timeout_secs = 45
         let dir = std::env::temp_dir().join(format!("forge-s3-active-cfg-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         let cfg_path = dir.join("config.toml");
 
         let write_cfg = |content: &str, mode: u32| {
             fs::write(&cfg_path, content).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&cfg_path, fs::Permissions::from_mode(mode)).unwrap();
-            }
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&cfg_path, fs::Permissions::from_mode(mode)).unwrap();
             let _ = mode;
         };
 
@@ -2335,11 +2324,8 @@ timeout_secs = 45
         );
 
         // 3. Untrusted config.toml permissions (0666 on Unix) with no env bucket -> Ok(None).
-        #[cfg(unix)]
-        {
-            write_cfg("[store]\npath = \"/tmp/store\"\n", 0o666);
-            assert!(resolve_active_config_with_env(&dir, |_| None).unwrap().is_none());
-        }
+        write_cfg("[store]\npath = \"/tmp/store\"\n", 0o666);
+        assert!(resolve_active_config_with_env(&dir, |_| None).unwrap().is_none());
 
         // 4. Present AND invalid `[store.s3]` still returns Err (even alongside bad `[store]`).
         write_cfg(

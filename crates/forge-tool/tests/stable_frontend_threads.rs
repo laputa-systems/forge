@@ -8,7 +8,6 @@
 //! Needs a stable toolchain and the plugin built for it:
 //! `FORGE_STABLE_TOOLCHAIN` (say `1.100.1`, as rustup names it) and
 //! `FORGE_STABLE_BACKEND`. Without them, the tests pass without running.
-#![cfg(unix)]
 
 mod common;
 

@@ -1721,7 +1721,7 @@ fn run_wide_alloc<const N: usize>(p: &VProg, o: &RaOutput, nf: usize, seed: u64)
                 for r in clob.iter() {
                     regs[r.index()] = std::array::from_fn(|_| rng.next());
                 }
-                // Win64 preserves the low 128 bits of xmm6..15 and clobbers the rest.
+                // A call preserves the low 128 bits of a partially saved register and clobbers the rest.
                 for r in partial.iter() {
                     for w in &mut regs[r.index()][2..] {
                         *w = rng.next();

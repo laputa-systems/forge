@@ -491,10 +491,6 @@ impl<'a> P<'a> {
             sig.call_conv = CallConv::Fast;
         } else if self.eat_ident("coldcc") {
             sig.call_conv = CallConv::Cold;
-        } else if self.eat_ident("sysv64") {
-            sig.call_conv = CallConv::SysV64;
-        } else if self.eat_ident("win64cc") {
-            sig.call_conv = CallConv::Win64;
         }
         Ok(sig)
     }

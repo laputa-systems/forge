@@ -1,6 +1,5 @@
 //! End-to-end integration tests for the native S3-compatible remote build cache (L2 store).
 
-#[cfg(unix)]
 mod common;
 
 use std::collections::HashMap;
@@ -28,7 +27,6 @@ struct RecordedRequest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(unix), allow(dead_code))]
 enum ServerBehavior {
     Normal,
     /// Tamper with the decompressed bytes of every blob GET (preserving exact
@@ -101,7 +99,6 @@ impl MockS3Server {
         self.state.lock().unwrap().behavior = b;
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
     fn clear_requests(&self) {
         self.state.lock().unwrap().requests.clear();
     }
@@ -110,19 +107,16 @@ impl MockS3Server {
         self.state.lock().unwrap().requests.clone()
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
     fn object_keys(&self) -> Vec<String> {
         let mut keys: Vec<String> = self.state.lock().unwrap().objects.keys().cloned().collect();
         keys.sort();
         keys
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
     fn delete_blobs(&self) {
         self.state.lock().unwrap().objects.retain(|k, _| !k.contains("/v2/blobs/"));
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
     fn clear_objects(&self) {
         self.state.lock().unwrap().objects.clear();
     }
@@ -361,18 +355,11 @@ fn combined(out: &Output) -> String {
 
 fn write_trusted_config(home: &Path, text: &str) {
     fs::create_dir_all(home).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
     let cfg = home.join("config.toml");
     fs::write(&cfg, text).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 fn forge_cmd(home: &Path, cwd: &Path) -> Command {
@@ -578,7 +565,6 @@ fn s3_check_warns_when_the_missing_key_probe_finds_an_object() {
     assert!(!text.contains("s3:ListBucket confirmed"), "{text}");
 }
 
-#[cfg(unix)]
 mod e2e_builds {
     use super::*;
 

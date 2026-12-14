@@ -645,7 +645,6 @@ mod x86 {
 
     // ------------------------------------------------------- gathers, scatters
 
-    #[cfg(unix)]
     mod guard {
         use std::ffi::c_void;
         unsafe extern "C" {

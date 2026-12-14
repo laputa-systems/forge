@@ -172,8 +172,8 @@ reads the sources, not a build: silence a false positive with
 crates.io sparse index, cached in `$FORGE_HOME/index-cache` (`--offline`
 also reads Cargo's own index cache). Each takes `--json`.
 
-**`forge size`** (alias `forge bloat`) reads ELF (32/64-bit), Mach-O, PE/COFF
-and WebAssembly files itself and demangles Rust symbols (legacy and v0):
+**`forge size`** (alias `forge bloat`) reads ELF (32/64-bit), Mach-O and
+WebAssembly files itself and demangles Rust symbols (legacy and v0):
 sections, the largest functions (`-n 20`), or code by crate (`--crates`).
 Without a path it builds the project's binary first (`--release`, `--bin`,
 `--target`). `--save-baseline base.json` keeps every section, crate and
@@ -190,8 +190,8 @@ shares the store with the others.
 
 
 `forge watch` (in place of cargo-watch) runs `forge check`, or each `-x CMD`
-in order, when a file of the workspace changes: FSEvents on macOS, inotify
-on Linux and `ReadDirectoryChangesW` on Windows wake it up, so it uses no CPU
+in order, when a file of the workspace changes: FSEvents on macOS and inotify
+on Linux wake it up, so it uses no CPU
 while it waits, and it scans on a timer elsewhere (`--poll` forces that). Target directories, `.git`,
 editors' temporary files and what the root `.gitignore` names are ignored,
 with `-i GLOB` for more and `-w PATH` to watch something else. An edit
@@ -325,11 +325,10 @@ forge dist: demo 1.2.3 (profile release) -> /work/demo/dist
 ```
 
 * **Targets** are Rust triples or short names: `macos-arm64` (or `macos`),
-  `linux-x64` and `linux-arm64` (musl; `-gnu` for glibc), `windows-x64`
-  (`windows-msvc`), `windows-gnu`, `wasm` (`wasm32-unknown-unknown`), `wasi`
+  `linux-x64` and `linux-arm64` (musl; `-gnu` for glibc), `wasm` (`wasm32-unknown-unknown`), `wasi`
   (`wasm32-wasip1`), `wasip2` (`wasm32-wasip2`), `host`, `linux` / `linux-musl` / `linux-gnu`
   (the host's architecture) and `all-desktop` (`macos-arm64`,
-  `linux-x64`, `linux-arm64`, `windows-x64`). A name rustc does not know is
+  `linux-x64`, `linux-arm64`). A name rustc does not know is
   refused before anything is built.
 * **Each target is a plain `forge build --release --target <TRIPLE>`** of the
   package: the same target directory and store keys as a build by hand, so a
@@ -340,7 +339,7 @@ forge dist: demo 1.2.3 (profile release) -> /work/demo/dist
   its `README*` / `LICENSE*` / `COPYING*` files (the workspace's when it has
   none, and the `readme` / `license-file` the manifest names) are found with
   `cargo metadata`.
-* **Artifacts**: `<name>-<version>-<triple>.tar.gz`, `.zip` for Windows, and
+* **Artifacts**: `<name>-<version>-<triple>.tar.gz`, and
   the bare `<bin>-<version>-<triple>.wasm` for WebAssembly (`--format
   tar.gz|zip|none` decides otherwise). The binaries are copies stripped with
   the toolchain's `llvm-strip` (`--no-strip` keeps the symbols); the target
@@ -385,13 +384,11 @@ refused, and so is a file under the name of a binary or of another document
 of the archive.
 
 The toolchain needs the standard library of each target (`rustup target add
-<triple>`; the plan says which are missing), and
-`x86_64-pc-windows-msvc` from another system also needs the Windows SDK's
-import libraries, like any cross-link to MSVC.
+<triple>`; the plan says which are missing).
 
 `forge cross <TARGET> [build|check|test|run|...]` is that cargo command with
 `--target <TRIPLE>`, by the same short names: `forge cross linux-musl`,
-`forge cross wasm32 check`, `forge cross --target windows-x64 build
+`forge cross wasm32 check`, `forge cross --target linux-x64 build
 --release`. Without a target, `forge cross` is `forge dist`.
 
 ### Power and CPU use
@@ -407,11 +404,9 @@ the machine a build uses:
 | `max`, or `auto` in CI / headless Linux (incl. containers) on AC | every core | 4 | default |
 
 The power source is `pmset -g batt`'s on macOS, `/sys/class/power_supply` on
-Linux, `GetSystemPowerStatus` on Windows, and AC where that cannot be asked
+Linux, and AC where that cannot be asked
 (other systems, desktops). The performance cores are the first performance
-level on macOS, `/sys/devices/cpu_core/cpus` on Linux, and on Windows the
-logical processors of the cores in the highest efficiency class
-(`GetLogicalProcessorInformationEx`); every core where all are alike. Headless Linux means Linux (including containers) without `DISPLAY` or
+level on macOS and `/sys/devices/cpu_core/cpus` on Linux; every core where all are alike. Headless Linux means Linux (including containers) without `DISPLAY` or
 `WAYLAND_DISPLAY`, outside WSL (`WSL_DISTRO_NAME` / `WSL_INTEROP`), while on AC
 power. Utility quality of service is `/usr/sbin/taskpolicy -c utility`, when it
 exists: macOS keeps the compilers away from the performance cores' boost clocks. `forge run`, `test` and `bench`
@@ -484,7 +479,7 @@ the mode's `-j` (or yours, if it is larger), and one build never holds more
 than its own `-j`. The locks are the kernel's, and a rustc shares the
 ones of its slots: a build that crashes or is killed releases them when its
 last compiler ends, and its directory is removed by the next build after
-that. (On Windows, a compiler ends with its wrapper.) A build stopped with `^Z` is not waited for. Only compilers are
+that. A build stopped with `^Z` is not waited for. Only compilers are
 scheduled: build scripts, the C code they compile, rustdoc and tests are
 bounded by cargo alone. Extra threads need macOS or Linux; elsewhere
 only the number of rustc processes is shared. Under an inherited jobserver
@@ -581,27 +576,6 @@ CC_aarch64_apple_darwin="ccache $(xcrun --find clang)" \
 CXX_aarch64_apple_darwin="ccache $(xcrun --find clang++)" \
 CCACHE_COMPILERCHECK=content CCACHE_NODIRECT=1 FORGE_NATIVE_CACHE=0 \
 forge build --release
-```
-
-On Windows, a project using cc-rs with MinGW `gcc` and `g++` can opt in
-for that target from PowerShell. This configuration preprocesses headers on
-each build and includes the compiler driver, C and C++ frontends, and
-assembler contents in the native cache check.
-
-```powershell
-$env:CC_x86_64_pc_windows_gnu = 'ccache gcc'
-$env:CXX_x86_64_pc_windows_gnu = 'ccache g++'
-$env:CCACHE_COMPILERCHECK = 'content'
-$env:CCACHE_NODIRECT = '1'
-$helpers = @(
-    gcc -print-prog-name=cc1
-    g++ -print-prog-name=cc1plus
-    gcc -print-prog-name=as
-)
-$env:CCACHE_EXTRAFILES = ($helpers | ForEach-Object {
-    (Resolve-Path -LiteralPath $_ -ErrorAction Stop).Path
-}) -join ';'
-forge build --release --target x86_64-pc-windows-gnu
 ```
 
 `forge worktree seed [FROM]`, run in a git worktree without a target
@@ -742,7 +716,7 @@ Cross-compilation targets go to that toolchain: `rustup target add
 `pass`, `warn` or `FAIL` line per check: `forge` on `PATH`, the toolchain a
 build here gets (and the project's `rust-toolchain.toml`, when it has one),
 the plugin and whether it is that rustc's, the cache of C and C++ objects
-(`ccache` or the built-in one), and the store (on Windows, also `FORGE_EXPERIMENTAL_WINDOWS=1`). It exits with 1 when something
+(`ccache` or the built-in one), and the store. It exits with 1 when something
 failed (no plugin, one built for another rustc, no usable toolchain, a store
 that cannot be written); warnings do not count.
 
@@ -785,8 +759,7 @@ line is a `forge: warning:` that points to `forge doctor`, printed even with
 `--quiet`, and the frontend gets one thread (`-Zthreads=1`) unless
 `FORGE_THREADS` is set: a build nobody meant for LLVM does not burn the CPU
 time of the parallel frontend too. The wrapper accepts the targets listed in
-[Cross-compilation](cross-compilation.md) (the x64 Windows ones with
-`FORGE_EXPERIMENTAL_WINDOWS=1`). Per
+[Cross-compilation](cross-compilation.md). Per
 crate: build scripts (they run inside the compiler and unwind), proc-macros
 and their dependencies with `--no-host-macros` or on other hosts than macOS
 and glibc Linux, and any crate the backend cannot compile yet
@@ -987,19 +960,6 @@ replaced by placeholders in keys, dep-info and diagnostics, and the
 `OUT_DIR` of dependencies is remapped (`--remap-path-prefix`), which is what
 lets a registry crate with a build script be shared between projects.
 
-On MSVC, two more things would hold the target directory. The CodeView debug
-info of an object names the object file by its full path (`S_OBJNAME`), in
-the unit's output directory: that directory is remapped too, to
-`/forge-objects`. And the linker always writes a PDB, which names every
-object and archive it read; the DLL or executable carries the PDB's
-signature and the time of the link, so it also changes from one link to the
-next, and with it the key of every crate built against a proc-macro. A build
-script or a proc-macro that cargo builds without debug info
-(`-C strip=debuginfo`, the default) is linked with `/DEBUG:NONE /Brepro`: no
-PDB, and a timestamp derived from the content, so it links to the same bytes
-in every target directory. (A proc-macro whose dependencies are built with
-debug info is not stripped by cargo, keeps its PDB and is not stored.)
-
 **`check` and `clippy`.** A unit that only writes metadata is stored even
 when cargo asks for incremental compilation: with an empty `target/`, a
 second `forge check` or `forge clippy` takes the workspace crates from the
@@ -1085,7 +1045,7 @@ target.source-map /forge-workspace $PWD`), until it is compiled
 incrementally without `FORGE_STORE_INCREMENTAL=1`, which maps nothing (when
 `FORGE_STORE_INCREMENTAL=1` is active, warm incremental edits keep
 `-Zremap-cwd-prefix=/forge-workspace` so debug paths remain mapped under
-`/forge-workspace`). Not on Windows hosts.
+`/forge-workspace`).
 
 For a local release library, rustc regenerates checkout-specific metadata.
 If its lowered IR, target, compiler and code-generation options match, the
@@ -1099,8 +1059,7 @@ does not hit as a unit, for example one that depends on a changed crate.
 one manifest per unit. Files enter and leave it with APFS `clonefile`:
 `target/` and the store share disk blocks, copy-on-write, so neither can
 corrupt the other and a hit costs no disk space. Linux reflinks (`FICLONE`)
-and Windows ReFS block cloning (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`, on a Dev
-Drive) do the same. On other filesystems, or across volumes, it degrades to a
+do the same. On other filesystems, or across volumes, it degrades to a
 copy. On APFS, a rebuilt output that is
 byte-identical to an existing store blob can share its blocks too. Each
 worktree keeps its own Cargo fingerprints and incremental state.
@@ -2060,7 +2019,7 @@ CARGO_TARGET_DIR=target-backend-nightly ~/.cargo/bin/cargo test --release \
   -p forge-ir -p forge-opt -p forge-interp -p forge-codegen -p forge-aarch64 -p forge-object -p forge
 ```
 
-## Linux and experimental Windows targets
+## Linux targets
 
 ### Native Linux hosts
 
@@ -2181,89 +2140,15 @@ static executable (`-Ctarget-feature=+crt-static`), a panic backtrace
 through Forge frames, and a panic unwinding out of them to `main` (exit
 status 101) in a build without `-Cpanic=abort`.
 
-### Windows ARM64 MSVC
-
-`aarch64-pc-windows-msvc` writes COFF objects (COMDAT sections, `.pdata` /
-`.xdata`, TEB thread-locals, Windows variadic calls). Eight standard-library programs, including mixed C variadic
-calls, collections and multithreaded 128-bit atomics, run with identical
-output to LLVM under ARM64 Wine 10 on ARM64 Linux. The same runner passed
-all 249 enabled `forge-opt` unit tests with both backends. The target remains
-opt-in with `FORGE_EXPERIMENTAL_WINDOWS=1`.
-
-Run `scripts/windows/run.sh` with the nightly target std installed and
-the target CRT and SDK libraries available to the linker. On Windows ARM64
-the script executes each PE directly. When cross-compiling, set
-`WINDOWS_LINKER` to the target linker or a wrapper that supplies its
-library paths, and `WINDOWS_RUNNER` to an ARM64 Wine executable or
-wrapper (defaults to `wine`). The script uses the release backend from
-`target-plugin`; override its path with `FORGE_BACKEND`.
-`scripts/windows/link-check.sh` separately checks the PE and unwind
-records using stub system libraries and needs no runtime.
-
-Forge follows the Microsoft ARM64 layout for homogeneous float structs in
-variadic calls. On the tested Rust nightly, LLVM uses a different layout
-for **named** float-struct parameters of a variadic callee. A Forge caller
-can pass incorrect values to such an LLVM-built Rust function. Expose a
-fixed-signature wrapper compiled with the callee's backend, taking scalars
-or a pointer. The runtime suite exercises both wrapper forms. Unnamed float
-structs passed by Forge through `...` can be read by MSVC's `va_arg` from
-a `va_list` forwarded by an LLVM-built Rust callee.
-
-To execute the IR ABI and generated-program suites, set
-`FORGE_EXPERIMENTAL_WINDOWS=1`, `FORGE_TEST_TRIPLE=aarch64-pc-windows-msvc`, `FORGE_TEST_CC` to a Clang
-command that links Windows ARM64 C programs, and `FORGE_TEST_RUNNER` to
-the PE runner when cross-compiling. Run
-`cargo test --release -p forge --test e2e_abi --test e2e_progen`.
-Each generated case starts in a fresh process. The Windows driver records
-breakpoint and illegal-instruction exceptions as traps for comparison
-with Forge’s interpreter.
-
-The run check also reads and updates exported native DLL data through a Rust
-foreign static. Known gaps include Rust-to-Rust dynamic data linkage
-and reduced function-level garbage
-collection in objects needing more than 2^16 sections. Generated framed
-functions describe returns and tail-call epilogues in `.xdata`. The runtime
-check uses `RtlVirtualUnwind` at a return to verify the caller’s registers.
-Out-of-line AArch64 assembly uses COFF sections with SEH annotations for
-the wrapper’s frame and saved registers. The execution test looks up an
-instruction inside the assembly block with `RtlLookupFunctionEntry`.
-
-### Windows x64 GNU
-
-`x86_64-pc-windows-gnu` can host rustc's Forge backend DLL and the `forge.exe`
-Cargo frontend. It requires a MinGW-w64 GNU toolchain and an x86-64-v2 CPU.
-The port uses positional RCX/RDX/R8/R9 and XMM0–3 arguments, 32 bytes of
-caller home space and rustc's aggregate classification. AMD64 COFF files carry
-COMDATs, image-relative unwind entries, native PE TLS and DLL data imports.
-Large fixed frames call `___chkstk_ms`. Panic cleanups and catches use SEH,
-with the MinGW personality's LSDA directly after its RVA in `.xdata`.
-On eligible release executables the Cargo frontend enables automatic whole-program
-compilation. Target dependencies publish Forge IR and defer native compilation
-until a link needs it. The nightly's precompiled standard library still links
-as native code.
-
-For optimized Windows GNU executables with debug information stripped, Forge
-can link individual functions and data from the installed `std`, `core` and
-`alloc` rlibs. When building the backend DLL, the optional nightly
-`llvm-tools` component supplies `llc` to emit function and data sections
-from each rlib's own optimized bitcode. The build script packages the native
-COFF sections as separate archive members, keeping each function with its
-unwind and jump tables. The ordinary MinGW linker extracts only the members
-it needs. For example, a program that uses neither sockets nor the Windows
-profile-directory API can avoid loading WS2_32.dll and USERENV.dll at startup.
-The DLL checks the installed archive before using its packaged copy. Missing
-tools, unrecognized archive layouts, changed inputs and debug links use the
-original rlibs. Application builds use the installed rustc sysroot.
+### x86-64 wide vectors
 
 x86-64 functions with AVX, AVX2, or FMA lower 256-bit vectors directly onto
-YMM registers (`Type::V256`) with VEX encodings across Linux, macOS, and Win64,
-inserting `vzeroupper` at non-AVX call and return boundaries. Win64 functions
-save and describe the low 128 bits of any nonvolatile XMM registers they
-allocate in the unwind record. Runtime feature detection unmasks AVX, AVX2,
+YMM registers (`Type::V256`) with VEX encodings on Linux and macOS,
+inserting `vzeroupper` at non-AVX call and return boundaries. Runtime feature detection unmasks AVX, AVX2,
 FMA, VPCLMULQDQ, XSAVE/OSXSAVE and the AVX-512 group below in CPUID and
 executes native `xgetbv` without masking `XCR0`, while keeping the other
 AVX-512 features, VAES, GFNI, SHA-512 and SM3/SM4 masked identically across
-Linux, macOS, and Win64 (`FORGE_NO_V256=1` disables `Type::V256` inside
+Linux and macOS (`FORGE_NO_V256=1` disables `Type::V256` inside
 function bodies while preserving ABI boundaries).
 
 The IR also has a 512-bit vector type (`Type::V512`, with the lane shapes
@@ -2288,8 +2173,8 @@ enable (AVX512BW for byte and word lanes, AVX512DQ for `vpmullq`, the
 halves (`vextracti64x4` / `vinserti64x4`) with the AVX2 lowering. Compares
 go through `k1`, which never outlives the instruction that writes it. SysV
 passes `__m512` in `zmm0`-`zmm7` and 64-byte-aligned stack slots (a variadic
-one is an ABI error), Win64 by reference to a 64-byte-aligned copy; both
-return it in `zmm0`. `vzeroupper` follows the `ymm` rules. A function
+one is an ABI error) and
+returns it in `zmm0`. `vzeroupper` follows the `ymm` rules. A function
 without AVX512F that uses a `v512` is an `Unsupported` error on every
 target. `FORGE_NO_V512=1` has the contract of `FORGE_NO_V256=1`: no `v512`
 inside function bodies, `zmm` kept at ABI boundaries, the same program
@@ -2340,116 +2225,17 @@ build (`avx,avx2,fma,avx512` masks the extensions instead).
 code with the same program output, which tells a wrong instruction from a
 wrong dispatch path when triaging.
 
-From a native Windows GNU PowerShell, select the same nightly for the DLL and
-its clients. The November 13 nightly was used for these tests.
-
-```powershell
-$tc = 'nightly-2026-11-13-x86_64-pc-windows-gnu'
-rustup toolchain install $tc --profile minimal --component rustc-dev,rust-src,llvm-tools
-$env:RUSTUP_TOOLCHAIN = $tc
-$bin = Split-Path (rustup which --toolchain $tc rustc)
-$env:PATH = "$bin;$env:PATH"
-$env:FORGE_EXPERIMENTAL_WINDOWS = '1'
-cargo build -p rustc_codegen_forge -p forge-tool -j 16
-$env:FORGE_BACKEND = (Resolve-Path target/debug/rustc_codegen_forge.dll).Path
-.\target\debug\forge.exe "+$tc" build --manifest-path bench/realworld/Cargo.toml --release -j 16
-```
-
-For release builds, package the GNU driver and backend with detached debug
-symbols. Forge fingerprints the entire backend DLL on each Cargo invocation.
-Keeping DWARF beside the DLL reduces that read. The package includes both
-debug files and their GNU debug links for GDB. Choose a fresh output directory.
-Running `forge setup` from the package also installs both debug files.
-An MSVC build (`x86_64-pc-windows-msvc` host) needs no `objcopy`: its linker
-already keeps the debug information in `forge.pdb` and
-`rustc_codegen_forge.pdb`, which the script copies beside the two images.
-
-```powershell
-cargo build --release -p rustc_codegen_forge -p forge-tool
-.\scripts\windows\package-release.ps1 -Destination .\target\forge-dist
-$env:FORGE_BACKEND = (Resolve-Path .\target\forge-dist\rustc_codegen_forge.dll).Path
-.\target\forge-dist\forge.exe "+$tc" build --release --manifest-path bench/realworld/Cargo.toml --target x86_64-pc-windows-gnu
-```
-
-Use these commands from the checkout for differential testing. The Rust suite
-checks stdout, stderr and expected exit codes at O0 and O3. Panic messages
-normalize thread IDs and the deliberately failing libtest harness also normalizes
-elapsed time. The FFI suites link
-LLVM and Forge producers and consumers in both directions.
-
-```powershell
-.\scripts\windows\test-x64.ps1 -Suite All
-.\scripts\windows\test-x64-ffi.ps1
-.\scripts\windows\test-x64-rust-abi.ps1
-.\scripts\windows\test-x64-workloads.ps1
-```
-
-`test-x64.ps1` and `test-x64-workloads.ps1` target the host of the `rustc` on
-`PATH` (`-Target` picks one). With an MSVC toolchain they compare
-`x86_64-pc-windows-msvc` code and need no MinGW: `test-x64.ps1` skips the
-unwind suite, and the workloads build with `panic=abort` on both sides so
-Forge, not the LLVM fallback, compiles them. `test-x64-rust-abi.ps1` runs on
-either host; `test-x64-ffi.ps1` still links with GCC.
-
-To compile and test the workspace with Cargo invoking the backend directly,
-keep the bootstrap DLL in its original directory and use a separate target
-directory. The C/C++ test drivers use GCC and G++.
-
-```powershell
-$env:FORGE_TEST_TRIPLE = 'x86_64-pc-windows-gnu'
-$env:FORGE_TEST_CC = 'gcc'
-$env:FORGE_TEST_CXX = 'g++'
-$env:CARGO_ENCODED_RUSTFLAGS = "-Zcodegen-backend=$env:FORGE_BACKEND"
-cargo build --workspace --target-dir target/forge-native -j 16
-cargo test --workspace --target-dir target/forge-native -j 16
-Remove-Item Env:CARGO_ENCODED_RUSTFLAGS
-```
-
-These checks use the nightly's precompiled standard library. The optional
-`FORGE_BUILD_STD=1` build also ran an arithmetic executable on Windows. The
-frontend routes `compiler_builtins` through LLVM, and retries `proc_macro`
-with LLVM because Forge lacks scalar f16 support.
-
-### Windows x64 MSVC
-
-`x86_64-pc-windows-msvc` shares the Win64 ABI and AMD64 COFF writer (COMDAT
-sections, `.pdata` / `.xdata` unwind records, `.tls$` + `_tls_index` PE TLS,
-DLL data imports via `__imp_*`, and Win64 `i128` / `f128` / `cmpxchg16b`
-lowering) and remains opt-in with `FORGE_EXPERIMENTAL_WINDOWS=1`.
-
-Differences from `x86_64-pc-windows-gnu`:
-
-* Large fixed stack frames probe with MSVC's `__chkstk` instead of MinGW's
-  `___chkstk_ms`.
-* Framed functions emit standard `.pdata` / `.xdata` unwind info for stack
-  unwinding. `panic=unwind` uses MSVC C++ EH, as rustc+LLVM do:
-  `forge_codegen::wineh` outlines the cleanup code and catch handlers of a
-  function with unwind edges into funclets that share its frame, and the
-  x86-64 backend lays them out with a `.pdata` range each and
-  `__CxxFrameHandler3`'s `FuncInfo`. `rustc_codegen_forge` makes terminate
-  pads `catch (...)` and gives calls in cleanup code none (an exception
-  leaving a cleanup funclet terminates in the CRT), and `catch_unwind`
-  catches `rust_panic&` through a copy of std's type descriptor
-  (`__forge_eh_catch_typeinfo`).
-* When cross-linking `x86_64-pc-windows-msvc` from a non-Windows host without
-  an explicit `-Clinker`, `forge` passes `-Clinker=rust-lld` (`lld-link`
-  flavor).
-
 ## Unwinding
 
 `panic=unwind` works on aarch64-apple-darwin,
-aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu,
-x86_64-pc-windows-gnu and x86_64-pc-windows-msvc: `Drop` runs while a panic unwinds, `catch_unwind` / `resume_unwind` work, a panic in a destructor
+aarch64-unknown-linux-gnu and x86_64-unknown-linux-gnu: `Drop` runs while a panic unwinds, `catch_unwind` / `resume_unwind` work, a panic in a destructor
 during unwinding aborts like with LLVM, and libtest harnesses
 (`#[should_panic]`, failing tests) behave the same. `tests/run_unwind.sh`
 compares six programs with LLVM at `-Copt-level` 0 to 3 (for Linux with
 `TARGET=aarch64-unknown-linux-gnu`, linked and run in the container, or
 `FORGE_LINUX_ARCH=amd64 TARGET=x86_64-unknown-linux-gnu` in the emulated
 one); `regex-syntax`'s test suite (147 tests) gives the same output
-with both backends on these targets. On MSVC,
-`scripts/windows/test-x64.ps1 -Suite Unwind` compares the same programs
-with LLVM at O0 and O3. CI runs that suite and
-`cargo test --locked -p forge --test e2e_unwind` as separate steps.
+with both backends on these targets.
 
 How it is built:
 
@@ -2600,9 +2386,7 @@ byte buffers of 8 bytes or more.
   `return` first compares it with the guard and branches to a cold call of
   the failure handler. A protected function makes no tail calls.
 * Guard: `__stack_chk_guard` through the GOT on Darwin (both
-  architectures) and Linux AArch64, `%fs:0x28` on Linux x86-64,
-  `__security_cookie` with `__security_check_cookie` on Windows MSVC,
-  `__stack_chk_guard` on MinGW. Failure: `__stack_chk_fail`.
+  architectures) and Linux AArch64, `%fs:0x28` on Linux x86-64. Failure: `__stack_chk_fail`.
 * See `crates/forge-codegen/src/stack_protect.rs`. `tests/run_stack_protector.sh`
   builds a program with an unchecked copy into a stack buffer for each mode:
   in bounds it runs, past the buffer it aborts in `__stack_chk_fail`.
@@ -2653,7 +2437,7 @@ blocks. Branches inside the code are relative to it and move with it.
 The assembled SysV wrapper of before stays the fallback for templates that
 cannot go in place: other sections or data (`.pushsection`), `.org`,
 alignment beyond 64 bytes, symbol definitions, references to symbols that are not
-operands, symbol operands outside ELF and COFF, wide vector operands
+operands, symbol operands outside ELF, wide vector operands
 (`ymm`/`zmm`/upper AVX-512), and `may_unwind`. A template that would then
 read rsp, rbp (any width) or a rip-relative address without a symbol
 (`[rip]`, `[rip + 8]`, unlike `[rip + {sym}]`) is a compile error instead:
@@ -2700,7 +2484,7 @@ constant without a name, whose data each codegen unit names for itself.
 
 ## Not supported yet
 
-* Rust panic unwinding on Windows ARM64 MSVC. Foreign
+* Foreign
   exceptions are treated like LLVM does (cleanups run, `catch_unwind`
   aborts on them) but are untested.
 * Vectorization of float reductions (would reorder sums: Rust has no
@@ -2721,9 +2505,8 @@ constant without a name, whose data each codegen unit names for itself.
   or inlined-function records.
 * Half SIMD arithmetic. Scalar f16 and f128 arithmetic, casts, and ABI are
   supported on AArch64 and x86-64 (direct `q`/`xmm` registers on AAPCS64
-  and SysV x86-64, indirect/sret on Win64). On x86-64, half SIMD
+  and SysV x86-64). On x86-64, half SIMD
   shuffles, half-to-f32 casts, and the F16C f32-to-half intrinsics are supported.
-  Apple and Windows AArch64, Windows x64 GNU and System V x86-64 (Linux) support C-variadic definitions, including passing and copying a `va_list`; on System V x86-64 the definition spills the free argument registers to a register save area and `va_arg` follows the AMD64 ABI for integers, pointers, `f64`, `i128` and `f128`. Other targets (AArch64 Linux) support calls to variadic functions only. `extern "sysv64"` and `extern "win64"` variadic functions can be called on every x86-64 target. `--emit=llvm-ir` writes the Forge IR of each codegen unit. LTO is Forge's own
+  Apple AArch64 and System V x86-64 (Linux) support C-variadic definitions, including passing and copying a `va_list`; on System V x86-64 the definition spills the free argument registers to a register save area and `va_arg` follows the AMD64 ABI for integers, pointers, `f64`, `i128` and `f128`. Other targets (AArch64 Linux) support calls to variadic functions only. `extern "sysv64"` variadic functions can be called on every x86-64 target. `--emit=llvm-ir` writes the Forge IR of each codegen unit. LTO is Forge's own
   whole-program mode (the default of `forge` for release executables,
   `FORGE_LTO=1` elsewhere).
-* Windows Arm64 MSVC remains experimental.

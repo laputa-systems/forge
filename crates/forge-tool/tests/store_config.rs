@@ -1,7 +1,6 @@
 //! Persistent store configuration (`$FORGE_HOME/config.toml`), CLI management
 //! (`forge store config`), security boundaries, and cross-filesystem diagnostics.
 
-#[cfg(unix)]
 mod common;
 
 use std::fs;
@@ -94,12 +93,9 @@ fn store_config_cli_lifecycle_precedence_and_subcommands() {
     // 2. `forge store config set <path>` sets [store] path globally and writes 0600 config in 0700 home.
     let out = run_forge(&home, &repo_a, &["store", "config", "set", global_store.to_str().unwrap()], &[]);
     assert!(out.status.success(), "{}", combined(&out));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::symlink_metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(fs::symlink_metadata(home.join("config.toml")).unwrap().permissions().mode() & 0o777, 0o600);
-    }
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(fs::symlink_metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::symlink_metadata(home.join("config.toml")).unwrap().permissions().mode() & 0o777, 0o600);
 
     let out = run_forge(&home, &repo_a, &["store", "path"], &[]);
     assert!(out.status.success(), "{}", combined(&out));
@@ -231,7 +227,6 @@ fn repo_local_and_parent_dot_forge_config_are_completely_ignored() {
     assert!(!evil_store.exists(), "repo-local config must never cause store creation");
 }
 
-#[cfg(unix)]
 #[test]
 fn untrusted_forge_home_config_is_refused_with_warning() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -329,7 +324,6 @@ fn untrusted_forge_home_config_is_refused_with_warning() {
     assert!(stderr.contains("warning:") && stderr.contains("symbolic link"), "{stderr}");
 }
 
-#[cfg(unix)]
 #[test]
 fn cross_filesystem_warning_in_doctor_and_store_status() {
     use std::os::unix::fs::MetadataExt;
@@ -386,7 +380,6 @@ fn cross_filesystem_warning_in_doctor_and_store_status() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn build_passes_configured_project_store_and_ignores_repo_dot_forge() {
     let tmp = TempDir::new("build-store");
@@ -447,7 +440,6 @@ fn build_passes_configured_project_store_and_ignores_repo_dot_forge() {
     assert!(!evil_store.exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn exdev_session_note_printed_once_by_front_and_suppressed_by_quiet() {
     let tmp = TempDir::new("exdev-front");
@@ -600,9 +592,7 @@ fn legacy_v1_directories_are_reported_and_collected() {
     let (old, fresh) = (home.join("store/v1/blobs/ab/old"), home.join("store/v1/blobs/cd/fresh"));
     write_aged(&old, 3000, 2 * 3600);
     write_aged(&fresh, 500, 0);
-    #[cfg(unix)]
     let cached = home.join("native-cache/v1/units/ab/k1/k2");
-    #[cfg(unix)]
     write_aged(&cached, 4000, 2 * 3600);
     let status = || {
         let out = run_forge(&home, tmp.path(), &["store", "status"], &[]);
@@ -610,13 +600,12 @@ fn legacy_v1_directories_are_reported_and_collected() {
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let before = status();
-    let total = if cfg!(unix) { "7.5 kB" } else { "3.5 kB" };
+    let total = "7.5 kB";
     assert!(before.contains(&format!("legacy v1        {total} left by an older Forge")), "{before}");
 
     let gc = run_forge(&home, tmp.path(), &["store", "gc"], &[]);
     assert!(gc.status.success(), "{}", combined(&gc));
     assert!(!old.exists() && fresh.exists());
-    #[cfg(unix)]
     assert!(!cached.exists() && !home.join("native-cache/v1").exists());
     let after = status();
     assert!(after.contains("legacy v1        500 B left by an older Forge"), "{after}");
@@ -624,7 +613,6 @@ fn legacy_v1_directories_are_reported_and_collected() {
 
 /// A `rustc` and a `cargo` whose build compiled (and stored) one unit, as
 /// the wrapper logs it.
-#[cfg(unix)]
 fn fake_toolchain(dir: &Path) -> (PathBuf, PathBuf) {
     let fake_rustc = dir.join("fake-rustc");
     let fake_cargo = dir.join("fake-cargo");
@@ -642,12 +630,10 @@ fn fake_toolchain(dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 /// Records that the last automatic collection of the store started `at`.
-#[cfg(unix)]
 fn auto_gc_started(store_root: &Path, at: std::time::SystemTime) {
     fs::File::options().write(true).open(store_root.join("v2/gc.auto")).unwrap().set_modified(at).unwrap();
 }
 
-#[cfg(unix)]
 fn wait_for(what: &str, done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !done() {
@@ -659,7 +645,6 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
 /// Returns once nothing holds the lock of `file`: a collection holds the
 /// store's `gc.lock` while it removes, and an automatic one its `gc.auto`
 /// to its end.
-#[cfg(unix)]
 fn wait_unlocked(file: &Path) {
     let lock = fs::File::options().read(true).write(true).open(file).unwrap();
     lock.lock().unwrap();
@@ -669,14 +654,12 @@ fn wait_unlocked(file: &Path) {
 }
 
 /// Waits for the collection that is removing from the store to finish.
-#[cfg(unix)]
 fn gc_done(store_root: &Path) {
     wait_unlocked(&store_root.join("v2/gc.lock"));
 }
 
 /// The bytes of the files under `path`. A collection may be removing them
 /// meanwhile: what is gone by the time it is read counts for nothing.
-#[cfg(unix)]
 fn tree_bytes(path: &Path) -> u64 {
     fn unless_gone<T>(result: std::io::Result<T>) -> Option<T> {
         match result {
@@ -693,12 +676,10 @@ fn tree_bytes(path: &Path) -> u64 {
 }
 
 /// The bytes of the store's units and files.
-#[cfg(unix)]
 fn store_bytes(store_root: &Path) -> u64 {
     tree_bytes(&store_root.join("v2/units")) + tree_bytes(&store_root.join("v2/blobs"))
 }
 
-#[cfg(unix)]
 #[test]
 fn max_size_is_configured_and_enforced_in_the_background_after_builds() {
     let tmp = TempDir::new("max-size");
@@ -775,7 +756,6 @@ fn max_size_is_configured_and_enforced_in_the_background_after_builds() {
 /// first build's collection leaves it at 90%, so what the second command
 /// stores stays, and for `AUTO_GC_INTERVAL` no build collects again, even
 /// over the limit. After that, the next build does.
-#[cfg(unix)]
 #[test]
 fn back_to_back_builds_keep_their_units_below_max_size() {
     let tmp = TempDir::new("max-size-back-to-back");
@@ -825,7 +805,6 @@ fn back_to_back_builds_keep_their_units_below_max_size() {
 
 /// The counts in `forge store status` read as singulars at one: the rustc
 /// store, the remote S3 stats and the C/C++ object cache.
-#[cfg(unix)]
 #[test]
 fn store_status_counts_at_one_read_as_singulars() {
     let tmp = TempDir::new("status-counts");
@@ -847,7 +826,6 @@ fn store_status_counts_at_one_read_as_singulars() {
 
 /// The C/C++ object cache keeps its own `v2/gc.auto`: a build starts the
 /// collection when the cache is due, even though the store is not.
-#[cfg(unix)]
 #[test]
 fn a_build_collects_the_object_cache_when_only_it_is_due() {
     let tmp = TempDir::new("max-size-object-cache");

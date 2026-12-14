@@ -404,7 +404,7 @@ fn debug_info_round_trip_and_merge() {
     assert_eq!(module_to_string(&a), ta);
     let f = a.body(a.decls.func_by_name("f").unwrap()).unwrap();
     assert_eq!(f.locs.iter().map(|&l| unpack_loc(l)).collect::<Vec<_>>(), [(1, 7, 5), (1, 7, 5), (1, 9, 0)]);
-    let (dir, abs) = if cfg!(windows) { ("C:/work/b", "D:/src/x.rs") } else { ("/b", "/abs/x.rs") };
+    let (dir, abs) = ("/b", "/abs/x.rs");
     let b = parse_module(&unit(dir, "g", &["src/lib.rs", abs], 1)).unwrap();
     let c = parse_module(&unit("/a", "h", &["src/lib.rs"], 0)).unwrap();
     let m = crate::merge_modules(vec![a, b, c]);
@@ -898,17 +898,6 @@ fn stack_protector_mode_roundtrips_through_text_and_wire() {
         assert_eq!((bytes[0] >> 5) & 0x03, mode.bits());
     }
     assert!(parse_module("func @f() export {\n  stack_protector sometimes\nblock0:\n  return\n}\n").is_err());
-}
-
-#[test]
-fn win64_call_conv_round_trips_through_text_and_wire() {
-    let mut sig = Signature::new(&[Type::I64], &[Type::I32]);
-    sig.call_conv = CallConv::Win64;
-    assert!(crate::print::sig_to_string(&sig).contains("win64cc"));
-    let mut bytes = Vec::new();
-    crate::wire::write_signature(&mut crate::wire::Writer::new(&mut bytes), &sig);
-    let got = crate::wire::read_signature(&mut crate::wire::Reader::new(&bytes)).unwrap();
-    assert_eq!(got, sig);
 }
 
 #[test]

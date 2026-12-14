@@ -33,8 +33,6 @@ extern crate rustc_codegen_ssa;
 extern crate rustc_const_eval;
 extern crate rustc_data_structures;
 extern crate rustc_errors;
-#[cfg(windows)]
-extern crate rustc_fs_util;
 extern crate rustc_hir;
 extern crate rustc_index;
 extern crate rustc_lint_defs;
@@ -63,7 +61,7 @@ mod num;
 mod place;
 mod shims;
 mod simd;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod source_tests;
 mod timings;
 
@@ -131,12 +129,6 @@ pub(crate) const WASM_MEMORY_GROW: &str = "__forge_wasm_memory_grow";
 pub(crate) const WASM_MEMORY_ATOMIC_WAIT32: &str = "__forge_wasm_memory_atomic_wait32";
 pub(crate) const WASM_MEMORY_ATOMIC_WAIT64: &str = "__forge_wasm_memory_atomic_wait64";
 pub(crate) const WASM_MEMORY_ATOMIC_NOTIFY: &str = "__forge_wasm_memory_atomic_notify";
-
-/// Whether `target` uses the x86-64 Win64 ABI and COFF format (`x86_64-pc-windows-gnu`
-/// or `x86_64-pc-windows-msvc`).
-pub(crate) fn is_win64(target: &rustc_target::spec::Target) -> bool {
-    target.arch == Arch::X86_64 && target.is_like_windows
-}
 
 #[inline]
 pub(crate) fn layout_align(layout: rustc_middle::ty::layout::TyAndLayout<'_>) -> rustc_abi::Align {
@@ -424,8 +416,6 @@ impl CodegenBackend for ForgeCodegenBackend {
         let linked_drop_sidecars = lto::filter_dylib_link_exports(sess, &mut crate_info, &compiled_modules);
         lto::relink_upstream_objects(sess, &mut crate_info);
         let strip_list = strip_local_labels(sess, &mut crate_info, &compiled_modules, outputs);
-        #[cfg(forge_sectioned_std)]
-        let _sectioned = windows_std_archive(sess, &mut crate_info);
         let wasm_outputs = wasm_shrink_targets(sess, &crate_info, outputs);
         rustc_codegen_ssa::back::link::link_binary(
             sess,
@@ -578,51 +568,6 @@ fn unsupported_mitigations(opts: &rustc_session::config::Options) -> Vec<&'stati
         missing.push("-Z sanitizer");
     }
     missing
-}
-
-/// For optimized, stripped executables, use the archive prepared from the
-/// exact same sysroot at backend build time. The original rlib remains the
-/// source of types, crate metadata and native library declarations.
-#[cfg(forge_sectioned_std)]
-fn windows_std_archive(sess: &Session, info: &mut CrateInfo) -> Option<impl Drop + use<>> {
-    use rustc_middle::middle::dependency_format::Linkage;
-    use rustc_session::config::{DebugInfo, OptLevel, Strip};
-    use std::hash::Hasher;
-
-    if sess.target.llvm_target != "x86_64-pc-windows-gnu"
-        || info.crate_types != [CrateType::Executable]
-        || sess.opts.optimize == OptLevel::No
-        || sess.opts.debuginfo != DebugInfo::None
-        || sess.opts.cg.strip == Strip::None
-        || sess.opts.cg.linker_plugin_lto.enabled()
-        || sess.opts.cg.link_dead_code == Some(true)
-        || sess.opts.unstable_opts.export_executable_symbols
-    {
-        return None;
-    }
-    // Each same-toolchain archive is prepared independently. A custom-built
-    // sysroot crate can coexist with the others.
-    const ARCHIVES: &[(&str, u64, &[u8])] = include!(concat!(env!("OUT_DIR"), "/native-archives.rs"));
-    let formats = info.dependency_formats.get(&CrateType::Executable)?;
-    let dir = rustc_fs_util::TempDirBuilder::new().prefix("forge-std-").tempdir_in(std::env::temp_dir()).ok()?;
-    for &c in &info.used_crates {
-        if formats.get(c) != Some(&Linkage::Static) { continue }
-        let Some(src) = info.used_crate_source.get_mut(&c) else { continue };
-        let Some(path) = src.rlib.as_ref() else { continue };
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        let Some(&(_, id, bytes)) = ARCHIVES.iter().find(|entry| entry.0 == name) else { continue };
-        let Ok(input) = std::fs::File::open(path) else { continue };
-        // A compiler input is immutable for the duration of the link.
-        let Ok(map) = (unsafe { rustc_data_structures::memmap::Mmap::map(input) }) else { continue };
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        hash.write(&map);
-        if hash.finish() != id { continue }
-        let replacement = dir.path().join(name);
-        if std::fs::write(&replacement, bytes).is_ok() {
-            std::sync::Arc::make_mut(src).rlib = Some(replacement);
-        }
-    }
-    Some(dir)
 }
 
 /// Symbols the symbol table of an executable does not need; the linker is
@@ -1344,11 +1289,10 @@ pub(crate) fn sym_name(s: Symbol) -> String {
 /// Canonicalizes a `rustc` symbol name for Forge IR.
 ///
 /// Rust/LLVM marks verbatim object symbol names (notably `bindgen`'s
-/// `#[link_name = "\u{1}__ZN..."]` on Mach-O, `"\u{1}_ZN..."` on ELF, and
-/// `"\u{1}?..."` on Windows MSVC) with a leading `\x01` byte so the target's
+/// `#[link_name = "\u{1}__ZN..."]` on Mach-O, `"\u{1}_ZN..."` on ELF) with a leading `\x01` byte so the target's
 /// leading-underscore prefix is not applied.
 ///
-/// * On targets without a leading underscore (ELF, 64-bit COFF, Wasm), `\x01`
+/// * On targets without a leading underscore (ELF, Wasm), `\x01`
 ///   is stripped directly so `\x01foo` and `foo` unify to one IR symbol.
 /// * On Mach-O (which prepends `_` to normal symbols), `\x01_foo` unifies with
 ///   normal symbol `foo` (both emit `_foo`), while `\x01foo` without a leading
@@ -1571,9 +1515,8 @@ mod symbol_name_tests {
         assert_eq!(canonical_symbol_name_for_target("_plain_with_us", true), "_plain_with_us");
         assert_eq!(canonical_symbol_name_for_target("plain", true), "plain");
 
-        // ELF / COFF / Wasm: `\x01` is always stripped.
+        // ELF / Wasm: `\x01` is always stripped.
         assert_eq!(canonical_symbol_name_for_target("\x01_ZN7SkPaint8setColorEj", false), "_ZN7SkPaint8setColorEj");
-        assert_eq!(canonical_symbol_name_for_target("\x01?setColor@SkPaint@@QEAAXI@Z", false), "?setColor@SkPaint@@QEAAXI@Z");
         assert_eq!(canonical_symbol_name_for_target("\x01raw", false), "raw");
         assert_eq!(canonical_symbol_name_for_target("plain", false), "plain");
     }
@@ -1618,7 +1561,6 @@ mod symbol_name_tests {
     /// End-to-end Rust + C++ link test for `#[link_name = "\u{1}..."]`
     /// (functions and statics, as emitted by `bindgen` for `skia-bindings`)
     /// compiled through `rustc -Zcodegen-backend=librustc_codegen_forge`.
-    #[cfg(unix)]
     #[test]
     fn rust_x01_link_name_links_against_cpp_end_to_end() {
         use std::path::PathBuf;
@@ -1752,18 +1694,8 @@ fn main() {{
     }
 
     fn find_plugin_for_tests() -> Option<std::path::PathBuf> {
-        let ext = if cfg!(target_os = "macos") {
-            "dylib"
-        } else if cfg!(windows) {
-            "dll"
-        } else {
-            "so"
-        };
-        let lib_name = if cfg!(windows) {
-            format!("rustc_codegen_forge.{ext}")
-        } else {
-            format!("librustc_codegen_forge.{ext}")
-        };
+        let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+        let lib_name = format!("librustc_codegen_forge.{ext}");
         std::env::var_os("FORGE_BACKEND")
             .map(std::path::PathBuf::from)
             .or_else(|| {
@@ -1794,14 +1726,6 @@ fn main() {{
             .output()
             .ok()
             .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("nightly"))
-    }
-
-    fn exe_path(dir: &std::path::Path, stem: &str) -> std::path::PathBuf {
-        if cfg!(windows) {
-            dir.join(format!("{stem}.exe"))
-        } else {
-            dir.join(stem)
-        }
     }
 
     /// rustc's `tests/ui/limits/vtable.rs`: the type is too big where no
@@ -1901,7 +1825,7 @@ fn main() {
         .unwrap();
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
         for opt in ["0", "3"] {
-            let bin = exe_path(&dir.0, &format!("offset-{opt}"));
+            let bin = dir.0.join(format!("offset-{opt}"));
             let out = std::process::Command::new(&rustc)
                 .arg(format!("-Zcodegen-backend={}", plugin.display()))
                 .arg(format!("-Copt-level={opt}"))
@@ -1923,7 +1847,6 @@ fn main() {
 
     /// rustc's `tests/ui/linkage-attr/linkage-attr-does-not-panic-llvm-issue-33992.rs`:
     /// `linkonce` statics are definitions, as `linkonce` functions are.
-    #[cfg(unix)]
     #[test]
     fn linkonce_statics_are_weak_definitions() {
         let Some(plugin) = find_plugin_for_tests() else {
@@ -1931,7 +1854,7 @@ fn main() {
         };
         let dir = test_temp_dir("linkonce-static");
         let rs = dir.0.join("linkonce.rs");
-        let bin = exe_path(&dir.0, "linkonce");
+        let bin = dir.0.join("linkonce");
         std::fs::write(
             &rs,
             r#"#![feature(linkage)]
@@ -1966,7 +1889,7 @@ fn main() {
         };
         let dir = test_temp_dir("tail-call-track-caller");
         let rs = dir.0.join("become.rs");
-        let bin = exe_path(&dir.0, "become");
+        let bin = dir.0.join("become");
         std::fs::write(
             &rs,
             "#![expect(incomplete_features)]\n#![feature(explicit_tail_calls)]\nfn a(x: u32) -> u32 {\n    become b(x);\n}\n#[track_caller]\nfn b(x: u32) -> u32 {\n    x + 42\n}\nfn c(x: u32) -> u32 {\n    become a(x);\n}\nfn main() {\n    assert_eq!(c(12), 54);\n}\n",
@@ -2014,7 +1937,7 @@ fn main() {
 
     /// `tests/rust/inline_asm_goto.rs` (`label` operands, and `sym` and
     /// `const` operands that name a symbol) prints what it prints with LLVM.
-    #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn asm_label_and_symbol_operands_match_llvm_end_to_end() {
         let Some(plugin) = find_plugin_for_tests() else {
@@ -2024,7 +1947,7 @@ fn main() {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/rust/inline_asm_goto.rs");
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
         let run = |name: &str, flags: &[String]| {
-            let bin = exe_path(&dir.0, name);
+            let bin = dir.0.join(name);
             let out = std::process::Command::new(&rustc).args(flags).arg(&source).arg("-o").arg(&bin).output().unwrap();
             assert!(out.status.success(), "rustc {flags:?} failed:\n{}", String::from_utf8_lossy(&out.stderr));
             let out = std::process::Command::new(&bin).output().unwrap();
@@ -2048,7 +1971,7 @@ fn main() {
         };
         let dir = test_temp_dir("dupe-main");
         let rs = dir.0.join("dupe.rs");
-        let bin = exe_path(&dir.0, "dupe");
+        let bin = dir.0.join("dupe");
         std::fs::write(
             &rs,
             r#"
@@ -2082,7 +2005,7 @@ fn main() {
         };
         let dir = test_temp_dir("niche-transmute");
         let rs = dir.0.join("t.rs");
-        let bin = exe_path(&dir.0, "t");
+        let bin = dir.0.join("t");
         std::fs::write(
             &rs,
             r#"
@@ -2121,7 +2044,7 @@ fn main() {
         };
         let dir = test_temp_dir("anon-dedup-o0");
         let rs = dir.0.join("t.rs");
-        let bin = exe_path(&dir.0, "t");
+        let bin = dir.0.join("t");
         std::fs::write(
             &rs,
             r#"
@@ -2249,7 +2172,7 @@ pub async fn html() {
 
         // 3. `#[rustc_align(4096)]` on dyn trait methods + `asm!(..., options(may_unwind))` + const static merge.
         let run_rs = dir.0.join("runtime_fixes.rs");
-        let run_bin = exe_path(&dir.0, "runtime_fixes");
+        let run_bin = dir.0.join("runtime_fixes");
         let call_inst = if cfg!(target_arch = "aarch64") { "bl {}" } else { "call {}" };
         std::fs::write(
             &run_rs,
@@ -2317,7 +2240,7 @@ fn main() {{
         //    16 codegen units must keep distinct wrapper symbols so `nounwind` never
         //    clobbers `may_unwind` during module merging.
         let cgu_rs = dir.0.join("asm_may_unwind_cgu.rs");
-        let cgu_bin = exe_path(&dir.0, "asm_may_unwind_cgu");
+        let cgu_bin = dir.0.join("asm_may_unwind_cgu");
         let call_reg = if cfg!(target_arch = "aarch64") { "blr {0}" } else { "call {0}" };
         std::fs::write(
             &cgu_rs,
@@ -2434,7 +2357,7 @@ fn main() {
         let sidecar = dir.0.join("libaux_dep.forge-lto");
         assert!(sidecar.is_file(), "expected .forge-lto sidecar for default-bitcode rlib");
 
-        let bin = exe_path(&dir.0, "main");
+        let bin = dir.0.join("main");
         let out = clean_rustc()
             .args(["-Ccodegen-units=8", "-O", "-Clto=thin", "-Cprefer-dynamic=no"])
             .arg("-L")
@@ -2551,7 +2474,7 @@ pub unsafe fn check_bad_atomics(b: &mut bool, w: &mut Wrapper, d: &mut &'static 
 
         // 2. Runtime correctness of float `simd_rem` and integer `simd_funnel_shl` / `simd_funnel_shr`.
         let ok_rs = dir.0.join("simd_ops_ok.rs");
-        let ok_bin = exe_path(&dir.0, "simd_ops_ok");
+        let ok_bin = dir.0.join("simd_ops_ok");
         std::fs::write(
             &ok_rs,
             r#"
@@ -2602,7 +2525,7 @@ fn main() {
         }
     }
 
-    #[cfg(all(unix, forge_rustc_1_102))]
+    #[cfg(forge_rustc_1_102)]
     #[test]
     fn eii_functions_statics_and_used_compiler_strip_end_to_end() {
         let Some(plugin) = find_plugin_for_tests() else {
@@ -2616,7 +2539,7 @@ fn main() {
 
         // 1. EII: default fn, explicit override, #[track_caller], and static same-address.
         let eii_rs = dir.0.join("eii.rs");
-        let eii_bin = exe_path(&dir.0, "eii");
+        let eii_bin = dir.0.join("eii");
         std::fs::write(
             &eii_rs,
             r#"
@@ -2671,7 +2594,7 @@ fn main() {
         let eii_lib_rs = dir.0.join("eii_def_lib.rs");
         let eii_rlib = dir.0.join("libeii_def_lib.rlib");
         let eii_bin_rs = dir.0.join("eii_ov_bin.rs");
-        let eii_ov_bin = exe_path(&dir.0, "eii_ov");
+        let eii_ov_bin = dir.0.join("eii_ov");
         std::fs::write(
             &eii_lib_rs,
             r#"
@@ -2732,7 +2655,7 @@ fn main() {
 
         // 2. #[used(compiler)] + unused #[no_mangle] referencing an undefined symbol must GC-strip cleanly.
         let strip_rs = dir.0.join("strip.rs");
-        let strip_bin = exe_path(&dir.0, "strip");
+        let strip_bin = dir.0.join("strip");
         std::fs::write(
             &strip_rs,
             r#"
@@ -2783,7 +2706,7 @@ fn main() {}
         //    vectors and 4-byte masks in `simd_gather`/`simd_scatter`) across ABI
         //    boundaries at -O0 and -O2.
         let simd_rs = dir.0.join("sub8_simd.rs");
-        let simd_bin = exe_path(&dir.0, "sub8_simd");
+        let simd_bin = dir.0.join("sub8_simd");
         std::fs::write(
             &simd_rs,
             r#"
@@ -3032,7 +2955,7 @@ fn main() {
             .arg("-Cprefer-dynamic=no")
             .arg(&zero_rs)
             .arg("-o")
-            .arg(exe_path(&dir.0, "zero_simd"))
+            .arg(dir.0.join("zero_simd"))
             .output()
             .unwrap();
         assert!(!out.status.success(), "expected zero-length SIMD layout error");
@@ -3414,7 +3337,7 @@ fn main() {
             for forge_is_bin in [true, false] {
                 let tag = format!("o{opt}_{}", if forge_is_bin { "llvm_lib_forge_bin" } else { "forge_lib_llvm_bin" });
                 let rlib = dir.0.join(format!("libsimd_abi_lib_{tag}.rlib"));
-                let bin = exe_path(&dir.0, &format!("simd_abi_bin_{tag}"));
+                let bin = dir.0.join(format!("simd_abi_bin_{tag}"));
 
                 let mut lib_cmd = std::process::Command::new(&rustc);
                 if !forge_is_bin {
@@ -3475,7 +3398,7 @@ fn main() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/rust/explicit_tail_calls.rs");
         let dir = test_temp_dir("explicit-tail-calls");
         for opt in ["0", "1", "2", "3"] {
-            let bin = exe_path(&dir.0, &format!("tail_O{opt}"));
+            let bin = dir.0.join(format!("tail_O{opt}"));
             let out = std::process::Command::new(&rustc)
                 .arg(format!("-Zcodegen-backend={}", plugin.display()))
                 .arg(format!("-Copt-level={opt}"))
@@ -3554,7 +3477,7 @@ fn main() {
         .unwrap();
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
         for opt in ["0", "1", "2", "3"] {
-            let bin = exe_path(&dir.0, &format!("t_O{opt}"));
+            let bin = dir.0.join(format!("t_O{opt}"));
             let out = std::process::Command::new(&rustc)
                 .arg(format!("-Zcodegen-backend={}", plugin.display()))
                 .arg(format!("-Copt-level={opt}"))

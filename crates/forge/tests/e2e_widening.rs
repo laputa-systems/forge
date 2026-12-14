@@ -308,7 +308,7 @@ fn wasm_simd_runs_both_halves_of_the_widening_reduction() {
     assert!(sysroot.status.success());
     let sysroot = String::from_utf8(sysroot.stdout).unwrap();
     let lld = std::path::Path::new(sysroot.trim()).join("lib/rustlib").join(forge::Triple::host().text)
-        .join("bin").join(format!("rust-lld{}", std::env::consts::EXE_SUFFIX));
+        .join("bin").join("rust-lld");
     if !lld.is_file() || !Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success()) {
         eprintln!("skipping Wasm execution: rust-lld or Node is unavailable");
         return;

@@ -1,4 +1,3 @@
-// The Windows process-heap fast path is only valid for the default allocator.
 use std::alloc::{alloc_zeroed, dealloc, realloc, GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 

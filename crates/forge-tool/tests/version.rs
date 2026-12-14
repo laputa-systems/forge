@@ -3,7 +3,6 @@
 //! alone. The calls Cargo makes stay rustdoc's and rustc's: as `RUSTDOC` or
 //! as the rustc wrapper, forge hands `--version` and `-vV` to them.
 
-#[cfg(unix)]
 mod common;
 
 use std::fs;
@@ -103,7 +102,6 @@ fn version_ends_with_the_version_of_cargo() {
     assert!(rest.starts_with("cargo ") && rest.contains("\nrelease: "), "{out}");
 }
 
-#[cfg(unix)]
 fn fake(dir: &Dir, name: &str, script: &str) -> PathBuf {
     let path = dir.path(name);
     common::write_executable(&path, &format!("#!/bin/sh\n{script}\n"));
@@ -112,7 +110,6 @@ fn fake(dir: &Dir, name: &str, script: &str) -> PathBuf {
 
 /// The cargo line is cargo's own output for the same arguments, toolchain
 /// included.
-#[cfg(unix)]
 #[test]
 fn version_puts_forges_line_before_the_wrapped_cargos() {
     let dir = Dir::new("fake-cargo");
@@ -137,7 +134,6 @@ fn version_puts_forges_line_before_the_wrapped_cargos() {
 }
 
 /// A cargo that fails says why on stderr; the version is still Forge's.
-#[cfg(unix)]
 #[test]
 fn version_leaves_out_a_cargo_that_fails() {
     let dir = Dir::new("failing-cargo");
@@ -151,7 +147,6 @@ fn version_leaves_out_a_cargo_that_fails() {
 }
 
 /// Forge as Cargo's `RUSTDOC`: `--version`, `-V` and `-vV` are rustdoc's.
-#[cfg(unix)]
 #[test]
 fn rustdoc_version_questions_stay_rustdocs() {
     let dir = Dir::new("rustdoc");
@@ -166,7 +161,6 @@ fn rustdoc_version_questions_stay_rustdocs() {
 
 /// Forge as Cargo's rustc wrapper: `forge <rustc> --version` and
 /// `forge <rustc> -vV` are rustc's.
-#[cfg(unix)]
 #[test]
 fn rustc_version_questions_stay_rustcs() {
     let dir = Dir::new("rustc");

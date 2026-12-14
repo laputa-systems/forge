@@ -4,27 +4,9 @@
 
 mod common;
 
-/// Targets whose landing pads these tests run: Itanium LSDAs (the GNU x64
-/// Windows unwinder reads them through its SEH personality), and MSVC C++
-/// EH funclets.
+/// Targets whose landing pads these tests run: Itanium LSDAs.
 fn landing_pads(t: &str) -> bool {
-    (t.starts_with("aarch64") || t.starts_with("arm64") || t.starts_with("x86_64"))
-        && (!t.contains("windows") || t == "x86_64-pc-windows-gnu" || t == "x86_64-pc-windows-msvc")
-}
-
-fn msvc() -> bool {
-    common::test_triple() == "x86_64-pc-windows-msvc"
-}
-
-/// `ir` for the test target. On MSVC, `__CxxFrameHandler3` enters a catch
-/// funclet with the exception already caught and ends the catch when the
-/// funclet returns: the Itanium catch protocol (`__cxa_begin_catch` /
-/// `__cxa_end_catch`) is not called.
-fn for_target(ir: &str) -> String {
-    if !msvc() {
-        return ir.to_string();
-    }
-    ir.lines().filter(|l| !l.contains("__cxa_begin_catch") && !l.contains("__cxa_end_catch")).map(|l| format!("{l}\n")).collect()
+    t.starts_with("aarch64") || t.starts_with("arm64") || t.starts_with("x86_64")
 }
 
 #[test]
@@ -178,8 +160,6 @@ int main() {
   return 0;
 }
 "#;
-    let ir = for_target(ir);
-    let ir = ir.as_str();
     let want = "115\nnote 113\nnote 1013\n-1\nnote 113\ncaught boom\n118\n";
     assert_eq!(common::run_cpp("landingpad", ir, cpp), want);
     // Exercise scheduling across invokes without also inlining a cleanup
@@ -535,366 +515,6 @@ int main() {
     assert_eq!(out, "0 20\ncaught sw-boom 94 49\n77 91\n");
 }
 
-#[test]
-fn off_windows_win64_unwinds_and_restores_nonvolatile_registers() {
-    require_cc!();
-    let triple = forge::Triple::parse(&common::test_triple()).unwrap();
-    if triple.arch != forge_codegen::Arch::X86_64 || triple.format == forge_codegen::BinaryFormat::Coff {
-        return;
-    }
-    let ir = r#"
-unwind
-decl @thrower(i64) -> i64 import
-decl @note(i64) import nounwind
-decl @_Unwind_Resume(ptr) import cold
-decl @__cxa_begin_catch(ptr) -> ptr import nounwind
-decl @__cxa_end_catch() import nounwind
-func @win_bridge(i64, i64, i64, i64, i64) -> i64 win64cc export {
-block0(a: i64, b: i64, c: i64, d: i64, e: i64):
-  k1 = iconst.i64 3
-  k2 = iconst.i64 5
-  k3 = iconst.i64 7
-  k4 = iconst.i64 11
-  k5 = iconst.i64 13
-  k6 = iconst.i64 17
-  k7 = iconst.i64 19
-  x1 = imul a, k1
-  x2 = imul b, k2
-  x3 = imul c, k3
-  x4 = imul d, k4
-  x5 = imul e, k5
-  x6 = iadd a, k6
-  x7 = iadd b, k7
-  r = call @thrower(a)
-  s0 = iadd r, x1
-  s1 = iadd s0, x2
-  s2 = iadd s1, x3
-  s3 = iadd s2, x4
-  s4 = iadd s3, x5
-  s5 = iadd s4, x6
-  s6 = iadd s5, x7
-  return s6
-}
-func @win_cleanup(i64) -> i64 win64cc export {
-block0(v0: i64):
-  k = iconst.i64 100
-  v1 = iadd v0, k
-  v2 = call @thrower(v0)
-  invoke block1, unwind block2
-block1:
-  v3 = iadd v2, v1
-  return v3
-block2: cold
-  exc = landingpad
-  call @note(v1)
-  call @_Unwind_Resume(exc)
-  trap 1
-}
-func @win_catcher(i64, i64, i64, i64, i64) -> i64 win64cc export {
-block0(a: i64, b: i64, c: i64, d: i64, e: i64):
-  k1 = iconst.i64 10
-  k2 = iconst.i64 20
-  k3 = iconst.i64 30
-  k4 = iconst.i64 40
-  k5 = iconst.i64 50
-  k6 = iconst.i64 60
-  k7 = iconst.i64 70
-  p1 = iadd a, k1
-  p2 = iadd b, k2
-  p3 = iadd c, k3
-  p4 = iadd d, k4
-  p5 = iadd e, k5
-  p6 = iadd p1, k6
-  p7 = iadd p2, k7
-  r = call @win_bridge(a, b, c, d, e)
-  invoke block1, catch block2
-block1:
-  return r
-block2: cold
-  exc = landingpad
-  _c = call @__cxa_begin_catch(exc)
-  call @__cxa_end_catch()
-  s1 = iadd p1, p2
-  s2 = iadd s1, p3
-  s3 = iadd s2, p4
-  s4 = iadd s3, p5
-  s5 = iadd s4, p6
-  s6 = iadd s5, p7
-  return s6
-}
-"#;
-    let cpp = r#"
-#include <cstdio>
-#include <cstdint>
-#include <stdexcept>
-#include "forge-test-personality.h"
-
-extern "C" int64_t __attribute__((ms_abi)) win_bridge(int64_t, int64_t, int64_t, int64_t, int64_t);
-extern "C" int64_t __attribute__((ms_abi)) win_cleanup(int64_t);
-extern "C" int64_t __attribute__((ms_abi)) win_catcher(int64_t, int64_t, int64_t, int64_t, int64_t);
-
-extern "C" void note(int64_t v) {
-    std::printf("cleanup %lld\n", (long long)v);
-}
-
-extern "C" int64_t thrower(int64_t a) {
-    // Clobber SysV-volatile registers that Win64 callers expect preserved.
-    __asm__ volatile(
-        "xor %%esi, %%esi\n\t"
-        "xor %%edi, %%edi\n\t"
-        "pxor %%xmm6, %%xmm6\n\t"
-        "pxor %%xmm15, %%xmm15\n\t"
-        ::: "rsi", "rdi", "xmm6", "xmm15"
-    );
-    if (a == 13) throw std::runtime_error("win64-boom");
-    return a * 2;
-}
-
-__attribute__((noinline))
-static int64_t call_bridge(int64_t a) {
-    volatile int64_t keep1 = a * 7 + 3;
-    volatile int64_t keep2 = a * 11 + 5;
-    try {
-        return win_bridge(a, 2, 3, 4, 5);
-    } catch (const std::exception &e) {
-        std::printf("bridge %s %lld %lld\n", e.what(), (long long)keep1, (long long)keep2);
-        return -1;
-    }
-}
-
-__attribute__((noinline))
-static int64_t call_cleanup(int64_t a) {
-    try {
-        return win_cleanup(a);
-    } catch (const std::exception &e) {
-        std::printf("caught %s\n", e.what());
-        return -2;
-    }
-}
-
-int main() {
-    // win_bridge(5,2,3,4,5): r=10, x1=15, x2=10, x3=21, x4=44, x5=65, x6=22, x7=21 -> 208
-    std::printf("%lld\n", (long long)call_bridge(5));
-    call_bridge(13);
-    std::printf("%lld\n", (long long)call_cleanup(5));
-    call_cleanup(13);
-    // win_catcher(13,2,3,4,5): p1=23, p2=22, p3=33, p4=44, p5=55, p6=83, p7=92 -> sum = 352
-    std::printf("win_catcher %lld\n", (long long)win_catcher(13, 2, 3, 4, 5));
-    return 0;
-}
-"#;
-    let out = common::run_cpp("off_win64_unwind", ir, cpp);
-    assert_eq!(out, "208\nbridge win64-boom 94 148\n115\ncleanup 113\ncaught win64-boom\nwin_catcher 352\n");
-}
-
-/// The `TypeDescriptor` that a `catch (rust_panic&)` handler names: the
-/// `type_info` vtable, a spare word and the decorated name, here the one
-/// MSVC gives the C++ driver's `struct rust_panic`, so that the driver can
-/// throw what the handler catches.
-const MSVC_RUST_PANIC_TYPEINFO: &str = r#"
-data @??_7type_info@@6B@ import rodata align 8 = ""
-data @__forge_eh_catch_typeinfo weak rodata align 8 = "\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00.?AUrust_panic@@\00" reloc 0 @??_7type_info@@6B@
-"#;
-
-/// MSVC C++ EH: a handler that uses its exception catches `rust_panic&`
-/// (the exception object's address) and anything else with a null
-/// exception, as rustc's `catch_unwind` does. The handler continues in the
-/// parent with a value.
-#[test]
-fn msvc_catch_rust_panics_by_reference() {
-    require_cc!();
-    if !msvc() {
-        eprintln!("skipping: MSVC funclets only");
-        return;
-    }
-    let ir = format!(
-        "unwind\ndecl @thrower(i64) -> i64 import\n{MSVC_RUST_PANIC_TYPEINFO}{}",
-        r#"
-func @catcher(i64) -> i64 export {
-block0(v0: i64):
-  v1 = call @thrower(v0)
-  invoke block1, catch block2
-block1:
-  jump block3(v1)
-block2: cold
-  v2 = landingpad
-  v3 = iconst.i64 0
-  v4 = icmp eq v2, v3
-  brif v4, block4, block5
-block4: cold
-  v5 = iconst.i64 -100
-  jump block3(v5)
-block5: cold
-  v6 = load.i64 v2+8
-  jump block3(v6)
-block3(v7: i64):
-  v8 = iadd v7, v0
-  return v8
-}
-"#
-    );
-    let cpp = r#"
-#include <cstdio>
-#include <cstdint>
-#include <stdexcept>
-struct rust_panic { int64_t pad, v; };
-extern "C" int64_t catcher(int64_t);
-extern "C" int64_t thrower(int64_t a) {
-  if (a == 1) throw rust_panic{0, 42};
-  if (a == 2) throw std::runtime_error("foreign");
-  return a * 2;
-}
-int main() {
-  const int64_t as[] = {5, 1, 2, 1, 6};
-  for (int64_t a : as) std::printf("%lld\n", (long long)catcher(a));
-  return 0;
-}
-"#;
-    let want = "15\n43\n-98\n43\n18\n";
-    for (tag, opt) in [("msvc_rust0", forge::OptLevel::O0), ("msvc_rust2", forge::OptLevel::O2)] {
-        assert_eq!(common::run_lang(tag, &ir, cpp, opt, "cpp"), want, "{tag}");
-    }
-}
-
-/// MSVC C++ EH: a catch pad that a call reaches directly and another one
-/// through a cleanup (the cleanup resumes into it), so the catch funclet
-/// returns to a landing that both calls share; and a try inside a catch
-/// handler.
-#[test]
-fn msvc_catch_through_cleanups_and_inside_handlers() {
-    require_cc!();
-    if !msvc() {
-        eprintln!("skipping: MSVC funclets only");
-        return;
-    }
-    let ir = r#"
-unwind
-decl @thrower(i64) -> i64 import
-decl @note(i64) import nounwind
-decl @_Unwind_Resume(ptr) import cold
-func @chain(i64) -> i64 export noinline {
-block0(v0: i64):
-  v1 = iconst.i64 100
-  v2 = iadd v0, v1
-  v3 = call @thrower(v0)
-  invoke block1, unwind block3
-block1:
-  v4 = call @thrower(v2)
-  invoke block2, catch block4
-block2:
-  v5 = iadd v3, v4
-  return v5
-block3: cold
-  v6 = landingpad
-  call @note(v2)
-  call @_Unwind_Resume(v6)
-  invoke block5, catch block4
-block5: cold
-  trap 1
-block4: cold
-  v7 = landingpad
-  call @note(v0)
-  v8 = iadd v0, v2
-  return v8
-}
-func @nested(i64, i64) -> i64 export noinline {
-block0(v0: i64, v1: i64):
-  v2 = call @thrower(v0)
-  invoke block1, catch block2
-block1:
-  return v2
-block2: cold
-  v3 = landingpad
-  v4 = call @thrower(v1)
-  invoke block3, catch block4
-block3: cold
-  v5 = iadd v4, v0
-  return v5
-block4: cold
-  v6 = landingpad
-  call @note(v1)
-  v7 = iconst.i64 -2
-  return v7
-}
-"#;
-    let cpp = r#"
-#include <cstdio>
-#include <cstdint>
-#include <stdexcept>
-extern "C" int64_t chain(int64_t);
-extern "C" int64_t nested(int64_t, int64_t);
-extern "C" void note(int64_t v) { std::printf("note %lld\n", (long long)v); }
-extern "C" int64_t thrower(int64_t a) {
-  if (a == 13 || a == 120) throw std::runtime_error("boom");
-  return a * 2;
-}
-int main() {
-  const int64_t as[] = {5, 13, 20, 13};
-  for (int64_t a : as) std::printf("chain %lld\n", (long long)chain(a));
-  const int64_t bs[][2] = {{4, 5}, {13, 5}, {13, 13}, {13, 6}};
-  for (auto &b : bs) std::printf("nested %lld\n", (long long)nested(b[0], b[1]));
-  return 0;
-}
-"#;
-    let want = "chain 220\nnote 113\nnote 13\nchain 126\nnote 20\nchain 140\nnote 113\nnote 13\nchain 126\n\
-                nested 8\nnested 23\nnote 13\nnested -2\nnested 25\n";
-    for (tag, opt) in [("msvc_chain0", forge::OptLevel::O0), ("msvc_chain2", forge::OptLevel::O2)] {
-        assert_eq!(common::run_lang(tag, ir, cpp, opt, "cpp"), want, "{tag}");
-    }
-}
-
-/// MSVC C++ EH: a slot that only a catch funclet reads after the call, next
-/// to a slot whose address the call writes through. The parent's code alone
-/// never reads the first slot again, so the two must still not share memory.
-#[test]
-fn msvc_funclet_slots_keep_their_own_memory() {
-    require_cc!();
-    if !msvc() {
-        eprintln!("skipping: MSVC funclets only");
-        return;
-    }
-    let ir = format!(
-        "unwind\ndecl @thrower(ptr, i64) import\n{MSVC_RUST_PANIC_TYPEINFO}{}",
-        r#"
-func @keep(i64) -> i64 export noinline {
-  ss0 = slot 8 align 8
-  ss1 = slot 8 align 8
-block0(v0: i64):
-  v1 = stack_addr ss0
-  store v0, v1
-  v2 = stack_addr ss1
-  call @thrower(v2, v0)
-  invoke block1, catch block2
-block1:
-  v3 = load.i64 v2
-  return v3
-block2: cold
-  v4 = landingpad
-  v5 = load.i64 v1
-  return v5
-}
-"#
-    );
-    let cpp = r#"
-#include <cstdio>
-#include <cstdint>
-extern "C" int64_t keep(int64_t);
-extern "C" void thrower(int64_t *out, int64_t a) {
-  *out = -7;
-  if (a & 1) throw 1;
-}
-int main() {
-  const int64_t as[] = {4, 5, 11};
-  for (int64_t a : as) std::printf("%lld\n", (long long)keep(a));
-  return 0;
-}
-"#;
-    let want = "-7\n5\n11\n";
-    for (tag, opt) in [("msvc_slots0", forge::OptLevel::O0), ("msvc_slots2", forge::OptLevel::O2)] {
-        assert_eq!(common::run_lang(tag, &ir, cpp, opt, "cpp"), want, "{tag}");
-    }
-}
-
 /// `@teardown` takes the same panic path (`@fail`, which does not return)
 /// in its normal code and in the cleanup of its first call, as tokio's
 /// `CurrentThread::shutdown` does with a failed `RefCell::borrow_mut`
@@ -955,7 +575,7 @@ block10: cold
 }
 
 /// A cleanup that continues in the normal code's panic path runs it to its
-/// end (on MSVC, a copy of it in the cleanup funclet: #1199), and the
+/// end, and the
 /// normal code's own call of it still unwinds through its pad.
 #[test]
 fn a_cleanup_runs_the_panic_path_it_shares_with_normal_code() {
@@ -1021,51 +641,8 @@ int main(int argc, char **) {
     }
 }
 
-/// `@teardown` for `x86_64-pc-windows-msvc`, on any host: its cleanup
-/// funclet gets a copy of the panic path it shares with the normal code
-/// (#1199: "cleanup code continues in the function's normal code"), and
-/// the function's unwind info names `__CxxFrameHandler3`.
-#[test]
-fn msvc_cleanup_funclets_copy_the_panic_path_they_share() {
-    let test = "msvc_cleanup_funclets_copy_the_panic_path_they_share";
-    if std::env::var("FORGE_EXPERIMENTAL_WINDOWS").as_deref() != Ok("1") {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test])
-            .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    use object::{Object as _, ObjectSection as _, ObjectSymbol as _, RelocationTarget};
-    for merged in [true, false] {
-        for opt in [forge::OptLevel::O0, forge::OptLevel::O1, forge::OptLevel::O2, forge::OptLevel::O3] {
-            let m = forge::ir::parse::parse_module(&teardown_ir(merged)).unwrap();
-            let opts = forge::CompileOptions { triple: "x86_64-pc-windows-msvc".to_string(), opt_level: opt, verify: true, threads: 1, ..Default::default() };
-            let obj = forge::compile_module(m, &opts).unwrap_or_else(|e| panic!("merged {merged}, {opt:?}: {e}"));
-            let file = object::File::parse(&*obj).unwrap();
-            let named = |r: &object::Relocation, name: &str| {
-                let RelocationTarget::Symbol(s) = r.target() else { return false };
-                file.symbol_by_index(s).ok().and_then(|s| s.name().ok()) == Some(name)
-            };
-            let relocs = |prefix: &str, name: &str| {
-                file.sections()
-                    .filter(|s| s.name().is_ok_and(|n| n.starts_with(prefix)))
-                    .flat_map(|s| s.relocations().collect::<Vec<_>>())
-                    .filter(|(_, r)| named(r, name))
-                    .count()
-            };
-            // The normal code's call and the cleanup funclet's copy.
-            assert_eq!(relocs(".text", "fail"), 2, "merged {merged}, {opt:?}");
-            assert_eq!(relocs(".xdata", "__CxxFrameHandler3"), 1, "merged {merged}, {opt:?}");
-        }
-    }
-}
-
 /// A weak function defined in two objects links once, and a strong
-/// definition overrides both, with the platform's linker (`link.exe` for
-/// the MSVC target in CI). On MSVC a weak function is a weak external, and
-/// each object names its default the same, so the weak externals agree.
+/// definition overrides both, with the platform's linker.
 #[test]
 fn weak_functions_link_across_objects() {
     require_cc!();
@@ -1087,11 +664,6 @@ fn weak_functions_link_across_objects() {
     };
     let out = common::link_objects("weak-weak", objects(), &driver(""), "c").run(&[]);
     assert!(out == "1 1\n" || out == "3 3\n", "one weak body for both callers: {out}");
-    // MinGW weak functions are COMDATs: GNU ld does not resolve a strong
-    // reference against a weak external definition (binutils PR9687).
-    if common::test_triple() == "x86_64-pc-windows-gnu" {
-        return;
-    }
     let out = common::link_objects("strong-weak", objects(), &driver("int64_t wf(void) { return 2; }"), "c").run(&[]);
     assert_eq!(out, "2 2\n", "the strong definition overrides the weak ones");
 }

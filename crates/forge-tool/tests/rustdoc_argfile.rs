@@ -1,10 +1,7 @@
-//! When a doc test's command line would be too long for the system (32 KiB
-//! on Windows), Cargo starts rustdoc with one `@file` argument holding the
+//! When a doc test's command line would be too long for the system, Cargo starts rustdoc with one `@file` argument holding the
 //! arguments, one a line. Forge, as `RUSTDOC`, must take that call as
 //! rustdoc's, read the options it looks at in the file, and keep the
 //! command line short.
-
-#![cfg(unix)]
 
 mod common;
 
@@ -13,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const BACKEND: &str = "-Zcodegen-backend=/forge/plugin";
-const MSVC_DOCTEST: &[&str] = &["--crate-name", "app", "--edition=2021", "--test", "src/lib.rs", "--target", "x86_64-pc-windows-msvc"];
+const MUSL_DOCTEST: &[&str] = &["--crate-name", "app", "--edition=2021", "--test", "src/lib.rs", "--target", "x86_64-unknown-linux-musl"];
+const RUST_LLD: [&str; 2] = ["-Clinker=rust-lld", "-Clinker-flavor=ld.lld"];
 
 struct Dir(PathBuf);
 
@@ -106,15 +104,15 @@ fn at(path: &Path) -> String {
 #[test]
 fn rustdoc_gets_cargos_argfile_after_the_flags_forge_adds() {
     let dir = Dir::new("doctest");
-    // The options Forge reads are in the file: a doc test for MSVC from
+    // The options Forge reads are in the file: a musl doc test from
     // another host links with rust-lld, and the backend flag Forge added
     // needs RUSTC_BOOTSTRAP on a stable toolchain.
-    let (argfile, args) = dir.cargo_argfile(&[MSVC_DOCTEST, &[BACKEND]].concat());
+    let (argfile, args) = dir.cargo_argfile(&[MUSL_DOCTEST, &[BACKEND]].concat());
     let env = [("__FORGE_RUSTDOC_BACKEND_FLAG", BACKEND), ("__FORGE_RUSTC_BOOTSTRAP", "1")];
     succeeded(&dir.forge(&[at(&argfile).as_str()], &env));
     let log = dir.log("rustdoc").expect("rustdoc did not run");
     // Not the 100 KiB of arguments on the command line: the file, as it is.
-    assert_eq!(logged(&log, "arg:"), ["-Clinker=rust-lld".to_string(), at(&argfile)]);
+    assert_eq!(logged(&log, "arg:"), [RUST_LLD[0].to_string(), RUST_LLD[1].to_string(), at(&argfile)]);
     assert_eq!(logged(&log, "file:"), args);
     assert_eq!(fs::read_to_string(&argfile).unwrap(), args.join("\n") + "\n");
     assert!(log.contains("\nRUSTC_BOOTSTRAP=1\n") && log.contains("\n__FORGE_RUSTDOC=unset\n"), "{log}");
@@ -126,14 +124,14 @@ fn rustdoc_argfiles_without_test_or_with_options_after_them() {
     let dir = Dir::new("options");
     let (argfile, _) = dir.cargo_argfile(&["--crate-name", "app", "--edition=2021", "src/lib.rs"]);
     let target = dir.path().join("target-argfile");
-    fs::write(&target, "--target\nx86_64-pc-windows-msvc\n").unwrap();
+    fs::write(&target, "--target\nx86_64-unknown-linux-musl\n").unwrap();
     for (forge_args, rustdoc_args) in [
         // Documentation, not doc tests: nothing to add.
         (vec![at(&argfile)], vec![at(&argfile)]),
         (vec![at(&argfile), at(&target)], vec![at(&argfile), at(&target)]),
         // Rustdoc reads more options after a file, and every file.
-        (vec![at(&argfile), at(&target), "--test".into()], vec!["-Clinker=rust-lld".into(), at(&argfile), at(&target), "--test".into()]),
-        (vec!["--test".into(), at(&target), at(&argfile)], vec!["-Clinker=rust-lld".into(), "--test".into(), at(&target), at(&argfile)]),
+        (vec![at(&argfile), at(&target), "--test".into()], vec![RUST_LLD[0].into(), RUST_LLD[1].into(), at(&argfile), at(&target), "--test".into()]),
+        (vec!["--test".into(), at(&target), at(&argfile)], vec![RUST_LLD[0].into(), RUST_LLD[1].into(), "--test".into(), at(&target), at(&argfile)]),
     ] {
         let forge_args: Vec<&str> = forge_args.iter().map(String::as_str).collect();
         succeeded(&dir.forge(&forge_args, &[]));
@@ -150,7 +148,7 @@ fn a_backend_flag_forge_drops_from_an_argfile_goes_with_a_file_of_its_own() {
     let dir = Dir::new("edited");
     for (options, env, bootstrap) in [
         // `RUSTC_BOOTSTRAP=-1`: rustdoc refuses `-Z` flags.
-        (MSVC_DOCTEST.to_vec(), vec![("RUSTC_BOOTSTRAP", "-1")], "-1"),
+        (MUSL_DOCTEST.to_vec(), vec![("RUSTC_BOOTSTRAP", "-1")], "-1"),
         // Doc tests for wasm32 that unwind are LLVM's.
         (vec!["--test", "src/lib.rs", "--target=wasm32-unknown-unknown"], vec![("__FORGE_RUSTC_BOOTSTRAP", "1")], "unset"),
     ] {
@@ -161,8 +159,8 @@ fn a_backend_flag_forge_drops_from_an_argfile_goes_with_a_file_of_its_own() {
         let rustdoc_args = logged(&log, "arg:");
         let edited = rustdoc_args.last().unwrap().strip_prefix('@').expect("an argfile");
         assert_ne!(Path::new(edited), argfile);
-        let linker = options.contains(&"x86_64-pc-windows-msvc");
-        assert_eq!(rustdoc_args.len(), 1 + linker as usize, "{rustdoc_args:?}");
+        let linker = options.contains(&"x86_64-unknown-linux-musl");
+        assert_eq!(rustdoc_args.len(), 1 + RUST_LLD.len() * linker as usize, "{rustdoc_args:?}");
         let mut expected = args.clone();
         expected.retain(|arg| arg != BACKEND);
         assert_eq!(logged(&log, "file:"), expected);

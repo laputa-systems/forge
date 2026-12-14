@@ -3,7 +3,6 @@
 //! The same clippy scenario runs twice: with a stand-in for clippy-driver,
 //! which every toolchain can run, and with the clippy of an installed
 //! toolchain, if any has one.
-#![cfg(unix)]
 
 mod common;
 

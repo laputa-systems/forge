@@ -393,8 +393,7 @@ fn leaf_cfi_follows_rsp(ir: &str) {
 
 /// Functions with a frame record: values in callee-saved registers across
 /// calls, two stack arguments, and three ways out (a tail call and two
-/// returns); a realigned frame left by an indirect tail call; Win64 frames
-/// (`rsi`, `rdi` and `xmm6..15` saved), one realigned.
+/// returns); and a realigned frame left by an indirect tail call.
 const RECORDS: &str = r#"
 decl @g(i64) -> i64 import
 func @calls(i64, i64, i64, i64, i64, i64, i64, i64) -> i64 export {
@@ -434,31 +433,15 @@ block0(f: i64, x: i64):
   r = call_indirect sig0, f(b)
   return r
 }
-func @win(i64, i64) -> i64 win64cc export {
-block0(a: i64, b: i64):
-  r = call @g(a)
-  s = iadd r, b
-  return s
-}
-func @win_al(i64, i64) -> i64 win64cc export {
-  ss0 = slot 32 align 32
-block0(a: i64, b: i64):
-  p = stack_addr ss0
-  store a, p
-  r = call @g(b)
-  v = load.i64 p
-  s = iadd r, v
-  return s
-}
 "#;
 
 #[test]
 fn elf_frame_record_epilogues_are_described_by_the_cfi() {
     // In the body the CFA is rbp + 16. In each epilogue a register holds
-    // the caller's value again once its `pop` (or `movups`) restores it,
+    // the caller's value again once its `pop` restores it,
     // and the CFA is rsp + 8 from the `pop rbp` to the `ret` or the tail
     // call's `jmp`; the code after it has the body's rules again.
-    for (name, exits, saves) in [("calls", 2, 4), ("align", 1, 1), ("win", 1, 12), ("win_al", 1, 12)] {
+    for (name, exits, saves) in [("calls", 2, 4), ("align", 1, 1)] {
         let cf = compile_named(RECORDS, LINUX, Some(name));
         let code = &cf.code;
         assert_eq!(code[0], 0x55, "{name}: push rbp: {code:02x?}");
@@ -476,22 +459,14 @@ fn elf_frame_record_epilogues_are_described_by_the_cfi() {
                 if row.2.len() >= before.2.len() {
                     continue;
                 }
-                // A restore: `pop r` (`rex.b` for r12..r15), or an XMM load.
+                // A restore: `pop r` (`rex.b` for r12..r15).
                 let gone: Vec<u8> = before.2.iter().map(|s| s.0).filter(|&r| !row.2.iter().any(|s| s.0 == r)).collect();
                 assert!(row.1 == 16 && gone.len() <= 1 && row.2.len() + gone.len() == before.2.len(), "{name} at {pc:#x}: {rows:?}");
                 match gone[..] {
-                    [r] if r < 16 => {
-                        // DWARF rbx, rsi, rdi, r12..r15 to their encodings.
-                        let enc = match r {
-                            3 => 3,
-                            4 => 6,
-                            5 => 7,
-                            _ => r,
-                        };
+                    [r] => {
                         let popped = (code[pc - 1] & 7) | if code[pc - 2] == 0x41 { 8 } else { 0 };
-                        assert!(code[pc - 1] & 0xf8 == 0x58 && popped == enc, "{name}: DWARF register {r} restored at {pc:#x} after no pop of it: {code:02x?}");
+                        assert!(code[pc - 1] & 0xf8 == 0x58 && popped == r, "{name}: DWARF register {r} restored at {pc:#x} after no pop of it: {code:02x?}");
                     }
-                    [r] => assert!((23..=32).contains(&r), "{name}: register {r} restored at {pc:#x}: {rows:?}"),
                     _ => {}
                 }
                 continue;

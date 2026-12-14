@@ -24,15 +24,8 @@ zstd = { version = "0.14", default-features = false }
 # Release signatures (`sshsig.rs`): both already come with object_store.
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+blake3 = "1"
+libc = "0.2"
 
 [dev-dependencies]
 forge-x86_64.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(not(windows))'.dependencies]
-blake3 = "1"
-
-[target.'cfg(windows)'.dependencies]
-blake3 = { version = "1", features = ["pure"] }

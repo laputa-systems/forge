@@ -9,8 +9,8 @@
 //! __cpp_exception:
 //! ```
 //!
-//! The host's assembler may not know wasm32 at all (an Apple clang,
-//! MSVC's), and such assembly holds no instruction and no data.
+//! The host's assembler may not know wasm32 at all (an Apple clang),
+//! and such assembly holds no instruction and no data.
 //! [`assemble`] writes the object LLVM's assembler writes for it: the types,
 //! the tags and their symbols, in the same order and with the same flags.
 //! Any other assembly is not for it.

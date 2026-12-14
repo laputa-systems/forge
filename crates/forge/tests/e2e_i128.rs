@@ -206,7 +206,7 @@ int main(void) {
 }
 "#;
     // conversions and overflow checked separately below
-    let out = common::run("i128", &common::win64::c_fixture(&ir), &c);
+    let out = common::run("i128", &ir, &c);
     assert_eq!(out, "0\n");
 }
 
@@ -287,7 +287,7 @@ int main(void) {
   return 0;
 }
 "#;
-    assert_eq!(common::run("i128conv", &common::win64::c_fixture(ir), c), "0\n");
+    assert_eq!(common::run("i128conv", ir, c), "0\n");
 }
 
 #[test]
@@ -438,6 +438,6 @@ int main(void) {
 }
 "#;
     for opt in [forge::OptLevel::O0, forge::OptLevel::O3] {
-        assert_eq!(common::run_opt("i128wmul", &common::win64::c_fixture(ir), c, opt), "0\n", "{opt:?}");
+        assert_eq!(common::run_opt("i128wmul", ir, c, opt), "0\n", "{opt:?}");
     }
 }

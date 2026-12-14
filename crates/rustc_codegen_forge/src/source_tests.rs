@@ -499,7 +499,7 @@ fn main() {
     ];
     for (name, flags) in configs {
         let run = |forge: bool| {
-            let exe = dir.join(format!("{}-{name}{}", if forge { "forge" } else { "llvm" }, std::env::consts::EXE_SUFFIX));
+            let exe = dir.join(format!("{}-{name}", if forge { "forge" } else { "llvm" }));
             let mut cmd = rustc();
             if forge {
                 cmd.arg(format!("-Zcodegen-backend={}", plugin.display()));
@@ -534,7 +534,7 @@ fn main() {
     .unwrap();
     for (opt, checked) in [("0", false), ("2", true)] {
         for forge in [false, true] {
-            let exe = dir.join(format!("overlap-{}-{opt}{}", if forge { "forge" } else { "llvm" }, std::env::consts::EXE_SUFFIX));
+            let exe = dir.join(format!("overlap-{}-{opt}", if forge { "forge" } else { "llvm" }));
             let mut cmd = rustc();
             if forge {
                 cmd.arg(format!("-Zcodegen-backend={}", plugin.display()));
@@ -734,7 +734,7 @@ fn main() {
     let target = host;
     for opt in ["0", "1", "2", "3"] {
         let run = |forge: bool| {
-            let exe = dir.join(format!("{}-{target}-{opt}{}", if forge { "forge" } else { "llvm" }, std::env::consts::EXE_SUFFIX));
+            let exe = dir.join(format!("{}-{target}-{opt}", if forge { "forge" } else { "llvm" }));
             let mut cmd = rustc();
             if forge {
                 cmd.arg(format!("-Zcodegen-backend={}", plugin.display()));

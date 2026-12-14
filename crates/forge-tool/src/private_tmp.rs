@@ -15,7 +15,6 @@ use std::fs::{self, File};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io;
-#[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,11 +28,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// user (like `/tmp`): no other user can then remove or replace the entry.
 /// A world- or group-writable parent without the sticky bit is refused with
 /// [`io::ErrorKind::PermissionDenied`].
-///
-/// On Windows no such check is made: [`std::env::temp_dir`] defaults to the
-/// per-user `%LOCALAPPDATA%\Temp`, and the directory relies on that
-/// directory's ACL. Forge's FIFO broker, the main user of this type, is
-/// Unix-only.
 #[derive(Debug)]
 pub struct PrivateDir {
     path: PathBuf,
@@ -70,7 +64,6 @@ impl PrivateDir {
     pub fn create_file(&self, name: &str) -> io::Result<File> {
         let mut options = File::options();
         options.write(true).create_new(true);
-        #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         options.open(self.path.join(name))
     }
@@ -91,7 +84,6 @@ impl Drop for PrivateDir {
 /// group may, and in a Linux user namespace no group: see `trust.rs`), or a
 /// sticky directory owned by root or the current user. Symlinks to the
 /// parent are followed.
-#[cfg(unix)]
 fn check_parent(parent: &Path) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(parent)?;
@@ -119,21 +111,13 @@ fn check_parent(parent: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(not(unix))]
-fn check_parent(_parent: &Path) -> io::Result<()> {
-    Ok(())
-}
-
 /// 128 unpredictable bits: from `/dev/urandom` on Unix, otherwise (or if
 /// that fails) from the per-process random keys of [`RandomState`] mixed
 /// with the process id, a counter and the time.
 pub(crate) fn random_u128() -> u128 {
-    #[cfg(unix)]
-    {
-        let mut bytes = [0u8; 16];
-        if File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok() {
-            return u128::from_ne_bytes(bytes);
-        }
+    let mut bytes = [0u8; 16];
+    if File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok() {
+        return u128::from_ne_bytes(bytes);
     }
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -153,7 +137,6 @@ pub(crate) fn random_u128() -> u128 {
 /// dangling symlink.
 fn create_private_dir(path: &Path) -> io::Result<()> {
     let builder = fs::DirBuilder::new();
-    #[cfg(unix)]
     let builder = {
         let mut builder = builder;
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -170,7 +153,6 @@ mod tests {
     /// A test parent directory private to the current user, whatever the umask.
     fn parent_dir(name: &str) -> PathBuf {
         let dir = crate::store::test_dir(name);
-        #[cfg(unix)]
         fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         dir
     }
@@ -183,10 +165,8 @@ mod tests {
         assert_ne!(a.path(), b.path());
         let meta = fs::symlink_metadata(a.path()).unwrap();
         assert!(meta.is_dir());
-        #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777, 0o700);
         a.create_file("x").unwrap().write_all(b"data").unwrap();
-        #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(a.path().join("x")).unwrap().permissions()) & 0o777, 0o600);
         let (pa, pb) = (a.path().to_path_buf(), b.path().to_path_buf());
         drop((a, b));
@@ -194,7 +174,6 @@ mod tests {
         fs::remove_dir_all(&parent).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn planted_symlinks_are_not_followed() {
         let parent = parent_dir("private-tmp-symlink");
@@ -214,7 +193,6 @@ mod tests {
         fs::remove_dir_all(&parent).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn shared_parents_need_the_sticky_bit() {
         use std::os::unix::fs::PermissionsExt;

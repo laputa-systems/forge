@@ -2,7 +2,6 @@
 //! nothing that knows where it was compiled.
 //!
 //! Compiles with LLVM, or with the plugin `FORGE_BACKEND` names.
-#![cfg(unix)]
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -611,7 +610,7 @@ fn find_dylib(dir: &Path, name: &str) -> Option<PathBuf> {
             return find_dylib(&path, name);
         }
         let ext = path.extension()?.to_str()?;
-        if !matches!(ext, "so" | "dylib" | "dll") {
+        if !matches!(ext, "so" | "dylib") {
             return None;
         }
         let stem = path.file_stem()?.to_str()?.split('-').next()?;

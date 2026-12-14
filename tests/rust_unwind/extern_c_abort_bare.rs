@@ -1,7 +1,6 @@
 // A panic that reaches a drop-free `extern "C"` function: with no locals to
 // drop, MIR emits `UnwindAction::Terminate` directly on the call instead of
-// routing through a cleanup block, exercising MSVC's `catch (...)` terminate
-// pad at runtime.
+// routing through a cleanup block.
 struct Loud(&'static str);
 
 impl Drop for Loud {

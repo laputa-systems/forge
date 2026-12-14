@@ -1,6 +1,5 @@
 //! `forge setup`, `forge doctor` and the toolchain a build gets, with
 //! stand-ins for rustup's toolchains.
-#![cfg(unix)]
 
 mod common;
 

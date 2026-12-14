@@ -17,9 +17,9 @@ every layer small and fast.
    ├─ forge-codegen         target-independent machine layer: TargetIsa trait,
    │                        i128 legalization, register allocator, parallel moves
    ├─ forge-aarch64         isel, AAPCS64/Darwin ABI, frame layout, encoder
-   ├─ forge-x86_64          isel, System V and Win64 ABIs, frames, encoder
+   ├─ forge-x86_64          isel, System V ABI, frames, encoder
    ├─ forge-wasm            wasm32 isel, ABI, encoding
-   └─ forge-object          object writers (Mach-O, ELF, COFF; Wasm through forge-wasm)
+   └─ forge-object          object writers (Mach-O, ELF; Wasm through forge-wasm)
    ▼
  .o files → rustc's normal linker invocation
 ```
@@ -32,10 +32,10 @@ every layer small and fast.
 | `forge-opt` | Optimizer. `optimize_module(&mut Module, OptLevel)`. |
 | `forge-interp` | Reference interpreter for differential testing of passes. |
 | `forge-codegen` | ISA-independent backend layer: `TargetIsa`, target triple lookup, legalization, register allocation. |
-| `forge-aarch64` | AArch64 backend (Apple / AAPCS64 / Windows ABIs). |
-| `forge-x86_64` | x86-64 backend for Linux and Windows GNU. |
+| `forge-aarch64` | AArch64 backend (Apple / AAPCS64 ABIs). |
+| `forge-x86_64` | x86-64 backend for Linux. |
 | `forge-wasm` | wasm32 backend: relocatable WebAssembly objects for `wasm32-unknown-unknown`, `wasm32-wasip1`, `wasm32-wasip1-threads` and `wasm32-wasip2`. |
-| `forge-object` | Object file emission behind a format-agnostic interface: native Mach-O, ELF and COFF writers, and Wasm through `forge-wasm`. |
+| `forge-object` | Object file emission behind a format-agnostic interface: native Mach-O and ELF writers, and Wasm through `forge-wasm`. |
 | `forge` | Facade: verify → optimize → parallel codegen → object bytes. |
 | `forge-tool` | `forge` CLI: the Cargo front-end and shared store ([docs/cli.md](docs/cli.md)), plus compile/disasm/bench of IR text files (like `llc`). |
 | `rustc_codegen_forge` | The rustc plugin. |
@@ -73,15 +73,14 @@ every layer small and fast.
 
 Adding a target = a new `forge-<isa>` crate implementing `TargetIsa` (isel,
 ABI, encoding) and, if the object format is new, a writer in `forge-object`
-(Mach-O, ELF and COFF) or in `forge-wasm` for wasm32. The IR, optimizer,
+(Mach-O and ELF) or in `forge-wasm` for wasm32. The IR, optimizer,
 register allocator and the rustc frontend are target-independent; the frontend
 only asks rustc's `FnAbi` how values are passed and maps it onto IR signatures.
 
 ## Current limitations
 
-* Unwinding (`panic=unwind`) works on AArch64 Darwin/Linux, x86-64
-  Linux and x86_64-pc-windows-gnu.
-  The MinGW runtime reads the handler RVA and LSDA from COFF `.xdata`.
+* Unwinding (`panic=unwind`) works on AArch64 Darwin/Linux and x86-64
+  Linux.
 * SIMD: `v128` on every target, plus `v256` (`ymm`, in a function with AVX)
   and `v512` (`zmm`, in a function with AVX512F) on x86-64. Each vector
   instruction names its lane shape (`f64x2`, `i8x16`, ...), so scalar passes
@@ -98,5 +97,5 @@ only asks rustc's `FnAbi` how values are passed and maps it onto IR signatures.
   masks the AVX-512 group again for one build, and
   `FORGE_X86_EXPOSE=avx,avx2,fma,avx512` the extensions
   ([x86-64 CPU features](docs/x86-64-cpu-features.md)).
-* Scalar f128 arithmetic and casts are available on Windows x64 GNU.
+* Scalar f128 arithmetic and casts are available on AArch64 and x86-64.
   Debug information is target-dependent (see README). LTO is Forge's own whole-program mode (`forge`'s default for the executables of a release profile, `FORGE_LTO=1` elsewhere; the libraries hand over their bodies after inlining and the early pipeline): see `crates/rustc_codegen_forge/src/lto.rs`. Under `forge`, a library whose object no link will load stops after writing that module (a stub object; the crates that link it without the whole-program step compile the module: "libraries without native code" in the same file).

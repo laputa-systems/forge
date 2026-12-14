@@ -122,20 +122,8 @@ mod x86 {
                 out("xmm0") sum,
                 clobber_abi("C"),
             );
-            #[cfg(not(windows))]
             asm!(
                 "call {f}",
-                f = sym add_scaled,
-                in("xmm0") a,
-                in("xmm1") b,
-                lateout("xmm0") called,
-                clobber_abi("C"),
-            );
-            #[cfg(windows)]
-            asm!(
-                "sub rsp, 32",
-                "call {f}",
-                "add rsp, 32",
                 f = sym add_scaled,
                 in("xmm0") a,
                 in("xmm1") b,
@@ -219,25 +207,13 @@ mod x86 {
         }
         (r11_io, r11_out, x15_io, unsafe { transmute(x15_out) }, g0, unsafe { transmute(acc) })
     }
-    #[cfg(not(windows))]
     #[unsafe(naked)]
     extern "C" fn naked_inc(x: u64) -> u64 {
         std::arch::naked_asm!("mov rax, rdi", "add rax, 1", "ret");
     }
-    #[cfg(windows)]
-    #[unsafe(naked)]
-    extern "C" fn naked_inc(x: u64) -> u64 {
-        std::arch::naked_asm!("mov rax, rcx", "add rax, 1", "ret");
-    }
-    #[cfg(not(windows))]
     #[unsafe(naked)]
     extern "C" fn naked_inc_att(x: u64) -> u64 {
         std::arch::naked_asm!("movq %rdi, %rax", "addq $2, %rax", "ret", options(att_syntax));
-    }
-    #[cfg(windows)]
-    #[unsafe(naked)]
-    extern "C" fn naked_inc_att(x: u64) -> u64 {
-        std::arch::naked_asm!("movq %rcx, %rax", "addq $2, %rax", "ret", options(att_syntax));
     }
     /// Negative `const` operands of every width are written as negative
     /// numbers: an `i32` -2 is not 4294967294, which `add` would reject.

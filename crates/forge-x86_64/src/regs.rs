@@ -88,25 +88,15 @@ pub const fn hw5(p: PReg) -> u8 {
     }
 }
 
-/// Registers a System V call may clobber.
+/// Registers a call may clobber.
 pub fn caller_saved() -> PRegSet {
-    call_clobbers(false)
-}
-
-/// Volatile GPRs and XMM registers of the selected ABI.
-pub(crate) fn call_clobbers(win64: bool) -> PRegSet {
     let mut s = PRegSet::EMPTY;
-    for p in [RAX, RCX, RDX, R8, R9, R10, R11] {
+    for p in [RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11] {
         s.insert(p);
     }
-    if !win64 {
-        s.insert(RSI);
-        s.insert(RDI);
-    }
-    for i in 0..if win64 { 6 } else { 16 } {
+    for i in 0..16 {
         s.insert(xmm(i));
     }
-    // Both conventions preserve none of xmm16-xmm31.
     for i in 16..32 {
         s.insert(simd(i));
     }
@@ -115,10 +105,6 @@ pub(crate) fn call_clobbers(win64: bool) -> PRegSet {
 
 /// Callee-saved GPRs in push order (rbp is the frame pointer).
 pub const CALLEE_SAVED: [PReg; 5] = [RBX, R12, R13, R14, R15];
-
-pub(crate) fn saved_gprs(win64: bool) -> &'static [PReg] {
-    if win64 { &[RBX, R12, R13, R14, R15, RSI, RDI] } else { &CALLEE_SAVED }
-}
 
 pub fn callee_saved() -> PRegSet {
     let mut s = PRegSet::EMPTY;
@@ -141,67 +127,17 @@ pub fn reg_env() -> RegEnv {
 }
 
 /// Register environment for System V functions using 256-bit `ymm` vectors.
-/// Cross-ABI calls to `win64cc` callees preserve only the lower 128 bits of
-/// `xmm6..xmm15` (and emit `vzeroupper`), so those registers are marked
-/// [`RegEnv::partially_saved`] to ensure 256-bit vectors spill across them;
-/// System V calls already clobber all `xmm0..xmm15`.
 pub fn avx_reg_env() -> RegEnv {
     let mut env = reg_env();
     env.vector_units = 4;
-    for r in 6..16 {
-        env.partially_saved.insert(xmm(r));
-    }
-    env
-}
-
-/// Register environment for functions using the Microsoft x64 calling convention.
-/// `RSI`/`RDI` and `XMM6..14` are callee-saved, and `XMM5` is reserved as the
-/// emitter's volatile float scratch (with `XMM15` reserved as fallback).
-pub fn win64_reg_env() -> RegEnv {
-    let mut env = reg_env();
-    // Win64 also preserves RSI and RDI. Keep volatile GPRs first.
-    env.allocatable[0].retain(|r| !matches!(*r, RSI | RDI));
-    env.allocatable[0].extend([RSI, RDI]);
-    env.callee_saved = env.callee_saved.with(RSI).with(RDI);
-    // XMM5 is the emitter's volatile scratch. Win64 preserves the
-    // low 128 bits of XMM6..15, enough for 128-bit vectors.
-    env.allocatable[1] = (0..5).rev().chain(6..15).map(xmm).collect();
-    for r in 6..15 {
-        env.callee_saved.insert(xmm(r));
-    }
-    env
-}
-
-/// Register environment for Microsoft x64 functions using 256-bit `ymm` vectors.
-/// Calls preserve only the lower 128 bits of `xmm6..xmm15`, so those registers
-/// are marked [`RegEnv::partially_saved`] and 256-bit vectors spill across calls
-/// into 32-byte (4-unit) slots.
-pub fn win64_avx_reg_env() -> RegEnv {
-    let mut env = win64_reg_env();
-    env.vector_units = 4;
-    for r in 6..16 {
-        env.partially_saved.insert(xmm(r));
-    }
     env
 }
 
 /// Register environment for System V functions using 512-bit `zmm` vectors:
 /// [`avx_reg_env`] with 64-byte (8-unit) vector spill slots (`xmm15` is the
-/// scratch register; [`with_upper`] adds `xmm16..xmm31`). A `win64cc`
-/// callee keeps only the low 128 bits of `xmm6..xmm15`, so a `v512` live
-/// across such a call spills.
+/// scratch register; [`with_upper`] adds `xmm16..xmm31`).
 pub fn avx512_reg_env() -> RegEnv {
     let mut env = avx_reg_env();
-    env.vector_units = 8;
-    env
-}
-
-/// Register environment for Microsoft x64 functions using 512-bit `zmm`
-/// vectors: [`win64_avx_reg_env`] with 64-byte vector spill slots. The
-/// prologue saves the low 128 bits of `xmm6..xmm15`, all the convention
-/// asks; a vector wider than that is spilled across every call.
-pub fn win64_avx512_reg_env() -> RegEnv {
-    let mut env = win64_avx_reg_env();
     env.vector_units = 8;
     env
 }

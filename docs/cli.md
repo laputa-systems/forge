@@ -33,7 +33,7 @@ These flags are taken out of the command line before Cargo sees it.
 | `--llvm` | Compile with LLVM instead of the Forge backend (the store and parallel frontend stay on) |
 | `--no-store` | Do not read or write the shared store |
 | `--explain-misses` | Record what went into the key of every unit the build stores or reuses, and end the build with why units were compiled instead of taken from the store. Off by default: without it, a build hashes no key twice and writes no key record. Same as `FORGE_EXPLAIN_MISSES=1`. See [Why units miss the store](#why-units-miss-the-store) |
-| `--unwind` | Compile units without `panic=abort` with Forge as well. This is already the default unless the profile sets `panic = "abort"` (wasm32 units that unwind use LLVM unless [`exception-handling`](cross-compilation.md#unwinding) is on). On `x86_64-pc-windows-msvc`, these units use Forge's `__CxxFrameHandler3` funclets |
+| `--unwind` | Compile units without `panic=abort` with Forge as well. This is already the default unless the profile sets `panic = "abort"` (wasm32 units that unwind use LLVM unless [`exception-handling`](cross-compilation.md#unwinding) is on) |
 | `--no-host-macros` | Compile proc-macros and the host libraries they link with LLVM. By default, on macOS and Linux glibc hosts (Arm64, x64), Forge compiles them too (build scripts stay on LLVM), and a proc-macro compiled by Forge that rustc cannot load, or that crashes rustc, goes back to LLVM by itself (see below). Same as `FORGE_HOST_MACROS=0` |
 | `--host-macros` | Compile proc-macros and host libraries with Forge: the default where it is supported, so only needed to override `FORGE_HOST_MACROS=0`. The last of `--host-macros` and `--no-host-macros` wins, and either wins over `FORGE_HOST_MACROS`. Either way, an up-to-date proc-macro that plain `cargo` compiled in the same target directory (rust-analyzer's `cargo check`) is kept as it is, so `cargo check` and `forge build` never compile it again in turn |
 | `--no-llvm-fallback` | Fail instead of compiling target code with LLVM (see below). Same as `FORGE_NO_LLVM_FALLBACK=1`. For CI and release gates |
@@ -122,7 +122,7 @@ For release signature and checksum verification before provisioning build images
 
 ## `forge watch`
 
-Re-runs `forge check`, or each `-x` command in order, whenever a file in the workspace changes. On macOS it waits on FSEvents, on Linux on inotify and on Windows on `ReadDirectoryChangesW`, so it uses no CPU while idle. Other systems scan on a timer.
+Re-runs `forge check`, or each `-x` command in order, whenever a file in the workspace changes. On macOS it waits on FSEvents and on Linux on inotify, so it uses no CPU while idle. Other systems scan on a timer.
 
 ```sh
 forge watch                          # forge check on every change
@@ -177,7 +177,7 @@ Cargo's selection flags (`-p`, `--workspace`, `--lib`, `--test`, `--release`, `-
 
 ## `forge size` / `forge bloat`
 
-Reads ELF (32/64-bit), Mach-O (64-bit), PE/COFF and WebAssembly files and demangles Rust symbols (legacy and v0). Without a path, it builds the project's binary with `forge build` first.
+Reads ELF (32/64-bit), Mach-O (64-bit) and WebAssembly files and demangles Rust symbols (legacy and v0). Without a path, it builds the project's binary with `forge build` first.
 
 ```sh
 forge size                                   # sections + the 20 largest functions
@@ -280,7 +280,7 @@ forge dist --bin cli -o release --version 1.2.0 --checksums -- --locked --featur
 | `-o, --out-dir <DIR>` | Output directory (default `dist`) |
 | `--profile <PROF>` | Profile to build (default `release`) |
 | `--version <VER>` | Version in the archive names (default: the package's) |
-| `--format auto\|tar.gz\|zip\|none` | `auto`: `.zip` for Windows, bare `.wasm` for WebAssembly, `.tar.gz` otherwise |
+| `--format auto\|tar.gz\|zip\|none` | `auto`: bare `.wasm` for WebAssembly, `.tar.gz` otherwise |
 | `--no-strip` | Keep symbols and debug info (by default binaries are stripped with the toolchain's `llvm-strip`) |
 | `--checksums` | Also write `<artifact>.sha256` next to each artifact |
 | `-n, --dry-run` | Print the plan only |
@@ -306,7 +306,7 @@ strip   = true
 forge cross <TARGET> [build|check|test|run|...] [cargo args]
 forge cross linux-musl                 # build
 forge cross wasm32 check
-forge cross --target windows-x64 build --release
+forge cross --target linux-x64 build --release
 ```
 
 Runs that Cargo command with `--target <TRIPLE>`, using the same short names as `forge dist`. Without a target, `forge cross` behaves like `forge dist`.
@@ -433,7 +433,7 @@ A restored entry is always consistent: blobs are named by the BLAKE3 digest of t
 
 `forge store gc` drops units unused for 30 days (or `--older-than DAYS`), or above `--max-size` the least recently used final links (binaries, test harnesses) first and then the other units in least-recently-used order, then unreferenced files; it also prunes the C/C++ object cache, empties the quarantine by age and reclaims legacy `v1/` entries. Run it right before the save step, which is the state that is uploaded; both steps run only for a successful job, as neither condition uses `always()`. Leave `[store] max_size` unset in these jobs: a build above it starts a background collection that can race with the cache save; the explicit `forge store gc --max-size` is deterministic. Choose `--max-size` below the repository limit divided by the number of saved lineages (or keep the 30-day default), and never use `--all` in CI (it also clears `v2/stats.log`).
 
-Keep the store on the same filesystem as `target/`: across filesystems Forge copies instead of cloning (the `EXDEV` note above). On Linux and macOS hosted runners the default `~/.forge/store` and the workspace share one filesystem; on Windows hosted runners the workspace is on `D:` while the home directory is on `C:`, and NTFS does not support reflinks, so Forge copies there. Windows support is experimental: Windows jobs also need `FORGE_EXPERIMENTAL_WINDOWS=1` (see [Cross-compilation](cross-compilation.md)). The C/C++ object cache (`$FORGE_HOME/native-cache`) is separate from the store; cache it too only if build scripts compile C/C++, and `forge store gc` prunes it as well.
+Keep the store on the same filesystem as `target/`: across filesystems Forge copies instead of cloning (the `EXDEV` note above). On Linux and macOS hosted runners the default `~/.forge/store` and the workspace share one filesystem. The C/C++ object cache (`$FORGE_HOME/native-cache`) is separate from the store; cache it too only if build scripts compile C/C++, and `forge store gc` prunes it as well.
 
 ## `forge worktree seed`
 
@@ -476,7 +476,7 @@ Without `--backend`, it installs the plugin built next to `forge`, the ones in a
 
 ## `forge doctor`
 
-Checks the installation and prints one `pass`, `warn` or `FAIL` line per check, with the fix below it. It checks: `forge` on `PATH`, the toolchain a build here would use (and the project's `rust-toolchain.toml`), the plugin and whether it matches that rustc, the C/C++ object cache (`ccache` or the built-in one), the linker on Linux, the store, and on Windows `FORGE_EXPERIMENTAL_WINDOWS=1`. Exits 1 when a check fails. Warnings do not count.
+Checks the installation and prints one `pass`, `warn` or `FAIL` line per check, with the fix below it. It checks: `forge` on `PATH`, the toolchain a build here would use (and the project's `rust-toolchain.toml`), the plugin and whether it matches that rustc, the C/C++ object cache (`ccache` or the built-in one), the linker on Linux, and the store. Exits 1 when a check fails. Warnings do not count.
 
 ## IR tools
 
@@ -526,7 +526,6 @@ Without `--big`, `forge gen` writes `N` functions. With `--big`, it instead writ
 | `FORGE_STORE_S3_*` | Configure or override the S3-compatible remote L2 build cache (`BUCKET`, `REGION`, `ENDPOINT`, `PREFIX`, `PATH_STYLE`, `READ_ONLY`, `ALLOW_HTTP`, `TIMEOUT_SECS`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`, `SESSION_TOKEN`); excluded from cache keys and stripped from child `rustc` / `rustdoc` environments |
 | `FORGE_STORE_INCREMENTAL=1` | Opt-in portable cross-worktree incremental session caching (`1`/`true`/`yes`/`on`; off by default). Stores finalized sessions in `v2/incr/` on cold misses and stages lazy `.forge-pending/` pointers on store hits for warm first edits (nightly or Forge plugin builds; respects `RUSTC_BOOTSTRAP=-1`, never enables `RUSTC_BOOTSTRAP=1` on stable `--llvm`) |
 | `FORGE_ALLOW_UNTRUSTED_BACKEND=1` | Load a plugin that other users could have replaced (with a warning) |
-| `FORGE_EXPERIMENTAL_WINDOWS=1` | Enable the x64 Windows targets and hosts |
 | `FORGE_RELOCATE_WORKSPACE=0` | Keep workspace crates tied to their checkout (no sharing across worktrees) |
 | `FORGE_NO_LLD=1` | Do not default native Linux GNU links to rustup's bundled `rust-lld` (on `x86_64-unknown-linux-gnu` with Rust 1.90+, also passes `-Clinker-features=-lld` to disable `rustc`'s own default; `-Clinker-features=-lld` is unstable on other Linux GNU targets). GCC <= 8 (e.g. RHEL/Rocky/Alma 8) does not accept `-fuse-ld=lld`, so users there should set `FORGE_NO_LLD=1` |
 | `FORGE_NO_PROBE_CACHE=1` | Send Cargo's `rustc -vV` / `--print=cfg` probes to rustc every time instead of `$FORGE_HOME/cache` |

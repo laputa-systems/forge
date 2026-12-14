@@ -49,7 +49,7 @@ pub struct Aarch64Isa {
     dotprod: bool,
     fp16: bool,
     fp16_override: Option<bool>,
-    /// x18 is free for the program on Linux; Darwin and Windows reserve it.
+    /// x18 is free for the program on Linux; Darwin reserves it.
     x18: bool,
 }
 
@@ -63,7 +63,6 @@ impl Aarch64Isa {
     pub fn new(triple: Triple) -> Self {
         let platform = match triple.os {
             forge_codegen::OperatingSystem::Darwin => abi::Platform::Darwin,
-            forge_codegen::OperatingSystem::Windows => abi::Platform::Windows,
             _ => abi::Platform::Linux,
         };
         let apple_silicon = triple.is_darwin();
@@ -121,17 +120,11 @@ impl TargetIsa for Aarch64Isa {
         let func = legal.as_ref().unwrap_or(func);
         // Stack protector: the canary checks are ordinary IR from here on;
         // the guard load and the canary's place in the frame are ours.
-        let fail = if self.platform == abi::Platform::Windows {
-            forge_codegen::stack_protect::FailHandler::SecurityCheckCookie
-        } else {
-            forge_codegen::stack_protect::FailHandler::StackChkFail
-        };
-        let protected = forge_codegen::stack_protect::protect(func, fail);
+        let protected = forge_codegen::stack_protect::protect(func);
         let canary_slot = protected.as_ref().map(|(_, slot)| slot.0);
         let func = protected.as_ref().map_or(func, |(f, _)| f);
         let mut s = ctx.take_isa_scratch::<Scratch>();
         let r = (|| {
-            s.lower.ms_frame = self.platform == abi::Platform::Windows;
             s.lower.darwin = self.apple_silicon;
             s.lower.canary_slot = canary_slot;
             let mut l = lower::Lower { f: func, decls, c: &mut s.lower, platform: self.platform, lse: self.lse, crc: self.crc, dotprod: self.dotprod, fp16: self.fp16_override.unwrap_or_else(|| func.aarch64_fp16.unwrap_or(self.fp16)), x18: self.x18, cur_block: 0 };
