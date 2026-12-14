@@ -1792,6 +1792,82 @@ pub(crate) fn audit_original_mul_assign<'tcx>(
 }
 
 
+// Keep Rust's real tracked scalar operations distinct from the C providers.
+// These objects are only written by the explicitly selected scratch witness.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn audit_original_rint_arithmetic<'tcx>(
+    tcx: TyCtxt<'tcx>, pairs: [(rustc_middle::ty::Instance<'tcx>, rustc_middle::ty::Instance<'tcx>); 2],
+) -> Result<(), forge::Error> {
+    use forge_ir::{InstData, Linkage, Type};
+    use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget};
+    use rustc_middle::mir::BinOp;
+    let fail = |why: &str| forge::Error(format!("original rint arithmetic: {why}"));
+    let mut objects = Vec::new();
+    let mut opts = compile_options(tcx);
+    opts.verify = true;
+    for ((caller, root), (op, symbol, filename)) in pairs.into_iter().zip([
+        (BinOp::Add, "__addtf3", "add-12.o"), (BinOp::Sub, "__subtf3", "sub-12.o"),
+    ]) {
+        let stock = ModuleCx::new(tcx);
+        let abi = stock.fn_abi(caller);
+        let old = crate::abi::sig_from_fn_abi(tcx, abi);
+        // fn_abi is cached by instance, so the selected module is distinct.
+        let mut cx = ModuleCx::new(tcx);
+        cx.quad_div_stage.insert(root);
+        cx.quad_rint_arithmetic = Some((caller, root, op));
+        let root_id = cx.declare_instance(root, Linkage::Import);
+        let caller_id = cx.declare_instance(caller, Linkage::Hidden);
+        crate::base::codegen_fn(&mut cx, caller);
+        cx.finalize_constants();
+        forge_ir::verify::verify_module(&cx.module).map_err(|e| fail(&e.to_string()))?;
+        let provider = cx.module.decls.func(root_id);
+        let entry = cx.module.decls.func(caller_id);
+        if !provider.nounwind || !entry.nounwind
+            || !old.params.iter().map(|p| p.ty).eq([Type::V128, Type::V128, Type::I64])
+            || !entry.sig.params.iter().map(|p| p.ty).eq([Type::I64; 5])
+            || entry.sig.params[4] != old.params[2]
+            || !entry.sig.returns.iter().map(|r| r.ty).eq([Type::I64; 2])
+            || !provider.sig.params.iter().map(|p| p.ty).eq([Type::I64; 4])
+            || provider.sig.returns != entry.sig.returns
+            || !cx.module.decls.datas.is_empty() || !cx.asm.is_empty()
+        { return Err(fail(&format!("changed tracked ABI or unexpected data: {:?}, {:?}", entry.sig, provider.sig))); }
+        let funcs: Vec<_> = cx.module.defined_funcs().collect();
+        let [(id, body)] = funcs.as_slice() else { return Err(fail("expected only the selected original body")); };
+        let edges: Vec<_> = body.layout_insts().filter_map(|(_, at)| match *body.inst(at) {
+            InstData::Call { callee, .. } => Some(callee), _ => None,
+        }).collect();
+        if *id != caller_id || edges != [root_id] { return Err(fail("changed native call edge")); }
+        let bytes = crate::backend::compile_module(cx.module, &opts).map_err(|e| fail(&e.to_string()))?;
+        let obj = object::File::parse(&*bytes).map_err(|e| fail(&e.to_string()))?;
+        if obj.format() != object::BinaryFormat::Elf || obj.kind() != object::ObjectKind::Relocatable
+            || obj.architecture() != object::Architecture::X86_64
+        { return Err(fail("unexpected object format")); }
+        let actual = crate::instance_symbol_name(tcx, caller);
+        let defs: Vec<_> = obj.symbols().filter(|s| s.is_definition() && s.is_global()).filter_map(|s| s.name().ok()).collect();
+        let imports: Vec<_> = obj.symbols().filter(|s| s.is_undefined()).filter_map(|s| s.name().ok())
+            .filter(|n| !n.is_empty()).collect();
+        let relocs = obj.sections().filter(|s| s.kind() == object::SectionKind::Text)
+            .flat_map(|s| s.relocations()).filter(|(_, r)| matches!(r.target(), RelocationTarget::Symbol(idx)
+                if obj.symbol_by_index(idx).ok().and_then(|s| s.name().ok()) == Some(symbol))).count();
+        if defs != [actual] || imports != [symbol] || relocs != 1 {
+            return Err(fail(&format!("changed ELF owner or edge: {defs:?}, {imports:?}, {relocs}")));
+        }
+        eprintln!("QRI_ARITH_NATIVE\t{op:?}\t{actual}\t{symbol}\t{}\t{}", bytes.len(), blake3::hash(&bytes).to_hex());
+        objects.push((filename, bytes));
+    }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH_OBJECTS") {
+        use std::io::Write;
+        let dir = tcx.sess.io.output_dir.as_ref().ok_or_else(|| fail("no admitted output directory"))?
+            .join("rint-arithmetic-witness");
+        std::fs::create_dir(&dir).map_err(|e| fail(&e.to_string()))?;
+        for (file, bytes) in objects {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(file))
+                .and_then(|mut f| f.write_all(&bytes)).map_err(|e| fail(&e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn audit_original_pow_stage<'tcx>(
     tcx: TyCtxt<'tcx>,

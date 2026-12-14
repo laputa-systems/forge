@@ -731,6 +731,31 @@ pub(crate) fn pinned_div_wire_abi<'tcx>(
     wire
 }
 
+// Add/Sub carry a tracked caller pointer after both quad arguments. Keep its
+// stock slot and attributes; only the checked quad scalar slots are recast.
+#[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+pub(crate) fn pinned_rint_arithmetic_abi<'tcx>(
+    tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,
+) -> FnAbi<'tcx, Ty<'tcx>> {
+    use rustc_target::callconv::Uniform;
+    let [_, _, loc] = &*abi.args else { tcx.dcx().fatal("changed rint arithmetic caller-location slot"); };
+    if abi.conv != CanonAbi::Rust || abi.c_variadic || abi.can_unwind
+        || !matches!(loc.layout.ty.kind(), ty::Ref(..)) || loc.layout.size.bytes() != 8
+        || !matches!(loc.mode, PassMode::Direct(_))
+    { tcx.dcx().fatal("changed original tracked rint arithmetic ABI"); }
+    let mut wire = abi.clone();
+    for arg in std::iter::once(&mut wire.ret).chain(wire.args.iter_mut().take(2)) {
+        if arg.layout.ty != tcx.types.f128 || arg.layout.size.bytes() != 16 || arg.layout.align.bytes() != 16
+            || !matches!(arg.mode, PassMode::Direct(_))
+        { tcx.dcx().fatal("changed original rint arithmetic operand or return"); }
+        arg.mode = PassMode::Cast {
+            cast: Box::new(CastTarget::from(Uniform::new(Reg::i64(), Size::from_bytes(16)))),
+            pad_i32_count: 0,
+        };
+    }
+    wire
+}
+
 #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
 pub(crate) fn pinned_mul_assign_wire_abi<'tcx>(
     tcx: TyCtxt<'tcx>, abi: &FnAbi<'tcx, Ty<'tcx>>,

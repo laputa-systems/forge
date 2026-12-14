@@ -82,6 +82,8 @@ pub(crate) struct ModuleCx<'tcx> {
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_div_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+    pub(crate) quad_rint_arithmetic: Option<(Instance<'tcx>, Instance<'tcx>, BinOp)>,
+    #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_mul_assign_primitive: Option<(Instance<'tcx>, Instance<'tcx>)>,
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     pub(crate) quad_pow_stage: FxHashSet<Instance<'tcx>>,
@@ -222,6 +224,8 @@ impl<'tcx> ModuleCx<'tcx> {
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_div_primitive: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+            quad_rint_arithmetic: None,
+            #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_mul_assign_primitive: None,
             #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
             quad_pow_stage: FxHashSet::default(),
@@ -271,6 +275,10 @@ impl<'tcx> ModuleCx<'tcx> {
         #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
         if self.quad_pow_stage.contains(&instance) {
             wire = self.tcx.arena.alloc(crate::abi::pinned_pow_wire_abi(self.tcx, abi));
+        }
+        #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
+        if self.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance) {
+            wire = self.tcx.arena.alloc(crate::abi::pinned_rint_arithmetic_abi(self.tcx, abi));
         }
         let abi = wire;
         self.fn_abis.borrow_mut().insert(instance, abi);
@@ -365,7 +373,8 @@ impl<'tcx> ModuleCx<'tcx> {
             if ((instance.def_id().is_local()
                 && (linkage.is_definition() || self.quad_cmp_stage.contains(&instance) || self.quad_div_stage.contains(&instance)))
                 || (linkage.is_definition()
-                    && self.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)))
+                    && (self.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)
+                        || self.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance))))
                 && tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
                 && tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
                 && std::env::var_os(crate::BUILTINS_SCRATCH).is_some()
@@ -1083,7 +1092,8 @@ pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx
         }
         Scope(QUAD_WIRE_BODY.replace(mcx.quad_cmp_stage.contains(&instance) || mcx.quad_div_stage.contains(&instance)
             || mcx.quad_pow_stage.contains(&instance)
-            || mcx.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)))
+            || mcx.quad_mul_assign_primitive.is_some_and(|(caller, _)| caller == instance)
+            || mcx.quad_rint_arithmetic.is_some_and(|(caller, _, _)| caller == instance)))
     };
 
     let tcx = mcx.tcx;
@@ -4395,6 +4405,56 @@ fn audit_original_rint_owners<'tcx>(tcx: TyCtxt<'tcx>, div: Instance<'tcx>) -> !
     if !seen.contains(&status) || div_sites != 1 { refuse("weak roots did not reach exact status and Div"); }
     eprintln!("QRI_LAYOUT\t{}\t32\t16\tval@0/f128\tstatus@16/1", id(status));
     for row in rows { eprintln!("QRI_ROW\t{row}"); }
+    if crate::env_flag("FORGE_AUDIT_PINNED_QUAD_RINT_ARITH") {
+        let select = |item, root_item, root_symbol, root_cgu, op| {
+            use rustc_attr_ir::Linkage as RLink;
+            use rustc_middle::mono::Visibility as RVis;
+            let caller = seen.iter().copied().find(|&i| quad_instance_hash(tcx, i) == (487512371845802820, item))
+                .unwrap_or_else(|| refuse("missing original arithmetic caller"));
+            if !caller.args.is_empty() { refuse("arithmetic still has generic arguments"); }
+            let mut caller_count = 0;
+            let mut root = None;
+            for unit in tcx.collect_and_partition_mono_items(()).codegen_units {
+                for (m, attrs) in unit.items_in_deterministic_order(tcx) {
+                    let MonoItem::Fn(i) = m else { continue; };
+                    if i == caller {
+                        if unit.name().as_str() != "compiler_builtins.194c668b7234616b-cgu.12"
+                            || attrs.linkage != RLink::External || attrs.visibility != RVis::Hidden
+                        { refuse("changed original arithmetic caller owner"); }
+                        caller_count += 1;
+                    }
+                    if crate::instance_symbol_name(tcx, i) == root_symbol {
+                        if unit.name().as_str() != root_cgu || attrs.linkage != RLink::WeakAny
+                            || attrs.visibility != RVis::Default || !i.args.is_empty()
+                            || quad_instance_hash(tcx, i) != (1822944698280730987, root_item)
+                            || root.replace(i).is_some()
+                        { refuse(&format!("changed original {root_symbol} owner: {}", unit.name())); }
+                    }
+                }
+            }
+            let Some(root) = root else { refuse("missing original scalar root") };
+            if caller_count != 1 { refuse("arithmetic caller must have one owner"); }
+            let body = tcx.instance_mir(caller.def);
+            let direct = |p: &Place<'tcx>, n| p.projection.is_empty() && p.local.index() == n;
+            let arg = |v: &Operand<'tcx>, n| matches!(v, Operand::Copy(p) | Operand::Move(p) if direct(p, n));
+            let first = &body.basic_blocks[START_BLOCK];
+            if body.arg_count != 2 || body.basic_blocks.len() != 1
+                || body.local_decls.len() != 3 || body.local_decls.iter().any(|d| d.ty != tcx.types.f128)
+                || !matches!(first.terminator().kind, TerminatorKind::Return)
+                || !matches!(first.statements.as_slice(), [s] if matches!(&s.kind, StatementKind::Assign(a)
+                    if direct(&a.0, 0) && matches!(&a.1, Rvalue::BinaryOp(found, ops)
+                        if *found == op && arg(&ops.0, 1) && arg(&ops.1, 2))))
+            { refuse("changed tracked scalar arithmetic body"); }
+            (caller, root)
+        };
+        crate::driver::audit_original_rint_arithmetic(tcx, [
+            select(13232184085885024236, 6541088553864742237, "__addtf3",
+                "compiler_builtins.194c668b7234616b-cgu.09", BinOp::Add),
+            select(1277883460860769509, 13544508157667220985, "__subtf3",
+                "compiler_builtins.194c668b7234616b-cgu.01", BinOp::Sub),
+        ]).unwrap_or_else(|e| refuse(&e.to_string()));
+        tcx.dcx().fatal("QRI_ARITH_END: selected original tracked Add and Sub; no archive");
+    }
     tcx.dcx().fatal("QRI_END: original rint typed graph only; no new object or archive");
 }
 

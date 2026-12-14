@@ -223,6 +223,7 @@ pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs
     #[cfg(all(target_os = "linux", forge_pinned_nov09, feature = "backend"))]
     if let Some((primitive, root, expected)) = fx.mcx.quad_div_primitive.map(|(caller, target)| (caller, target, BinOp::Div))
         .or_else(|| fx.mcx.quad_mul_assign_primitive.map(|(caller, target)| (caller, target, BinOp::Mul)))
+        .or(fx.mcx.quad_rint_arithmetic)
         && fx.instance == primitive
     {
         if op != expected || lhs.layout().ty != fx.tcx.types.f128 || rhs.layout().ty != fx.tcx.types.f128 {

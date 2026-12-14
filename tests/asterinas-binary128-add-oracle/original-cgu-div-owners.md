@@ -306,3 +306,35 @@ and run `../asterinas-binary128-trunc/run.sh` in `rint` mode. The
 LLVM reference passed 395,220 cases per entry and all four negative
 controls. This checkpoint qualifies the graph and independent
 reference only, not a native rint object, the archive or a guest.
+
+### Tracked Add/Sub primitives
+
+`rint-arith` checks the native definitions in memory; `rint-arith-objects`
+writes exactly the two private numeric witness objects. Both require the
+unchanged rint typed-graph and staged Div checks. The weak original
+`__addtf3` and `__subtf3` owners are .09 and .01 respectively, not the
+LLVM reference's .11 and .10. Each original .12 Rust body uses its exact
+one-operation MIR. It receives four integer limbs and the unchanged
+tracked location pointer, returns two limbs, and emits exactly one
+native relocation to its selected C root. The C helper receives only
+the four limbs. No different operation or provider is admitted.
+
+Use `emit-quad-add.sh` mode `sub` to reproduce the previously qualified
+two-root Forge provider. Generate the addition and subtraction corpora as
+in the companion README, then pass the witness directory, exact Forge
+provider, both vector files, pinned LLVM reference, pinned linker, and
+fresh output directory to `run-original-rint-arithmetic.sh`. The
+candidate link gets no LLVM input. The script checks exact relocations
+and symbol ownership, rejects an explicit second provider, and requires
+the missing primitive and missing provider links to fail independently.
+
+On pinned Alpine each original Rust primitive passed 108,143 independent
+cases. The caller-location bytes and adjacent sentinels were unchanged;
+separate LLVM reference links through the same original Rust symbols
+also passed. The Forge-only Add/Sub ELF SHA-256s respectively were
+`ddde3ae5e078cdc8fbdd7a695beb59ed1014f2aa983f8457402acde5d99c382f`
+and `7b6ed41f8b49e448c6e0b72b72fa466d1d42ca83d4d8a59121db22eb5454010f`.
+These are isolated linked witnesses, not the full original Add/Sub
+CGU provider closures or a native rint object. The remaining arithmetic
+primitive for rint is the exact .03 pointer-input PartialEq calling the
+weak .04 `__eqtf2` provider, followed by the rint caller/result integration.
