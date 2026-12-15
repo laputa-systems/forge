@@ -22,6 +22,7 @@ fn main() {
     ] {
         assert_eq!(unsafe { __jcvt(black_box(x)) }, expected, "{x}");
     }
+    println!("JSConv vectors passed");
 }
 
 #[cfg(not(target_arch = "aarch64"))]
