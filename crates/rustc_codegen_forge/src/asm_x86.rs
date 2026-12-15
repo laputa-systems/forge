@@ -643,7 +643,9 @@ pub(crate) fn codegen<'tcx>(
             },
         }
     }
-    let mut body = super::strip_comments(&body, false);
+    if !crate::driver::preserves_llvm_asm_comments(fx.tcx.sess.target.llvm_target.as_ref()) {
+        body = super::strip_comments(&body, false);
+    }
     let inputs: Vec<_> = operands
         .iter()
         .map(|o| {
