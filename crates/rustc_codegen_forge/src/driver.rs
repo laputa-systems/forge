@@ -1023,10 +1023,16 @@ fn uses_gnu_as(triple: &str) -> bool {
     })
 }
 
+/// Linux x86-64 templates must reach GNU adaptation with comments intact:
+/// block comments can separate macro arguments in LLVM's syntax.
+pub(crate) fn preserves_llvm_asm_comments(triple: &str) -> bool {
+    triple.starts_with("x86_64-") && triple.contains("-linux-")
+}
+
 /// Both in-place x86 templates and whole assembly files go through here.
 /// Probe the assembler only for sources that would change.
 pub(crate) fn write_assembly(triple: &str, source: &Path, text: &str) -> std::io::Result<()> {
-    if triple.starts_with("x86_64-") && triple.contains("-linux-")
+    if preserves_llvm_asm_comments(triple)
         && let Some(adapted) = crate::asm::gnu::adapt(text)
         && uses_gnu_as(triple)
     {

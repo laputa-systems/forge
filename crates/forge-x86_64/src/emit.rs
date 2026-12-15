@@ -8616,7 +8616,7 @@ mod tests {
         forge_ir::verify::verify_module(&module).unwrap();
         let (_, f) = module.defined_funcs().next().unwrap();
 
-        for triple_str in ["x86_64-unknown-linux-gnu"] {
+        for triple_str in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
             let isa = crate::X64Isa::new(forge_codegen::Triple::parse(triple_str).unwrap());
             let mut fast_ctx = forge_codegen::CodegenContext::new();
             fast_ctx.fast = true;
