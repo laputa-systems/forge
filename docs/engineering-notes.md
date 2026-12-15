@@ -93,6 +93,10 @@ on the other side of the `b.cond` before it keeps its moves and `b`,
 instead of becoming `csel` / `csinc` / `csinv` before the branch, which
 then goes straight to the target; empty or `0` leaves it on, see
 `crates/forge-aarch64/src/emit/edge_csel.rs`),
+`FORGE_NO_FAST_O0=1` (disable the fast `-O0` backend codegen path so `-O0`
+runs the full register allocator and AArch64/x86-64 machine optimization
+passes; empty or `0` leaves fast `-O0` on for non-proc-macro crates, see
+`fast_o0_disabled` in `crates/forge/src/lib.rs`),
 `FORGE_X86_NO_PEEPHOLE=1` (x86-64: two adjacent stores of eight zero bytes
 stay two `mov qword [..], 0` instead of one `movups` of a zeroed vector
 register, and `setcc` keeps its `movzx` instead of an `xor` of its register
@@ -143,7 +147,7 @@ forge doctor                      # is the installation sound?
 forge build --release             # in any Rust project, instead of cargo
 forge run / test / check / clippy / doc / install / bench ...
 forge store status                # size, units, space saved
-forge store gc [--older-than AGE] [--max-size 5G] [--all]
+forge store gc [--older-than AGE] [--max-size 5G] [--all] [--lock-timeout SECS]
 forge store verify [--dry-run]    # rehash every file, quarantine what is damaged or tampered
 forge du                          # what ./target really costs on disk
 forge worktree seed [FROM]        # start a git worktree with the dependencies built in another
@@ -256,8 +260,21 @@ only run the compilers that way, not your programs.
 * `FORGE_VERBOSE=1` prints what was chosen.
 
 Build scripts, and crates whose root file's directory holds less than
-150 kB of `.rs` files, get one thread whatever the mode, unless
-`FORGE_THREADS` is set. The parallel frontend costs CPU on every unit it is
+150 kB of `.rs` files (and on 1-4 core builds with at least 40 packages in
+`Cargo.lock`, non-primary transitive dependencies, proc-macros, tests, and
+standalone targets, where Cargo already saturates all cores across concurrent
+crates), get one thread whatever the mode, unless `FORGE_THREADS` is set.
+Standalone files in `examples/`, `tests/`, `benches/`, and `src/bin/` count
+only their own file, matching `<stem>/` module directory, and `common` helper
+rather than unrelated sibling targets. Optimized non-test, non-standalone
+final artifacts (such as a `--release` `src/main.rs` binary or `cdylib`, which
+compile alone at the end of a build or during an edit-rebuild loop and often
+expand proc-macros into thousands of lines), as well as non-test,
+non-standalone primary packages (counting 4 kB per `#[derive(...)]`
+attribute toward the 150 kB threshold so derive-heavy workspace crates keep
+parallel frontend threads) and final artifacts with at least 150 kB of
+source, keep the build's frontend threads. The parallel frontend
+costs CPU on every unit it is
 on (about 10% with no second thread to run, half as much again with them)
 and only pays on a crate large enough to keep its threads busy. On six
 projects (cold and incremental dev, O1 and release builds, 4 threads, Ryzen
@@ -739,6 +756,13 @@ output:
   files generated in another checkout give the same key. A source that spells
   the path is still hashed as it is with the other sources, and an output
   that holds it is not stored;
+* directories named by `cargo:rerun-if-changed` or `cargo::rerun-if-changed`,
+  resolved from the package directory. A proc-macro can read a directory
+  listing without leaving it in dep-info. The key includes names, file
+  contents and empty subdirectories. The wrapper checks the snapshot again
+  before storing a compilation or publishing restored outputs. Missing or
+  unreadable inputs, symlinks in the tree and directories overlapping build
+  outputs prevent reuse rather than silently omitting entries;
 * files named by codegen flags (linker scripts, PGO profiles);
 * the identity of each `--extern`;
 * the hash of every source file rustc read and every `env!` variable it
@@ -837,6 +861,13 @@ optional incremental blob is missing). `forge store verify` checks `v2/incr/`
 independently and quarantines only a broken incremental record while leaving
 the compiled unit in `v2/units/` intact; `forge store gc` evicts `v2/incr/`
 records alongside their parent units so no orphan blobs remain.
+When `CARGO_TARGET_DIR` lies outside the workspace, `--out-dir` cannot be made
+workspace-relative and the session would name the checkout: a cold miss still
+runs `rustc` in a fresh incremental directory and installs the session in the
+checkout's own `<incremental>/`, so the first edit there is incremental, but
+nothing goes to `v2/incr/` and store hits stage no pointer. Warm edits there
+get the cold build's `--remap-path-prefix` mapping of the workspace, which
+`rustc` requires to keep the session.
 
 `FORGE_RELOCATE_WORKSPACE=0` turns all of this off (the next build compiles
 the workspace's crates again). A debugger needs to be
@@ -874,6 +905,9 @@ then the files no unit refers to, however new. It holds the store's lock
 file of a unit to its manifest, so a file no manifest names is never one a
 build is still storing, and `--max-size` bounds the whole store. A build
 never waits for that lock: a unit compiled while `gc` runs is not stored.
+Manual GC waits indefinitely unless `--lock-timeout SECS` is set. Each
+store has its own wait budget, shared by the pre-compression lock probe
+and the sweep. Zero means try once at each point and fail if busy.
 With `max_size = "8G"` under `[store]` in
 `$FORGE_HOME/config.toml` (`forge store config set --max-size 8G`), a build
 that compiled anything starts `forge store gc --auto` in the background,

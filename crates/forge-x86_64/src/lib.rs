@@ -58,7 +58,7 @@ mod rebase;
 pub mod regs;
 mod upper;
 
-use forge_codegen::{CodegenContext, CodegenError, CompiledFunction, RegEnv, TargetIsa, TlsOptions, Triple};
+use forge_codegen::{CodegenContext, CodegenError, CompiledFunction, FramePointers, RegEnv, TargetIsa, TlsOptions, Triple};
 use forge_ir::{Function, ModuleDecls};
 
 /// The x86-64 ISA.
@@ -71,6 +71,7 @@ pub struct X64Isa {
     /// ([`regs::with_upper`]).
     upper_envs: [RegEnv; 3],
     tls: TlsOptions,
+    frame_pointers: FramePointers,
 }
 
 #[derive(Default)]
@@ -202,6 +203,7 @@ impl X64Isa {
             avx512_env,
             upper_envs,
             tls: TlsOptions::default(),
+            frame_pointers: FramePointers::default(),
         }
     }
 
@@ -223,6 +225,13 @@ impl X64Isa {
         self
     }
 
+    /// Which functions keep their `rbp` frame record. Only ELF frames go
+    /// without it: Mach-O (compact unwind) and Win64 (SEH) keep theirs.
+    pub fn with_frame_pointers(mut self, frame_pointers: FramePointers) -> Self {
+        self.frame_pointers = frame_pointers;
+        self
+    }
+
     fn elf(&self) -> bool {
         self.triple.format == forge_codegen::BinaryFormat::Elf
     }
@@ -236,8 +245,8 @@ impl TargetIsa for X64Isa {
         &self.triple
     }
     fn cache_features(&self) -> Option<u64> {
-        // SIMD features are encoded in the input IR.
-        Some(if self.elf() { self.tls.cache_bits() } else { 0 })
+        // SIMD features are encoded in the input IR. The triple selects the ABI.
+        Some(if self.elf() { self.tls.cache_bits() | self.frame_pointers.cache_bits() << 16 } else { 0 })
     }
     fn compile_function(
         &self,
@@ -276,7 +285,7 @@ impl TargetIsa for X64Isa {
         let protected = forge_codegen::stack_protect::protect(func);
         let canary_slot = protected.as_ref().map(|(_, slot)| slot.0);
         let func = protected.as_ref().map_or(func, |(f, _)| f);
-        let rebased = rebase::rebase(func);
+        let rebased = (!ctx.fast).then(|| rebase::rebase(func)).flatten();
         let func = rebased.as_ref().unwrap_or(func);
         let mut s = ctx.take_isa_scratch::<Scratch>();
         let r = (|| {
@@ -284,6 +293,8 @@ impl TargetIsa for X64Isa {
             s.lower.set_features(features, vregs.ymm, vregs.zmm);
             s.lower.canary_slot = canary_slot;
             s.lower.tls = if self.elf() { Some(self.tls) } else { None };
+            s.lower.frame_pointers = self.frame_pointers;
+            s.lower.fast = ctx.fast;
             let mut l = lower::Lower { f: func, decls, c: &mut s.lower, cur_block: 0, cur_pos: 0 };
             l.run()?;
             let env = self.select_env(vregs, upper::enabled(&features));
@@ -307,6 +318,11 @@ pub fn isa(triple: Triple) -> Box<dyn TargetIsa> {
 /// [`isa`] with the thread-local options of the output.
 pub fn isa_with_tls(triple: Triple, tls: TlsOptions) -> Box<dyn TargetIsa> {
     Box::new(X64Isa::new(triple).with_tls(tls))
+}
+
+/// [`isa_with_tls`] with the frame-pointer policy of the output.
+pub fn isa_with_options(triple: Triple, tls: TlsOptions, frame_pointers: FramePointers) -> Box<dyn TargetIsa> {
+    Box::new(X64Isa::new(triple).with_tls(tls).with_frame_pointers(frame_pointers))
 }
 
 /// `FORGE_NO_V512=1` (as the frontend reads it: set, non-empty, not `0`):

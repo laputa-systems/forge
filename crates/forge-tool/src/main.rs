@@ -124,7 +124,7 @@ fn usage_text() -> &'static str {
          \x20             [--filter SUBSTR] [--ignored | --include-ignored] [--list] [--no-capture]\n\
          \x20             [--slow SECS] [--build-jobs N]\n\
          \x20                  every test in its own process, in parallel (forge test --fast --help)\n\
-         \x20 forge store status | gc [--older-than AGE] [--max-size N[K|M|G]] [--all] | verify [--dry-run] | path\n\
+         \x20 forge store status | gc [--older-than AGE] [--max-size N[K|M|G]] [--all] [--lock-timeout SECS] | verify [--dry-run] | path\n\
          \x20                  AGE: a number of days, or 12h / 2w / 1.5d (default: 30 days)\n\
          \x20 forge store explain PACKAGE[@VERSION]   how the stored variants of a package differ (key records\n\
          \x20                  of --explain-misses builds)\n\
@@ -825,11 +825,28 @@ fn version(argv: &[String], verbose: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn split_leading_toolchain(argv: &[String]) -> Option<(&str, &str, &[String])> {
+    let (first, rest) = argv.split_first()?;
+    let name = first.strip_prefix('+').filter(|t| !t.is_empty())?;
+    Some((first.as_str(), name, rest))
+}
+
 fn help_for_forge_command(argv: &[String]) -> Option<Vec<String>> {
-    match argv {
+    let rest = split_leading_toolchain(argv).map_or(argv, |(_, _, rest)| rest);
+    match rest {
         [help, cmd] if help == "help" && FORGE_COMMANDS.contains(&cmd.as_str()) => Some(vec![cmd.clone(), "--help".into()]),
         _ => None,
     }
+}
+
+#[test]
+fn help_for_forge_command_handles_leading_toolchain() {
+    let args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    assert_eq!(help_for_forge_command(&args(&["help", "doctor"])), Some(args(&["doctor", "--help"])));
+    assert_eq!(help_for_forge_command(&args(&["+nightly-2026-11-13", "help", "doctor"])), Some(args(&["doctor", "--help"])));
+    assert_eq!(help_for_forge_command(&args(&["+nightly-2026-11-13", "help", "build"])), None);
+    assert_eq!(help_for_forge_command(&args(&["+", "help", "doctor"])), None);
+    assert_eq!(help_for_forge_command(&args(&["--", "help", "doctor"])), None);
 }
 
 fn main() -> ExitCode {
@@ -869,38 +886,44 @@ fn main() -> ExitCode {
     if let Some(verbose) = version_request(&argv) {
         return version(&argv, verbose);
     }
-    match argv.first().map(String::as_str) {
-        None => return usage(),
-        Some("-h" | "--help") => return help(),
-        Some("help") if argv.len() == 1 => return help(),
-        Some("compile" | "disasm" | "opt" | "gen") => {}
+    if argv.is_empty() {
+        return usage();
+    }
+    let (tc_arg, tc_name, rest) = match split_leading_toolchain(&argv) {
+        Some((raw, name, rest)) => (Some(raw), Some(name), rest),
+        None => (None, None, argv.as_slice()),
+    };
+    match rest.first().map(String::as_str) {
+        None => return child_exit_code(front::cargo(&argv)),
+        Some("-h" | "--help") if tc_name.is_none() || rest.len() == 1 => return help(),
+        Some("help") if rest.len() == 1 => return help(),
+        Some("compile" | "disasm" | "opt" | "gen") if tc_name.is_none() => {}
         // `forge bench x.fir` benchmarks the code generator; `forge bench`
         // is `cargo bench`. The file can come after flags (`bench -O2 x.fir`),
         // but not after `--`, which hands the rest to Cargo.
-        Some("bench") if argv.iter().skip(1).take_while(|a| *a != "--").any(|a| a.ends_with(".fir")) => {}
-        Some("store") => return child_exit_code(front::store_cmd(&argv[1..])),
-        Some("worktree") => return child_exit_code(worktree::cmd(&argv[1..])),
+        Some("bench") if tc_name.is_none() && argv.iter().skip(1).take_while(|a| *a != "--").any(|a| a.ends_with(".fir")) => {}
+        Some("store") => return child_exit_code(front::store_cmd(&rest[1..])),
+        Some("worktree") => return child_exit_code(worktree::cmd(&rest[1..])),
         // Not cargo's either: cargo would only say it has no such command.
-        Some("du") => return child_exit_code(front::du_cmd(&argv[1..])),
-        Some("doctor") => return child_exit_code(doctor::run(&argv[1..])),
-        Some("audit") => return child_exit_code(audit::run(&argv[1..])),
-        Some("unused") => return child_exit_code(deps::unused_cmd(&argv[1..])),
-        Some("outdated") => return child_exit_code(deps::outdated_cmd(&argv[1..])),
-        Some("--forge-version") => {
+        Some("du") => return child_exit_code(front::du_cmd(&rest[1..])),
+        Some("doctor") => return child_exit_code(doctor::run_with_toolchain(tc_name, &rest[1..])),
+        Some("audit") => return child_exit_code(audit::run(&rest[1..])),
+        Some("unused") => return child_exit_code(deps::unused_cmd(&rest[1..])),
+        Some("outdated") => return child_exit_code(deps::outdated_cmd(&rest[1..])),
+        Some("--forge-version") if tc_name.is_none() || rest.len() == 1 => {
             println!("{}", build_info::BuildInfo::current().describe());
             return ExitCode::SUCCESS;
         }
-        Some("setup") => return child_exit_code(front::setup_cmd(&argv[1..])),
-        Some("size" | "bloat") => return child_exit_code(size::cmd(&argv[1..])),
-        Some(tc) if tc.len() > 1 && tc.starts_with('+') && matches!(argv.get(1).map(String::as_str), Some("size" | "bloat")) => {
-            return child_exit_code(size::cmd_with_toolchain(Some(tc), &argv[2..]));
+        Some("setup") => return child_exit_code(front::setup_cmd_with_toolchain(tc_name, &rest[1..])),
+        Some("size" | "bloat") => return child_exit_code(size::cmd_with_toolchain(tc_arg, &rest[1..])),
+        Some("timings") => {
+            if let Some(tc) = tc_arg {
+                let args: Vec<String> = std::iter::once(tc.to_string()).chain(rest[1..].iter().cloned()).collect();
+                return child_exit_code(timings::cmd(&args));
+            }
+            return child_exit_code(timings::cmd(&rest[1..]));
         }
-        Some("timings") => return child_exit_code(timings::cmd(&argv[1..])),
-        Some(tc) if tc.len() > 1 && tc.starts_with('+') && argv.get(1).map(String::as_str) == Some("timings") => {
-            let args: Vec<String> = std::iter::once(tc.to_string()).chain(argv[2..].iter().cloned()).collect();
-            return child_exit_code(timings::cmd(&args));
-        }
-        Some("watch") => return child_exit_code(watch::cmd(&argv[1..])),
+        Some("watch") => return child_exit_code(watch::cmd_with_toolchain(tc_name, &rest[1..])),
         Some(_) if test_runner::wanted(&argv) => return child_exit_code(test_runner::run(&argv)),
         Some(_) => return child_exit_code(front::cargo(&argv)),
     }

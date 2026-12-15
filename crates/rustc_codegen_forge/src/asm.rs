@@ -1357,6 +1357,57 @@ enum OolOp {
     Ignored,
 }
 
+/// LLVM accepts whitespace before the direction of a numeric local label.
+/// GNU as requires that the direction be part of the number's token.
+/// Restrict this spelling translation to standalone branch instructions in
+/// ELF inline-assembly wrappers; do not rewrite directives or quoted operands.
+fn aarch64_branch_labels(body: &str) -> String {
+    use std::fmt::Write;
+
+    let mut out = String::with_capacity(body.len());
+    // Leave templates with block comments to the assembler: a line inside a
+    // comment is not an instruction.
+    if body.contains("/*") {
+        return body.to_owned();
+    }
+    for line in body.split_inclusive('\n') {
+        let code = line.split_once("//").map_or(line, |(code, _)| code);
+        let instr = code.trim_start();
+        let Some((mnemonic, operands)) = instr.split_once(char::is_whitespace) else {
+            out.push_str(line);
+            continue;
+        };
+        let target = match mnemonic {
+            "cbz" | "cbnz" | "tbz" | "tbnz" => operands.rsplit_once(',').map(|(_, target)| target),
+            "b" | "bl" => Some(operands),
+            _ if mnemonic.starts_with("b.") => Some(operands),
+            _ => None,
+        };
+        if let Some(target) = target {
+            let mut fields = target.split_ascii_whitespace();
+            if let (Some(digits), Some(direction @ ("b" | "f")), None) =
+                (fields.next(), fields.next(), fields.next())
+                && digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                let start = code.len() - target.trim_start().len();
+                let end = code.trim_end().len();
+                let _ = write!(out, "{}{digits}{direction}{}", &line[..start], &line[end..]);
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+#[test]
+fn aarch64_branch_label_spelling() {
+    let input = "  cbnz x4, 2 b\nb.eq 97\tf // label\n\tb 1f\nadr x0, 6 f\n.asciz \"b 1 f\"\ncbnz x0, #4 b\n";
+    let expected = "  cbnz x4, 2b\nb.eq 97f // label\n\tb 1f\nadr x0, 6 f\n.asciz \"b 1 f\"\ncbnz x0, #4 b\n";
+    assert_eq!(aarch64_branch_labels(input), expected);
+    assert_eq!(aarch64_branch_labels("/*\nb 1 f\n*/"), "/*\nb 1 f\n*/");
+}
+
 /// Emits the block as a call to an assembled wrapper. Returns `None` (having
 /// emitted nothing that matters) for what it does not support: targets
 /// other than aarch64 Mach-O and ELF, thread-local `sym` operands
@@ -1521,7 +1572,11 @@ pub(crate) fn codegen_out_of_line<'tcx>(
     if let Some(i) = x0_in {
         let _ = writeln!(w, "\tldr x0, [x0, #{}]", 16 * i);
     }
-    w.push_str(&body);
+    if elf {
+        w.push_str(&aarch64_branch_labels(&body));
+    } else {
+        w.push_str(&body);
+    }
     w.push('\n');
     let any_out = (0..ops.len()).any(|i| is_out(i) && matches!(ops[i], OolOp::Reg { .. }));
     if labels > 0 {
@@ -1702,6 +1757,67 @@ pub(crate) fn codegen_global_asm<'tcx>(mcx: &mut crate::base::ModuleCx<'tcx>, it
     mcx.asm.push((String::new(), text));
 }
 
+/// Bind imports to this CGU's local assembly definitions before merging IR.
+/// The assembler knows which names are local, including after macros, section
+/// changes and visibility directives. Leave those names and all references to
+/// them alone. A hidden alias gives the separate Rust object the same address.
+pub(crate) fn bind_local_labels(
+    decls: &mut forge_ir::ModuleDecls,
+    cgu: &str,
+    bytes: &[u8],
+) -> Result<String, object::Error> {
+    use object::{BinaryFormat, Object, ObjectSymbol, SymbolKind};
+    use std::fmt::Write;
+
+    let file = object::File::parse(bytes)?;
+    let darwin = file.format() == BinaryFormat::MachO;
+    let mut aliases = String::new();
+    for sym in file.symbols() {
+        // is_definition() misses zero-sized STT_NOTYPE labels on ELF.
+        if !sym.is_local() || sym.section_index().is_none() || matches!(sym.kind(), SymbolKind::Section | SymbolKind::File) {
+            continue;
+        }
+        let Ok(raw) = sym.name() else { continue };
+        let name = crate::lto::object_symbol_to_canonical(raw, darwin);
+        let func = decls.func_by_name(&name).filter(|&id| !decls.func(id).linkage.is_definition());
+        let data = decls.data_by_name(&name).filter(|&id| !decls.data(id).linkage.is_definition());
+        if func.is_none() && data.is_none() {
+            continue;
+        }
+
+        // rustc's CGU name includes the crate disambiguator. Hidden symbols
+        // still share a linker namespace, so even private aliases need this.
+        let mut key = crate::lto::Key::new();
+        key.field(cgu.as_bytes());
+        key.field(raw.as_bytes());
+        let alias = format!("__forge_asm_local_{}", key.hex());
+        // The definition is known. Even a weak import must pull the
+        // assembly member out of an rlib.
+        if let Some(id) = func {
+            let d = &mut decls.funcs[id.index()];
+            d.name.clone_from(&alias);
+            d.linkage = forge_ir::Linkage::Import;
+        }
+        if let Some(id) = data {
+            let d = &mut decls.datas[id.index()];
+            d.name.clone_from(&alias);
+            d.linkage = forge_ir::Linkage::Import;
+        }
+        let symbol = crate::asm_symbol_name(&alias, darwin);
+        writeln!(aliases, "\t.globl {symbol}").unwrap();
+        match file.format() {
+            BinaryFormat::Elf => writeln!(aliases, "\t.hidden {symbol}").unwrap(),
+            BinaryFormat::MachO => writeln!(aliases, "\t.private_extern {symbol}").unwrap(),
+            _ => {} // COFF externals are private to the image by default.
+        }
+        writeln!(aliases, "\t.set {symbol}, {}", escape_symbol(raw)).unwrap();
+    }
+    if !aliases.is_empty() {
+        decls.rebuild_indices();
+    }
+    Ok(aliases)
+}
+
 /// Writes a `const` operand that is an address into module-level assembly.
 fn push_const_ptr(
     mcx: &mut crate::base::ModuleCx<'_>,
@@ -1876,6 +1992,50 @@ pub(crate) mod label_tests {
             return None;
         }
         Some(if out.status.success() { Ok(std::fs::read(&obj).unwrap()) } else { Err(stderr.into_owned()) })
+    }
+
+    #[test]
+    fn global_asm_aliases_only_local_imports() {
+        use forge_ir::{DataKind, Linkage, ModuleDecls, Signature};
+        use object::{Object, ObjectSymbol, SymbolScope};
+
+        for triple in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"] {
+            let darwin = triple.contains("apple");
+            let p = if darwin { "_" } else { "" };
+            let elf = triple.contains("linux");
+            let ty = if elf { ".type pointer,%object\n.size pointer,8\n" } else { "" };
+            let text = format!(
+                ".text\n{p}entry:\nret\n.globl {p}public\n{p}public:\nret\n.data\n\
+                 {ty}{p}pointer:\n.quad {p}entry\n{p}unused:\n.quad {p}outside\n"
+            );
+            let Some(bytes) = clang(triple, &text) else { continue };
+            let mut decls = ModuleDecls::default();
+            let entry = decls.declare_func("entry", Signature::new(&[], &[]), Linkage::Import);
+            let pointer = decls.declare_data("pointer", Linkage::WeakImport, DataKind::ReadOnly);
+            decls.declare_data("unused", Linkage::Local, DataKind::ReadOnly);
+            decls.declare_data("outside", Linkage::Import, DataKind::ReadOnly);
+            decls.declare_func("public", Signature::new(&[], &[]), Linkage::Import);
+            let mut other = decls.clone();
+            let aliases = bind_local_labels(&mut decls, "crate.abc-cgu.0", &bytes).unwrap();
+            assert_ne!(aliases, bind_local_labels(&mut other, "crate.abc-cgu.1", &bytes).unwrap());
+            assert!(bind_local_labels(&mut decls, "crate.abc-cgu.0", &bytes).unwrap().is_empty());
+            assert_eq!(aliases.matches(".set ").count(), 2);
+            assert_eq!(decls.func_by_name(&decls.func(entry).name), Some(entry));
+            assert_eq!(decls.data_by_name(&decls.data(pointer).name), Some(pointer));
+            assert_eq!(decls.data(pointer).linkage, Linkage::Import);
+            let joined = clang(triple, &(text + &aliases)).unwrap();
+            let obj = object::File::parse(&*joined).unwrap();
+            for (name, alias) in [("entry", &decls.func(entry).name), ("pointer", &decls.data(pointer).name)] {
+                let local = obj.symbol_by_name(&format!("{p}{name}")).unwrap();
+                let bound = obj.symbol_by_name(&format!("{p}{alias}")).unwrap();
+                assert!(local.is_local());
+                if elf && name == "pointer" {
+                    assert_eq!((local.kind(), local.size()), (object::SymbolKind::Data, 8));
+                }
+                assert_eq!(bound.scope(), SymbolScope::Linkage, "{triple}");
+                assert_eq!((local.section(), local.address()), (bound.section(), bound.address()));
+            }
+        }
     }
 
     /// The assembler resolved every branch to an exit label and kept the
@@ -2139,6 +2299,9 @@ mod naked_tests {
         assert_eq!(naked_section_epilogue(BinaryFormat::Elf, "boot_entry"), "\t.size boot_entry, . - boot_entry\n\t.popsection\n");
     }
 }
+
+#[path = "asm_gnu.rs"]
+pub(crate) mod gnu;
 
 #[path = "asm_x86.rs"]
 mod x86;

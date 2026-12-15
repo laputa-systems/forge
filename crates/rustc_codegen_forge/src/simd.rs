@@ -530,6 +530,27 @@ fn is_aarch64(fx: &FunctionCx<'_, '_, '_>) -> bool {
     fx.tcx.sess.target.arch == rustc_target::spec::Arch::AArch64
 }
 
+fn has_a64_feature(fx: &FunctionCx<'_, '_, '_>, feat: &str) -> bool {
+    if !is_aarch64(fx) {
+        return false;
+    }
+    if fx.tcx.codegen_instance_attrs(fx.instance.def).target_features.iter().any(|f| f.name.as_str() == feat) {
+        return true;
+    }
+    if let Some(cli) = fx.tcx.sess.opts.cg.target_feature.split(',').rev().find_map(|f| {
+        if f.strip_prefix('+') == Some(feat) {
+            Some(true)
+        } else if f.strip_prefix('-') == Some(feat) {
+            Some(false)
+        } else {
+            None
+        }
+    }) {
+        return cli;
+    }
+    fx.tcx.asm_target_features(fx.instance.def_id()).iter().any(|f| f.as_str() == feat)
+}
+
 /// Encoding of the NEON saturating add or subtract of whole registers with
 /// `bits`-wide lanes. "Three same": 0 Q U 01110 size 1 Rm opcode 1 Rn Rd.
 fn saturating_word(add: bool, signed: bool, bits: u32) -> u32 {
@@ -657,6 +678,56 @@ fn neon_words() {
     assert_eq!(shift_insert_word(false, 64, 16, 64), 0x6F40_4400); // sri.2d #64
     assert_eq!(shift_insert_word(false, 64, 8, 1), 0x7F7F_4400); // sri d0, d0, #1
     assert_eq!(shift_insert_word(false, 64, 8, 64), 0x7F40_4400); // sri d0, d0, #64
+}
+
+fn emit_xar_fallback(bcx: &mut forge_ir::builder::FunctionBuilder<'_>, a: Value, b: Value, n: Value) -> Value {
+    let n = bcx.int_cast(n, Type::I64, false);
+    let x = bcx.vbinary(BinaryOp::Bxor, VecShape::I64x2, a, b);
+    let mut out = bcx.vconst(0);
+    for lane in 0..2 {
+        let v = bcx.extract_lane(VecShape::I64x2, x, lane);
+        let r = bcx.binary(BinaryOp::Rotr, v, n);
+        out = bcx.insert_lane(VecShape::I64x2, out, lane, r);
+    }
+    out
+}
+
+#[cfg(test)]
+#[test]
+fn xar_fallback_ir_matches_semantics() {
+    use forge_interp::{Interpreter, Val};
+    use forge_ir::builder::{FunctionBuilder, SsaState};
+    use forge_ir::{Function, Linkage, Module, Signature};
+    let sig = Signature::new(&[Type::V128, Type::V128, Type::I64], &[Type::V128]);
+    let mut m = Module::new();
+    let id = m.decls.declare_func("xar_fb", sig.clone(), Linkage::Export);
+    let mut f = Function::new("xar_fb".to_owned(), sig);
+    let mut ssa = SsaState::default();
+    let mut bcx = FunctionBuilder::new(&mut f, &mut ssa);
+    let entry = bcx.create_block();
+    let a = bcx.append_block_param(entry, Type::V128);
+    let b = bcx.append_block_param(entry, Type::V128);
+    let n = bcx.append_block_param(entry, Type::I64);
+    bcx.switch_to_block(entry);
+    bcx.seal_block(entry);
+    let out = emit_xar_fallback(&mut bcx, a, b, n);
+    bcx.ret(&[out]);
+    m.define_func(id, f);
+    forge_ir::verify::verify_module(&m).unwrap();
+
+    let mut interp = Interpreter::new(&m);
+    let a_lo = 0x0123_4567_89ab_cdefu64;
+    let a_hi = 0xfedc_ba98_7654_3210u64;
+    let b_lo = 0x5555_5555_5555_5555u64;
+    let b_hi = 0xaaaa_aaaa_aaaa_aaaau64;
+    let va = Val::new(Type::V128, u128::from(a_lo) | (u128::from(a_hi) << 64));
+    let vb = Val::new(Type::V128, u128::from(b_lo) | (u128::from(b_hi) << 64));
+    for imm in [0u32, 1, 7, 32, 63] {
+        let got = interp.call("xar_fb", &[va, vb, Val::i64(i64::from(imm))]).unwrap()[0].bits;
+        let want_lo = (a_lo ^ b_lo).rotate_right(imm);
+        let want_hi = (a_hi ^ b_hi).rotate_right(imm);
+        assert_eq!(got, u128::from(want_lo) | (u128::from(want_hi) << 64), "imm={imm}");
+    }
 }
 
 #[cfg(test)]
@@ -4464,6 +4535,13 @@ pub(crate) fn codegen_llvm_intrinsic_call<'tcx>(
             }
             finish_dest(fx, d);
         }
+        "xar" => {
+            let a = op(fx, 0).load_scalar(fx);
+            let b = op(fx, 1).load_scalar(fx);
+            let n = op(fx, 2).load_scalar(fx);
+            let out = emit_xar_fallback(&mut fx.bcx, a, b, n);
+            ret.write_cvalue(fx, CValue::by_val(out, ret.layout()));
+        }
         _ => fx.tcx.dcx().span_fatal(span, format!("LLVM intrinsic `{name}` is not supported by rustc_codegen_forge yet")),
     }
 }
@@ -4485,6 +4563,33 @@ fn try_native_a64<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, base: &str, args: &[S
         "bcaxs" | "bcaxu" => "bcax",
         b => b,
     };
+    let scalar_ty = |fx: &FunctionCx<'_, '_, 'tcx>, layout: rustc_abi::TyAndLayout<'tcx, Ty<'tcx>>| match layout.backend_repr {
+        BackendRepr::Scalar(s) => Some(fx.scalar_ty(s)),
+        BackendRepr::SimdVector { .. } if layout.size.bytes() == 16 => Some(V),
+        _ => None,
+    };
+    let arg_ty = |fx: &FunctionCx<'_, '_, 'tcx>, i: usize| fx.layout_of(fx.monomorphize(args[i].node.ty(fx.mir, fx.tcx)));
+    if base == "xar" {
+        if !has_a64_feature(fx, "sha3")
+            || args.len() != 3
+            || scalar_ty(fx, arg_ty(fx, 0)) != Some(V)
+            || scalar_ty(fx, arg_ty(fx, 1)) != Some(V)
+            || !arg_ty(fx, 2).backend_repr.is_scalar()
+            || scalar_ty(fx, ret.layout()) != Some(V)
+        {
+            return false;
+        }
+        let imm_scalar = codegen_operand(fx, &args[2].node).load_scalar(fx);
+        let Some(imm) = const_int_operand(fx.bcx.func, imm_scalar).filter(|n| (0..64).contains(n)) else {
+            return false;
+        };
+        let a = codegen_operand(fx, &args[0].node).load_scalar(fx);
+        let b = codegen_operand(fx, &args[1].node).load_scalar(fx);
+        let name = format!("__forge_a64_xar_{imm}");
+        let r = fx.lib_call(&name, &[V, V], &[V], &[a, b])[0];
+        ret.write_cvalue(fx, CValue::by_val(r, ret.layout()));
+        return true;
+    }
     let (params, result): (&[Type], Type) = match base {
         "crc32b" | "crc32h" | "crc32w" | "crc32cb" | "crc32ch" | "crc32cw" => (&[Type::I32, Type::I32], Type::I32),
         "crc32x" | "crc32cx" => (&[Type::I32, Type::I64], Type::I32),
@@ -4496,12 +4601,6 @@ fn try_native_a64<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, base: &str, args: &[S
         "pmull64" => (&[Type::I64, Type::I64], V),
         _ => return false,
     };
-    let scalar_ty = |fx: &FunctionCx<'_, '_, 'tcx>, layout: rustc_abi::TyAndLayout<'tcx, Ty<'tcx>>| match layout.backend_repr {
-        BackendRepr::Scalar(s) => Some(fx.scalar_ty(s)),
-        BackendRepr::SimdVector { .. } if layout.size.bytes() == 16 => Some(V),
-        _ => None,
-    };
-    let arg_ty = |fx: &FunctionCx<'_, '_, 'tcx>, i: usize| fx.layout_of(fx.monomorphize(args[i].node.ty(fx.mir, fx.tcx)));
     if args.len() != params.len()
         || (0..args.len()).any(|i| scalar_ty(fx, arg_ty(fx, i)) != Some(params[i]))
         || scalar_ty(fx, ret.layout()) != Some(result)
@@ -5528,20 +5627,27 @@ const fn x86_cpuid_keep_mask_for(leaf: u32, subleaf: u32, reg: CpuidReg, expose:
 /// not depend on `XCR0`: code that needs the AVX state checks it (as
 /// `std_detect` does for AVX, AVX2, FMA and AVX-VNNI).
 ///
+/// The scratch register that receives `ebx` may also be a named one, as in
+/// `portable-atomic`'s `mov r8, rbx; cpuid; xchg r8, rbx` with `out("r8")`:
+/// `code` (the template without whitespace, lowercased) must then be exactly
+/// that save, `cpuid`, restore sequence on the named register.
+///
 /// Returns false, having written nothing, for another operand shape.
 pub(crate) fn codegen_cpuid<'tcx>(
     fx: &mut FunctionCx<'_, '_, 'tcx>,
+    code: &str,
     operands: &[mir::InlineAsmOperand<'tcx>],
     raw: bool,
 ) -> bool {
     use mir::InlineAsmOperand as Op;
     use rustc_target::asm::{InlineAsmReg, InlineAsmRegOrRegClass, X86InlineAsmReg};
-    // Index of eax, ebx (the scratch register class operand), ecx, edx.
+    // Index of eax, ebx (the scratch register operand), ecx, edx.
     let index = |reg: &InlineAsmRegOrRegClass| match reg {
         InlineAsmRegOrRegClass::Reg(InlineAsmReg::X86(X86InlineAsmReg::ax)) => Some(0),
         InlineAsmRegOrRegClass::RegClass(_) => Some(1),
         InlineAsmRegOrRegClass::Reg(InlineAsmReg::X86(X86InlineAsmReg::cx)) => Some(2),
         InlineAsmRegOrRegClass::Reg(InlineAsmReg::X86(X86InlineAsmReg::dx)) => Some(3),
+        InlineAsmRegOrRegClass::Reg(InlineAsmReg::X86(r)) if cpuid_saves_rbx_in(code, r.name()) => Some(1),
         _ => None,
     };
     let mut ins: [Option<&Operand<'tcx>>; 4] = [None; 4];
@@ -5586,6 +5692,22 @@ pub(crate) fn codegen_cpuid<'tcx>(
         }
     }
     true
+}
+
+/// Is `code` (an inline `asm!` template without whitespace, lowercased)
+/// `cpuid` with `rbx` saved in the general-purpose register `reg` (its
+/// canonical name, `r8` or `si`) and restored after, so that `reg` ends up
+/// holding the `ebx` that `cpuid` wrote?
+fn cpuid_saves_rbx_in(code: &str, reg: &str) -> bool {
+    let r64 = match reg {
+        "si" => "rsi",
+        "di" => "rdi",
+        "r8" | "r9" | "r10" | "r11" | "r12" | "r13" | "r14" | "r15" => reg,
+        _ => return false,
+    };
+    let Some(rest) = code.strip_prefix("mov").and_then(|c| c.strip_prefix(r64)) else { return false };
+    let Some(rest) = rest.strip_prefix(",rbxcpuidxchg") else { return false };
+    rest.strip_suffix(",rbx") == Some(r64) || rest.strip_prefix("rbx,") == Some(r64)
 }
 
 /// The `XCR0` state AVX-512 needs the OS to save: SSE, AVX, the opmask
@@ -8468,11 +8590,14 @@ fn codegen_x86_intrinsic_call<'tcx>(
         // Lane permutes by a run-time index vector (second operand):
         // permd/permps pick from all 8 lanes (index & 7); vpermilvar picks
         // within the result lane's own 128-bit half (ps: index & 3, pd: bit 1).
+        // `vpermps` moves the f32 bits like `vpermd` (NaN payloads and -0.0
+        // included) but stays in the float domain, as LLVM emits it.
         "permd" | "permps" | "vpermilvar.ps" | "vpermilvar.pd" => {
             let (x, y) = (op(fx, 0), op(fx, 1));
-            if base == "permd" && ret.layout().size.bytes() == 32 && v256_avx2_enabled(fx) {
+            if matches!(base, "permd" | "permps") && ret.layout().size.bytes() == 32 && v256_avx2_enabled(fx) {
+                let name = if base == "permps" { "__forge_x86_vpermps_256" } else { "__forge_x86_vpermd_256" };
                 let (a, b) = (load_v256(fx, x), load_v256(fx, y));
-                let r = fx.lib_call("__forge_x86_vpermd_256", &[Type::V256, Type::V256], &[Type::V256], &[a, b])[0];
+                let r = fx.lib_call(name, &[Type::V256, Type::V256], &[Type::V256], &[a, b])[0];
                 store_v256(fx, ret, r);
                 return;
             }
@@ -9466,6 +9591,23 @@ mod x86_cpuid_tests {
             out.push((raw, X86Expose::parse(raw)));
         }
         out
+    }
+
+    #[test]
+    fn cpuid_save_rbx_templates_name_their_scratch_register() {
+        use super::cpuid_saves_rbx_in;
+        // `portable-atomic`'s detection.
+        assert!(cpuid_saves_rbx_in("movr8,rbxcpuidxchgr8,rbx", "r8"));
+        assert!(cpuid_saves_rbx_in("movrsi,rbxcpuidxchgrbx,rsi", "si"));
+        // Another register than the template's, or another sequence.
+        assert!(cpuid_saves_rbx_in("movrdi,rbxcpuidxchgrdi,rbx", "di"));
+        assert!(!cpuid_saves_rbx_in("movr8,rbxcpuidxchgr8,rbx", "r9"));
+        assert!(!cpuid_saves_rbx_in("movr8,rbxcpuidxchgr9,rbx", "r8"));
+        assert!(!cpuid_saves_rbx_in("movr8,rbxcpuidmovrbx,r8", "r8"));
+        assert!(!cpuid_saves_rbx_in("cpuid", "r8"));
+        assert!(!cpuid_saves_rbx_in("movr8,rbxcpuidxchgr8,rbxnop", "r8"));
+        // Not a 64-bit scratch register.
+        assert!(!cpuid_saves_rbx_in("moveax,rbxcpuidxchgeax,rbx", "ax"));
     }
 
     #[test]

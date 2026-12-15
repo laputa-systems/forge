@@ -110,8 +110,8 @@ fn first_line(version: &str) -> &str {
     version.lines().next().unwrap_or("?")
 }
 
-/// What a build without `+toolchain` would use, and why.
-fn toolchain(tc: &Result<Toolchain, String>, marker: Option<&Marker>) -> Check {
+/// What a build would use, and why.
+fn toolchain(tc: &Result<Toolchain, String>, marker: Option<&Marker>, explicit: bool) -> Check {
     const WHAT: &str = "toolchain";
     let install = format!(
         "rustup toolchain install {}, then build the plugin and run `forge setup`",
@@ -119,6 +119,7 @@ fn toolchain(tc: &Result<Toolchain, String>, marker: Option<&Marker>) -> Check {
     );
     // Whatever a build gets instead: the plugin's toolchain is broken.
     if let Some(pinned) = marker.and_then(|m| m.toolchain.as_deref())
+        && !explicit
         && !front::toolchain_chosen()
         && let Some(tool) = front::missing_tool(&front::rustup_home(), pinned)
     {
@@ -232,13 +233,21 @@ fn foreign_remove_cmd(foreign: &Path) -> String {
 
 const BUILD_PLUGIN: &str = "cargo build --release -p rustc_codegen_forge -p forge-tool && target/release/forge setup   # in Forge's checkout";
 
+fn missing_plugin_found(forge_home_set: bool) -> &'static str {
+    if forge_home_set {
+        "not installed under FORGE_HOME: everything is compiled with LLVM (use FORGE_STORE to move only the build store)"
+    } else {
+        "not installed: everything is compiled with LLVM"
+    }
+}
+
 fn plugin(tc: &Result<Toolchain, String>, plugin: Option<&Path>, marker: Option<&Marker>, others: &[PathBuf]) -> Check {
     const WHAT: &str = "plugin";
     let build = BUILD_PLUGIN;
     let Some(plugin) = plugin else {
         return match std::env::var_os("FORGE_BACKEND") {
             Some(p) => Check::new(Level::Fail, WHAT, format!("FORGE_BACKEND: {} is not a file", Path::new(&p).display())).fix(build),
-            None => Check::new(Level::Fail, WHAT, "not installed: everything is compiled with LLVM")
+            None => Check::new(Level::Fail, WHAT, missing_plugin_found(std::env::var_os("FORGE_HOME").is_some_and(|v| !v.is_empty())))
                 .fix(BUILD_PLUGIN),
         };
     };
@@ -256,7 +265,7 @@ fn plugin(tc: &Result<Toolchain, String>, plugin: Option<&Path>, marker: Option<
             return check.fix("forge setup");
         }
         return match marker.and_then(|m| m.toolchain.as_deref()) {
-            Some(_) if tc.source.chosen() => check.fix("build without selecting a toolchain (RUSTUP_TOOLCHAIN, FORGE_CARGO) to use the plugin's"),
+            Some(_) if tc.source.chosen() => check.fix("build without selecting a toolchain (+toolchain, RUSTUP_TOOLCHAIN, FORGE_CARGO) to use the plugin's"),
             Some(pinned) if Some(pinned) != tc.name().as_deref() => check.fix(install_hint(pinned)),
             _ => check.fix(build),
         };
@@ -345,7 +354,13 @@ fn linux_linker(host: &str, cc: Option<&Path>) -> Option<Check> {
 }
 
 /// `forge doctor`. Exits with 1 if the installation is broken.
+#[cfg(test)]
 pub fn run(args: &[String]) -> i32 {
+    run_with_toolchain(None, args)
+}
+
+/// `forge [+TOOLCHAIN] doctor`. Exits with 1 if the installation is broken.
+pub fn run_with_toolchain(explicit: Option<&str>, args: &[String]) -> i32 {
     if let [help] = args
         && (help == "-h" || help == "--help")
     {
@@ -356,7 +371,7 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("usage: forge doctor");
         return 2;
     }
-    let tc = front::find_toolchain(None);
+    let tc = front::find_toolchain(explicit);
     let plugins = front::find_plugins();
     let found = match &tc {
         Ok(tc) => front::find_plugin_for(tc),
@@ -366,7 +381,7 @@ pub fn run(args: &[String]) -> i32 {
     let marker = found.as_deref().and_then(Marker::read);
     let mut checks: Vec<Check> = forge_on_path().into_iter().collect();
     checks.push(host(HOST_TARGET, front::plugin_file_name(std::env::consts::OS)));
-    checks.push(toolchain(&tc, marker.as_ref()));
+    checks.push(toolchain(&tc, marker.as_ref(), explicit.is_some()));
     if let (Ok(tc), Ok(dir)) = (&tc, std::env::current_dir()) {
         checks.extend(project(tc, &dir));
     }
@@ -414,8 +429,18 @@ mod tests {
     fn help_is_not_an_unknown_argument() {
         for help in ["--help", "-h"] {
             assert_eq!(run(&[help.to_string()]), 0, "{help}");
+            assert_eq!(run_with_toolchain(Some("nightly-2026-11-13"), &[help.to_string()]), 0, "+tc {help}");
         }
         assert_eq!(run(&["--fix".to_string()]), 2);
+        assert_eq!(run_with_toolchain(Some("nightly-2026-11-13"), &["--json".to_string()]), 2);
+    }
+
+    #[test]
+    fn missing_plugin_under_forge_home_hints_about_forge_store() {
+        let plain = missing_plugin_found(false);
+        assert_eq!(plain, "not installed: everything is compiled with LLVM");
+        let with_home = missing_plugin_found(true);
+        assert!(with_home.contains("not installed") && with_home.contains("FORGE_HOME") && with_home.contains("FORGE_STORE"), "{with_home}");
     }
 
     #[test]

@@ -1032,48 +1032,61 @@ fn forward_reloads_with_preds(
 /// own (an empty edge block would stop being a conditional branch
 /// straight to its target), and a store that makes an `stp` with its
 /// neighbour stays.
+#[cfg(test)]
 fn sink_spill_stores(f: &RaFunc, env: &RegEnv, out: &mut RaOutput) {
+    sink_spill_stores_with(f, env, &[], true, out);
+}
+
+fn sink_spill_stores_with(f: &RaFunc, env: &RegEnv, block_weight: &[u32], has_pairs: bool, out: &mut RaOutput) {
     let nslots = out.num_spill_slots as usize;
     if nslots == 0 || !out.edits.iter().any(|e| matches!(e.to, Loc::Stack(_))) {
         return;
     }
     let nb = f.blocks.len();
     let ranges = block_edits(f, &out.edits);
-    let edits = std::mem::take(&mut out.edits);
+    let orig_edits = std::mem::take(&mut out.edits);
+    let mut block_edits_vec: Vec<Vec<Edit>> = (0..nb)
+        .map(|b| orig_edits[ranges[b].0 as usize..ranges[b].1 as usize].to_vec())
+        .collect();
     let w = nslots.div_ceil(64);
     let units = |s: u32, c: RegClass| (s as usize..(s + env.slot_units(c)) as usize).filter(move |&u| u < nslots);
     let get = |set: &[u64], u: usize| set[u / 64] >> (u % 64) & 1 != 0;
-    // Per block: the slots read before the block writes them, and written.
-    let mut live_in = vec![0u64; nb * w];
-    let mut defs = vec![0u64; nb * w];
+
     let mut npred = vec![0u32; nb];
+    let mut preds: Vec<Vec<u32>> = vec![Vec::new(); nb];
     let mut has_back = false;
-    for b in 0..nb {
+    let mut has_invoke = vec![false; nb];
+    // Per block: registers written by instructions (not edits), and vector partly-clobber set.
+    let mut inst_written = vec![PRegSet::EMPTY; nb];
+    let mut inst_partly = vec![PRegSet::EMPTY; nb];
+    for (b, blk) in f.blocks.iter().enumerate() {
         for &s in f.block_succs(b) {
             npred[s as usize] += 1;
+            preds[s as usize].push(b as u32);
             has_back |= (s as usize) <= b;
         }
-        let (u, d) = (&mut live_in[b * w..(b + 1) * w], &mut defs[b * w..(b + 1) * w]);
-        let tail = after_invoking_call(f, b).unwrap_or(u32::MAX);
-        for e in &edits[ranges[b].0 as usize..ranges[b].1 as usize] {
-            if let Loc::Stack(s) = e.from {
-                for x in units(s, e.class) {
-                    if !get(d, x) {
-                        u[x / 64] |= 1 << (x % 64);
-                    }
+        has_invoke[b] = after_invoking_call(f, b).is_some();
+        let mut wr = PRegSet::EMPTY;
+        let mut pa = PRegSet::EMPTY;
+        for i in blk.inst_start..blk.inst_end {
+            let inst = &f.insts[i as usize];
+            for o in inst.op_start as usize..inst.op_start as usize + inst.op_len as usize {
+                if f.operands[o].kind != OperandKind::Use {
+                    wr.insert(out.allocs[o]);
                 }
             }
-            // (A store after an invoking call is not made on the unwind
-            // edge: the slot is not rewritten there.)
-            if let Loc::Stack(s) = e.to
-                && e.gap < tail
-            {
-                for x in units(s, e.class) {
-                    d[x / 64] |= 1 << (x % 64);
-                }
+            if inst.clobber != NO_CLOBBER {
+                wr = wr.union(f.clobbers[inst.clobber as usize]);
+                pa = env.partially_saved;
             }
         }
+        inst_written[b] = wr;
+        inst_partly[b] = pa;
     }
+
+    let mut live_in = vec![0u64; nb * w];
+    let mut defs = vec![0u64; nb * w];
+    let mut local_reads = vec![0u64; nb * w];
     let mut live = vec![0u64; w];
     let live_out = |live: &mut [u64], live_in: &[u64], b: usize| {
         live.fill(0);
@@ -1083,131 +1096,377 @@ fn sink_spill_stores(f: &RaFunc, env: &RegEnv, out: &mut RaOutput) {
             }
         }
     };
-    loop {
-        let mut changed = false;
-        for b in (0..nb).rev() {
-            live_out(&mut live, &live_in, b);
-            for k in 0..w {
-                let v = live_in[b * w + k] | (live[k] & !defs[b * w + k]);
-                changed |= v != live_in[b * w + k];
-                live_in[b * w + k] = v;
+
+    for _round in 0..2 {
+        live_in.fill(0);
+        defs.fill(0);
+        local_reads.fill(0);
+        for b in 0..nb {
+            let u = &mut live_in[b * w..(b + 1) * w];
+            let d = &mut defs[b * w..(b + 1) * w];
+            let lr = &mut local_reads[b * w..(b + 1) * w];
+            let tail = after_invoking_call(f, b).unwrap_or(u32::MAX);
+            for e in &block_edits_vec[b] {
+                if let Loc::Stack(s) = e.from {
+                    for x in units(s, e.class) {
+                        lr[x / 64] |= 1 << (x % 64);
+                        if !get(d, x) {
+                            u[x / 64] |= 1 << (x % 64);
+                        }
+                    }
+                }
+                // (A store after an invoking call is not made on the unwind
+                // edge: the slot is not rewritten there.)
+                if let Loc::Stack(s) = e.to
+                    && e.gap < tail
+                {
+                    for x in units(s, e.class) {
+                        d[x / 64] |= 1 << (x % 64);
+                    }
+                }
             }
         }
-        if !changed || !has_back {
+        loop {
+            let mut changed = false;
+            for b in (0..nb).rev() {
+                live_out(&mut live, &live_in, b);
+                for k in 0..w {
+                    let v = live_in[b * w + k] | (live[k] & !defs[b * w + k]);
+                    changed |= v != live_in[b * w + k];
+                    live_in[b * w + k] = v;
+                }
+            }
+            if !changed || !has_back {
+                break;
+            }
+        }
+
+        let mut fronts: Vec<Vec<Edit>> = Vec::new();
+        let mut next_edits: Vec<Vec<Edit>> = vec![Vec::new(); nb];
+        let mut list: Vec<Edit> = Vec::new();
+        let mut keep: Vec<bool> = Vec::new();
+        let mut touched = vec![0u64; w];
+        let mut sunk_backward = false;
+
+        for (b, blk) in f.blocks.iter().enumerate() {
+            list.clear();
+            if let Some(fr) = fronts.get_mut(b) {
+                list.append(fr);
+            }
+            list.extend_from_slice(&block_edits_vec[b]);
+            if !list.iter().any(|e| matches!(e.to, Loc::Stack(_))) {
+                next_edits[b].append(&mut list);
+                continue;
+            }
+            live_out(&mut live, &live_in, b);
+            touched.fill(0);
+            keep.clear();
+            keep.resize(list.len(), true);
+            let tail = after_invoking_call(f, b).unwrap_or(u32::MAX);
+            // Registers written between a point and the end of the block; the
+            // others of which a call kept only the low bits.
+            let mut written = PRegSet::EMPTY;
+            let mut partly = PRegSet::EMPTY;
+            let mut k = list.len();
+            let mut i = blk.inst_end;
+            loop {
+                // The moves after instruction `i - 1` (before `i`), last first.
+                while k > 0 && (i == blk.inst_start || list[k - 1].gap >= i) {
+                    k -= 1;
+                    let e = list[k];
+                    if let Loc::Stack(s) = e.to {
+                        if !units(s, e.class).any(|x| get(&live, x)) {
+                            keep[k] = false;
+                            continue;
+                        }
+                        if e.gap >= tail {
+                            // After an invoking call: it stays, and what was in
+                            // the slot may be read on the unwind edge.
+                            for x in units(s, e.class) {
+                                touched[x / 64] |= 1 << (x % 64);
+                            }
+                            continue;
+                        }
+                        let succs = f.block_succs(b);
+                        let reads = |t: u32| units(s, e.class).any(|x| get(&live_in[t as usize * w..], x));
+                        let own_code = |t: u32| {
+                            let tb = &f.blocks[t as usize];
+                            tb.inst_end - tb.inst_start > 1
+                                || !block_edits_vec[t as usize].is_empty()
+                                || fronts.get(t as usize).is_some_and(|fr| !fr.is_empty())
+                        };
+                        let takes = |t: u32| t != 0 && t as usize != b && npred[t as usize] == 1 && own_code(t);
+                        let bw = block_weight.get(b).copied().unwrap_or(1);
+                        let sinks_colder = succs.iter().all(|&t| !reads(t) || block_weight.get(t as usize).copied().unwrap_or(1) < bw);
+                        let pairs = |o: &Edit| {
+                            has_pairs
+                                && !sinks_colder
+                                && o.gap == e.gap
+                                && o.class != RegClass::Vector
+                                && e.class != RegClass::Vector
+                                && matches!((o.from, o.to), (Loc::Reg(_), Loc::Stack(t)) if t + 1 == s || s + 1 == t)
+                        };
+                        let block_preserves = |m: u32, r: PReg| -> bool {
+                            let mi = m as usize;
+                            if has_invoke[mi]
+                                || inst_written[mi].contains(r)
+                                || (e.class == RegClass::Vector && inst_partly[mi].contains(r))
+                                || units(s, e.class).any(|x| get(&defs[mi * w..], x) || get(&local_reads[mi * w..], x))
+                            {
+                                return false;
+                            }
+                            let edit_writes_r = |ed: &Edit| matches!(ed.to, Loc::Reg(q) if q == r);
+                            !block_edits_vec[mi].iter().any(edit_writes_r)
+                                && !fronts.get(mi).is_some_and(|fr| fr.iter().any(edit_writes_r))
+                        };
+                        // Check whether starting from single-pred block `start`, a
+                        // chain of up to 8 single-pred blocks (weight <= bw,
+                        // preserving `r` and not touching `s`) reaches a branch
+                        // with at least one successor that does not read `s`.
+                        let chain_reaches_skip = |mut cur: u32, r: PReg| -> bool {
+                            if !takes(cur) || !reads(cur) || block_weight.get(cur as usize).copied().unwrap_or(1) > bw {
+                                return false;
+                            }
+                            for _ in 0..8 {
+                                if !block_preserves(cur, r) {
+                                    return false;
+                                }
+                                let cs = f.block_succs(cur as usize);
+                                if cs.len() >= 2 {
+                                    return cs.iter().any(|&u| !reads(u));
+                                }
+                                if cs.len() == 1 {
+                                    let nxt = cs[0];
+                                    if nxt == 0
+                                        || nxt == cur
+                                        || nxt as usize == b
+                                        || npred[nxt as usize] != 1
+                                        || !reads(nxt)
+                                        || block_weight.get(nxt as usize).copied().unwrap_or(1) > bw
+                                    {
+                                        return false;
+                                    }
+                                    cur = nxt;
+                                } else {
+                                    return false;
+                                }
+                            }
+                            false
+                        };
+                        // Also check a short-circuit diamond: `b` branches to `t`
+                        // and `mid`, where `t` (2..=4 preds) is ONLY entered from `b`
+                        // and a chain of single-pred `r`/`s`-preserving blocks from
+                        // `b` whose other successors do not read `s` (e.g.,
+                        // `if a == 0 || x != y { push_new() } else { hot_backedge }`).
+                        // Since `b` strictly dominates `t` and every path `b -> t`
+                        // preserves `r`, sinking the store to `t` is sound even if `t < b`.
+                        // Look through a single-predecessor empty jump-only trampoline
+                        // block (e.g. a critical-edge block before `tail_merge`).
+                        let is_empty_trampoline = |u: u32| -> Option<u32> {
+                            let ui = u as usize;
+                            let ub = &f.blocks[ui];
+                            if u != 0
+                                && npred[ui] == 1
+                                && ub.inst_end - ub.inst_start <= 1
+                                && block_edits_vec[ui].is_empty()
+                                && !fronts.get(ui).is_some_and(|fr| !fr.is_empty())
+                                && !has_invoke[ui]
+                                && inst_written[ui].is_empty()
+                                && f.block_succs(ui).len() == 1
+                            {
+                                Some(f.block_succs(ui)[0])
+                            } else {
+                                None
+                            }
+                        };
+                        let resolve_target = |mut u: u32| -> u32 {
+                            for _ in 0..2 {
+                                if let Some(nxt) = is_empty_trampoline(u) {
+                                    u = nxt;
+                                } else {
+                                    break;
+                                }
+                            }
+                            u
+                        };
+                        let pred_origin = |mut p: u32| -> u32 {
+                            for _ in 0..2 {
+                                if is_empty_trampoline(p).is_some() {
+                                    p = preds[p as usize][0];
+                                } else {
+                                    break;
+                                }
+                            }
+                            p
+                        };
+                        let diamond_target = |r: PReg| -> Option<u32> {
+                            if has_invoke[b] || succs.len() != 2 {
+                                return None;
+                            }
+                            for &(raw_t, raw_mid0) in &[(succs[0], succs[1]), (succs[1], succs[0])] {
+                                let t = resolve_target(raw_t);
+                                let ti = t as usize;
+                                if t == 0
+                                    || ti == b
+                                    || !reads(t)
+                                    || !own_code(t)
+                                    || npred[ti] < 2
+                                    || npred[ti] > 4
+                                    || block_weight.get(ti).copied().unwrap_or(1) > bw
+                                {
+                                    continue;
+                                }
+                                // Walk single-pred chain starting at `raw_mid0` collecting
+                                // all chain nodes; verify every non-`b` pred of `t` originates
+                                // from `b` or this chain, and every off-chain succ skips `s`.
+                                let mut chain: [u32; 4] = [0; 4];
+                                let mut clen = 0usize;
+                                let mut cur = raw_mid0;
+                                let mut ok = true;
+                                let mut finished = false;
+                                while clen < 4 {
+                                    if cur == 0 || cur as usize == b || cur == t || npred[cur as usize] != 1 || !block_preserves(cur, r) {
+                                        ok = false;
+                                        break;
+                                    }
+                                    chain[clen] = cur;
+                                    clen += 1;
+                                    let cs = f.block_succs(cur as usize);
+                                    let mut next_mid = None;
+                                    for &u in cs {
+                                        if resolve_target(u) == t {
+                                            continue;
+                                        }
+                                        if !reads(u) {
+                                            continue;
+                                        }
+                                        if next_mid.is_some() {
+                                            ok = false;
+                                            break;
+                                        }
+                                        next_mid = Some(u);
+                                    }
+                                    if !ok {
+                                        break;
+                                    }
+                                    match next_mid {
+                                        Some(nm) => cur = nm,
+                                        None => {
+                                            finished = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if !ok || !finished || clen == 0 {
+                                    continue;
+                                }
+                                // Every predecessor of `t` (through empty trampolines) must
+                                // be `b` or in `chain[..clen]`.
+                                if preds[ti].iter().all(|&p| {
+                                    let po = pred_origin(p);
+                                    po as usize == b || chain[..clen].contains(&po)
+                                }) {
+                                    return Some(t);
+                                }
+                            }
+                            None
+                        };
+
+                        if let Loc::Reg(r) = e.from
+                            && !written.contains(r)
+                            && !(e.class == RegClass::Vector && partly.contains(r))
+                            && !units(s, e.class).any(|x| get(&touched, x))
+                            && !(k > 0 && pairs(&list[k - 1]))
+                            && !(k + 1 < list.len() && keep[k + 1] && pairs(&list[k + 1]))
+                        {
+                            // Normal single-pred sink (skip branch, single-succ chain, or
+                            // hot-loop header where one arm is strictly colder and the
+                            // hot arm chains to a skip branch).
+                            let normal_sink = (succs.len() >= 2
+                                && succs.iter().any(|&t| !reads(t))
+                                && succs.iter().all(|&t| !reads(t) || (takes(t) && (t as usize > b || block_weight.get(t as usize).copied().unwrap_or(1) <= bw))))
+                                || (succs.len() == 1 && chain_reaches_skip(succs[0], r))
+                                || (!has_invoke[b]
+                                    && succs.len() >= 2
+                                    && succs.iter().all(|&t| reads(t) && takes(t))
+                                    && succs.iter().any(|&t| block_weight.get(t as usize).copied().unwrap_or(1) < bw)
+                                    && succs.iter().all(|&t| {
+                                        block_weight.get(t as usize).copied().unwrap_or(1) < bw || chain_reaches_skip(t, r)
+                                    }));
+                            if normal_sink {
+                                keep[k] = false;
+                                for &t in succs.iter().filter(|&&t| reads(t)) {
+                                    let ti = t as usize;
+                                    if ti < b {
+                                        next_edits[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
+                                        sunk_backward = true;
+                                    } else {
+                                        if fronts.len() < nb {
+                                            fronts.resize(nb, Vec::new());
+                                        }
+                                        // Before the moves of the edge, in the order the stores had.
+                                        fronts[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
+                                    }
+                                }
+                                continue;
+                            }
+                            if let Some(t) = diamond_target(r) {
+                                keep[k] = false;
+                                let ti = t as usize;
+                                if ti < b {
+                                    next_edits[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
+                                    sunk_backward = true;
+                                } else {
+                                    if fronts.len() < nb {
+                                        fronts.resize(nb, Vec::new());
+                                    }
+                                    fronts[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
+                                }
+                                continue;
+                            }
+                        }
+                        for x in units(s, e.class) {
+                            live[x / 64] &= !(1 << (x % 64));
+                            touched[x / 64] |= 1 << (x % 64);
+                        }
+                    }
+                    if let Loc::Stack(s) = e.from {
+                        for x in units(s, e.class) {
+                            live[x / 64] |= 1 << (x % 64);
+                            touched[x / 64] |= 1 << (x % 64);
+                        }
+                    }
+                    if let Loc::Reg(q) = e.to {
+                        written.insert(q);
+                    }
+                }
+                if i == blk.inst_start {
+                    break;
+                }
+                i -= 1;
+                let inst = &f.insts[i as usize];
+                for o in inst.op_start as usize..inst.op_start as usize + inst.op_len as usize {
+                    if f.operands[o].kind != OperandKind::Use {
+                        written.insert(out.allocs[o]);
+                    }
+                }
+                if inst.clobber != NO_CLOBBER {
+                    written = written.union(f.clobbers[inst.clobber as usize]);
+                    partly = env.partially_saved;
+                }
+            }
+            next_edits[b].extend(list.iter().zip(&keep).filter(|(_, k)| **k).map(|(e, _)| *e));
+        }
+        block_edits_vec = next_edits;
+        if !sunk_backward {
             break;
         }
     }
-    // Stores that moved to the start of a block (a later one).
-    let mut fronts: Vec<Vec<Edit>> = Vec::new();
-    let mut kept: Vec<Edit> = Vec::with_capacity(edits.len());
-    let mut list: Vec<Edit> = Vec::new();
-    let mut keep: Vec<bool> = Vec::new();
-    let mut touched = vec![0u64; w];
-    for (b, blk) in f.blocks.iter().enumerate() {
-        list.clear();
-        if let Some(fr) = fronts.get_mut(b) {
-            list.append(fr);
-        }
-        list.extend_from_slice(&edits[ranges[b].0 as usize..ranges[b].1 as usize]);
-        if !list.iter().any(|e| matches!(e.to, Loc::Stack(_))) {
-            kept.append(&mut list);
-            continue;
-        }
-        live_out(&mut live, &live_in, b);
-        touched.fill(0);
-        keep.clear();
-        keep.resize(list.len(), true);
-        let tail = after_invoking_call(f, b).unwrap_or(u32::MAX);
-        // Registers written between a point and the end of the block; the
-        // others of which a call kept only the low bits.
-        let mut written = PRegSet::EMPTY;
-        let mut partly = PRegSet::EMPTY;
-        let mut k = list.len();
-        let mut i = blk.inst_end;
-        loop {
-            // The moves after instruction `i - 1` (before `i`), last first.
-            while k > 0 && (i == blk.inst_start || list[k - 1].gap >= i) {
-                k -= 1;
-                let e = list[k];
-                if let Loc::Stack(s) = e.to {
-                    if !units(s, e.class).any(|x| get(&live, x)) {
-                        keep[k] = false;
-                        continue;
-                    }
-                    if e.gap >= tail {
-                        // After an invoking call: it stays, and what was in
-                        // the slot may be read on the unwind edge.
-                        for x in units(s, e.class) {
-                            touched[x / 64] |= 1 << (x % 64);
-                        }
-                        continue;
-                    }
-                    let pairs = |o: &Edit| {
-                        o.gap == e.gap
-                            && o.class != RegClass::Vector
-                            && e.class != RegClass::Vector
-                            && matches!((o.from, o.to), (Loc::Reg(_), Loc::Stack(t)) if t + 1 == s || s + 1 == t)
-                    };
-                    let succs = f.block_succs(b);
-                    let reads = |t: u32| units(s, e.class).any(|x| get(&live_in[t as usize * w..], x));
-                    let takes = |t: u32| {
-                        let tb = &f.blocks[t as usize];
-                        let own_code = tb.inst_end - tb.inst_start > 1
-                            || ranges[t as usize].0 != ranges[t as usize].1
-                            || fronts.get(t as usize).is_some_and(|fr| !fr.is_empty());
-                        t as usize > b && npred[t as usize] == 1 && own_code
-                    };
-                    if let Loc::Reg(r) = e.from
-                        && succs.len() >= 2
-                        && !written.contains(r)
-                        && !(e.class == RegClass::Vector && partly.contains(r))
-                        && !units(s, e.class).any(|x| get(&touched, x))
-                        && !(k > 0 && pairs(&list[k - 1]))
-                        && !(k + 1 < list.len() && keep[k + 1] && pairs(&list[k + 1]))
-                        && succs.iter().any(|&t| !reads(t))
-                        && succs.iter().all(|&t| !reads(t) || takes(t))
-                    {
-                        keep[k] = false;
-                        for &t in succs.iter().filter(|&&t| reads(t)) {
-                            if fronts.len() < nb {
-                                fronts.resize(nb, Vec::new());
-                            }
-                            // Before the moves of the edge, in the order the stores had.
-                            fronts[t as usize].insert(0, Edit { gap: f.blocks[t as usize].inst_start, ..e });
-                        }
-                        continue;
-                    }
-                    for x in units(s, e.class) {
-                        live[x / 64] &= !(1 << (x % 64));
-                        touched[x / 64] |= 1 << (x % 64);
-                    }
-                }
-                if let Loc::Stack(s) = e.from {
-                    for x in units(s, e.class) {
-                        live[x / 64] |= 1 << (x % 64);
-                        touched[x / 64] |= 1 << (x % 64);
-                    }
-                }
-                if let Loc::Reg(q) = e.to {
-                    written.insert(q);
-                }
-            }
-            if i == blk.inst_start {
-                break;
-            }
-            i -= 1;
-            let inst = &f.insts[i as usize];
-            for o in inst.op_start as usize..inst.op_start as usize + inst.op_len as usize {
-                if f.operands[o].kind != OperandKind::Use {
-                    written.insert(out.allocs[o]);
-                }
-            }
-            if inst.clobber != NO_CLOBBER {
-                written = written.union(f.clobbers[inst.clobber as usize]);
-                partly = env.partially_saved;
-            }
-        }
-        kept.extend(list.iter().zip(&keep).filter(|(_, k)| **k).map(|(e, _)| *e));
+
+    let total: usize = block_edits_vec.iter().map(Vec::len).sum();
+    let mut kept = Vec::with_capacity(total);
+    for mut v in block_edits_vec {
+        kept.append(&mut v);
     }
     out.edits = kept;
 }
@@ -2054,6 +2313,8 @@ pub struct RegAllocator {
     upper_first: Vec<bool>,
     used_callee: PRegSet,
     callee_pairs: &'static [(PReg, PReg)],
+    /// See [`RegAllocator::set_vector_scratch`].
+    vector_scratch: bool,
 
     unhandled: BinaryHeap<Reverse<u64>>,
     unhandled_init: Vec<u64>,
@@ -2094,6 +2355,9 @@ pub struct RegAllocator {
     has_splits: bool,
     has_spills: bool,
     has_vectors: bool,
+    /// Fast `-O0` mode: skip loop analysis, copy coalescing/recoloring, and
+    /// post-allocation reload/store optimizations.
+    fast: bool,
     stat_n: u64,
     stat_active: u64,
     stat_inactive: u64,
@@ -2104,6 +2368,12 @@ impl RegAllocator {
         Self::default()
     }
 
+    /// Enables or disables fast `-O0` register allocation mode.
+    pub fn set_fast(&mut self, fast: bool) {
+        self.fast = fast;
+        self.before_float_recolor.clear();
+    }
+
     /// Allocates registers for `f`. Results go to `out` (cleared first).
     pub fn run(&mut self, f: &RaFunc, env: &RegEnv, out: &mut RaOutput) -> Result<(), String> {
         out.allocs.clear();
@@ -2111,12 +2381,18 @@ impl RegAllocator {
         out.dead_remat_defs.clear();
         out.num_spill_slots = 0;
         out.used = PRegSet::EMPTY;
+        self.before_float_recolor.clear();
         let stats = stats_enabled();
         let now = || if stats { Some(std::time::Instant::now()) } else { None };
         let t0 = now();
         self.prepare(f, env)?;
         self.find_loops(f);
-        self.build_copy_adj(f.vreg_class.len());
+        if self.fast {
+            self.copy_adj_start.clear();
+            self.copy_adj.clear();
+        } else {
+            self.build_copy_adj(f.vreg_class.len());
+        }
         let t1 = now();
         self.build_intervals(f, env)?;
         let t2 = now();
@@ -2125,16 +2401,19 @@ impl RegAllocator {
         }
         let t3 = now();
         self.resolve(f, env, out)?;
-        if forward_enabled() {
+        if !self.fast && forward_enabled() {
             if self.has_spills {
                 let predecessors = BlockPredecessors { blocks: &self.preds, offsets: &self.pred_start };
                 forward_reloads_with_preds(f, env, predecessors, Some(&self.def_pos), out);
             }
             if out.num_spill_slots > 0 {
-                sink_spill_stores(f, env, out);
+                sink_spill_stores_with(f, env, &self.block_weight, !self.callee_pairs.is_empty(), out);
             }
         }
-        if out.num_spill_slots > 0 {
+        // Keep spill-slot coloring at -O0 only for large spill counts so huge
+        // functions do not blow their stack frames.
+        const FAST_SPILL_COLOR_THRESHOLD: u32 = 32;
+        if out.num_spill_slots > if self.fast { FAST_SPILL_COLOR_THRESHOLD } else { 0 } {
             color_spill_slots(f, env, &self.block_weight, out);
         }
         debug_assert!(out.edits.is_sorted_by_key(|e| e.gap), "edits out of gap order");
@@ -2209,7 +2488,7 @@ impl RegAllocator {
         } else {
             self.block_weight.extend((0..nb).map(|b| u32::from(!f.is_block_cold(b))));
         }
-        if !(0..nb).any(|b| f.block_succs(b).iter().any(|&s| s as usize <= b)) {
+        if self.fast || !(0..nb).any(|b| f.block_succs(b).iter().any(|&s| s as usize <= b)) {
             return;
         }
         self.find_loop_edges(f);
@@ -3313,6 +3592,16 @@ impl RegAllocator {
     ///
     /// Panics if a register is out of range, is not callee-saved in `env`,
     /// or appears more than once.
+    /// Whether the ISA's [`Loc::Scratch`] holds a whole vector register (a
+    /// reserved SIMD register beside the integer one): vector
+    /// parallel-move cycles then go through it, a register-to-register
+    /// rotation, instead of a spill slot (a store and a reload on the path
+    /// of the values that rotate, loop-carried ones included). Off by
+    /// default: the scratch location is a 64-bit register.
+    pub fn set_vector_scratch(&mut self, on: bool) {
+        self.vector_scratch = on;
+    }
+
     pub fn set_callee_pairs(&mut self, pairs: &'static [(PReg, PReg)], env: &RegEnv) {
         let mut seen = PRegSet::EMPTY;
         for reg in pairs.iter().flat_map(|&(a, b)| [a, b]) {
@@ -3955,10 +4244,18 @@ impl RegAllocator {
     /// its end) by its distance from the header. Without this the value
     /// that a loop reads on every turn is the first one evicted in it, and
     /// every back edge reloads it.
-    fn next_use_around(&self, it: &Interval, start: u32) -> u32 {
+    fn next_use_around(&self, it: &Interval, start: u32) -> (u32, bool) {
         let u = it.next_reg_use(&self.uses, start).unwrap_or(u32::MAX);
         let b = self.inst_block[(start / 2) as usize] as usize;
-        let mut h = self.loop_inner[b];
+        let cur_loop = self.loop_inner[b];
+        let mut used_in_cur_loop = false;
+        if cur_loop != NONE {
+            let cur_end = self.block_start.get(self.loop_end[cur_loop as usize] as usize + 1).copied().unwrap_or(u32::MAX);
+            if u < cur_end {
+                used_in_cur_loop = true;
+            }
+        }
+        let mut h = cur_loop;
         let mut back = if h != NONE { self.back_pos[b] } else { NONE };
         while h != NONE {
             let hs = self.block_start[h as usize];
@@ -3973,12 +4270,15 @@ impl RegAllocator {
                 if let Some(&x) = us[k..].iter().find(|&&x| x & 1 != 0)
                     && (x >> 1) < start
                 {
-                    return u.min(he.saturating_add((x >> 1) - hs));
+                    if h == cur_loop {
+                        used_in_cur_loop = true;
+                    }
+                    return (u.min(he.saturating_add((x >> 1) - hs)), used_in_cur_loop);
                 }
             }
             h = self.loop_parent[h as usize];
         }
-        u
+        (u, used_in_cur_loop)
     }
 
     /// Populates per-vreg hotness summaries lazily on the first spill eviction
@@ -4045,7 +4345,7 @@ impl RegAllocator {
     /// - `2`: hotter than `cur_b`, or hot loop-carried value when `cur_b` is a
     ///   non-header arm of a branching loop (avoid evicting)
     #[inline]
-    fn hot_tier(&self, v: u32, w_cur: u32, cur_b: usize, cur_loop: u32) -> u8 {
+    fn hot_tier(&self, v: u32, w_cur: u32, cur_b: usize, cur_loop: u32, used_in_cur_loop: bool) -> u8 {
         let mw = self.vreg_max_weight[v as usize];
         if self.is_remat(v) {
             return if w_cur == 0 && mw >= 4 {
@@ -4064,6 +4364,13 @@ impl RegAllocator {
         }
         if mw > w_cur {
             return 2;
+        }
+        // A value live-through `cur_loop` with no register uses anywhere inside
+        // `cur_loop` (including wrapped around its backedge) costs zero reloads
+        // inside `cur_loop` when evicted, so never protect it ahead of active
+        // inner-loop values.
+        if cur_loop != NONE && !used_in_cur_loop {
+            return 0;
         }
         // Only protect same-depth loop-carried values over local temporaries
         // when `cur_b` is a non-header block of a branching loop (e.g. a rare
@@ -4111,11 +4418,15 @@ impl RegAllocator {
             for a in self.active.iter().map(|e| e.id).chain(self.inactive.iter().map(|e| e.id)) {
                 let it = &self.intervals[a as usize];
                 if next_intersection_hinted(&it.ranges, it.scan, &cur.ranges, start, u32::MAX).is_some() {
-                    let u = self.next_use_around(it, use_from);
+                    let (u, used_in_cur_loop) = self.next_use_around(it, use_from);
                     let r = it.reg as usize;
                     use_pos[r] = use_pos[r].min(u);
                     reg_has_vreg[r] = true;
-                    let tier = self.hot_tier(it.vreg, w_cur, cur_b, cur_loop);
+                    let tier = if u == u32::MAX {
+                        0
+                    } else {
+                        self.hot_tier(it.vreg, w_cur, cur_b, cur_loop, used_in_cur_loop)
+                    };
                     if tier > reg_tier[r] {
                         reg_tier[r] = tier;
                     }
@@ -4193,7 +4504,7 @@ impl RegAllocator {
                     // Every candidate holds a hot/loop-carried value: prefer
                     // spilling `cur` when `cur` is lower-tier, in a lower-weight
                     // block, or in a non-header arm with strictly lower use weight.
-                    let cur_tier = self.hot_tier(vreg, w_cur, cur_b, cur_loop);
+                    let cur_tier = self.hot_tier(vreg, w_cur, cur_b, cur_loop, true);
                     let cur_mw = self.vreg_max_weight[vreg as usize];
                     let cur_uw = self.vreg_use_weight[vreg as usize];
                     cur_tier < 2
@@ -5732,7 +6043,7 @@ impl RegAllocator {
     fn build_raw_edits(&mut self, f: &RaFunc) -> Result<(), String> {
         let nv = f.vreg_class.len();
         self.piece_read.clear();
-        if self.has_spills {
+        if !self.fast && self.has_spills {
             self.piece_read.resize(self.intervals.len(), false);
         }
         let mut slot_read = if self.has_remat_base && self.num_slots > 0 {
@@ -5897,6 +6208,10 @@ impl RegAllocator {
     /// scratch operations.
     fn resolve_edits(&mut self, f: &RaFunc, edits: &mut Vec<Edit>) -> Result<(), String> {
         let mut wide_scratch = self.sequence_edits(f, edits)?;
+        if self.vector_scratch {
+            // The scratch location takes vectors: no cycle costs a slot.
+            return Ok(());
+        }
         if wide_scratch != 0 && self.before_float_recolor.iter().any(|&(id, reg)| self.intervals[id as usize].reg != reg) {
             self.swap_float_colors();
             std::mem::swap(&mut self.raw_edits, &mut self.alternate_edits);
@@ -5937,10 +6252,12 @@ impl RegAllocator {
             if !self.has_splits {
                 self.group_pieces(nv);
             }
-            self.share_slots(f);
-            self.params_wait_in_slot(f);
-            if self.trim_reloads(f) {
-                self.group_pieces(nv);
+            if !self.fast {
+                self.share_slots(f);
+                self.params_wait_in_slot(f);
+                if self.trim_reloads(f) {
+                    self.group_pieces(nv);
+                }
             }
         }
         let mut used = PRegSet::EMPTY;
@@ -5953,18 +6270,24 @@ impl RegAllocator {
         }
         if !self.has_splits && !self.has_spills && f.args.is_empty() {
             self.transfers.clear();
-            if !self.copy_insts.is_empty() {
+            if !self.fast && !self.copy_insts.is_empty() {
                 self.recolor(f, env, used);
             }
             out.edits.clear();
         } else {
             self.collect_transfers(f);
-            self.recolor(f, env, used);
+            if !self.fast {
+                self.recolor(f, env, used);
+            }
             self.resolve_edits(f, &mut out.edits)?;
         }
-        for it in &self.intervals {
-            if it.reg != NO_REG {
-                out.used.insert(PReg(it.reg));
+        if self.fast {
+            out.used = used;
+        } else {
+            for it in &self.intervals {
+                if it.reg != NO_REG {
+                    out.used.insert(PReg(it.reg));
+                }
             }
         }
 
@@ -6890,6 +7213,243 @@ mod hotness_eviction_tests {
         assert_eq!(ra.spill_slot[a.index()], NONE, "hot value `a` should stay in register");
         assert_eq!(ra.spill_slot[b.index()], NONE, "hot value `b` should stay in register");
         assert_ne!(ra.spill_slot[c.index()], NONE, "cold-only value `c` should spill");
+    }
+
+    /// A value that is live-through an inner branching loop (used in an outer
+    /// or sibling loop, never inside the inner loop) must not receive tier-2
+    /// protection inside the inner loop and force active inner-loop temps to
+    /// spill.
+    #[test]
+    fn dormant_live_through_value_evicts_before_inner_loop_temp() {
+        let mut f = RaFunc::default();
+        let dormant = f.new_vreg(RegClass::Int);
+        let a = f.new_vreg(RegClass::Int);
+        let b = f.new_vreg(RegClass::Int);
+        let tmp = f.new_vreg(RegClass::Int);
+
+        // B0: entry defines dormant, a, b -> B1 (outer loop header).
+        f.begin_block();
+        inst(&mut f, &[(dormant.into(), Def)]);
+        inst(&mut f, &[(a.into(), Def)]);
+        inst(&mut f, &[(b.into(), Def)]);
+        f.add_succ(1);
+
+        // B1: inner branching loop header -> B2 (arm 1), B3 (arm 2), B4 (exit).
+        f.begin_block();
+        inst(&mut f, &[(a.into(), Use)]);
+        f.add_succ(2);
+        f.add_succ(3);
+        f.add_succ(4);
+
+        // B2: inner loop arm defines short-lived `tmp` while `a`, `b`, and
+        // `dormant` are all live. Only 3 registers available: `dormant` (zero
+        // uses in B1..B3, only used in sibling loop B5) must evict instead of `tmp`.
+        f.begin_block();
+        inst(&mut f, &[(tmp.into(), Def), (a.into(), Use)]);
+        inst(&mut f, &[(b.into(), Use)]);
+        inst(&mut f, &[(tmp.into(), Use), (a.into(), Use)]);
+        f.add_succ(1);
+
+        // B3: second in-loop arm (makes loop B1 branching).
+        f.begin_block();
+        inst(&mut f, &[(b.into(), Use)]);
+        f.add_succ(1);
+
+        // B4: preheader to sibling loop (avoids critical edge B1 -> B5).
+        f.begin_block();
+        inst(&mut f, &[]);
+        f.add_succ(5);
+
+        // B5: sibling loop header (same depth, uses `dormant` heavily so
+        // `dormant` gets `mw == 4`, `uw > 8`, and `VREG_LOOP_CARRIED`).
+        f.begin_block();
+        inst(&mut f, &[(dormant.into(), Use), (dormant.into(), Use), (dormant.into(), Use)]);
+        f.add_succ(6);
+        f.add_succ(7);
+
+        // B6: sibling loop latch.
+        f.begin_block();
+        inst(&mut f, &[]);
+        f.add_succ(5);
+
+        // B7: exit
+        f.begin_block();
+        inst(&mut f, &[(a.into(), Use), (b.into(), Use), (dormant.into(), Use)]);
+
+        let mut ra = RegAllocator::new();
+        let mut out = RaOutput::default();
+        ra.run(&f, &int_env(3), &mut out).unwrap();
+
+        assert!(ra.loop_branching[1], "loop B1 must be marked branching");
+        assert_eq!(ra.spill_slot[tmp.index()], NONE, "hot inner-loop `tmp` must not spill:\n{}", ra.dump());
+        assert_ne!(ra.spill_slot[dormant.index()], NONE, "live-through `dormant` should spill in B2:\n{}", ra.dump());
+    }
+
+    #[test]
+    fn sink_spill_stores_sinks_adjacent_slots_when_no_pairs_or_colder() {
+        // B0 (hot, weight 10) stores two adjacent spill slots s0, s1 and branches
+        // to B1 (hot, weight 10, neither slot read) and B2 (cold, weight 1, reads both).
+        let env = int_env(4);
+        let mut f = RaFunc::default();
+        let _v0 = f.new_vreg(RegClass::Int);
+        let _v1 = f.new_vreg(RegClass::Int);
+        f.begin_block(); // B0: insts 0..2
+        inst(&mut f, &[]);
+        inst(&mut f, &[]);
+        f.add_succ(1);
+        f.add_succ(2);
+        f.begin_block(); // B1: insts 2..3
+        inst(&mut f, &[]);
+        f.begin_block(); // B2: insts 3..5
+        inst(&mut f, &[]);
+        inst(&mut f, &[]);
+        let mut out = RaOutput {
+            edits: vec![
+                Edit { gap: 1, from: Loc::Reg(PReg(0)), to: Loc::Stack(0), class: RegClass::Int },
+                Edit { gap: 1, from: Loc::Reg(PReg(1)), to: Loc::Stack(1), class: RegClass::Int },
+                Edit { gap: 3, from: Loc::Stack(0), to: Loc::Reg(PReg(0)), class: RegClass::Int },
+                Edit { gap: 3, from: Loc::Stack(1), to: Loc::Reg(PReg(1)), class: RegClass::Int },
+            ],
+            num_spill_slots: 2,
+            ..Default::default()
+        };
+        sink_spill_stores_with(&f, &env, &[10, 10, 1], false, &mut out);
+        assert!(
+            out.edits.iter().filter(|e| matches!(e.to, Loc::Stack(_))).all(|e| e.gap >= 3),
+            "adjacent spill stores must sink into cold B2 when has_pairs=false: {:?}",
+            out.edits
+        );
+    }
+
+    #[test]
+    fn fast_mode_allocates_and_colors_large_spill_frames() {
+        // Build a function with sequential non-overlapping phases that each
+        // spill across a clobber, exceeding the 32-slot fast-mode coloring
+        // threshold so spill-slot coloring still bounds frame growth at -O0.
+        let env = int_env(3);
+        let mut f = RaFunc::default();
+        let mut clob_set = PRegSet::EMPTY;
+        for r in 0..3 {
+            clob_set.insert(PReg(r));
+        }
+        let clobber = f.add_clobber_set(clob_set);
+        f.begin_block();
+        for _ in 0..40 {
+            let v = f.new_vreg(RegClass::Int);
+            inst(&mut f, &[(v.into(), Def)]);
+            let op_start = f.operands.len() as u32;
+            f.add_inst(op_start, 0, clobber);
+            inst(&mut f, &[(v.into(), Use)]);
+        }
+
+        let mut ra = RegAllocator::new();
+        ra.set_fast(true);
+        let mut out = RaOutput::default();
+        ra.run(&f, &env, &mut out).unwrap();
+        assert_eq!(out.allocs.len(), f.operands.len());
+        assert!(out.edits.is_sorted_by_key(|e| e.gap));
+        assert!(
+            out.num_spill_slots <= 4,
+            "fast mode must still color large spill counts (>32), got {} slots",
+            out.num_spill_slots
+        );
+
+        // Reuse the same allocator with a small spill count (<=32) and verify
+        // it allocates cleanly and resets fast-mode state without stale data.
+        let mut small = RaFunc::default();
+        let clobber_s = small.add_clobber_set(clob_set);
+        small.begin_block();
+        let a = small.new_vreg(RegClass::Int);
+        let b = small.new_vreg(RegClass::Int);
+        inst(&mut small, &[(a.into(), Def)]);
+        inst(&mut small, &[(b.into(), Def)]);
+        let op_start = small.operands.len() as u32;
+        small.add_inst(op_start, 0, clobber_s);
+        inst(&mut small, &[(a.into(), Use), (b.into(), Use)]);
+        ra.run(&small, &env, &mut out).unwrap();
+        assert_eq!(out.allocs.len(), small.operands.len());
+        assert!(out.edits.is_sorted_by_key(|e| e.gap));
+        assert!(out.num_spill_slots >= 2);
+    }
+
+    #[test]
+    fn fast_mode_clears_stale_float_recolor_state() {
+        // First run in full mode on a function with vectors and copy affinities
+        // so `before_float_recolor` is populated with many interval ids.
+        let mut env = int_env(2);
+        env.allocatable[RegClass::Float.bank()] = vec![PReg(16), PReg(17)];
+
+        let mut big = RaFunc::default();
+        big.begin_block();
+        let a = big.new_vreg(RegClass::Vector);
+        let b = big.new_vreg(RegClass::Vector);
+        inst(&mut big, &[(a.into(), Def)]);
+        inst(&mut big, &[(b.into(), Def)]);
+        // Force a copy from `a` to a fresh vreg `c` while `b` stays live, and
+        // constrain `a` and `b` to opposite fixed regs at the end so affinities exist.
+        let mut chain = vec![a, b];
+        for _ in 0..4 {
+            let next = big.new_vreg(RegClass::Vector);
+            let prev = *chain.last().unwrap();
+            let op_start = big.operands.len() as u32;
+            big.operands.push(Operand::new(next.into(), Def));
+            big.operands.push(Operand::new(prev.into(), Use));
+            big.add_inst(op_start, INST_IS_MOVE, NO_CLOBBER);
+            chain.push(next);
+        }
+        inst(&mut big, &[(PReg(16).into(), Def), (chain[0].into(), Use)]);
+        inst(&mut big, &[(PReg(17).into(), Def), (chain[1].into(), Use)]);
+        let last = *chain.last().unwrap();
+        let op_start = big.operands.len() as u32;
+        big.operands.push(Operand::new(PReg(16).into(), Def));
+        big.operands.push(Operand::new(last.into(), Use));
+        big.add_inst(op_start, INST_IS_MOVE, NO_CLOBBER);
+
+        let mut ra = RegAllocator::new();
+        ra.set_fast(false);
+        let mut out = RaOutput::default();
+        ra.run(&big, &env, &mut out).unwrap();
+        assert!(!ra.before_float_recolor.is_empty(), "full mode should record pre-recolor float state");
+
+        // Switch to fast mode: stale state must be cleared immediately and across
+        // runs on a smaller function that forces a vector-swap cycle in resolve_edits.
+        ra.set_fast(true);
+        assert!(ra.before_float_recolor.is_empty());
+
+        let mut small = RaFunc::default();
+        small.begin_block();
+        let a = small.new_vreg(RegClass::Vector);
+        let b = small.new_vreg(RegClass::Vector);
+        let op_start = small.operands.len() as u32;
+        small.operands.push(Operand::new(a.into(), Def));
+        small.operands.push(Operand::new(PReg(16).into(), Use));
+        small.add_inst(op_start, INST_IS_MOVE, NO_CLOBBER);
+        let op_start = small.operands.len() as u32;
+        small.operands.push(Operand::new(b.into(), Def));
+        small.operands.push(Operand::new(PReg(17).into(), Use));
+        small.add_inst(op_start, INST_IS_MOVE, NO_CLOBBER);
+        inst(&mut small, &[]);
+        small.add_succ(1);
+        small.add_arg(b);
+        small.add_arg(a);
+
+        small.begin_block();
+        let p0 = small.new_vreg(RegClass::Vector);
+        let p1 = small.new_vreg(RegClass::Vector);
+        small.add_param(p0);
+        small.add_param(p1);
+        let op_start = small.operands.len() as u32;
+        small.operands.push(Operand::new(PReg(16).into(), Def));
+        small.operands.push(Operand::new(p0.into(), Use));
+        small.add_inst(op_start, INST_IS_MOVE, NO_CLOBBER);
+        let op_start = small.operands.len() as u32;
+        small.operands.push(Operand::new(PReg(17).into(), Def));
+        small.operands.push(Operand::new(p1.into(), Use));
+        small.add_inst(op_start, INST_IS_MOVE, NO_CLOBBER);
+
+        ra.run(&small, &env, &mut out).unwrap();
+        assert!(ra.before_float_recolor.is_empty());
+        assert_eq!(out.allocs.len(), small.operands.len());
     }
 }
 

@@ -12,6 +12,12 @@ use forge_codegen::{LibCall, TlsModel};
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyBase {
+    Slot(u32),
+    Reg(Value),
+}
+
 impl<'a> Lower<'a> {
     pub(super) fn lower_inst(&mut self, inst: Inst) -> R<()> {
         let f = self.f;
@@ -63,13 +69,24 @@ impl<'a> Lower<'a> {
                 if !flags.contains(MemFlags::VOLATILE) && self.store_update(inst, value, addr, offset) => {}
             InstData::Store { flags, value, addr, offset } => {
                 let ty = self.ty(value);
-                if ty.is_int()
+                // Keep volatile constants on the register-store path.
+                // Like atomic stores they then stop zero-store merging
+                // at this instruction, rather than for the whole function.
+                if !flags.contains(MemFlags::VOLATILE)
+                    && ty.is_int()
                     && let Some(imm) = self.imm(value)
                 {
                     self.consume(value);
                     let mem = self.amode(addr, offset as i64, inst);
-                    self.c.volatile_imm_store |= flags.contains(MemFlags::VOLATILE);
                     self.emit(MInst::StoreImm { sz: nat_sz(ty), imm, mem });
+                } else if !flags.contains(MemFlags::VOLATILE)
+                    && let Some((bits, bytes)) = self.fconst_bits(value)
+                    && (bytes == 4 || bits == 0)
+                {
+                    self.consume(value);
+                    let mem = self.amode(addr, offset as i64, inst);
+                    let sz = if bytes == 4 { Sz::L } else { Sz::Q };
+                    self.emit(MInst::StoreImm { sz, imm: bits as u32 as i32, mem });
                 } else if self.foldable_tls_addr(addr, inst)
                     && let InstData::TlsAddr { data } = *self.f.inst(self.f.value_inst(self.f.resolve(addr)).unwrap())
                     && store_op(ty) == StoreOp::Q64
@@ -77,6 +94,15 @@ impl<'a> Lower<'a> {
                     self.consume(addr);
                     let rs = self.reg(value);
                     self.emit(MInst::TlsStore { rs, target: RelocTarget::Data(data), offset });
+                } else if self.c.avx
+                    && !flags.contains(MemFlags::VOLATILE)
+                    && ty == Type::V128
+                    && let Some((d, wide)) = self.sinkable_high_half(self.f.resolve(value))
+                {
+                    self.fuse(d);
+                    let rn = self.reg(wide);
+                    let mem = self.amode(addr, offset as i64, inst);
+                    self.emit(MInst::VHalfHiStore { rn, mem });
                 } else {
                     let rs = self.reg(value);
                     let mem = self.amode(addr, offset as i64, inst);
@@ -270,6 +296,11 @@ impl<'a> Lower<'a> {
             BinaryOp::Bxor => AluOp::Xor,
             _ => return false,
         };
+        if op == AluOp::Add
+            && (self.deferred_scale_mul(a, update).is_some() || self.deferred_scale_mul(b, update).is_some())
+        {
+            return false;
+        }
         let last_impure = f.block_insts(Block(self.cur_block))[..self.cur_pos]
             .iter()
             .rev()
@@ -307,7 +338,15 @@ impl<'a> Lower<'a> {
 
     fn lower_load(&mut self, rd: Reg, ty: Type, addr: Value, offset: i32, inst: Inst) -> R<()> {
         let op = load_op(ty);
-        if self.foldable_tls_addr(addr, inst)
+        // Any non-GOT symbol address is RIP-relative (`[rip + sym + offset]`):
+        // fold it directly into the load instead of emitting a separate `lea`.
+        if let Some(&InstData::SymbolAddr { sym, offset: base }) = self.f.value_inst_data(self.f.resolve(addr))
+            && let Some(offset) = offset.checked_add(base)
+            && let (target, false) = self.symbol_target(sym)?
+        {
+            self.consume(addr);
+            self.emit(MInst::LoadSymbol { op, rd, target, offset });
+        } else if self.foldable_tls_addr(addr, inst)
             && let InstData::TlsAddr { data } = *self.f.inst(self.f.value_inst(self.f.resolve(addr)).unwrap())
             && op == LoadOp::Q64
         {
@@ -329,6 +368,61 @@ impl<'a> Lower<'a> {
     /// relaxes the load to a `lea` when the symbol binds locally).
     fn through_got(&self, l: Linkage) -> bool {
         matches!(l, Linkage::Import | Linkage::Weak | Linkage::Export | Linkage::WeakImport)
+    }
+
+    /// Whether an imported ELF symbol name belongs to a statically linked Rust
+    /// or runtime-shim function rather than a dynamic shared library.
+    ///
+    /// Calling locally-bound symbols through `call [rip + f@GOTPCREL]` (6
+    /// bytes, `R_X86_64_GOTPCRELX`) forces linkers to relax them to 6-byte
+    /// `addr32 call rel32` (`67 e8`) or `jmp rel32; nop` (`e9 ... 90`),
+    /// inflating `.text` by 1 byte per call site and shifting loop alignment
+    /// with zero runtime benefit. Plain 5-byte `call rel32` (`R_X86_64_PLT32`)
+    /// is sound in every ELF relocation model (static, PIE, and PIC/DSO):
+    /// linkers resolve it directly when non-preemptible and through a PLT stub
+    /// if the symbol happens to be dynamically linked.
+    fn is_rust_local_symbol(name: &str) -> bool {
+        name.starts_with("_R")
+            || name.starts_with("_ZN")
+            || name.starts_with("__rust_")
+            || name.starts_with("__rdl_")
+            || name.starts_with("__rg_")
+            || matches!(
+                name,
+                "rust_eh_personality" | "rust_begin_unwind" | "rust_oom" | "rust_panic" | "_Unwind_Resume"
+            )
+    }
+
+    /// Is a direct call of `t` made through its GOT entry (see
+    /// [`CallInfo::got`])? On ELF, only for hot calls to external C/FFI
+    /// imports and libc memory routines that are likely resolved through a
+    /// dynamic shared library.
+    fn call_via_got(&self, t: RelocTarget) -> bool {
+        if self.c.bare_metal || self.c.opt_size {
+            return false;
+        }
+        if self.f.blocks.get(self.cur_block as usize).is_some_and(|b| b.cold) {
+            return false;
+        }
+        if self.decls.func_by_name(&self.f.name).is_some_and(|id| self.decls.func(id).cold) {
+            return false;
+        }
+        match t {
+            RelocTarget::Func(id) => {
+                let d = self.decls.func(id);
+                d.linkage == Linkage::Import
+                    && !d.cold
+                    && !d.noreturn
+                    && !d.drop_glue
+                    && !d.name.starts_with(crate::X86_INTRINSIC_PREFIX)
+                    && !Self::is_rust_local_symbol(&d.name)
+            }
+            // Only libc memory routines come from a dynamic shared library;
+            // compiler-builtins (`__udivti3`, etc.) bind locally and
+            // `__stack_chk_fail` is cold/noreturn.
+            RelocTarget::LibCall(lc) => matches!(lc, LibCall::Memcpy | LibCall::Memmove | LibCall::Memset),
+            _ => false,
+        }
     }
 
     /// The stack-protector guard value (`forge_codegen::stack_protect`):
@@ -377,6 +471,29 @@ impl<'a> Lower<'a> {
 
     // ------------------------------------------------------------ helpers
 
+    /// Compare the addresses that would be selected, without consuming a
+    /// use or fusing a definition. Distinct stack_addr instructions can
+    /// name consecutive fields of the same slot.
+    fn copy_addr(&self, mut addr: Value, mut off: i32) -> (CopyBase, i32) {
+        for _ in 0..4 {
+            match self.f.value_inst_data(addr) {
+                Some(&InstData::Unary { op: UnaryOp::NonNull, arg, .. }) => addr = self.f.resolve(arg),
+                Some(&InstData::Binary { op: BinaryOp::Iadd, args }) if self.ty(addr) == Type::I64 => {
+                    let (x, k) = if self.iconst(args[1]).is_some() { (args[0], args[1]) } else { (args[1], args[0]) };
+                    let Some(delta) = self.iconst(k).and_then(|c| i32::try_from(c as i64).ok()) else { break };
+                    let Some(sum) = off.checked_add(delta) else { break };
+                    addr = self.f.resolve(x);
+                    off = sum;
+                }
+                _ => break,
+            }
+        }
+        match self.frame_slot(addr, off) {
+            Some((slot, off)) => (CopyBase::Slot(slot), off),
+            None => (CopyBase::Reg(addr), off),
+        }
+    }
+
     /// 8-byte loads from `[s + o]`, `[s + o + 8]` stored only to `[d + p]`,
     /// `[d + p + 8]`: one 16-byte `movups` load and store (8 bytes of code
     /// instead of 16), as a copy of 16 bytes or more is.
@@ -420,31 +537,45 @@ impl<'a> Lower<'a> {
             }
         };
         let color = |me: &Self, i: Inst| me.c.inst_color[i.index()];
-        let Some((v_last, d, _)) = store(self, last) else { return false };
+        let Some((v_last, d, o)) = store(self, last) else { return false };
+        let Some((l2, la2, lo2)) = load(self, v_last) else { return false };
+        let (dst, o2) = self.copy_addr(d, o);
+        let (src, lo2) = self.copy_addr(la2, lo2);
+        // Address arithmetic between stores has no memory effects. Never
+        // skip an access, a call or a lifetime boundary.
+        let mut prev = insts[..k].iter().rev().take(48).copied().filter(|&i| !matches!(f.inst(i),
+            InstData::StackAddr { .. } | InstData::Iconst { .. }
+            | InstData::Unary { op: UnaryOp::NonNull, .. } | InstData::Binary { op: BinaryOp::Iadd, .. }));
+        let pair = |a: i32, b: i32, c: i32, d: i32| {
+            let delta = i64::from(c) - i64::from(a);
+            delta.abs() == 8 && i64::from(d) - i64::from(b) == delta
+        };
         // (store, load, store offset, load offset), last store first.
         let mut run: SmallVec<[(Inst, Inst, i32, i32); 8]> = SmallVec::new();
-        let mut src = None;
-        let mut j = k + 1;
-        while j > 0 && run.len() < 16 {
-            let si = insts[j - 1];
+        run.push((last, l2, o2, lo2));
+        for si in prev.clone().take(15) {
             let Some((v, sd, so)) = store(self, si) else { break };
             let Some((li, ls, lo)) = load(self, v) else { break };
-            if sd != d || *src.get_or_insert(ls) != ls {
+            let (db, so) = self.copy_addr(sd, so);
+            let (sb, lo) = self.copy_addr(ls, lo);
+            if db != dst || sb != src {
                 break;
             }
             run.push((si, li, so, lo));
-            j -= 1;
         }
         run.reverse();
         let pairs = |run: &[(Inst, Inst, i32, i32)]| {
-            let mut out: SmallVec<[(usize, bool); 8]> = SmallVec::new();
+            let mut out: SmallVec<[(usize, Option<usize>); 8]> = SmallVec::new();
             let mut i = 0;
             while i < run.len() {
-                let pair = i + 1 < run.len()
-                    && run[i].2.checked_add(8) == Some(run[i + 1].2)
-                    && run[i].3.checked_add(8) == Some(run[i + 1].3);
-                out.push((i, pair));
-                i += if pair { 2 } else { 1 };
+                if i + 1 < run.len() && pair(run[i].2, run[i].3, run[i + 1].2, run[i + 1].3) {
+                    let (low, high) = if run[i].2 < run[i + 1].2 { (i, i + 1) } else { (i + 1, i) };
+                    out.push((low, Some(high)));
+                    i += 2;
+                } else {
+                    out.push((i, None));
+                    i += 1;
+                }
             }
             out
         };
@@ -454,62 +585,62 @@ impl<'a> Lower<'a> {
                 run.remove(0);
             }
             let groups = pairs(&run);
-            if run.len() >= 2 && groups.iter().any(|g| g.1) {
-                let (s, n) = (src.unwrap(), run.len());
+            if groups.iter().any(|g| g.1.is_some()) {
                 for &(_, li, _, _) in &run {
                     self.fuse(li);
                 }
-                for &(si, ..) in &run[..n - 1] {
+                for &(si, ..) in &run[..run.len() - 1] {
                     self.c.fused[si.index()] = true;
                 }
-                for _ in 1..n {
-                    self.consume(s);
-                    self.consume(d);
-                }
-                let (so0, lo0) = (run[0].2, run[0].3);
-                let lm = self.amode(s, lo0 as i64, run[0].1);
-                let sm = self.amode(d, so0 as i64, run[0].0);
+                let address = |i: Inst| match *f.inst(i) {
+                    InstData::Store { addr, offset, .. } | InstData::Load { addr, offset, .. } => (addr, i64::from(offset)),
+                    _ => unreachable!(),
+                };
                 let mut regs: SmallVec<[Reg; 8]> = SmallVec::new();
-                for &(i, pair) in &groups {
-                    let (op, rd) = if pair { (LoadOp::V128, self.new_vec()) } else { (load_op(Type::I64), self.new_int()) };
-                    self.emit(MInst::Load { op, rd, mem: shift_amode(lm, run[i].3 - lo0) });
+                for &(i, high) in &groups {
+                    let (op, rd) = if let Some(h) = high {
+                        self.consume(address(run[h].0).0);
+                        self.consume(address(run[h].1).0);
+                        (LoadOp::V128, self.new_vec())
+                    } else {
+                        (load_op(Type::I64), self.new_int())
+                    };
+                    let (a, off) = address(run[i].1);
+                    let mem = self.amode(a, off, run[i].1);
+                    self.emit(MInst::Load { op, rd, mem });
                     regs.push(rd);
                 }
-                for (&(i, pair), &rs) in groups.iter().zip(&regs) {
-                    let op = if pair { StoreOp::V128 } else { store_op(Type::I64) };
-                    self.emit(MInst::Store { op, rs, mem: shift_amode(sm, run[i].2 - so0) });
+                for (&(i, high), &rs) in groups.iter().zip(&regs) {
+                    let op = if high.is_some() { StoreOp::V128 } else { store_op(Type::I64) };
+                    let (a, off) = address(run[i].0);
+                    let mem = self.amode(a, off, run[i].0);
+                    self.emit(MInst::Store { op, rs, mem });
                 }
                 return true;
             }
         }
         // Alternating: load, store `s1`, load (right before `last`), `last`.
-        if k < 2 || f.value_inst(v_last) != Some(insts[k - 1]) {
+        if prev.next() != Some(l2) {
             return false;
         }
-        let s1 = insts[k - 2];
+        let Some(s1) = prev.next() else { return false };
         let Some((v1, a1, o1)) = store(self, s1) else { return false };
-        let o2 = match *f.inst(last) {
-            InstData::Store { offset, .. } => offset,
-            _ => return false,
-        };
-        if a1 != d || o1.checked_add(8) != Some(o2) {
-            return false;
-        }
-        let (Some((l1, la1, lo1)), Some((l2, la2, lo2))) = (load(self, v1), load(self, v_last)) else { return false };
-        if la1 != la2 || lo1.checked_add(8) != Some(lo2) {
+        let Some((l1, la1, lo1)) = load(self, v1) else { return false };
+        let (db, do1) = self.copy_addr(a1, o1);
+        let (sb, so1) = self.copy_addr(la1, lo1);
+        if db != dst || sb != src || !pair(do1, so1, o2, lo2) {
             return false;
         }
         // The second load moves above the first store.
         if color(self, l1) + 1 != color(self, s1) || color(self, l2) != color(self, s1) {
             return false;
         }
-        let disjoint = if la2 == a1 {
-            lo2 as i64 >= o1 as i64 + 8 || lo2 as i64 + 8 <= o1 as i64
-        } else {
-            match (f.value_inst_data(la2), f.value_inst_data(a1)) {
-                (Some(&InstData::StackAddr { slot: x, .. }), Some(&InstData::StackAddr { slot: y, .. })) => x != y,
-                _ => false,
-            }
+        let disjoint = match (src, dst) {
+            _ if src == dst => lo2.abs_diff(do1) >= 8,
+            (CopyBase::Slot(_), CopyBase::Slot(_)) => true,
+            (CopyBase::Slot(_), CopyBase::Reg(v)) | (CopyBase::Reg(v), CopyBase::Slot(_)) =>
+                matches!(f.value_def(v), ValueDef::Param(b, _) if Some(b) == f.entry_block()),
+            _ => false,
         };
         if !disjoint {
             return false;
@@ -517,13 +648,13 @@ impl<'a> Lower<'a> {
         self.fuse(l1);
         self.fuse(l2);
         self.c.fused[s1.index()] = true;
-        // The second users of both addresses (the other load, the other store).
-        self.consume(la1);
-        self.consume(a1);
+        self.consume(la2);
+        self.consume(d);
         let x = self.new_vec();
-        let lm = self.amode(la1, lo1 as i64, l1);
+        let delta = if do1 < o2 { 0 } else { -8 };
+        let lm = self.amode(la1, i64::from(lo1) + delta, l1);
         self.emit(MInst::Load { op: LoadOp::V128, rd: x, mem: lm });
-        let sm = self.amode(a1, o1 as i64, s1);
+        let sm = self.amode(a1, i64::from(o1) + delta, s1);
         self.emit(MInst::Store { op: StoreOp::V128, rs: x, mem: sm });
         true
     }
@@ -592,6 +723,11 @@ impl<'a> Lower<'a> {
                     self.c.uses[s.index()] += 1;
                     return self.indexed_amode(b, s, shift, disp);
                 }
+                if b != i && let Some(shift) = self.deferred_scale_mul(i, d) {
+                    self.c.uses[b.index()] += 1;
+                    self.c.uses[i.index()] += 1;
+                    return self.indexed_amode(b, i, shift, disp);
+                }
             }
             self.c.uses[x.index()] += 1;
             self.c.uses[y.index()] += 1;
@@ -602,7 +738,11 @@ impl<'a> Lower<'a> {
     }
 
     fn frame_slot(&self, addr: Value, disp: i32) -> Option<(u32, i32)> {
-        let InstData::StackAddr { slot, offset } = *self.f.value_inst_data(self.f.resolve(addr))? else { return None };
+        let mut a = self.f.resolve(addr);
+        while let Some(&InstData::Unary { op: UnaryOp::NonNull, arg, .. }) = self.f.value_inst_data(a) {
+            a = self.f.resolve(arg);
+        }
+        let InstData::StackAddr { slot, offset } = *self.f.value_inst_data(a)? else { return None };
         Some((slot.0, offset.checked_add(disp)?))
     }
 
@@ -610,6 +750,9 @@ impl<'a> Lower<'a> {
         if let Some((slot, off)) = self.frame_slot(base, disp) {
             self.consume(base);
             AMode::SlotIndex { slot, off, index: self.reg(index), shift }
+        } else if shift == 0 && let Some((slot, off)) = self.frame_slot(index, disp) {
+            self.consume(index);
+            AMode::SlotIndex { slot, off, index: self.reg(base), shift: 0 }
         } else {
             AMode::Index { base: self.reg(base), index: self.reg(index), shift, disp }
         }
@@ -630,7 +773,6 @@ impl<'a> Lower<'a> {
         } else if self.ty(rv) == Type::I64
             && self.c.non_scale_uses[rv.index()] == 0
             && let Some(d) = self.f.value_inst(rv)
-            && self.c.inst_block[d.index()] == self.c.inst_block[user.index()]
             && !self.c.fused[d.index()]
             && self.c.hoist_to[d.index()] == NONE
         {
@@ -655,6 +797,24 @@ impl<'a> Lower<'a> {
         (1..=3).contains(&shift).then_some((d, index, scale, shift as u8, single))
     }
 
+    /// True if `v = imul(idx, (3|5|9) << s)` (`s in 1..=3`) is lowered as
+    /// `lea (idx, idx, m-1)` alone (deferring `<< s` into every SIB user).
+    fn deferred_scale_mul(&self, v: Value, user: Inst) -> Option<u8> {
+        let rv = self.f.resolve(v);
+        if self.c.non_scale_uses[rv.index()] != 0 {
+            return None;
+        }
+        let d = self.f.value_inst(rv)?;
+        if self.c.inst_block[d.index()] != self.c.inst_block[user.index()]
+            || self.c.fused[d.index()]
+            || self.c.hoist_to[d.index()] != NONE
+        {
+            return None;
+        }
+        let (_, _, shift) = super::odd_shift_scale_def(self.f, rv)?;
+        Some(shift)
+    }
+
     fn scaled_add(&mut self, d: Inst, x: Value, y: Value, disp: i32) -> Option<AMode> {
         let (rx, ry) = (self.f.resolve(x), self.f.resolve(y));
         if rx == ry {
@@ -671,6 +831,42 @@ impl<'a> Lower<'a> {
                     self.c.uses[s.index()] += 1;
                 }
                 return Some(self.indexed_amode(base, index, shift, disp));
+            }
+            // Fold `base + idx * ((3|5|9) << s)` for `s in 1..=3` (e.g. 6, 10, 12,
+            // 18, 20, 24, 36, 40, 72) into a 1-cycle `lea (idx, idx, m-1), tmp`
+            // plus free SIB scale `<< s` in `[base + tmp*2^s + disp]`.
+            if self.ty(scaled) == Type::I64
+                && let Some(di) = self.fusable(scaled, d)
+                && let InstData::Binary { op: BinaryOp::Imul, args: [a, b] } = *self.f.inst(di)
+            {
+                let (index, scale) = if self.iconst(a).is_some() { (b, a) } else { (a, b) };
+                if self.iconst(index).is_none()
+                    && let Some(k) = self.iconst(scale)
+                    && k > 0
+                {
+                    let shift = k.trailing_zeros();
+                    let odd = k >> shift;
+                    if (1..=3).contains(&shift) && matches!(odd, 3 | 5 | 9) {
+                        self.fuse(di);
+                        self.consume(scale);
+                        let idx_r = self.reg(index);
+                        let tmp = self.new_int();
+                        let m_shift = (odd - 1).trailing_zeros() as u8;
+                        self.emit(MInst::Lea {
+                            sz: Sz::Q,
+                            rd: tmp,
+                            mem: AMode::Index { base: idx_r, index: idx_r, shift: m_shift, disp: 0 },
+                        });
+                        if let Some((slot, off)) = self.frame_slot(base, disp) {
+                            self.consume(base);
+                            return Some(AMode::SlotIndex { slot, off, index: tmp, shift: shift as u8 });
+                        }
+                        return Some(AMode::Index { base: self.reg(base), index: tmp, shift: shift as u8, disp });
+                    }
+                }
+            }
+            if let Some(shift) = self.deferred_scale_mul(scaled, d) {
+                return Some(self.indexed_amode(base, scaled, shift, disp));
             }
         }
         None
@@ -776,7 +972,7 @@ impl<'a> Lower<'a> {
         let f = self.f;
         let res = f.first_result(inst);
         let aty = self.ty(arg);
-        if op == UnaryOp::Trunc || op == UnaryOp::NonNull {
+        if op == UnaryOp::Trunc || op == UnaryOp::NonNull || (op == UnaryOp::Uext && self.c.alias[res.index()] != NONE) {
             return Ok(()); // register alias, see `alias`
         }
         if forge_codegen::legalize::is_v128_split(f, inst) {
@@ -902,8 +1098,22 @@ impl<'a> Lower<'a> {
         let cond = f.resolve(cond);
         if cond == arg { return then_dest.block == b }
         let Some(&InstData::Icmp { cc, args: [x, y] }) = f.value_inst_data(cond) else { return false };
-        let checks_arg = (f.resolve(x) == arg && self.iconst(y) == Some(0)) || (f.resolve(y) == arg && self.iconst(x) == Some(0));
-        checks_arg && ((cc == IntCC::Ne && then_dest.block == b) || (cc == IntCC::Eq && else_dest.block == b))
+        // Normalize to the predicate true on this edge, with arg on the
+        // left. In particular, falling through `x < 128` proves x != 0.
+        let cc = if else_dest.block == b { cc.inverse() } else { cc };
+        let (cc, bound) = if f.resolve(x) == arg {
+            (cc, y)
+        } else if f.resolve(y) == arg {
+            (cc.swap(), x)
+        } else {
+            return false;
+        };
+        match cc {
+            IntCC::Ugt => true,
+            IntCC::Uge | IntCC::Eq => self.iconst(bound).is_some_and(|k| k != 0),
+            IntCC::Ne => self.iconst(bound) == Some(0),
+            _ => false,
+        }
     }
 
     /// `rd = op(rn)` on registers; `rn` holds a value of type `aty` (upper
@@ -1102,10 +1312,45 @@ impl<'a> Lower<'a> {
 
     // ------------------------------------------------------------ binary
 
+    /// For x != 0, K - clz(x) = bsr(x) + (K - (width - 1)).
+    /// Rust's `leading_zeros` truncates the count of an i64 to i32 first.
+    fn bit_length(&mut self, inst: Inst, a: Value, b: Value, rd: Reg) -> Option<()> {
+        let k = self.iconst(a)?;
+        let d = self.fusable(b, inst)?;
+        let scan = match *self.f.inst(d) {
+            InstData::Unary { op: UnaryOp::Trunc, arg, .. } => self.fusable(arg, d)?,
+            _ => d,
+        };
+        let InstData::Unary { op: UnaryOp::Clz, arg, .. } = *self.f.inst(scan) else { return None };
+        let width = self.ty(arg).bits();
+        let bias = i32::try_from(k).ok()?.checked_sub(width as i32 - 1)?;
+        if !matches!(width, 32 | 64) || !self.nonzero_at(scan, arg) {
+            return None;
+        }
+        self.consume(a);
+        if d != scan {
+            self.fuse(d);
+        }
+        self.fuse(scan);
+        let rn = self.reg(arg);
+        let index = if bias == 0 { rd } else { self.new_int() };
+        self.emit(MInst::Bit { op: BitOp::Bsr, sz: op_sz(self.ty(arg)), rd: index, rn });
+        if bias != 0 {
+            self.emit(MInst::AluImm { op: AluOp::Add, sz: op_sz(self.ty(a)), flags: false, rd, rn: index, imm: bias });
+        }
+        Some(())
+    }
+
     fn lower_binary(&mut self, inst: Inst, op: BinaryOp, a: Value, b: Value) -> R<()> {
         let f = self.f;
         let ty = self.ty(a);
         let rd = self.vreg(f.first_result(inst));
+        if op == BinaryOp::Band && let Some(rn) = self.c.rotated_payloads.remove(&inst) {
+            self.consume(a);
+            self.consume(b);
+            self.emit(MInst::ShiftImm { op: ShOp::Shr, sz: Sz::Q, rd, rn, amt: 16 });
+            return Ok(());
+        }
         if forge_codegen::legalize::is_v128_concat(f, inst) {
             // (lo, hi) i64 halves -> v128 (legalized `bitcast.v128`).
             let lo = self.reg(a);
@@ -1128,9 +1373,15 @@ impl<'a> Lower<'a> {
         if bits >= 32 && matches!(op, BinaryOp::Imul | BinaryOp::Smulhi | BinaryOp::Umulhi) && self.mul_both_words(op, a, b, rd) {
             return Ok(());
         }
+        if ty == Type::I32 && op == BinaryOp::Umulhi && self.umulhi32_const(a, b, rd, 0) {
+            return Ok(());
+        }
         match op {
             BinaryOp::Iadd | BinaryOp::Isub | BinaryOp::Band | BinaryOp::Bor | BinaryOp::Bxor => {
-                if bits == 64 && matches!(op, BinaryOp::Iadd | BinaryOp::Isub) && self.add_with_carry(inst, op, a, b, rd) {
+                if op == BinaryOp::Isub && bits >= 32 && self.bit_length(inst, a, b, rd).is_some() {
+                    return Ok(());
+                }
+                if bits == 64 && matches!(op, BinaryOp::Iadd | BinaryOp::Isub) && self.deferred_scale_mul(a, inst).is_none() && self.deferred_scale_mul(b, inst).is_none() && self.add_with_carry(inst, op, a, b, rd) {
                     return Ok(());
                 }
                 let aop = match op {
@@ -1155,9 +1406,40 @@ impl<'a> Lower<'a> {
                     std::mem::swap(&mut a, &mut b);
                 }
                 if let Some(c) = self.iconst(b) {
+                    // A low mask wider than an immediate, `x & (2^n - 1)` for 32 < n < 63: `shl 64-n; shr 64-n`,
+                    // 8 bytes instead of movabs + and (13), when every use of the constant is such a mask and there are
+                    // at most two (with two, the shifts are no longer than movabs and two register `and`s: 2 * 8 =
+                    // 10 + 2 * 3). A constant with other uses is materialized anyway and stays an `and` (3 bytes).
+                    // n = 63 keeps its form. The shifts set CF unlike `and`: machine_dce elides a later `test` only
+                    // after an ALU `and` / `or` / `xor` / `add` / `sub`, so a flag reader keeps its own.
+                    // Uses are counted on the constant, through its `nonnull` / `trunc` aliases.
+                    if op == BinaryOp::Band
+                        && ty == Type::I64
+                        && c > u32::MAX as u64
+                        && c.leading_zeros() >= 2
+                        && c & (c + 1) == 0
+                        && self.const_root(b).is_some_and(|k| self.c.non_mask_uses[k.index()] == 0 && self.c.mask_uses[k.index()] <= 2)
+                    {
+                        self.consume(b);
+                        let amt = c.leading_zeros() as u8;
+                        let rn = self.reg(a);
+                        let t = self.new_int();
+                        self.emit(MInst::ShiftImm { op: ShOp::Shl, sz: Sz::Q, rd: t, rn, amt });
+                        self.emit(MInst::ShiftImm { op: ShOp::Shr, sz: Sz::Q, rd, rn: t, amt });
+                        return Ok(());
+                    }
                     // Zero-extending masks.
                     if op == BinaryOp::Band && matches!(c, 0xff | 0xffff | 0xffff_ffff) && c != ty.mask() {
                         self.consume(b);
+                        if ty == Type::I64 && let Some(mem) = self.mem_operand(a, inst, Type::I64) {
+                            let lop = match c {
+                                0xff => LoadOp::U8,
+                                0xffff => LoadOp::U16,
+                                _ => LoadOp::U32,
+                            };
+                            self.emit(MInst::Load { op: lop, rd, mem });
+                            return Ok(());
+                        }
                         let rn = self.reg(a);
                         let from = Sz::from_bits(64 - c.leading_zeros());
                         self.emit(MInst::Ext { signed: false, from, to: Sz::L, rd, rn });
@@ -1167,6 +1449,12 @@ impl<'a> Lower<'a> {
                     if let Some(imm) = if dword_mask { Some(c as i32) } else { self.imm(b) } {
                         let sz = if dword_mask { Sz::L } else { sz };
                         self.consume(b);
+                        if dword_mask && let Some(mem) = self.mem_operand(a, inst, Type::I64) {
+                            let tmp = self.new_int();
+                            self.emit(MInst::Load { op: LoadOp::U32, rd: tmp, mem });
+                            self.emit(MInst::AluImm { op: AluOp::And, sz: Sz::L, flags: false, rd, rn: tmp, imm });
+                            return Ok(());
+                        }
                         // x + c with x = y + (z << k): one lea.
                         if op == BinaryOp::Iadd
                             && bits >= 32
@@ -1191,7 +1479,7 @@ impl<'a> Lower<'a> {
                 }
                 // x + (p <u q): the carry of `cmp p, q` (`adc x, 0`; for
                 // `>=`, `sbb x, -1`).
-                if op == BinaryOp::Iadd && bits >= 32 {
+                if op == BinaryOp::Iadd && bits >= 32 && self.deferred_scale_mul(a, inst).is_none() && self.deferred_scale_mul(b, inst).is_none() {
                     for (x, y) in [(a, b), (b, a)] {
                         if let Some(du) = self.fusable(y, inst)
                             && let InstData::Unary { op: UnaryOp::Uext, arg: c, .. } = *f.inst(du)
@@ -1227,6 +1515,31 @@ impl<'a> Lower<'a> {
                         }
                     }
                 }
+                // A conditional stride can be selected in parallel with a min/max
+                // using the same flags. The LEA does not have to wait for SETcc.
+                if op == BinaryOp::Iadd && bits == 64 {
+                    for (base, scaled) in [(a, b), (b, a)] {
+                        if let Some((di, index, scale, shift, true)) = self.scaled_index(scaled, inst)
+                            && let Some(ext) = self.fusable(index, di)
+                            && let InstData::Unary { op: UnaryOp::Uext, arg: cond, .. } = *f.inst(ext)
+                            && let Some(cmp) = f.value_inst(f.resolve(cond))
+                            && let InstData::Icmp { args, .. } = *f.inst(cmp)
+                            && self.ty(args[0]).bits() <= 64
+                            && self.c.inst_block[cmp.index()] == self.cur_block
+                            && self.deferred_scale_mul(base, inst).is_none()
+                        {
+                            self.fuse(di);
+                            self.fuse(ext);
+                            self.consume(scale);
+                            let rm = self.reg(base);
+                            let rn = self.new_int();
+                            self.emit(MInst::Lea { sz, rd: rn, mem: AMode::Base { base: rm, disp: 1 << shift } });
+                            let cc = self.lower_cond(cond, inst);
+                            self.emit(MInst::Cmov { sz, cc, rd, rn, rm });
+                            return Ok(());
+                        }
+                    }
+                }
                 if op == BinaryOp::Iadd && bits >= 32 && let Some(mem) = self.scaled_add(inst, a, b, 0) {
                     self.emit(MInst::Lea { sz, rd, mem });
                     return Ok(());
@@ -1244,6 +1557,19 @@ impl<'a> Lower<'a> {
                             return Ok(());
                         }
                     }
+                }
+                // `x + stack address`: one `lea disp(%rsp, x)` instead of
+                // materializing the slot address and adding. Memory accesses
+                // already spell this address as a slot SIB; a value add (a
+                // pointer kept, passed on, or the base of a further indexed
+                // access) is the one place that address reached a register.
+                if op == BinaryOp::Iadd
+                    && bits == 64
+                    && (self.frame_slot(a, 0).is_some() || self.frame_slot(b, 0).is_some())
+                {
+                    let mem = self.indexed_amode(a, b, 0, 0);
+                    self.emit(MInst::Lea { sz, rd, mem });
+                    return Ok(());
                 }
                 let rn = self.reg(a);
                 let rm = self.reg(b);
@@ -1264,6 +1590,27 @@ impl<'a> Lower<'a> {
                             let shift = (c - 1).trailing_zeros() as u8;
                             self.emit(MInst::Lea { sz, rd, mem: AMode::Index { base: rn, index: rn, shift, disp: 0 } });
                             return Ok(());
+                        }
+                        if bits >= 32 && c > 0 {
+                            let tz = c.trailing_zeros();
+                            let odd = c >> tz;
+                            if (1..=3).contains(&tz) && matches!(odd, 3 | 5 | 9) {
+                                self.consume(y);
+                                let rn = self.reg(x);
+                                let m_shift = (odd - 1).trailing_zeros() as u8;
+                                if bits == 64
+                                    && self.c.non_scale_uses[f.first_result(inst).index()] == 0
+                                    && !self.c.fused[inst.index()]
+                                    && self.c.hoist_to[inst.index()] == NONE
+                                {
+                                    self.emit(MInst::Lea { sz, rd, mem: AMode::Index { base: rn, index: rn, shift: m_shift, disp: 0 } });
+                                    return Ok(());
+                                }
+                                let tmp = self.new_int();
+                                self.emit(MInst::Lea { sz, rd: tmp, mem: AMode::Index { base: rn, index: rn, shift: m_shift, disp: 0 } });
+                                self.emit(MInst::ShiftImm { op: ShOp::Shl, sz, rd, rn: tmp, amt: tz as u8 });
+                                return Ok(());
+                            }
                         }
                         if let Some(imm) = self.imm(y) {
                             self.consume(y);
@@ -1293,6 +1640,17 @@ impl<'a> Lower<'a> {
             }
             BinaryOp::Ishl | BinaryOp::Ushr | BinaryOp::Sshr | BinaryOp::Rotl | BinaryOp::Rotr => {
                 let count = self.shift_count(b, inst, bits);
+                if ty == Type::I32 && op == BinaryOp::Ushr
+                    && let Some(n) = self.iconst(count)
+                    && let Some(mul) = self.fusable(a, inst)
+                    && let InstData::Binary { op: BinaryOp::Umulhi, args: [x, y] } = *f.inst(mul)
+                    && self.mul_partner(BinaryOp::Umulhi, x, y).is_none()
+                    && self.umulhi32_const(x, y, rd, (n % 32) as u8)
+                {
+                    self.fuse(mul);
+                    self.consume(count);
+                    return Ok(());
+                }
                 let rn = self.reg(a);
                 if let Some(k) = self.iconst(count) {
                     self.consume(count);
@@ -1508,6 +1866,27 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// Compute the full unsigned product without tying up RAX and RDX.
+    /// The low 64 bits of signed and unsigned multiplication agree, but
+    /// imul sign-extends imm32, so larger constants need a 32-bit move.
+    fn umulhi32_const(&mut self, a: Value, b: Value, rd: Reg, shift: u8) -> bool {
+        for (x, y) in [(a, b), (b, a)] {
+            let Some(k) = self.iconst(y) else { continue };
+            let rn = self.ext64(x, false);
+            let product = self.new_int();
+            self.consume(y);
+            if let Ok(imm) = i32::try_from(k) {
+                self.emit(MInst::AluImm { op: AluOp::Imul, sz: Sz::Q, flags: false, rd: product, rn, imm });
+            } else {
+                let rm = self.load_const(Sz::L, k);
+                self.emit(MInst::Alu { op: AluOp::Imul, sz: Sz::Q, flags: false, rd: product, rn, rm });
+            }
+            self.emit(MInst::ShiftImm { op: ShOp::Shr, sz: Sz::Q, rd, rn: product, amt: 32 + shift });
+            return true;
+        }
+        false
+    }
+
     /// Both words of a product from one `mul`/`imul`: this multiply and one
     /// of the same two operands just before it in the block, one the low
     /// word (`imul`) and the other the high word (`umulhi`/`smulhi`), as
@@ -1515,6 +1894,25 @@ impl<'a> Lower<'a> {
     /// word to RAX and the high word to RDX, and the low word is the same
     /// signed or unsigned.
     fn mul_both_words(&mut self, op: BinaryOp, a: Value, b: Value, rd: Reg) -> bool {
+        let Some((pi, pop)) = self.mul_partner(op, a, b) else { return false };
+        let low = op == BinaryOp::Imul;
+        let pr = self.f.first_result(pi);
+        let prd = self.vreg(pr);
+        self.c.fused[pi.index()] = true;
+        self.consume(a);
+        self.consume(b);
+        let high_op = if low { pop } else { op };
+        let (lo, hi) = if low { (rd, prd) } else { (prd, rd) };
+        let rn = self.reg(a);
+        let rm = self.reg(b);
+        self.emit(MInst::Mov { rd: rr(RAX), rm: rn });
+        self.emit(MInst::Mul1 { signed: high_op == BinaryOp::Smulhi, sz: op_sz(self.ty(a)), rm });
+        self.emit(MInst::Mov { rd: lo, rm: rr(RAX) });
+        self.emit(MInst::Mov { rd: hi, rm: rr(RDX) });
+        true
+    }
+
+    fn mul_partner(&self, op: BinaryOp, a: Value, b: Value) -> Option<(Inst, BinaryOp)> {
         /// Instructions before this one that are searched for its partner.
         const WINDOW: usize = 8;
         let f = self.f;
@@ -1538,10 +1936,10 @@ impl<'a> Lower<'a> {
                 break;
             }
         }
-        let Some((at, pi, pop)) = found else { return false };
+        let (at, pi, pop) = found?;
         let pr = f.first_result(pi);
         if self.c.uses[pr.index()] == 0 {
-            return false;
+            return None;
         }
         // The partner is computed here, at this multiply: nothing in between may
         // read it, fused instructions included. When this multiply is sunk into
@@ -1552,21 +1950,9 @@ impl<'a> Lower<'a> {
             f.for_each_arg(mid, |v| read |= f.resolve(v) == pr);
         }
         if read {
-            return false;
+            return None;
         }
-        let prd = self.vreg(pr);
-        self.c.fused[pi.index()] = true;
-        self.consume(a);
-        self.consume(b);
-        let high_op = if low { pop } else { op };
-        let (lo, hi) = if low { (rd, prd) } else { (prd, rd) };
-        let rn = self.reg(a);
-        let rm = self.reg(b);
-        self.emit(MInst::Mov { rd: rr(RAX), rm: rn });
-        self.emit(MInst::Mul1 { signed: high_op == BinaryOp::Smulhi, sz: op_sz(self.ty(a)), rm });
-        self.emit(MInst::Mov { rd: lo, rm: rr(RAX) });
-        self.emit(MInst::Mov { rd: hi, rm: rr(RDX) });
-        true
+        Some((pi, pop))
     }
 
     /// Combine complementary constant shifts, or the zero-count-safe
@@ -1647,7 +2033,13 @@ impl<'a> Lower<'a> {
             let InstData::Overflow { op: low_op @ (OverflowOp::Uadd | OverflowOp::Usub), args } = *f.inst(low) else { continue };
             if self.c.uses[flag.index()] != 1 || self.c.fused[low.index()] { continue; }
             let high = self.fusable(base, inst).and_then(|i| match *f.inst(i) {
-                InstData::Binary { op: high_op, args } if high_op == op => Some((i, args)),
+                InstData::Binary { op: high_op, args }
+                    if high_op == op
+                        && self.deferred_scale_mul(args[0], i).is_none()
+                        && self.deferred_scale_mul(args[1], i).is_none() =>
+                {
+                    Some((i, args))
+                }
                 _ => None,
             });
             // Sinking the low operation past a use of its value would break
@@ -1909,6 +2301,59 @@ impl<'a> Lower<'a> {
 
     // ------------------------------------------------------------ select
 
+    /// A lexicographic unsigned comparison needs only the borrow from
+    /// comparing the low fields. Subtracting the high fields with that
+    /// borrow sets CF iff x < y or (x == y and low_x < low_y).
+    fn lexicographic_cmp(&mut self, inst: Inst, cond: Value, a: Value, b: Value, rd: Reg) -> Option<()> {
+        let f = self.f;
+        let test = self.fusable(cond, inst)?;
+        let InstData::Icmp { cc, args: [x, y] } = *f.inst(test) else { return None };
+        let (high, low) = match cc {
+            IntCC::Eq => (b, a),
+            IntCC::Ne => (a, b),
+            _ => return None,
+        };
+        let hi = self.fusable(high, inst)?;
+        let lo = self.fusable(low, inst)?;
+        let InstData::Icmp { cc: hc, args: [mut p, mut q] } = *f.inst(hi) else { return None };
+        let InstData::Icmp { cc: lc, args: [u, v] } = *f.inst(lo) else { return None };
+        let same = |a, b| f.resolve(a) == f.resolve(b);
+        if !matches!(self.ty(p), Type::I32 | Type::I64) || self.ty(u).bits() > 64
+            || !(same(x, p) && same(y, q) || same(x, q) && same(y, p))
+        {
+            return None;
+        }
+        // The high comparison runs only on inequality. The low one
+        // determines strictness. Implement <= as the inverse of >.
+        match hc {
+            IntCC::Ult | IntCC::Ule => {}
+            IntCC::Ugt | IntCC::Uge => std::mem::swap(&mut p, &mut q),
+            _ => return None,
+        }
+        let (lhs, rhs, cc) = match lc {
+            IntCC::Ult => (u, v, Cc::B),
+            IntCC::Ugt => (v, u, Cc::B),
+            IntCC::Uge => (u, v, Cc::Ae),
+            IntCC::Ule => (v, u, Cc::Ae),
+            _ => return None,
+        };
+        if cc == Cc::Ae {
+            std::mem::swap(&mut p, &mut q);
+        }
+        self.fuse(test);
+        self.fuse(hi);
+        self.fuse(lo);
+        self.consume(x);
+        self.consume(y);
+        let (rn, rm) = (self.reg(p), self.reg(q));
+        let (left, right) = (self.reg(lhs), self.reg(rhs));
+        let tmp = self.new_int();
+        self.emit(MInst::Cmp { sz: nat_sz(self.ty(u)), rn: left, rm: right });
+        self.emit(MInst::Alu { op: AluOp::Sbb, sz: nat_sz(self.ty(p)), flags: true, rd: tmp, rn, rm });
+        self.emit(MInst::Setcc { cc, rd });
+        Some(())
+    }
+
     fn lower_select(&mut self, inst: Inst, cond: Value, a: Value, b: Value) -> R<()> {
         let f = self.f;
         let ty = self.ty(a);
@@ -1928,10 +2373,23 @@ impl<'a> Lower<'a> {
                 self.lower_select_min_max(inst, ty, rd, max, x, y);
                 return Ok(());
             }
+            if let Some((lhs, rhs, imm, val, _z)) = select_fcmp_zero(f, cond, a, b) {
+                let rlhs = self.reg(lhs);
+                let rrhs = self.reg(rhs);
+                let rval = self.reg(val);
+                let mask = self.new_vec();
+                let cmp = if ty == Type::F32 { sse::CMPSS } else { sse::CMPSD };
+                self.emit(MInst::VAluImm { op: cmp, rd: mask, rn: rlhs, rm: rrhs, imm });
+                self.emit(MInst::VAlu { op: sse::ANDPS, comm: true, rd, rn: mask, rm: rval });
+                return Ok(());
+            }
             let rn = self.reg(a);
             let rm = self.reg(b);
             let cc = self.lower_cond(cond, inst);
             self.emit(MInst::FCmov { cc, rd, rn, rm });
+            return Ok(());
+        }
+        if ty == Type::I8 && self.lexicographic_cmp(inst, cond, a, b, rd).is_some() {
             return Ok(());
         }
         match (self.iconst(a), self.iconst(b)) {
@@ -1943,8 +2401,19 @@ impl<'a> Lower<'a> {
                 self.emit(MInst::Setcc { cc: if one_first { cc } else { cc.invert() }, rd });
             }
             _ => {
-                let rn = self.reg(a);
-                let rm = self.reg(b);
+                let (rn, rm) = match self.zero_arm_source(cond, a, b, ty) {
+                    // The zero arm is the tested value itself, which is zero
+                    // when that arm is taken: no zero register.
+                    Some((x, true)) => {
+                        self.consume(a);
+                        (self.reg(x), self.reg(b))
+                    }
+                    Some((x, false)) => {
+                        self.consume(b);
+                        (self.reg(a), self.reg(x))
+                    }
+                    None => (self.reg(a), self.reg(b)),
+                };
                 let cc = self.lower_cond(cond, inst);
                 self.emit(MInst::Cmov { sz: op_sz(ty), cc, rd, rn, rm });
             }
@@ -1987,6 +2456,50 @@ impl<'a> Lower<'a> {
         let rn = self.reg(x);
         let rm = self.reg(y);
         self.emit(MInst::VAlu { op: o, comm, rd, rn, rm });
+    }
+
+    /// `select x, a, 0`, `select (x != 0), a, 0` or `select (x == 0), 0, b`:
+    /// the zero arm is taken exactly when `x` is zero, so `x`'s register can
+    /// stand for the constant (as LLVM selects `cmove r, x`), when its low
+    /// `ty` bits are then zero: `x` at least as wide as `ty`, or known
+    /// zero-extended. Returns `x` and whether the zero arm is `a`. The use
+    /// of `x` is counted, so the condition does not fold `x` into a memory
+    /// or flag operand.
+    fn zero_arm_source(&mut self, cond: Value, a: Value, b: Value, ty: Type) -> Option<(Value, bool)> {
+        let f = self.f;
+        let cv = f.resolve(cond);
+        let (x, zero_first) = match f.value_inst_data(cv) {
+            Some(&InstData::Icmp { cc: cc @ (IntCC::Eq | IntCC::Ne), args }) => {
+                let x = match (self.iconst(args[0]), self.iconst(args[1])) {
+                    (_, Some(0)) => args[0],
+                    (Some(0), _) => args[1],
+                    _ => return None,
+                };
+                (f.resolve(x), cc == IntCC::Eq)
+            }
+            // Conditions the flags come from without the value itself.
+            Some(
+                InstData::Icmp { .. }
+                | InstData::Fcmp { .. }
+                | InstData::Overflow { .. }
+                | InstData::VReduce { .. }
+                | InstData::Binary { op: BinaryOp::Band | BinaryOp::Bor, .. },
+            ) => return None,
+            _ => (cv, false),
+        };
+        let (zero, other) = if zero_first { (a, b) } else { (b, a) };
+        let xt = self.ty(x);
+        if self.iconst(zero) != Some(0)
+            || self.iconst(other).is_some()
+            || !xt.is_int()
+            || !ty.is_int()
+            || xt.bits() > 64
+            || (xt.bits() < ty.bits() && !self.known_zext(x))
+        {
+            return None;
+        }
+        self.c.uses[x.index()] += 1;
+        Some((x, zero_first))
     }
 
     // ------------------------------------------------------------- calls
@@ -2109,8 +2622,9 @@ impl<'a> Lower<'a> {
         if sig.returns.iter().any(|r| r.ty == Type::V512) {
             self.c.has_v512_call_ret = true;
         }
+        let got = target.is_ok_and(|t| self.call_via_got(t));
         if tail {
-            let info = self.add_info(CallInfo { uses, keeps_ymm, ..Default::default() });
+            let info = self.add_info(CallInfo { uses, keeps_ymm, got, ..Default::default() });
             match (target, callee, callee_mem) {
                 (Ok(t), ..) => self.emit(MInst::TailCall { target: t, info }),
                 (Err(_), _, Some(mem)) => self.emit(MInst::TailCallIndMem { mem, info }),
@@ -2128,6 +2642,7 @@ impl<'a> Lower<'a> {
             vararg_xmm,
             nounwind,
             keeps_ymm,
+            got,
         });
         match (target, callee) {
             (Ok(RelocTarget::Func(id)), _) if self.decls.func(id).name.starts_with(crate::X86_INTRINSIC_PREFIX) => {
@@ -2226,9 +2741,10 @@ impl<'a> Lower<'a> {
                     "vpunpckhwd_256" => (sse::PUNPCKHWD, false),
                     "vpunpckhdq_256" => (sse::PUNPCKHDQ, false),
                     "vpunpckhqdq_256" => (sse::PUNPCKHQDQ, false),
-                    // Hardware `vpermd ymm1, ymm2(idx), ymm3(src)` takes indices in VEX.vvvv;
-                    // the pseudo-op matches LLVM's `(src, idx)` parameter order.
+                    // Hardware `vpermd/vpermps ymm1, ymm2(idx), ymm3(src)` take indices in
+                    // VEX.vvvv; the pseudo-ops match LLVM's `(src, idx)` parameter order.
                     "vpermd_256" => (sse::VPERMD, true),
+                    "vpermps_256" => (sse::VPERMPS, true),
                     _ => return unsupported(format!("AVX2 256-bit binary intrinsic {}", spec.name)),
                 };
                 let rd = self.vreg(self.f.first_result(inst));
@@ -2259,6 +2775,18 @@ impl<'a> Lower<'a> {
                     _ => return unsupported(format!("AVX2 256-bit binary immediate intrinsic {}", spec.name)),
                 };
                 let rd = self.vreg(self.f.first_result(inst));
+                // `vpalignr` of a value with itself by whole dwords rotates
+                // the dwords of each 128-bit lane: `vpshufd` does the same
+                // from one input, in 1 cycle where `vpalignr` takes 2 on
+                // Zen 4 (both take 1 elsewhere).
+                if let Some(sel) = palignr_self_dword_rotation(op, imm)
+                    && self.f.resolve(args[0]) == self.f.resolve(args[1])
+                {
+                    self.consume(args[1]);
+                    let rn = self.reg(args[0]);
+                    self.emit(MInst::VexUnImm256 { op: sse::PSHUFD, rd, rn, imm: sel });
+                    return Ok(true);
+                }
                 // A dword blend with zero keeps the dwords of the other input
                 // under a mask: `vpand`, which has an `EVEX` form (so may take
                 // `ymm16..ymm31`; `vpblendd` has none), and no register holds
@@ -3397,7 +3925,8 @@ impl<'a> Lower<'a> {
         self.emit(MInst::Mov { rd: rr(len), rm: l });
         self.c.has_calls = true;
         let uses = PRegSet::EMPTY.with(dst).with(src).with(len);
-        let info = self.add_info(CallInfo { uses, defs: PRegSet::EMPTY.with(RAX), clobbers: caller_saved(), ..Default::default() });
+        let got = self.call_via_got(RelocTarget::LibCall(lc));
+        let info = self.add_info(CallInfo { uses, defs: PRegSet::EMPTY.with(RAX), clobbers: caller_saved(), got, ..Default::default() });
         self.emit(MInst::Call { target: RelocTarget::LibCall(lc), info });
     }
 }
@@ -3411,16 +3940,16 @@ fn blend_zero_mask(imm: u8, zero_first: bool) -> [u64; 4] {
     [0, 1, 2, 3].map(|q| dword(2 * q) | dword(2 * q + 1) << 32)
 }
 
-/// `m` moved `d` bytes up.
-fn shift_amode(m: AMode, d: i32) -> AMode {
-    match m {
-        AMode::Base { base, disp } => AMode::Base { base, disp: disp + d },
-        AMode::Index { base, index, shift, disp } => AMode::Index { base, index, shift, disp: disp + d },
-        AMode::Slot { slot, off } => AMode::Slot { slot, off: off + d },
-        AMode::SlotIndex { slot, off, index, shift } => AMode::SlotIndex { slot, off: off + d, index, shift },
-        AMode::OutArg { off } => AMode::OutArg { off: off + d },
-        AMode::InArg { off } => AMode::InArg { off: off + d },
+/// The `pshufd` immediate equal to `palignr x, x, imm` (`op` with both
+/// inputs the same): a rotation of the dwords of each 128-bit lane, when
+/// `imm` moves whole dwords. Dword `j` of the result is dword `j + imm / 4`
+/// (mod 4) of `x`.
+pub(crate) fn palignr_self_dword_rotation(op: SseOp, imm: u8) -> Option<u8> {
+    if op != sse::PALIGNR || imm % 4 != 0 || !(4..16).contains(&imm) {
+        return None;
     }
+    let k = imm / 4;
+    Some((0..4u8).fold(0, |sel, j| sel | (((j + k) & 3) << (2 * j))))
 }
 
 #[cfg(test)]
@@ -3441,6 +3970,44 @@ mod tests {
         for imm in 0..=255u8 {
             assert_eq!(and(blend_zero_mask(imm, true)), vpblendd([0; 8], x, imm), "{imm:#x}");
             assert_eq!(and(blend_zero_mask(imm, false)), vpblendd(x, [0; 8], imm), "{imm:#x}");
+        }
+    }
+
+    /// `if p { k } else { 0 }` on a loaded byte (sieve's prime sum), and
+    /// `x != 0 ? k : 0` / `x == 0 ? 0 : k`: the zero arm is the tested
+    /// value's register, no zero constant. A byte whose upper bits are not
+    /// known zero keeps the constant.
+    #[test]
+    fn a_select_of_zero_reads_the_tested_value() {
+        let lower = |body: &str| {
+            let ir = format!("func @f(i64, i64, i8) -> i64 export {{\nblock0(a: i64, b: i64, q: i8):\n{body}\n  return r\n}}\n");
+            let m = forge_ir::parse::parse_module(&ir).unwrap_or_else(|e| panic!("{e}\n{ir}"));
+            forge_ir::verify::verify_module(&m).unwrap_or_else(|e| panic!("{e}\n{ir}"));
+            let (_, f) = m.defined_funcs().next().unwrap();
+            let mut c = super::super::LowerCtx::default();
+            Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            c.insts
+        };
+        let zero = |insts: &[MInst]| insts.iter().any(|i| matches!(i, MInst::MovImm { value: 0, .. }));
+        let cmovs = |insts: &[MInst]| insts.iter().filter(|i| matches!(i, MInst::Cmov { .. })).count();
+        for body in [
+            "  p = load.i8 a\n  k = iadd b, b\n  z = iconst.i64 0\n  s = select p, k, z\n  e = uext.i64 p\n  r = iadd s, e",
+            "  z = iconst.i64 0\n  c = icmp ne b, z\n  k = iadd a, a\n  r = select c, k, z",
+            "  z = iconst.i64 0\n  c = icmp eq b, z\n  k = iadd a, a\n  r = select c, z, k",
+            "  p = load.i32 a\n  z = iconst.i32 0\n  c = icmp ne p, z\n  k = trunc.i32 b\n  s = select c, k, z\n  r = uext.i64 s",
+        ] {
+            let insts = lower(body);
+            assert_eq!(cmovs(&insts), 1, "{body}\n{insts:#?}");
+            assert!(!zero(&insts), "{body}\n{insts:#?}");
+        }
+        for body in [
+            // `q`'s upper bits are unknown: an i64 zero needs the constant.
+            "  z = iconst.i64 0\n  k = iadd a, b\n  r = select q, k, z",
+            // The zero arm is taken when `b` is not zero.
+            "  z = iconst.i64 0\n  c = icmp ne b, z\n  k = iadd a, a\n  r = select c, z, k",
+        ] {
+            let insts = lower(body);
+            assert!(zero(&insts), "{body}\n{insts:#?}");
         }
     }
 
@@ -3501,6 +4068,40 @@ block0(v0: i8):
             }
         }
         c
+    }
+
+    #[test]
+    fn lexicographic_select_propagates_the_low_borrow() {
+        let lower = |test: &str, high: &str, low: &str, arms: &str| {
+            lower_defs_first(&format!(r#"
+func @cmp(i32, i32, i16, i16) -> i8 export {{
+block0(x: i32, y: i32, u: i16, v: i16):
+  t = icmp {test}
+  h = icmp {high}
+  l = icmp {low}
+  r = select t, {arms}
+  return r
+}}
+"#)).insts
+        };
+        for (test, high, low, arms, expected) in [
+            ("eq x, y", "ult x, y", "ult u, v", "l, h", Cc::B),
+            ("ne y, x", "ugt y, x", "ule u, v", "h, l", Cc::Ae),
+            ("ne x, y", "uge x, y", "ugt v, u", "h, l", Cc::B),
+            ("eq y, x", "ule x, y", "uge v, u", "l, h", Cc::Ae),
+        ] {
+            let code = lower(test, high, low, arms);
+            assert!(code.windows(3).any(|w| matches!(w, [
+                MInst::Cmp { sz: Sz::W, .. },
+                MInst::Alu { op: AluOp::Sbb, sz: Sz::L, flags: true, .. },
+                MInst::Setcc { cc, .. }
+            ] if *cc == expected)), "{code:?}");
+            assert!(!code.iter().any(|i| matches!(i, MInst::Cmov { .. })));
+        }
+        for (high, low) in [("slt x, y", "ult u, v"), ("ult x, y", "slt u, v"), ("ult x, x", "ult u, v")] {
+            let code = lower("eq x, y", high, low, "l, h");
+            assert!(!code.iter().any(|i| matches!(i, MInst::Alu { op: AluOp::Sbb, .. })), "{code:?}");
+        }
     }
 
     /// `x.saturating_add(1)` passed to a jump: the select is sunk to the
@@ -3571,6 +4172,22 @@ block1(v8: i32, v9: i32):
     /// Two-operand `imul` instructions (the low word computed on its own).
     fn imul_count(c: &super::super::LowerCtx) -> usize {
         c.insts.iter().filter(|i| matches!(i, MInst::Alu { op: AluOp::Imul, .. })).count()
+    }
+
+    #[test]
+    fn shifted_constant_high_word_keeps_the_low_word_pair() {
+        for words in ["l = imul x, c\n  h = umulhi x, c", "h = umulhi c, x\n  l = imul x, c"] {
+            let c = lower_defs_first(&format!("func @f(i32) -> i32, i32 export {{
+block0(x: i32):
+  c = iconst.i32 0xcccccccd
+  {words}
+  n = iconst.i32 3
+  q = ushr h, n
+  return l, q
+}}"));
+            assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::Mul1 { sz: Sz::L, signed: false, .. })).count(), 1);
+            assert_eq!(imul_count(&c), 0);
+        }
     }
 
     /// Both words of a product passed to a jump: the low word is sunk to
@@ -4090,6 +4707,91 @@ block1(v6: i64, v7: i64):
     }
 
     #[test]
+    fn conditional_stride_selects_a_precomputed_address() {
+        for (op, scale) in [("ishl", 2), ("imul", 4)] {
+            let c = lower_ir(&format!("func @step(i64, i32, i32) -> i64 export {{
+block0(p: i64, a: i32, b: i32):
+  less = icmp ult a, b
+  index = uext.i64 less
+  k = iconst.i64 {scale}
+  offset = {op} index, k
+  result = iadd p, offset
+  return result
+}}"));
+            assert!(c.insts.iter().any(|i| matches!(i, MInst::Lea { mem: AMode::Base { disp: 4, .. }, .. })), "{:?}", c.insts);
+            assert!(c.insts.iter().any(|i| matches!(i, MInst::Cmov { cc: Cc::B, .. })), "{:?}", c.insts);
+            assert!(!c.insts.iter().any(|i| matches!(i, MInst::Setcc { .. })), "{:?}", c.insts);
+        }
+    }
+
+    #[test]
+    fn an_arbitrary_byte_index_is_not_a_predicate() {
+        let c = lower_ir("func @step(i64, i8) -> i64 export {
+block0(p: i64, byte: i8):
+  index = uext.i64 byte
+  k = iconst.i64 3
+  offset = ishl index, k
+  result = iadd offset, p
+  return result
+}");
+        assert!(!c.insts.iter().any(|i| matches!(i, MInst::Cmov { .. })), "{:?}", c.insts);
+        assert!(c.insts.iter().any(|i| matches!(i, MInst::Lea { mem: AMode::Index { shift: 3, .. }, .. })), "{:?}", c.insts);
+    }
+
+    /// A frame address plus an index as a *value* is one slot-index
+    /// `lea`; an access through the same address is one slot-SIB operand.
+    #[test]
+    fn a_stack_address_plus_a_value_is_one_lea() {
+        let body = |b: &str| format!("func @f(i64) -> i64 export {{\n  ss0 = slot 64 align 8\nblock0(i: i64):\n{b}}}\n");
+        let slot_lea = |c: &super::super::LowerCtx, off| {
+            let leas: Vec<_> = c.insts.iter().filter(|i| matches!(i, MInst::Lea { .. })).collect();
+            assert_eq!(leas.len(), 1, "{:?}", c.insts);
+            assert!(matches!(*leas[0], MInst::Lea { sz: Sz::Q, mem: AMode::SlotIndex { off: o, shift: 0, .. }, .. } if o == off), "{:?}", c.insts);
+            assert!(
+                !c.insts.iter().any(|i| matches!(i, MInst::Alu { op: AluOp::Add, .. } | MInst::AluImm { op: AluOp::Add, .. })),
+                "{:?}",
+                c.insts
+            );
+        };
+        for (b, off) in [
+            ("  p = stack_addr ss0\n  q = iadd p, i\n  return q\n", 0),
+            // Either operand order takes the same path.
+            ("  p = stack_addr ss0+16\n  q = iadd i, p\n  return q\n", 16),
+            // `nonnull` is a marker: the same slot base.
+            ("  p = stack_addr ss0+16\n  n = nonnull.i64 p\n  q = iadd n, i\n  return q\n", 16),
+            // A disp32 slot keeps the fold too.
+            ("  p = stack_addr ss0+4000\n  q = iadd p, i\n  return q\n", 4000),
+        ] {
+            slot_lea(&lower_defs_first(&body(b)), off);
+        }
+
+        // The access form folds the same address into the operand.
+        let c = lower_defs_first(&body("  p = stack_addr ss0\n  q = iadd p, i\n  v = load.i64 q\n  return v\n"));
+        assert!(c.insts.iter().any(|i| matches!(i, MInst::Load { mem: AMode::SlotIndex { .. }, .. })), "{:?}", c.insts);
+        assert!(!c.insts.iter().any(|i| matches!(i, MInst::Lea { .. })), "{:?}", c.insts);
+
+        // The same slot also passed to a call: the call materializes it once
+        // and the add still folds rather than materializing it again.
+        let c = lower_defs_first(
+            "decl @use(i64) import\nfunc @f(i64) -> i64 export {\n  ss0 = slot 64 align 8\nblock0(i: i64):\n  p = stack_addr ss0\n  call @use(p)\n  q = iadd p, i\n  return q\n}\n",
+        );
+        assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::StackAddr { .. })).count(), 1, "{:?}", c.insts);
+        slot_lea(&c, 0);
+
+        // Not a frame address: two register values stay an `add` (a LEA
+        // would be a longer spelling of the same sum).
+        let c = lower_defs_first("func @f(i64, i64) -> i64 export {\nblock0(p: i64, i: i64):\n  q = iadd p, i\n  return q\n}\n");
+        assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::Alu { op: AluOp::Add, .. })).count(), 1, "{:?}", c.insts);
+        assert!(!c.insts.iter().any(|i| matches!(i, MInst::Lea { .. })), "{:?}", c.insts);
+
+        // An `imm32` offset keeps `StackAddr` + `add imm`: the LEA spelling
+        // would need the constant in a register.
+        let c = lower_defs_first(&body("  p = stack_addr ss0\n  c = iconst.i64 8\n  q = iadd p, c\n  return q\n"));
+        assert_eq!(c.insts.iter().filter(|i| matches!(i, MInst::AluImm { op: AluOp::Add, .. })).count(), 1, "{:?}", c.insts);
+        assert!(!c.insts.iter().any(|i| matches!(i, MInst::Lea { .. })), "{:?}", c.insts);
+    }
+
+    #[test]
     fn sib_with_displacement_and_multi_use_scaled_index_folds_cleanly() {
         // Two base pointers share `j << 3`, each accessed at offset 0 and +16,
         // plus negative and disp8/disp32 displacements.
@@ -4543,5 +5245,572 @@ block0(s: f64, v: v128):
                 assert!(matches!(err, CodegenError::Unsupported(_)), "`{sym}` must fail without +avx, got {err:?}");
             }
         }
+    }
+
+    /// On Win64 a by-value aggregate is passed as a pointer to a private copy
+    /// in the argument position (LLVM's `byval` lowering); the caller makes
+    /// the copy instead of placing the object in the outgoing stack slot.
+    #[test]
+    fn win64_byval_aggregate_is_copied_and_passed_by_pointer() {
+        let mut decls = ModuleDecls::default();
+        let mut sig = Signature::new(&[Type::PTR, Type::I64], &[Type::I64]);
+        sig.params[0] = AbiParam { ty: Type::PTR, ext: ArgExt::None, purpose: ArgPurpose::ByVal { size: 16, align: 16 } };
+        let callee = decls.declare_func("fill", sig, forge_ir::Linkage::Import);
+        let mut f = Function::new("wrap", Signature::new(&[Type::I64], &[Type::I64]));
+        let mut ssa = forge_ir::builder::SsaState::default();
+        let mut b = forge_ir::builder::FunctionBuilder::new(&mut f, &mut ssa);
+        let entry = b.create_block();
+        let p = b.append_block_param(entry, Type::I64);
+        b.switch_to_block(entry);
+        let call = b.call(callee, &[p, p], &[Type::I64]);
+        let r = b.func.result(call, 0);
+        let one = b.iconst(Type::I64, 1);
+        let s = b.iadd(r, one);
+        b.ret(&[s]);
+        b.seal_all_blocks();
+        let mut c = super::super::LowerCtx { win64: true, ..Default::default() };
+        Lower { f: &f, decls: &decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        let (dst, src, len) = c
+            .insts
+            .iter()
+            .find_map(|i| match i {
+                MInst::MemInline { kind: MemKind::Copy, dst, src, len } => Some((*dst, *src, *len)),
+                _ => None,
+            })
+            .expect("the aggregate is copied");
+        assert_eq!(len, 16);
+        let mov = |preg| c.insts.iter().find_map(|i| match i { MInst::Mov { rd, rm } if *rd == rr(preg) => Some(*rm), _ => None });
+        let lea_slot = |r: Reg| {
+            c.insts.iter().any(|i| matches!(i, MInst::Lea { rd, mem: AMode::Slot { slot: 0, off: 0 }, .. } if *rd == r))
+        };
+        assert!(lea_slot(dst), "the copy target is a scratch slot: {:?}", c.insts);
+        assert!(lea_slot(mov(RCX).expect("rcx is set")), "rcx points at the copy, not at the argument: {:?}", c.insts);
+        assert_eq!(mov(RDX), Some(src), "rdx carries the second argument: {:?}", c.insts);
+    }
+
+    /// A constant pointer passed to a Win64 `byval` parameter at a stack
+    /// position (>= 4) must still be copied into a 16-byte-aligned temporary
+    /// rather than stored directly as an immediate into the outgoing slot.
+    #[test]
+    fn win64_byval_stack_arg_const_ptr_still_copies() {
+        let mut decls = ModuleDecls::default();
+        let mut sig = Signature::new(&[Type::I64, Type::I64, Type::I64, Type::I64, Type::PTR], &[Type::I64]);
+        sig.params[4] = AbiParam { ty: Type::PTR, ext: ArgExt::None, purpose: ArgPurpose::ByVal { size: 24, align: 4 } };
+        let callee = decls.declare_func("fill5", sig, forge_ir::Linkage::Import);
+        let mut f = Function::new("wrap", Signature::new(&[Type::I64], &[Type::I64]));
+        let mut ssa = forge_ir::builder::SsaState::default();
+        let mut b = forge_ir::builder::FunctionBuilder::new(&mut f, &mut ssa);
+        let entry = b.create_block();
+        let p = b.append_block_param(entry, Type::I64);
+        b.switch_to_block(entry);
+        let addr = b.iconst(Type::PTR, 4096);
+        let call = b.call(callee, &[p, p, p, p, addr], &[Type::I64]);
+        let r = b.func.result(call, 0);
+        let one = b.iconst(Type::I64, 1);
+        let s = b.iadd(r, one);
+        b.ret(&[s]);
+        b.seal_all_blocks();
+        let mut c = super::super::LowerCtx { win64: true, ..Default::default() };
+        Lower { f: &f, decls: &decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        assert_eq!(c.extra_slots, vec![(24, 16)]);
+        assert!(
+            c.insts.iter().any(|i| matches!(i, MInst::MemInline { kind: MemKind::Copy, len: 24, .. })),
+            "constant pointer byval arg must still copy: {:?}",
+            c.insts
+        );
+        assert!(
+            !c.insts.iter().any(|i| matches!(i, MInst::StoreImm { imm: 4096, mem: AMode::OutArg { off: 32 }, .. })),
+            "constant pointer must not bypass copy into outgoing stack slot: {:?}",
+            c.insts
+        );
+    }
+
+    /// Win64 requires caller-allocated temporaries for aggregate arguments
+    /// passed by pointer to be 16-byte aligned even when the aggregate's own
+    /// alignment is smaller.
+    #[test]
+    fn win64_byval_temporary_is_16_byte_aligned() {
+        let mut decls = ModuleDecls::default();
+        let mut sig = Signature::new(&[Type::PTR, Type::PTR], &[Type::I64]);
+        sig.params[0] = AbiParam { ty: Type::PTR, ext: ArgExt::None, purpose: ArgPurpose::ByVal { size: 24, align: 4 } };
+        sig.params[1] = AbiParam { ty: Type::PTR, ext: ArgExt::None, purpose: ArgPurpose::ByVal { size: 200, align: 8 } };
+        let callee = decls.declare_func("fill2", sig, forge_ir::Linkage::Import);
+        let mut f = Function::new("wrap", Signature::new(&[Type::PTR, Type::PTR], &[Type::I64]));
+        let mut ssa = forge_ir::builder::SsaState::default();
+        let mut b = forge_ir::builder::FunctionBuilder::new(&mut f, &mut ssa);
+        let entry = b.create_block();
+        let p0 = b.append_block_param(entry, Type::PTR);
+        let p1 = b.append_block_param(entry, Type::PTR);
+        b.switch_to_block(entry);
+        let call = b.call(callee, &[p0, p1], &[Type::I64]);
+        let r = b.func.result(call, 0);
+        let one = b.iconst(Type::I64, 1);
+        let s = b.iadd(r, one);
+        b.ret(&[s]);
+        b.seal_all_blocks();
+        let mut c = super::super::LowerCtx { win64: true, ..Default::default() };
+        Lower { f: &f, decls: &decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        assert_eq!(c.extra_slots, vec![(24, 16), (200, 16)]);
+    }
+
+    /// The copy lives in the caller's frame, so a sibling call cannot pass it.
+    #[test]
+    fn win64_byval_call_is_not_a_tail_call() {
+        let mut decls = ModuleDecls::default();
+        let mut sig = Signature::new(&[Type::PTR], &[Type::I64]);
+        sig.params[0] = AbiParam { ty: Type::PTR, ext: ArgExt::None, purpose: ArgPurpose::ByVal { size: 8, align: 8 } };
+        let callee = decls.declare_func("fill", sig, forge_ir::Linkage::Import);
+        let mut f = Function::new("wrap", Signature::new(&[Type::I64], &[Type::I64]));
+        let mut ssa = forge_ir::builder::SsaState::default();
+        let mut b = forge_ir::builder::FunctionBuilder::new(&mut f, &mut ssa);
+        let entry = b.create_block();
+        let p = b.append_block_param(entry, Type::I64);
+        b.switch_to_block(entry);
+        let call = b.call(callee, &[p], &[Type::I64]);
+        let r = b.func.result(call, 0);
+        b.ret(&[r]);
+        b.seal_all_blocks();
+        let mut c = super::super::LowerCtx { win64: true, ..Default::default() };
+        Lower { f: &f, decls: &decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        assert!(!c.insts.iter().any(|i| matches!(i, MInst::TailCall { .. } | MInst::TailCallInd { .. })), "{:?}", c.insts);
+        assert!(c.insts.iter().any(|i| matches!(i, MInst::Call { .. })), "{:?}", c.insts);
+    }
+
+    /// `palignr x, x, imm` and the `pshufd` that replaces it pick the same
+    /// bytes of each 128-bit lane, for every immediate the rewrite takes;
+    /// it takes exactly the whole-dword rotations.
+    #[test]
+    fn palignr_of_a_value_with_itself_by_dwords_is_its_pshufd() {
+        let x: [u8; 16] = std::array::from_fn(|i| i as u8 + 1);
+        let palignr = |imm: u8| -> [u8; 16] {
+            // (hi:lo) = (x:x) shifted right by `imm` bytes; zeros past 32.
+            std::array::from_fn(|i| {
+                let k = i + usize::from(imm);
+                if k < 32 { x[k % 16] } else { 0 }
+            })
+        };
+        let pshufd = |sel: u8| -> [u8; 16] { std::array::from_fn(|i| x[usize::from((sel >> (2 * (i / 4))) & 3) * 4 + i % 4]) };
+        for imm in 0..=255u8 {
+            match palignr_self_dword_rotation(sse::PALIGNR, imm) {
+                Some(sel) => assert_eq!(pshufd(sel), palignr(imm), "imm {imm}"),
+                None => assert!(imm % 4 != 0 || !(4..16).contains(&imm), "imm {imm} is a dword rotation"),
+            }
+        }
+        assert_eq!([4, 8, 12].map(|k| palignr_self_dword_rotation(sse::PALIGNR, k)), [Some(0x39), Some(0x4E), Some(0x93)]);
+        assert_eq!(palignr_self_dword_rotation(sse::PSHUFB, 4), None);
+    }
+
+    #[test]
+    fn high_tag_and_guarded_payload_share_a_rotate() {
+        let ir = "func @tagged(i64) -> i64 export {
+block0(x: i64):
+  n = iconst.i64 48
+  tag = ushr x, n
+  k = iconst.i64 65532
+  ok = icmp eq tag, k
+  brif ok, block1, block2
+block1:
+  m = iconst.i64 281474976710655
+  p = band x, m
+  v = load.i64 p+16
+  return v
+block2:
+  return x
+}";
+        let inverted = ir.replace("eq tag, k", "ne k, tag")
+            .replace("block1, block2", "block2, block1")
+            .replace("band x, m", "band m, x");
+        for (src, expected) in [(ir, Cc::E), (inverted.as_str(), Cc::Ne)] {
+            let c = lower_ir(src);
+            let block = |i: usize| {
+                let b = &c.mblocks[i];
+                &c.insts[b.start as usize..b.end as usize]
+            };
+            let [.., MInst::ShiftImm { op: ShOp::Rol, sz: Sz::Q, rd, amt: 16, .. },
+                MInst::CmpImm { sz: Sz::W, rn, imm: 65532 }, MInst::CondBr { cc, .. }] = block(0)
+            else {
+                panic!("expected a rotate and a word compare: {:?}", c.insts);
+            };
+            assert_eq!(*cc, expected);
+            assert_eq!(rd, rn);
+            assert!(matches!(block(1), [
+                MInst::ShiftImm { op: ShOp::Shr, sz: Sz::Q, rn, amt: 16, .. },
+                MInst::Load { .. }, ..
+            ] if rn == rd), "{:?}", c.insts);
+        }
+
+        for src in [
+            ir.replace("65532", "65536"),
+            ir.replace("281474976710655", "281474976710654"),
+            ir.replace("band x, m", "band k, m"),
+            ir.replace("return v", "r = iadd v, m\n  return r"),
+            ir.replace("return v", "r = iadd v, p\n  return r"),
+            ir.replace("return x", "return tag"),
+            ir.replace("block1, block2", "block2, block1"),
+            ir.replace("return x", "jump block1"),
+        ] {
+            let c = lower_ir(&src);
+            assert!(!c.insts.iter().any(|i| matches!(i, MInst::ShiftImm { op: ShOp::Rol, .. })), "{src}");
+        }
+    }
+
+    #[test]
+    fn cond_flags_folds_single_use_load_into_cmp_mem_imm() {
+        let c = lower_ir(
+            "func @f(i64) -> i64 export {
+block0(p: i64):
+  v = load.i8 p+4
+  brif v, block1, block2
+block1:
+  a = iconst.i64 1
+  return a
+block2:
+  b = iconst.i64 0
+  return b
+}",
+        );
+        assert!(
+            c.insts.iter().any(|i| matches!(i, MInst::CmpMemImm { sz: Sz::B, imm: 0, .. })),
+            "expected cmpb $0, [mem] for brif on single-use i8 load: {:?}",
+            c.insts
+        );
+        assert!(
+            !c.insts.iter().any(|i| matches!(i, MInst::Load { .. })),
+            "folded load must not remain: {:?}",
+            c.insts
+        );
+    }
+
+    #[test]
+    fn multi_use_narrow_load_uext_aliases_without_copy() {
+        let c = lower_ir(
+            "func @f(i64, i64) -> i64 export {
+block0(p: i64, acc: i64):
+  b = load.i8 p
+  ext = uext.i64 b
+  s = iadd acc, ext
+  z = iconst.i64 0
+  r = select b, s, z
+  return r
+}",
+        );
+        assert!(
+            !c.insts.iter().any(|i| matches!(i, MInst::Ext { .. })),
+            "multi-use i8 load uext must not emit Ext: {:?}",
+            c.insts
+        );
+    }
+
+    #[test]
+    fn multi_use_odd_shift_mul_defers_shift_into_sib() {
+        let c = lower_ir(
+            "func @f(i64, i64) -> i32 export {
+block0(base: i64, idx: i64):
+  k12 = iconst.i64 12
+  off = imul idx, k12
+  p = iadd base, off
+  a = load.i32 p
+  b = load.i32 p+4
+  r = iadd a, b
+  return r
+}",
+        );
+        assert!(
+            !c.insts.iter().any(|i| matches!(i, MInst::ShiftImm { op: ShOp::Shl, .. })),
+            "imul by 12 feeding same-block loads must fold <<2 into SIB without shl: {:?}",
+            c.insts
+        );
+        assert!(
+            c.insts.iter().any(|i| matches!(i, MInst::Lea { mem: AMode::Index { shift: 1, .. }, .. })),
+            "expected lea (idx, idx, 2) for *3 part: {:?}",
+            c.insts
+        );
+    }
+
+    #[test]
+    fn cross_block_scaled_index_folds_into_sib_in_both_blocks() {
+        let c = lower_ir(
+            "func @f(i64, i64, i64) -> i64 export {
+block0(base: i64, idx: i64, flag: i64):
+  k2 = iconst.i64 2
+  off = ishl idx, k2
+  p1 = iadd base, off
+  v1 = load.i32 p1
+  brif flag, block1, block2
+block1:
+  p2 = iadd base, off
+  store v1, p2+4
+  return idx
+block2:
+  return idx
+}",
+        );
+        let scaled_loads_or_stores = c
+            .insts
+            .iter()
+            .filter(|i| matches!(i, MInst::Load { mem: AMode::Index { shift: 2, .. }, .. } | MInst::Store { mem: AMode::Index { shift: 2, .. }, .. }))
+            .count();
+        assert_eq!(scaled_loads_or_stores, 2, "both blocks should fold idx<<2 into SIB *4: {:?}", c.insts);
+    }
+
+    #[test]
+    fn full_domain_i8_switch_uses_exhaustive_out_of_line_jump_table() {
+        let mut cases = Vec::new();
+        for k in 0u8..=255 {
+            let blk = if k < 25 || k == 255 { format!("block{}", (k % 5) + 1) } else { "block6".to_string() };
+            cases.push(format!("{k}: {blk}"));
+        }
+        let src = format!(
+            "func @sw(i8, i64) -> i64 export {{
+             block0(x: i8, p: i64):
+               switch x, block6 [{}]
+             block1:
+  r1 = iconst.i64 1
+  store r1, p
+  return r1
+             block2:
+  r2 = iconst.i64 2
+  store r2, p+8
+  return r2
+             block3:
+  r3 = iconst.i64 3
+  store r3, p+16
+  return r3
+             block4:
+  r4 = iconst.i64 4
+  store r4, p+24
+  return r4
+             block5:
+  r5 = iconst.i64 5
+  store r5, p+32
+  return r5
+             block6:
+  r6 = iconst.i64 6
+  store r6, p+40
+  return r6
+             }}",
+            cases.join(", ")
+        );
+        let c = lower_ir(&src);
+        assert!(
+            c.insts.iter().any(|i| matches!(i, MInst::JumpTable { len: 256, .. })),
+            "full-domain i8 switch must lower to 256-entry JumpTable: {:?}",
+            c.insts
+        );
+        assert!(
+            !c.insts.iter().any(|i| matches!(i, MInst::CondBr { cc: Cc::A, .. })),
+            "full-domain i8 switch must omit bounds-check ja: {:?}",
+            c.insts
+        );
+    }
+
+    #[test]
+    fn elf_local_rust_and_cold_calls_use_5byte_rel32() {
+        use forge_codegen::{RelocKind, Triple};
+
+        let compile_elf = |ir: &str| {
+            let m = forge_ir::parse::parse_module(ir).unwrap_or_else(|e| panic!("{e}\n{ir}"));
+            forge_ir::verify::verify_module(&m).unwrap_or_else(|e| panic!("{e}\n{ir}"));
+            let isa = crate::isa(Triple::parse("x86_64-unknown-linux-gnu").unwrap());
+            let mut ctx = forge_codegen::CodegenContext::default();
+            let id = m.decls.func_by_name("caller").unwrap();
+            let body = m.bodies[id.index()].as_ref().unwrap();
+            let cf = isa.compile_function(&m.decls, body, &mut ctx).unwrap();
+            (m.decls, cf)
+        };
+
+        let assert_rel32 = |decls: &forge_ir::ModuleDecls, cf: &forge_codegen::CompiledFunction, label: &str| {
+            assert!(!cf.relocs.is_empty(), "{label}: expected relocations");
+            for r in &cf.relocs {
+                let at = r.offset as usize;
+                assert_eq!(r.kind, RelocKind::X86CallPc32, "{label}: target {:?} ({:?}) should use 5-byte call rel32", r.target, match r.target {
+                    RelocTarget::Func(id) => decls.func(id).name.as_str(),
+                    RelocTarget::LibCall(lc) => lc.symbol_name(),
+                    _ => "",
+                });
+                assert!(matches!(cf.code[at - 1], 0xe8 | 0xe9), "{label}: expected e8/e9 before rel32 at {at}, got {:02x?}", cf.code);
+            }
+        };
+
+        let assert_got = |decls: &forge_ir::ModuleDecls, cf: &forge_codegen::CompiledFunction, label: &str| {
+            assert!(!cf.relocs.is_empty(), "{label}: expected relocations");
+            for r in &cf.relocs {
+                let at = r.offset as usize;
+                assert_eq!(r.kind, RelocKind::X86GotPcRel32, "{label}: target {:?} ({:?}) should use GOT call", r.target, match r.target {
+                    RelocTarget::Func(id) => decls.func(id).name.as_str(),
+                    RelocTarget::LibCall(lc) => lc.symbol_name(),
+                    _ => "",
+                });
+                assert!(matches!(cf.code[at - 2..at], [0xff, 0x15 | 0x25]), "{label}: expected ff 15/25 before rel32 at {at}, got {:02x?}", cf.code);
+            }
+        };
+
+        // 1. Same-module definitions (local, hidden, export, weak), mangled
+        // Rust imports (v0 and legacy), Rust allocator/runtime shims, and
+        // cold/noreturn C imports must all emit 5-byte `call rel32` / `jmp rel32`.
+        let (decls, cf) = compile_elf(
+            r#"
+decl @_RNvNtCscore9panicking5panic(i64) -> i64 import
+decl @_ZN4core9panicking5panic17h0123456789abcdefE(i64) -> i64 import
+decl @__rust_alloc(i64) -> i64 import
+decl @__rdl_dealloc(i64) -> i64 import
+decl @__rg_realloc(i64) -> i64 import
+decl @rust_begin_unwind(i64) -> i64 import
+decl @_Unwind_Resume(i64) -> i64 import
+decl @cold_ext(i64) -> i64 import cold
+decl @noreturn_ext(i64) import noreturn
+
+func @local_fn(i64) -> i64 local {
+block0(x: i64):
+  return x
+}
+
+func @export_fn(i64) -> i64 export {
+block0(x: i64):
+  return x
+}
+
+func @caller(i64) -> i64 export {
+block0(x: i64):
+  a = call @local_fn(x)
+  b = call @export_fn(a)
+  c = call @_RNvNtCscore9panicking5panic(b)
+  d = call @_ZN4core9panicking5panic17h0123456789abcdefE(c)
+  e = call @__rust_alloc(d)
+  f = call @__rdl_dealloc(e)
+  g = call @__rg_realloc(f)
+  h = call @rust_begin_unwind(g)
+  i = call @_Unwind_Resume(h)
+  j = call @cold_ext(i)
+  z = iconst.i64 0
+  cond = icmp eq j, z
+  brif cond, block1, block2
+block1:
+  call @noreturn_ext(j)
+  trap
+block2:
+  r = call @_RNvNtCscore9panicking5panic(j)
+  return r
+}
+"#,
+        );
+        assert_eq!(cf.relocs.len(), 12);
+        assert_rel32(&decls, &cf, "rust/local/cold/noreturn calls");
+
+        // 2. Hot C import called from a cold block stays 5-byte `call rel32`.
+        let (decls, cf) = compile_elf(
+            r#"
+decl @malloc(i64) -> i64 import
+func @caller(i64, i64) -> i64 export {
+block0(flag: i64, n: i64):
+  z = iconst.i64 0
+  c = icmp ne flag, z
+  brif c, block1, block2
+block1: cold
+  p = call @malloc(n)
+  return p
+block2:
+  return n
+}
+"#,
+        );
+        assert_rel32(&decls, &cf, "hot C import in cold block");
+
+        // 3. Hot C import inside a cold function stays 5-byte `call rel32`.
+        let (decls, cf) = compile_elf(
+            r#"
+decl @malloc(i64) -> i64 import
+func @caller(i64) -> i64 export cold {
+block0(n: i64):
+  p = call @malloc(n)
+  return p
+}
+"#,
+        );
+        assert_rel32(&decls, &cf, "hot C import in cold function");
+
+        // 4. Hot C import inside an `opt_size` function stays 5-byte `call rel32`.
+        let (decls, cf) = compile_elf(
+            r#"
+decl @malloc(i64) -> i64 import
+func @caller(i64) -> i64 export {
+  opt_size s
+block0(n: i64):
+  p = call @malloc(n)
+  return p
+}
+"#,
+        );
+        assert_rel32(&decls, &cf, "hot C import in opt_size function");
+
+        // 5. Compiler-builtins LibCall (`udiv.i128` -> `__udivti3`) stays 5-byte `call rel32`.
+        let (decls, cf) = compile_elf(
+            r#"
+func @caller(i128, i128) -> i128 export {
+block0(a: i128, b: i128):
+  q = udiv a, b
+  return q
+}
+"#,
+        );
+        assert!(cf.relocs.iter().any(|r| r.target == RelocTarget::LibCall(LibCall::Udivti3)));
+        assert_rel32(&decls, &cf, "compiler-builtins udivti3");
+
+        // 6. Hot C/FFI imports (`malloc`, `free`) and hot libc memory LibCall
+        // (`memcpy`) continue to use 6-byte GOT calls (`FF 15`/`FF 25`) on ELF.
+        let (decls, cf) = compile_elf(
+            r#"
+decl @malloc(i64) -> i64 import
+decl @free(i64) import
+func @caller(i64, i64, i64) export {
+block0(src: i64, n: i64, _unused: i64):
+  dst = call @malloc(n)
+  memcpy dst, src, n
+  call @free(dst)
+  return
+}
+"#,
+        );
+        assert_eq!(cf.relocs.len(), 3);
+        assert!(cf.relocs.iter().any(|r| r.target == RelocTarget::LibCall(LibCall::Memcpy)));
+        assert_got(&decls, &cf, "hot C imports and libc memcpy");
+
+        // 7. `memcpy` inside a cold block stays 5-byte `call rel32`.
+        let (decls, cf) = compile_elf(
+            r#"
+func @caller(i64, i64, i64, i64) export {
+block0(flag: i64, dst: i64, src: i64, n: i64):
+  z = iconst.i64 0
+  c = icmp ne flag, z
+  brif c, block1, block2
+block1: cold
+  memcpy dst, src, n
+  return
+block2:
+  return
+}
+"#,
+        );
+        assert!(cf.relocs.iter().any(|r| r.target == RelocTarget::LibCall(LibCall::Memcpy)));
+        assert_rel32(&decls, &cf, "cold libc memcpy");
+
+        // 8. `drop_glue` imported function stays 5-byte `call rel32`.
+        let mut m = forge_ir::parse::parse_module(
+            r#"
+decl @custom_drop(i64) import
+func @caller(i64) export {
+block0(p: i64):
+  call @custom_drop(p)
+  return
+}
+"#,
+        )
+        .unwrap();
+        let drop_id = m.decls.func_by_name("custom_drop").unwrap();
+        m.decls.funcs[drop_id.index()].drop_glue = true;
+        let isa = crate::isa(Triple::parse("x86_64-unknown-linux-gnu").unwrap());
+        let caller_id = m.decls.func_by_name("caller").unwrap();
+        let cf = isa.compile_function(&m.decls, m.bodies[caller_id.index()].as_ref().unwrap(), &mut Default::default()).unwrap();
+        assert_rel32(&m.decls, &cf, "drop_glue import");
     }
 }
