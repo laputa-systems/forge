@@ -1361,6 +1361,58 @@ enum OolOp {
 /// emitted nothing that matters) for what it does not support: targets
 /// other than aarch64 Mach-O and ELF, thread-local `sym` operands
 /// outside ELF, predicate registers.
+
+/// LLVM accepts whitespace before the direction of a numeric local label.
+/// GNU as requires that the direction be part of the number's token.
+/// Restrict this spelling translation to standalone branch instructions in
+/// ELF inline-assembly wrappers; do not rewrite directives or quoted operands.
+fn aarch64_branch_labels(body: &str) -> String {
+    use std::fmt::Write;
+
+    let mut out = String::with_capacity(body.len());
+    // Leave templates with block comments to the assembler: a line inside a
+    // comment is not an instruction.
+    if body.contains("/*") {
+        return body.to_owned();
+    }
+    for line in body.split_inclusive('\n') {
+        let code = line.split_once("//").map_or(line, |(code, _)| code);
+        let instr = code.trim_start();
+        let Some((mnemonic, operands)) = instr.split_once(char::is_whitespace) else {
+            out.push_str(line);
+            continue;
+        };
+        let target = match mnemonic {
+            "cbz" | "cbnz" | "tbz" | "tbnz" => operands.rsplit_once(',').map(|(_, target)| target),
+            "b" | "bl" => Some(operands),
+            _ if mnemonic.starts_with("b.") => Some(operands),
+            _ => None,
+        };
+        if let Some(target) = target {
+            let mut fields = target.split_ascii_whitespace();
+            if let (Some(digits), Some(direction @ ("b" | "f")), None) =
+                (fields.next(), fields.next(), fields.next())
+                && digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                let start = code.len() - target.trim_start().len();
+                let end = code.trim_end().len();
+                let _ = write!(out, "{}{digits}{direction}{}", &line[..start], &line[end..]);
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+#[test]
+fn aarch64_branch_label_spelling() {
+    let input = "  cbnz x4, 2 b\nb.eq 97\tf // label\n\tb 1f\nadr x0, 6 f\n.asciz \"b 1 f\"\ncbnz x0, #4 b\n";
+    let expected = "  cbnz x4, 2b\nb.eq 97f // label\n\tb 1f\nadr x0, 6 f\n.asciz \"b 1 f\"\ncbnz x0, #4 b\n";
+    assert_eq!(aarch64_branch_labels(input), expected);
+    assert_eq!(aarch64_branch_labels("/*\nb 1 f\n*/"), "/*\nb 1 f\n*/");
+}
+
 pub(crate) fn codegen_out_of_line<'tcx>(
     fx: &mut FunctionCx<'_, '_, 'tcx>,
     template: &[InlineAsmTemplatePiece],
@@ -1521,7 +1573,11 @@ pub(crate) fn codegen_out_of_line<'tcx>(
     if let Some(i) = x0_in {
         let _ = writeln!(w, "\tldr x0, [x0, #{}]", 16 * i);
     }
-    w.push_str(&body);
+    if elf {
+        w.push_str(&aarch64_branch_labels(&body));
+    } else {
+        w.push_str(&body);
+    }
     w.push('\n');
     let any_out = (0..ops.len()).any(|i| is_out(i) && matches!(ops[i], OolOp::Reg { .. }));
     if labels > 0 {
