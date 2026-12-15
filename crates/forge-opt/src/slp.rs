@@ -977,10 +977,7 @@ impl<'a> Graph<'a> {
                     if !cty.is_int() || cty.bits() != lane_bits {
                         return None;
                     }
-                    let cshape = VecShape::from_lane(cty)?;
-                    if f.ptr_32 && !wasm_simd_ok(&InstData::VIcmp { cc, shape: cshape, args: [Value::INVALID; 2] }) {
-                        return None;
-                    }
+                    VecShape::from_lane(cty)?;
                     let (mut a, mut b) = (Lanes::new(), Lanes::new());
                     for &i in &insts {
                         match *f.inst(i) {
@@ -1008,10 +1005,7 @@ impl<'a> Graph<'a> {
                     if !cty.is_float() || cty.bits() != lane_bits {
                         return None;
                     }
-                    let cshape = VecShape::from_lane(cty)?;
-                    if f.ptr_32 && !wasm_simd_ok(&InstData::VFcmp { cc, shape: cshape, args: [Value::INVALID; 2] }) {
-                        return None;
-                    }
+                    VecShape::from_lane(cty)?;
                     let (mut a, mut b) = (Lanes::new(), Lanes::new());
                     for &i in &insts {
                         match *f.inst(i) {
@@ -2037,13 +2031,12 @@ struct StoreSeed {
 }
 
 #[inline]
-fn is_hreduce_op(f: &Function, op: BinaryOp, ty: Type) -> bool {
-    let ok = match ty {
+fn is_hreduce_op(op: BinaryOp, ty: Type) -> bool {
+    match ty {
         Type::F32 | Type::F64 => matches!(op, BinaryOp::Fadd | BinaryOp::Fmin | BinaryOp::Fmax),
         Type::I32 | Type::I64 => matches!(op, BinaryOp::Iadd | BinaryOp::Smin | BinaryOp::Smax | BinaryOp::Umin | BinaryOp::Umax),
         _ => false,
-    };
-    ok && (!f.ptr_32 || VecShape::from_lane(ty).is_some_and(|shape| wasm_simd_ok(&InstData::VReduce { op, shape, arg: Value::INVALID })))
+    }
 }
 
 /// Matches a 2-lane (`f64`/`i64`) or 4-lane (`f32`/`i32`) straight-line
@@ -2058,7 +2051,7 @@ fn match_hreduce(
 ) -> Option<(BinaryOp, Lanes, SmallVec<[Inst; 3]>)> {
     let InstData::Binary { op, args: [x, y] } = *f.inst(root) else { return None };
     let ty = f.value_type(x);
-    if !is_hreduce_op(f, op, ty) {
+    if !is_hreduce_op(op, ty) {
         return None;
     }
     let (x, y) = (f.resolve(x), f.resolve(y));
@@ -2167,7 +2160,7 @@ fn slp_stores(f: &mut Function) -> bool {
                         has_store128 = true;
                     }
                 }
-                InstData::Binary { op, args: [x, _] } if !has_h && is_hreduce_op(f, op, f.value_type(x)) => {
+                InstData::Binary { op, args: [x, _] } if !has_h && is_hreduce_op(op, f.value_type(x)) => {
                     has_h = true;
                 }
                 InstData::Unary { op: UnaryOp::Bitcast, ty: Type::I32 | Type::I64, arg }
