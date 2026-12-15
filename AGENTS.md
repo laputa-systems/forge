@@ -1,5 +1,7 @@
 # Laputa Forge fork
 
+Read the [Forge Fork Charter](docs/charter.md) before design or priority decisions.
+
 Dogfood Forge on fleet Rust workloads, starting with XSH. Prefer narrow
 upstreamable fixes with evidence from real workloads.
 
