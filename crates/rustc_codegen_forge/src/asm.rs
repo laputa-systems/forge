@@ -1357,11 +1357,6 @@ enum OolOp {
     Ignored,
 }
 
-/// Emits the block as a call to an assembled wrapper. Returns `None` (having
-/// emitted nothing that matters) for what it does not support: targets
-/// other than aarch64 Mach-O and ELF, thread-local `sym` operands
-/// outside ELF, predicate registers.
-
 /// LLVM accepts whitespace before the direction of a numeric local label.
 /// GNU as requires that the direction be part of the number's token.
 /// Restrict this spelling translation to standalone branch instructions in
@@ -1413,6 +1408,10 @@ fn aarch64_branch_label_spelling() {
     assert_eq!(aarch64_branch_labels("/*\nb 1 f\n*/"), "/*\nb 1 f\n*/");
 }
 
+/// Emits the block as a call to an assembled wrapper. Returns `None` (having
+/// emitted nothing that matters) for what it does not support: targets
+/// other than aarch64 Mach-O and ELF, thread-local `sym` operands
+/// outside ELF, predicate registers.
 pub(crate) fn codegen_out_of_line<'tcx>(
     fx: &mut FunctionCx<'_, '_, 'tcx>,
     template: &[InlineAsmTemplatePiece],
