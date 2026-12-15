@@ -143,6 +143,75 @@ fn elf_leaf_saves_registers_without_a_frame_record() {
     assert_eq!(offs[..saves.len()], saves[..], "{ops:?}");
 }
 
+/// Compiles the first function of `ir` for x86-64 Linux under the
+/// frame-pointer policy `fp`.
+fn compile_fp(ir: &str, fp: FramePointers) -> CompiledFunction {
+    let module = forge_ir::parse::parse_module(ir).unwrap_or_else(|e| panic!("{e}\n{ir}"));
+    forge_ir::verify::verify_module(&module).unwrap_or_else(|e| panic!("{e}\n{ir}"));
+    let (_, body) = module.defined_funcs().next().unwrap();
+    let isa = forge_x86_64::isa_with_options(Triple::parse(LINUX).unwrap(), Default::default(), fp);
+    isa.compile_function(&module.decls, body, &mut Default::default()).unwrap_or_else(|e| panic!("{e:?}\n{ir}"))
+}
+
+/// The CFA offsets of the prologue (`DW_CFA_def_cfa_offset`, in order) and
+/// the number of registers it saves.
+fn prologue_cfa(cf: &CompiledFunction) -> (Vec<u64>, usize) {
+    let UnwindInfo::DwarfCfi(cfi) = &cf.unwind else { panic!("expected DWARF CFI, got {:?}", cf.unwind) };
+    let ops = cfi_ops(cfi);
+    assert!(ops.iter().all(|(op, _)| !matches!(op, 0x0c | 0x0d)), "CFA from rsp: {ops:?}");
+    let mut offs = Vec::new();
+    for (op, a) in &ops {
+        match op {
+            0x0e if offs.last().is_none_or(|&l| a[0] > l) => offs.push(a[0]),
+            0x0e | 0x0a => break,
+            _ => {}
+        }
+    }
+    (offs, ops.iter().filter(|(op, _)| op & 0xc0 == 0x80).count())
+}
+
+/// Two calls, `n` live across the first and `x` across the second.
+const FIB: &str = r#"
+func @fib(i64) -> i64 export {
+block0(n: i64):
+  two = iconst.i64 2
+  c = icmp ult n, two
+  brif c, block1, block2
+block1:
+  return n
+block2:
+  one = iconst.i64 1
+  a = isub n, one
+  x = call @fib(a)
+  b = isub n, two
+  y = call @fib(b)
+  s = iadd x, y
+  return s
+}
+"#;
+
+/// `a` live across the call (one callee-saved register), or nothing.
+const ONE_CALL: &str = r#"
+decl @g(i64) -> i64 import
+func @f(i64) -> i64 export {
+block0(a: i64):
+  r = call @g(a)
+  s = iadd r, a
+  return s
+}
+"#;
+
+const NO_LIVE_CALL: &str = r#"
+decl @g(i64) -> i64 import
+func @f(i64) -> i64 export {
+block0(a: i64):
+  r = call @g(a)
+  k = iconst.i64 3
+  s = iadd r, k
+  return s
+}
+"#;
+
 #[test]
 fn may_omit_frame_pointers_drop_the_record_of_functions_with_calls() {
     // rustc's policy on x86-64 Linux: no `push rbp; mov rbp, rsp`, the CFA
