@@ -291,16 +291,18 @@ jobs:
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
           rustc "+$FORGE_TOOLCHAIN" -C opt-level=2 -C target-feature=+jsconv tests/rust/aarch64_fjcvtzs.rs -o "$tmp/llvm"
-          rustc "+$FORGE_TOOLCHAIN" -C opt-level=2 -C target-feature=+jsconv "-Zcodegen-backend=$PLUGIN" tests/rust/aarch64_fjcvtzs.rs -o "$tmp/forge"
+          env -u __FORGE_LLVM_CODEGEN rustc "+$FORGE_TOOLCHAIN" -C opt-level=2 -C target-feature=+jsconv "-Zcodegen-backend=$PLUGIN" tests/rust/aarch64_fjcvtzs.rs -o "$tmp/forge"
           objdump -d "$tmp/forge" > "$tmp/forge.dis"
-          grep -m1 -F fjcvtzs "$tmp/forge.dis"
+          grep -m1 -E '^[[:space:]]*[[:xdigit:]]+:[[:space:]]+[[:xdigit:]]{8}[[:space:]]+fjcvtzs[[:space:]]+w([0-9]+|zr),[[:space:]]*d[0-9]+([[:space:]]|$)' "$tmp/forge.dis"
           if ! grep -qw jscvt /proc/cpuinfo; then
             echo "Runtime JavaScript conversion probe skipped: host has no jscvt"
             exit 0
           fi
-          "$tmp/llvm"
-          "$tmp/forge"
-          echo "AArch64 JavaScript conversion: LLVM and Forge passed"
+          llvm_result=$("$tmp/llvm")
+          forge_result=$("$tmp/forge")
+          test "$llvm_result" = "JSConv vectors passed"
+          test "$forge_result" = "JSConv vectors passed"
+          printf 'AArch64 JavaScript conversion: LLVM="%s", Forge="%s"\n' "$llvm_result" "$forge_result"
 
       - name: Test C-variadic definitions and calls against C
         if: matrix.target != 'aarch64-unknown-linux-gnu'
