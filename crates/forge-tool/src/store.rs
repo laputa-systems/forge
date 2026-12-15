@@ -7867,7 +7867,7 @@ mod tests {
     fn backdate_link(link: &Path, age: Duration) {
         use std::os::unix::ffi::OsStrExt;
         let secs = (SystemTime::now() - age).duration_since(UNIX_EPOCH).unwrap().as_secs();
-        let at = libc::timespec { tv_sec: libc::time_t::try_from(secs).unwrap(), tv_nsec: 0 };
+        let at = libc::timespec { tv_sec: secs.try_into().unwrap(), tv_nsec: 0 };
         let path = std::ffi::CString::new(link.as_os_str().as_bytes()).unwrap();
         // SAFETY: `path` is NUL-terminated and `[at, at]` is the two-entry array `utimensat` reads.
         let rc = unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), [at, at].as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };

@@ -7875,8 +7875,8 @@ mod tests {
             ec.remat_def.push(2);
             ec.scratch_bool.resize(2, false);
             ec.forward.push(0);
-            let frame = layout_frame(&lc, &mut ec, &reg_env(), &f, &Default::default(), false).unwrap();
-            emit_once(&lc, &mut ec, &frame, &[], &[], false, None).unwrap();
+            let frame = layout_frame(&lc, &mut ec, &reg_env(), &f, &Default::default()).unwrap();
+            emit_once(&lc, &mut ec, &frame, &[], &[], None).unwrap();
             ec.code
         };
         let together = emit(vec![spill(0, 1), spill(0, 0)]);

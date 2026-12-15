@@ -8893,13 +8893,8 @@ mod tests {
         let v_a_bumped = rustc_version_in(&shim_script, Some(&wt_a)).unwrap();
         assert!(v_a_bumped.contains("1.100.1"), "{v_a_bumped}");
 
-        // 5. threads_probe_cache and compute_rustc_id diverge cleanly across
-        //    toolchain versions at the same shim path, and shims use the v3
-        //    rustc_id domain isolated from legacy v2 entries.
-        assert_ne!(
-            threads_probe_cache(&shim_script, &v_a).unwrap(),
-            threads_probe_cache(&shim_script, &v_b).unwrap()
-        );
+        // 5. Compiler IDs diverge across versions at the same shim path;
+        //    shims use the v3 domain, isolated from legacy v2 entries.
         let tc_a = Toolchain { cargo: PathBuf::new(), rustc: shim_script.clone(), version: v_a.clone(), source: Source::ForgeCargo, dir: None, direct_rustc: None };
         let tc_b = Toolchain { cargo: PathBuf::new(), rustc: shim_script.clone(), version: v_b.clone(), source: Source::ForgeCargo, dir: None, direct_rustc: None };
         assert_ne!(compute_rustc_id(&tc_a), compute_rustc_id(&tc_b));

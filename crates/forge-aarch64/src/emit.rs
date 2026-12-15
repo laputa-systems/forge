@@ -10461,9 +10461,7 @@ mod peephole_pairing_tests {
 
     fn make_frame() -> Frame {
         Frame {
-            ms: false,
             probe_page: 16384,
-            varargs_home: 0,
             needs_frame: true,
             pairs: Vec::new(),
             cs_size: 0,
