@@ -11,7 +11,7 @@ Next: 4
   fn main() { println!("{}", count_down(std::hint::black_box(5u64))); }
   ```
   Found by crabc's AArch64 static replay (2026-12-14).
-- **Recommendation:** Accept the operand spellings LLVM's integrated assembler accepts for `asm!` templates, either by normalizing numeric local-label references before handing them to GNU `as` or by assembling through an assembler with LLVM's syntax. Acceptance: the repro and XSH `5cfbcda1` build on aarch64 with `--no-llvm-fallback` and run the repro to print `0`. Triage 2026-12-15: fix PR #14 (`review/frg4-arm64-spaced-asm-labels`) is open as a draft and unmerged; the defect is still present on main (`crates/rustc_codegen_forge/src/asm.rs` still assembles the out-of-line wrappers with the system assembler).
+- **Recommendation:** Accept the operand spellings LLVM's integrated assembler accepts for `asm!` templates, either by normalizing numeric local-label references before handing them to GNU `as` or by assembling through an assembler with LLVM's syntax. Acceptance: the repro and XSH `5cfbcda1` build on aarch64 with `--no-llvm-fallback` and run the repro to print `0`. Status 2026-12-15: the compiler fix from #14 is on main via [#16](https://github.com/laputa-systems/forge/pull/16) at `1380650f8a2e14c28e549ce592da67a6a63d4c90`. The exact native ARM GNU witness ran with Forge and LLVM, both printing `0`; the full Linux and Apple Silicon CI passed. The isolated source patch is [upstream #1375](https://github.com/0xtlt/forge/pull/1375). The exact sealed ARM XSH consumer replay, not the compiler patch, is the remaining gate. No release or consumer repin.
 - **Fix with:** root-cause
 - **Effort:** M
 
