@@ -1312,7 +1312,7 @@ block4:
 }
 "#;
         let mut m = forge_ir::parse::parse_module(src).unwrap();
-        let _ = run_with(&mut m, OptLevel::O3, Budget { cost: MAX_COST, shared: MAX_SHARED }, false, true);
+        let _ = run_with(&mut m, OptLevel::O3, Budget { cost: MAX_COST, shared: MAX_SHARED }, true);
         assert!(m.decls.func_by_name("format_like.slow").is_none(), "trivial const-store early exit must not banish main body to .slow");
     }
 }

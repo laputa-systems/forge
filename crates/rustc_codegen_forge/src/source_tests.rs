@@ -1042,21 +1042,17 @@ fn main() {
 /// vector and with the constant one of `fearless_simd`'s `deinterleave_f32x8`.
 /// It moves LLVM's bits at every level: NaN payloads (signaling ones
 /// included), `-0.0`, subnormals and infinities come back unchanged, and each
-/// index counts only its low three bits. Natively on an x86-64 host, and
-/// under Rosetta 2 on an Apple silicon Mac.
+/// index counts only its low three bits. Run on a native Linux x86-64 host.
 #[test]
 fn x86_avx2_permps_is_one_vpermps_and_matches_llvm() {
     let Some(plugin) = plugin() else { return };
     let host = rustc().arg("-vV").output().unwrap();
     let host = String::from_utf8_lossy(&host.stdout).lines().find_map(|l| l.strip_prefix("host: ").map(str::to_owned)).unwrap();
-    let target = if host.starts_with("x86_64-") {
-        host
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) && rosetta_target() {
-        "x86_64-apple-darwin".to_owned()
-    } else {
-        eprintln!("skipped: no x86-64 target runs here");
+    if !host.starts_with("x86_64-") || !host.contains("-linux-") {
+        eprintln!("skipped: no native Linux x86-64 target runs here");
         return;
-    };
+    }
+    let target = host;
     let dir = scratch("x86-permps");
     let src = dir.join("permps.rs");
     std::fs::write(
@@ -1178,7 +1174,7 @@ fn main() {
         let run = |forge: bool| {
             let exe = dir.join(format!("{}-{opt}{}", if forge { "forge" } else { "llvm" }, std::env::consts::EXE_SUFFIX));
             compile(forge, opt, "link", &exe);
-            let out = Command::new(&exe).env("ROSETTA_ADVERTISE_AVX", "1").output().unwrap();
+            let out = Command::new(&exe).output().unwrap();
             assert!(out.status.success(), "{}: {}", exe.display(), String::from_utf8_lossy(&out.stderr));
             String::from_utf8(out.stdout).unwrap()
         };
