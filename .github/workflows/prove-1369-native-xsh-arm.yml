@@ -69,14 +69,23 @@ jobs:
             test -x /usr/bin/clang-23
             /usr/bin/clang-23 --version
             sha256sum /usr/lib/libdl.a /proof/owned/bin/forge
+            private_backends="$(mktemp -d /root/forge-proof.XXXXXX)"
+            test "$(stat -c "%u:%a" "$private_backends")" = "$(id -u):700"
             for side in base candidate; do
               (cd "/proof/$side" && CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=/usr/bin/clang-23 RUSTFLAGS="-C target-feature=-crt-static -L native=/usr/lib" cargo build --locked --release -p rustc_codegen_forge --target aarch64-unknown-linux-musl --target-dir "/proof/backend-$side")
               backend="/proof/backend-$side/aarch64-unknown-linux-musl/release/librustc_codegen_forge.so"
               test -s "$backend"
               readelf -h "$backend" | grep -E "Type:.*DYN"
               readelf -dW "$backend" | grep -E "NEEDED.*librustc_driver"
-              sha256sum "$backend"
-              export FORGE_BACKEND="$backend" FORGE_HOME="/tmp/forge-$side" CARGO_INCREMENTAL=0
+              source_sha="$(sha256sum "$backend" | cut -d " " -f 1)"
+              mkdir -m 700 "$private_backends/$side"
+              verified="$private_backends/$side/librustc_codegen_forge.so"
+              install -m 500 "$backend" "$verified"
+              test "$(stat -c "%u:%a" "$verified")" = "$(id -u):500"
+              test "$(sha256sum "$verified" | cut -d " " -f 1)" = "$source_sha"
+              cmp "$backend" "$verified"
+              printf "selected backend: %s  %s\n" "$source_sha" "$verified"
+              export FORGE_BACKEND="$verified" FORGE_HOME="/tmp/forge-$side" CARGO_INCREMENTAL=0
               export FORGE_NO_LLVM_FALLBACK=1
               export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
               (cd /proof/xsh && /proof/owned/bin/forge build --locked --no-store --no-llvm-fallback --profile dist --target-dir "/proof/xsh-$side" --target aarch64-unknown-linux-musl -p xsh --bin xsh --no-default-features --features allocator-bun,net,ssh,tools)
