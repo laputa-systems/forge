@@ -61,11 +61,20 @@ jobs:
             if ! rustup component list --installed | grep -q "^rustc-dev-"; then
               rustup component add --toolchain "$RUSTUP_TOOLCHAIN" rustc-dev
             fi
-            sha256sum /proof/owned/bin/forge
+            # The pinned XSH image uses raw rust-lld for XSH executables.
+            # The Forge publisher instead builds its host plugin using the
+            # system compiler driver and the real Alpine musl-dev libraries.
+            test -r /usr/lib/libdl.a
+            apk info --who-owns /usr/lib/libdl.a | grep -F musl-dev
+            test -x /usr/bin/clang-23
+            /usr/bin/clang-23 --version
+            sha256sum /usr/lib/libdl.a /proof/owned/bin/forge
             for side in base candidate; do
-              (cd "/proof/$side" && RUSTFLAGS="-C target-feature=-crt-static" cargo build --locked --release -p rustc_codegen_forge --target aarch64-unknown-linux-musl --target-dir "/proof/backend-$side")
+              (cd "/proof/$side" && CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=/usr/bin/clang-23 RUSTFLAGS="-C target-feature=-crt-static -L native=/usr/lib" cargo build --locked --release -p rustc_codegen_forge --target aarch64-unknown-linux-musl --target-dir "/proof/backend-$side")
               backend="/proof/backend-$side/aarch64-unknown-linux-musl/release/librustc_codegen_forge.so"
               test -s "$backend"
+              readelf -h "$backend" | grep -E "Type:.*DYN"
+              readelf -dW "$backend" | grep -E "NEEDED.*librustc_driver"
               sha256sum "$backend"
               export FORGE_BACKEND="$backend" FORGE_HOME="/tmp/forge-$side" CARGO_INCREMENTAL=0
               export FORGE_NO_LLVM_FALLBACK=1
