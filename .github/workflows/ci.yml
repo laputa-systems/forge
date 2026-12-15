@@ -64,6 +64,35 @@ jobs:
       - name: Build the release backend
         run: cargo build --release --locked -p rustc_codegen_forge --target-dir target-plugin
 
+      - name: Compare AArch64 inline branch label spelling with LLVM
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        env:
+          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
+        run: |
+          test "$(uname -m)" = aarch64
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cat > "$tmp/labels.rs" <<'RS'
+          fn main() {
+              let mut n = std::hint::black_box(5u64);
+              unsafe {
+                  std::arch::asm!(
+                      "b 3 f",
+                      "2:",
+                      "sub {n}, {n}, #1",
+                      "3:",
+                      "cbnz {n}, 2 b",
+                      n = inout(reg) n
+                  );
+              }
+              println!("{n}");
+          }
+          RS
+          rustc "+$FORGE_TOOLCHAIN" -C opt-level=2 "$tmp/labels.rs" -o "$tmp/llvm"
+          rustc "+$FORGE_TOOLCHAIN" -C opt-level=2 "-Zcodegen-backend=$PLUGIN" "$tmp/labels.rs" -o "$tmp/forge"
+          test "$("$tmp/llvm")" = 0
+          test "$("$tmp/forge")" = 0
+
       - name: Test SSE2 conversions on Linux x86-64
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         env:
