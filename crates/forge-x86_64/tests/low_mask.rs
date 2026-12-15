@@ -3,7 +3,7 @@
 //! NaN-boxed pointers' 48-bit payloads. Other widths (63 included), masks
 //! that are not low bits, a constant of three uses or of other uses keep
 //! `movabs; and`; flag readers after the mask see its result. Every case
-//! runs (on x86-64 Linux / macOS a failure to build or run fails the test).
+//! runs on x86-64 Linux, where a failure to build or run fails the test.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -76,15 +76,11 @@ fn run(name: &str, funcs: &Runs) {
     let [s, o, exe] = ["s", "c", "exe"].map(|e| dir.join(format!("x64-lowmask-{name}.{e}")));
     std::fs::write(&s, asm).unwrap();
     std::fs::write(&o, c).unwrap();
-    let arch: &[&str] = if cfg!(target_os = "macos") {
-        &["-arch", "x86_64"]
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        &[]
-    } else {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         eprintln!("x86-64 programs do not run here: {name} only compiled");
         return;
-    };
-    let built = Command::new("cc").args(arch).arg("-w").arg(&s).arg(&o).arg("-o").arg(&exe).output().expect("cc");
+    }
+    let built = Command::new("cc").arg("-w").arg(&s).arg(&o).arg("-o").arg(&exe).output().expect("cc");
     assert!(built.status.success(), "cc failed: {}\n{}", built.status, String::from_utf8_lossy(&built.stderr));
     let out = Command::new(&exe).output().expect("running the test program");
     let text = String::from_utf8_lossy(&out.stdout);

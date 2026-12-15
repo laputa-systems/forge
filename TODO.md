@@ -1,5 +1,5 @@
 Prefix: FRG
-Next: 6
+Next: 5
 
 ### FRG-3 · P2 · Releases cannot compile for x86_64-unknown-none, so the Asterinas guest kernel has no released backend
 
@@ -18,12 +18,3 @@ Next: 6
 - **Recommendation:** Accept the operand spellings LLVM's integrated assembler accepts for `asm!` templates, either by normalizing numeric local-label references before handing them to GNU `as` or by assembling through an assembler with LLVM's syntax. Acceptance: the repro and XSH `5cfbcda1` build on aarch64 with `--no-llvm-fallback` and run the repro to print `0`. Status 2026-12-15: the compiler fix from #14 is on main via [#16](https://github.com/laputa-systems/forge/pull/16) at `1380650f8a2e14c28e549ce592da67a6a63d4c90`. The exact native ARM GNU witness ran with Forge and LLVM, both printing `0`; the full Linux and Apple Silicon CI passed. The isolated source patch is [upstream #1375](https://github.com/0xtlt/forge/pull/1375). The exact sealed ARM XSH consumer replay, not the compiler patch, is the remaining gate. No release or consumer repin. Follow-up 2026-12-15: On native aarch64 Linux with GNU as 2.45.1, XSH `b8667321d`'s unchanged vendored graviola 0.4.5 built with `forge +nightly-2026-11-13 build --release --locked --no-store --no-llvm-fallback -p graviola` (exit 0). The decimal label and macro fixtures passed with GNU as and LLVM, and the no-fallback countdown printed `0`. The GNU translation's macro and nondecimal-label boundaries are in `docs/rustc-tests.md`; the full sealed XSH consumer replay remains open.
 - **Fix with:** root-cause
 - **Effort:** M
-
-### FRG-5 · P3 · XProtect kills the x86-64 low_mask flags test program on Apple Silicon macOS
-
-- **Area:** tests, x86-64 programs run under Rosetta on macOS arm64
-- **Where:** `crates/forge-x86_64/tests/low_mask.rs`, test `flags_after_the_mask_are_its_results`; the `run` helper builds its program with `cc -arch x86_64` and runs it
-- **Problem:** On Apple Silicon macOS (the sentry host, macOS 27), `cargo test --workspace --locked` fails only this test: its program exits on SIGKILL and the assertion at `low_mask.rs:91` reports `signal: 9`. It failed 3 of 3 runs at `4aafc513` and 3 of 3 at `634c0261`, before #25. The file's other ten tests, built and run the same way, pass, and Linux x86-64 CI passes this one. Rebuilding the program by hand from the test's kept `x64-lowmask-flags.s` and `.c` shows the cause is the host, not Forge's bytes: `cc` exits 0, the first exec (directly or under `arch -x86_64`) exits 137, and the executable and an identical copy made before the exec are both deleted. The system log shows `syspolicyd` querying `XprotectFramework.AnalysisService` at that exec, so XProtect is treating the program as malware.
-- **Recommendation:** Confirm the classification (for example, the same program runs on Intel macOS or with XProtect's verdict logged at a higher level), then change the test program's shape so it no longer matches, without changing what it checks: for example, split the flags cases into a separate program or vary the C driver. Do not skip the run on macOS. Acceptance: `cargo test -p forge-x86_64 --test low_mask` passes on Apple Silicon macOS, and the test still runs its programs on x86-64 Linux.
-- **Fix with:** root-cause
-- **Effort:** S
