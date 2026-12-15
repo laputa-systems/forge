@@ -31,20 +31,20 @@ jobs:
       contents: read
       checks: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/scripts
+
       - name: Require the default branch and green checks
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          GH_TOKEN: ${{ github.token }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
-        run: |
-          default_branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)
-          [[ "$REF" == "refs/heads/$default_branch" ]] || { echo "::error::run this on $default_branch"; exit 1; }
-          # Every check of the commit except this workflow's own jobs has passed.
-          bad=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" \
-            --jq '[.check_runs[] | select(.app.slug == "github-actions") | select((.name | test("^(Require the default branch|Build \\(|Publish)")) | not)
-                   | select(.conclusion != "success" and .conclusion != "skipped")] | length')
-          total=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" --jq '.total_count')
-          [[ "$total" -gt 0 && "$bad" == 0 ]] || { echo "::error::CI for $SHA is not green"; exit 1; }
+        with:
+          script: |
+            const { requireGreenDefaultBranch } = await import(`${process.env.GITHUB_WORKSPACE}/.github/workflows/scripts/release-preflight.ts`);
+            await requireGreenDefaultBranch({ github, context });
 
   build:
     name: Build (${{ matrix.target }})
