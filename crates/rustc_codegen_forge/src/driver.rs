@@ -1875,6 +1875,9 @@ fn assemble_text(
         }
     }
     let triple = &module.opts.triple;
+    if triple.starts_with("aarch64-") && triple.contains("-linux-") {
+        text = crate::asm::aarch64_local_labels(&text);
+    }
     // Role::Write excludes incremental builds, which restore the name `asm.o`.
     let generated = matches!(module.lto, crate::lto::Role::Write(_))
         && module.whole_crate && module.assembly_linker.is_none()

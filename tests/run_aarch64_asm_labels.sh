@@ -8,8 +8,9 @@ os=$(uname -s)
 arch=$(uname -m)
 test "$os" = Linux
 test "$arch" = aarch64
-mkdir -p "$WORK/src"
+mkdir -p "$WORK/src/bin"
 cp "$ROOT/tests/rust/inline_asm_aarch64_labels.rs" "$WORK/src/main.rs"
+cp "$ROOT/tests/rust/inline_asm_aarch64_macros.rs" "$WORK/src/bin/macros.rs"
 cat > "$WORK/Cargo.toml" <<'EOF'
 [package]
 name = "aarch64-asm-labels"
@@ -21,3 +22,4 @@ EOF
 cd "$WORK"
 "$FORGE" build --no-store --no-llvm-fallback
 ./target/debug/aarch64-asm-labels
+./target/debug/macros

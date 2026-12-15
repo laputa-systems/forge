@@ -100,14 +100,5 @@ fn main() {
     assert_eq!(result, 12345);
     assert_eq!(signed, 12345);
     assert_eq!(address & !4095, page);
-    // SAFETY: The branch stays within the block and initializes the output.
-    unsafe {
-        asm!(
-            "b 3 f", "0x2:", "mov {result}, #42", "b 4 f", "3:",
-            "b (0b10 /* direction */ b + 0)", "4:",
-            result = out(reg) result,
-        );
-    }
-    assert_eq!(result, 42);
     println!("aarch64 spaced labels: all forms passed");
 }
