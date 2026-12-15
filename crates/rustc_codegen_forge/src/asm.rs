@@ -1367,55 +1367,140 @@ enum OolOp {
     Ignored,
 }
 
-/// LLVM accepts whitespace before the direction of a numeric local label.
-/// GNU as requires that the direction be part of the number's token.
-/// Restrict this spelling translation to standalone branch instructions in
-/// ELF inline-assembly wrappers; do not rewrite directives or quoted operands.
-fn aarch64_branch_labels(body: &str) -> String {
-    use std::fmt::Write;
-
-    let mut out = String::with_capacity(body.len());
-    // Leave templates with block comments to the assembler: a line inside a
-    // comment is not an instruction.
-    if body.contains("/*") {
-        return body.to_owned();
+fn aarch64_local_labels(body: &str) -> String {
+    fn skip_label_space(bytes: &[u8], mut i: usize) -> usize {
+        while i < bytes.len() {
+            if matches!(bytes[i], b' ' | b'\t' | b'\r') { i += 1; }
+            else if bytes[i..].starts_with(b"/*") {
+                i += 2;
+                while i + 1 < bytes.len() && &bytes[i..i + 2] != b"*/" { i += 1; }
+                i = (i + 2).min(bytes.len());
+            } else { break; }
+        }
+        i
     }
-    for line in body.split_inclusive('\n') {
-        let code = line.split_once("//").map_or(line, |(code, _)| code);
-        let instr = code.trim_start();
-        let Some((mnemonic, operands)) = instr.split_once(char::is_whitespace) else {
-            out.push_str(line);
+
+    let bytes = body.as_bytes();
+    let mut out = String::with_capacity(body.len());
+    let mut copied = 0;
+    let mut i = 0;
+    let mut instruction_start = true;
+    while i < bytes.len() {
+        if matches!(bytes[i], b'\n' | b';') {
+            instruction_start = true;
+            i += 1;
             continue;
-        };
-        let target = match mnemonic {
-            "cbz" | "cbnz" | "tbz" | "tbnz" => operands.rsplit_once(',').map(|(_, target)| target),
-            "b" | "bl" => Some(operands),
-            _ if mnemonic.starts_with("b.") => Some(operands),
-            _ => None,
-        };
-        if let Some(target) = target {
-            let mut fields = target.split_ascii_whitespace();
-            if let (Some(digits), Some(direction @ ("b" | "f")), None) =
-                (fields.next(), fields.next(), fields.next())
-                && digits.bytes().all(|b| b.is_ascii_digit())
-            {
-                let start = code.len() - target.trim_start().len();
-                let end = code.trim_end().len();
-                let _ = write!(out, "{}{digits}{direction}{}", &line[..start], &line[end..]);
+        }
+        if bytes[i..].starts_with(b"//") {
+            i += bytes[i..].iter().position(|&b| b == b'\n').unwrap_or(bytes.len() - i);
+            continue;
+        }
+        if bytes[i..].starts_with(b"/*") {
+            i += 2;
+            while i + 1 < bytes.len() && &bytes[i..i + 2] != b"*/" { i += 1; }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if matches!(bytes[i], b'"' | b'\'') {
+            let quote = bytes[i];
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' { i = (i + 2).min(bytes.len()); }
+                else if bytes[i] == quote { i += 1; break; }
+                else { i += 1; }
+            }
+            continue;
+        }
+        let symbol = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$');
+        if !bytes[i].is_ascii_digit() && symbol(bytes[i]) {
+            let start = i;
+            while i < bytes.len() && symbol(bytes[i]) { i += 1; }
+            let after_name = skip_label_space(bytes, i);
+            if instruction_start && bytes.get(after_name) == Some(&b':') {
+                i = after_name + 1;
                 continue;
             }
+            if instruction_start && (body[start..i].eq_ignore_ascii_case("bal") || body[start..i].eq_ignore_ascii_case("bnv")) {
+                out.push_str(&body[copied..start]);
+                out.push_str(if body[start..i].eq_ignore_ascii_case("bal") { "b.al" } else { "b.nv" });
+                copied = i;
+            }
+            instruction_start = false;
+            continue;
         }
-        out.push_str(line);
+        if !bytes[i].is_ascii_digit() || (i > 0 && symbol(bytes[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let (radix, prefix) = if bytes[i..].starts_with(b"0x") || bytes[i..].starts_with(b"0X") {
+            (16, 2)
+        } else if (bytes[i..].starts_with(b"0b") || bytes[i..].starts_with(b"0B")) && bytes.get(i + 2).is_some_and(|b| matches!(b, b'0' | b'1')) {
+            (2, 2)
+        } else if bytes[i] == b'0' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            (8, 0)
+        } else {
+            (10, 0)
+        };
+        i += prefix;
+        while i < bytes.len() && (bytes[i] as char).is_digit(radix) { i += 1; }
+        let end = i;
+        let Ok(value) = u64::from_str_radix(&body[start + prefix..end], radix) else { continue };
+        let after_number = skip_label_space(bytes, i);
+        if instruction_start && bytes.get(after_number) == Some(&b':') {
+            out.push_str(&body[copied..start]);
+            out.push_str(&(value as u32).to_string());
+            copied = end;
+            i = after_number + 1;
+            continue;
+        }
+        instruction_start = false;
+        i = after_number;
+        if i < bytes.len() && matches!(bytes[i], b'b' | b'f') && (i + 1 == bytes.len() || !symbol(bytes[i + 1])) {
+            out.push_str(&body[copied..start]);
+            out.push_str(&(value as u32).to_string());
+            out.push(bytes[i] as char);
+            out.push_str(&body[end..i]);
+            copied = i + 1;
+            i += 1;
+        }
     }
+    out.push_str(&body[copied..]);
     out
 }
 
 #[test]
 fn aarch64_branch_label_spelling() {
-    let input = "  cbnz x4, 2 b\nb.eq 97\tf // label\n\tb 1f\nadr x0, 6 f\n.asciz \"b 1 f\"\ncbnz x0, #4 b\n";
-    let expected = "  cbnz x4, 2b\nb.eq 97f // label\n\tb 1f\nadr x0, 6 f\n.asciz \"b 1 f\"\ncbnz x0, #4 b\n";
-    assert_eq!(aarch64_branch_labels(input), expected);
-    assert_eq!(aarch64_branch_labels("/*\nb 1 f\n*/"), "/*\nb 1 f\n*/");
+    let input = "  cbnz x4, 2 b\nb.eq 97\tf // label\n\tb 1f\nadr x0, 6 f\n.asciz \"b 1 f\"\ncbnz x0, #4 b\nadd x0, x0, #4\n";
+    let expected = "  cbnz x4, 2b \nb.eq 97f\t // label\n\tb 1f\nadr x0, 6f \n.asciz \"b 1 f\"\ncbnz x0, #4b \nadd x0, x0, #4\n";
+    assert_eq!(aarch64_local_labels(input), expected);
+    assert_eq!(aarch64_local_labels("/*\nb 1 f\n*/"), "/*\nb 1 f\n*/");
+}
+
+#[test]
+fn aarch64_undotted_conditional_label() {
+    for cond in ["eq", "ne", "cs", "hs", "cc", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"] {
+        for dot in ["", "."] {
+            let mnemonic = format!("b{dot}{cond}");
+            let expected = if mnemonic == "bal" { "b.al" } else if mnemonic == "bnv" { "b.nv" } else { &mnemonic };
+            assert_eq!(aarch64_local_labels(&format!("{mnemonic} 2 b\n")), format!("{expected} 2b \n"));
+        }
+        let mnemonic = format!("bc.{cond}");
+        assert_eq!(aarch64_local_labels(&format!("{mnemonic} 2 b\n")), format!("{mnemonic} 2b \n"));
+    }
+    for operands in ["b 2 f", "bl 2 f", "cbz x0, 2 f", "cbnz x0, 2 f", "tbz x0, #2, 2 f", "tbnz x0, #2, 2 f", "adr x0, 2 f", "adrp x0, 2 f", "ldr x0, 2 f", "ldrsw x0, 2 f", "prfm pldl1keep, 2 f"] {
+        assert_eq!(aarch64_local_labels(operands), operands.replace("2 f", "2f "));
+    }
+    assert_eq!(aarch64_local_labels("b (2 b + 4)\n"), "b (2b  + 4)\n");
+    assert_eq!(aarch64_local_labels("b 2 /* comment */ b\n"), "b 2b /* comment */ \n");
+    assert_eq!(aarch64_local_labels("010:\nb 0x8 b\nb 0b1000 b\nb 010 b\n"), "8:\nb 8b \nb 8b \nb 8b \n");
+    assert_eq!(aarch64_local_labels("010:\nb 010b\nb 0b1000b\n"), "8:\nb 8b\nb 8b\n");
+}
+
+#[test]
+fn aarch64_always_and_never_mnemonics() {
+    assert_eq!(aarch64_local_labels("BAL 2 b; target: bnv 2 f\nadr x0, bal\n"), "b.al 2b ; target: b.nv 2f \nadr x0, bal\n");
+    assert_eq!(aarch64_local_labels("target /* gap */ : bal 2 b; 0x2 : bnv 2 b\n"), "target /* gap */ : b.al 2b ; 2 : b.nv 2b \n");
 }
 
 /// Emits the block as a call to an assembled wrapper. Returns `None` (having
@@ -1583,7 +1668,7 @@ pub(crate) fn codegen_out_of_line<'tcx>(
         let _ = writeln!(w, "\tldr x0, [x0, #{}]", 16 * i);
     }
     if elf {
-        w.push_str(&aarch64_branch_labels(&body));
+        w.push_str(&aarch64_local_labels(&body));
     } else {
         w.push_str(&body);
     }
