@@ -1,15 +1,5 @@
 Prefix: FRG
-Next: 5
-
-### FRG-4 · P2 · aarch64 inline assembly with spaced local-label references fails under --no-llvm-fallback
-
-- **Area:** inline assembly, aarch64-unknown-linux-musl
-- **Where:** the inline-assembly path that hands `asm!` templates to the system GNU assembler
-- **Problem:** With `release-f69f189183dca49437143aad9144c8ffb0cbc62e` on native aarch64 Linux, XSH `5cfbcda1` cannot build with `forge build --no-store --no-llvm-fallback`. The `graviola` crate writes numeric local-label references with a space before the direction (`cbnz x4, 2 b`). LLVM's assembler, which rustc's `asm!` contract follows, accepts that spelling; GNU `as` rejects it. With fallback allowed, Forge compiles every other unit and sends only `graviola` to LLVM, and that XSH passes crabc's AArch64 replay rows. One-file repro, which builds with LLVM and fails under `--no-llvm-fallback`: `pub fn count_down(mut x: u64) -> u64 { unsafe { core::arch::asm!("2:", "sub {0}, {0}, #1", "cbnz {0}, 2 b", inout(reg) x) }; x } fn main() { println!("{}", count_down(std::hint::black_box(5u64))); }`. Found by crabc's AArch64 static replay (2026-12-14).
-- **Recommendation:** Accept the operand spellings LLVM's integrated assembler accepts for `asm!` templates, either by normalizing numeric local-label references before handing them to GNU `as` or by assembling through an assembler with LLVM's syntax. Acceptance: the repro and XSH `5cfbcda1` build on aarch64 with `--no-llvm-fallback` and run the repro to print `0`. Status 2026-12-15: the compiler fix from #14 is on main via [#16](https://github.com/laputa-systems/forge/pull/16) at `1380650f8a2e14c28e549ce592da67a6a63d4c90`. The exact native ARM GNU witness ran with Forge and LLVM, both printing `0`; the full Linux and Apple Silicon CI passed. The isolated source patch is [upstream #1375](https://github.com/0xtlt/forge/pull/1375). The exact sealed ARM XSH consumer replay, not the compiler patch, is the remaining gate. No release or consumer repin.
-- **Status 2026-12-15 follow-up:** On native aarch64 Linux with GNU as 2.45.1, XSH `b8667321d`'s unchanged vendored graviola 0.4.5 built with `forge +nightly-2026-11-13 build --release --locked --no-store --no-llvm-fallback -p graviola` (exit 0). The decimal label and macro fixtures passed with GNU as and LLVM, and the no-fallback countdown printed `0`. The GNU translation's macro and nondecimal-label boundaries are in `docs/rustc-tests.md`; the full sealed XSH consumer replay remains open.
-- **Fix with:** root-cause
-- **Effort:** M
+Next: 6
 
 ### FRG-3 · P2 · Releases cannot compile for x86_64-unknown-none, so the Asterinas guest kernel has no released backend
 
@@ -20,3 +10,20 @@ Next: 5
 - **Fix with:** root-cause
 - **Effort:** L
 
+### FRG-4 · P2 · aarch64 inline assembly with spaced local-label references fails under --no-llvm-fallback
+
+- **Area:** inline assembly, aarch64-unknown-linux-musl
+- **Where:** the inline-assembly path that hands `asm!` templates to the system GNU assembler
+- **Problem:** With `release-f69f189183dca49437143aad9144c8ffb0cbc62e` on native aarch64 Linux, XSH `5cfbcda1` cannot build with `forge build --no-store --no-llvm-fallback`. The `graviola` crate writes numeric local-label references with a space before the direction (`cbnz x4, 2 b`). LLVM's assembler, which rustc's `asm!` contract follows, accepts that spelling; GNU `as` rejects it. With fallback allowed, Forge compiles every other unit and sends only `graviola` to LLVM, and that XSH passes crabc's AArch64 replay rows. One-file repro, which builds with LLVM and fails under `--no-llvm-fallback`: `pub fn count_down(mut x: u64) -> u64 { unsafe { core::arch::asm!("2:", "sub {0}, {0}, #1", "cbnz {0}, 2 b", inout(reg) x) }; x } fn main() { println!("{}", count_down(std::hint::black_box(5u64))); }`. Found by crabc's AArch64 static replay (2026-12-14).
+- **Recommendation:** Accept the operand spellings LLVM's integrated assembler accepts for `asm!` templates, either by normalizing numeric local-label references before handing them to GNU `as` or by assembling through an assembler with LLVM's syntax. Acceptance: the repro and XSH `5cfbcda1` build on aarch64 with `--no-llvm-fallback` and run the repro to print `0`. Status 2026-12-15: the compiler fix from #14 is on main via [#16](https://github.com/laputa-systems/forge/pull/16) at `1380650f8a2e14c28e549ce592da67a6a63d4c90`. The exact native ARM GNU witness ran with Forge and LLVM, both printing `0`; the full Linux and Apple Silicon CI passed. The isolated source patch is [upstream #1375](https://github.com/0xtlt/forge/pull/1375). The exact sealed ARM XSH consumer replay, not the compiler patch, is the remaining gate. No release or consumer repin. Follow-up 2026-12-15: On native aarch64 Linux with GNU as 2.45.1, XSH `b8667321d`'s unchanged vendored graviola 0.4.5 built with `forge +nightly-2026-11-13 build --release --locked --no-store --no-llvm-fallback -p graviola` (exit 0). The decimal label and macro fixtures passed with GNU as and LLVM, and the no-fallback countdown printed `0`. The GNU translation's macro and nondecimal-label boundaries are in `docs/rustc-tests.md`; the full sealed XSH consumer replay remains open.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### FRG-5 · P3 · The x86-64 low_mask flags test is killed on Apple Silicon macOS
+
+- **Area:** tests, x86-64 programs run under Rosetta on macOS arm64
+- **Where:** `crates/forge-x86_64/tests/low_mask.rs`, test `flags_after_the_mask_are_its_results`; the `run` helper builds its program with `cc -arch x86_64` and runs it
+- **Problem:** On Apple Silicon macOS (the sentry host), `cargo test --workspace --locked` fails only this test: its generated program exits on signal 9 (SIGKILL) within 0.13 s, and the assertion at `low_mask.rs:91` reports it. The file's other ten tests, which build and run their programs the same way, pass. It failed 3 of 3 runs at `4aafc513` and 3 of 3 at `634c0261`, before #25, so the AArch64 label work did not cause it. Linux x86-64 CI passes it. Not yet known: whether the kill comes from Rosetta translating the emitted flag-reading sequence, from code signing, or from the program itself.
+- **Recommendation:** Keep the program the test builds (skip its removal), run it directly and under `arch -x86_64`, and read the kill reason from `log show`. If the emitted bytes are wrong, fix codegen. If Rosetta rejects valid code, skip only that run on macOS arm64 with the reason and keep it running on x86-64 hosts. Acceptance: `cargo test -p forge-x86_64 --test low_mask` passes on Apple Silicon macOS, and the test still runs its programs on x86-64 Linux.
+- **Fix with:** root-cause
+- **Effort:** S
