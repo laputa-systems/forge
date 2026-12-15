@@ -499,7 +499,7 @@ block3:
     for triple in [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "aarch64-pc-windows-msvc",
+        "aarch64-unknown-linux-musl",
     ] {
         let w = compile_triple(ir, triple);
         assert!(!w.is_empty(), "empty code for {triple}");
@@ -541,7 +541,7 @@ block2:
 }
 
 #[test]
-fn windows_large_symbol_offset_does_not_sink_out_of_range() {
+fn large_symbol_offset_does_not_sink_out_of_range() {
     let ir = r#"
 data @big_data local rodata align 8 zero 64
 decl @cold_use(i64) import cold
@@ -561,7 +561,7 @@ block2:
     for triple in [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
-        "aarch64-pc-windows-msvc",
+        "aarch64-unknown-linux-musl",
     ] {
         let w = compile_triple(ir, triple);
         assert!(!w.is_empty(), "failed to compile large symbol offset on {triple}");

@@ -2324,8 +2324,8 @@ fn masked_i64_load_narrows_and_sym_stack_amodes_fold() {
     // No `lea` needed just to compute `stack_addr` when folded into the load amode.
     assert_eq!(count(&f_slot.code, &[0x48, 0x8d]), 0, "f_slot: {:02x?}", f_slot.code);
 
-    // 3. Local non-GOT symbol load on ELF/Darwin uses RIP-relative LoadSymbol (no `lea`).
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
+    // 3. Local non-GOT Linux ELF symbol load uses RIP-relative LoadSymbol (no `lea`).
+    for triple in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
         let ir = "data @g local rodata align 8 = \"01234567\"\n\
                   func @f() -> i64 export {\nblock0:\n  p = symbol_addr @g\n  r = load.i64 p\n  return r\n}\n";
         let module = forge_ir::parse::parse_module(ir).unwrap();

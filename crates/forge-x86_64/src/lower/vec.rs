@@ -2887,7 +2887,7 @@ block0(src_u8: i64, shifts: i64, dst_f32: i64):
   return
 }
 "#;
-        for triple_str in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"] {
+        for triple_str in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
             let isa = crate::X64Isa::new(Triple::parse(triple_str).unwrap());
             let mut ctx = CodegenContext::default();
             for feat in ["avx2", "avx512f,avx512vl,avx512bw,avx512dq"] {

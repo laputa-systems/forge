@@ -8324,7 +8324,9 @@ mod tests {
         let marker = Marker { version: version("x86_64-unknown-linux-gnu"), toolchain: None };
         fs::write(version_marker(&plugin), marker.to_text()).unwrap();
         let tc = |host: &str| Toolchain { cargo: "/tc/bin/cargo".into(), rustc: "/tc/bin/rustc".into(), version: version(host), source: Source::Nightly, dir: None, direct_rustc: None };
-        assert_eq!(plugin_mismatch(&plugin, &tc("x86_64-apple-darwin")), None);
+        assert_eq!(plugin_mismatch(&plugin, &tc("x86_64-unknown-linux-gnu")), None);
+        let wrong_abi = plugin_mismatch(&plugin, &tc("x86_64-unknown-linux-musl")).unwrap();
+        assert!(wrong_abi.ends_with("on x86_64-unknown-linux-gnu, not on x86_64-unknown-linux-musl"), "{wrong_abi}");
         let why = plugin_mismatch(&plugin, &tc("aarch64-apple-darwin")).unwrap();
         assert!(why.ends_with("on x86_64-unknown-linux-gnu, not on aarch64-apple-darwin"), "{why}");
         let release = "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.1\n";

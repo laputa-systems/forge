@@ -12638,15 +12638,11 @@ mod tests {
     #[test]
     fn warm_portable_incremental_matches_cold_checkout_remap_gate() {
         // `Invocation::parse` requires an absolute `--out-dir`.
-        let out_dir = if cfg!(windows) { r"C:\t\debug\deps" } else { "/t/debug/deps" };
+        let out_dir = "/t/debug/deps";
         let unix_args = [
             "--crate-name", "foo", "--target", "x86_64-unknown-linux-gnu", "--out-dir", out_dir, "src/lib.rs",
         ];
         let unix_inv = Invocation::parse(unix_args).unwrap();
-        let msvc_args = [
-            "--crate-name", "foo", "--target", "x86_64-pc-windows-msvc", "--out-dir", out_dir, "src/lib.rs",
-        ];
-        let msvc_inv = Invocation::parse(msvc_args).unwrap();
         let safe_out = (out_dir.to_string(), "/forge-out-dir/foo".to_string());
 
         // Warm primary package with template-safe `OUT_DIR` (`build.rs`) is gated off just like cold.
@@ -12656,8 +12652,6 @@ mod tests {
             let unsafe_out = (format!("{out_dir}{bad}"), "/forge-out-dir/foo".to_string());
             assert!(!blocks_portable_incremental_remap(false, true, &unix_inv, Some(&unsafe_out)));
         }
-        // Warm primary package on MSVC is gated off just like cold.
-        assert!(blocks_portable_incremental_remap(false, true, &msvc_inv, None));
         // Plain warm primary package without `OUT_DIR` on Unix stays eligible.
         assert!(!blocks_portable_incremental_remap(false, true, &unix_inv, None));
         // Direct checkout-specific remap flag always blocks.

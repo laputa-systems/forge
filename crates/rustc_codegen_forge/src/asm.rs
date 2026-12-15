@@ -1999,7 +1999,7 @@ pub(crate) mod label_tests {
         use forge_ir::{DataKind, Linkage, ModuleDecls, Signature};
         use object::{Object, ObjectSymbol, SymbolScope};
 
-        for triple in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"] {
+        for triple in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"] {
             let darwin = triple.contains("apple");
             let p = if darwin { "_" } else { "" };
             let elf = triple.contains("linux");

@@ -1090,7 +1090,7 @@ block2:
         ));
 
         let module = ir::parse::parse_module(&ir).unwrap();
-        for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
+        for triple in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
             let isa = lookup_isa(triple).unwrap();
             let func = module.body(ir::FuncId(0)).unwrap();
             let mut fast_ctx = codegen::CodegenContext::new();

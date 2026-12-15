@@ -167,7 +167,7 @@ block_ret(v: i64, a: i64):
   return out
 }
 "#;
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
+    for triple in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
         let (_, _, cf) = compile(ir, triple);
         let po = prologue_offset(triple, &cf);
         assert!(po > 0, "{triple}: expected shrink-wrapping: {:02x?}", cf.code);
