@@ -1,0 +1,49 @@
+# Disposable comparison of clean upstream and its source-only candidate. Do not merge.
+name: Native ARM upstream numeric-label reproduction
+on:
+  push:
+    branches: [proof/upstream-aarch64-gnu-numeric-labels]
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base
+            repo: 0xtlt/forge
+            sha: 81cc71ec2ffbd6ddc684276a69e36c621aed72fe
+          - name: candidate
+            repo: laputa-systems/forge
+            sha: f4b84c7ea0a8ecf2a3e4b41572a29ee8f1c6c356
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reproduce under pinned native ARM Docker
+        env:
+          MODE: ${{ matrix.name }}
+          SOURCE: ${{ matrix.repo }}
+          COMMIT: ${{ matrix.sha }}
+        shell: bash
+        run: |
+          test "$(uname -m)" = aarch64
+          tmp=$(mktemp -d)
+          cp .github/upstream-repro/numeric-labels.Dockerfile "$tmp/Dockerfile"
+          cd "$tmp"
+          status=0
+          docker build --platform linux/arm64 --no-cache --progress=plain \
+            --build-arg "REPOSITORY=$SOURCE" --build-arg "REVISION=$COMMIT" . >receipt 2>&1 || status=$?
+          cat receipt
+          grep -F 'LLVM output: 0' receipt
+          if [[ "$MODE" == base ]]; then
+            test "$status" -ne 0
+            grep -F 'the system assembler failed' receipt
+            grep -Ei 'cbnz.*2 b|b 3 f' receipt
+          else
+            test "$status" -eq 0
+            grep -F 'Forge output: 0' receipt
+          fi
