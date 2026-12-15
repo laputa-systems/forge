@@ -1,0 +1,95 @@
+# Disposable native consumer proof, no timing qualification. Do not merge.
+name: Forge 1369 native ARM XSH consumer comparison
+on:
+  push:
+    branches: [review/prove-1369-native-xsh-arm]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+jobs:
+  xsh-arm:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 559b2fcadc9a668f95f924f5b410437512ada6bc
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7f0485e4633493f34ba8277d14d3fa5dbe4a4b92
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: laputa-systems/xsh
+          ref: 7a6d9268412c77d3ceb25e9bec2159b893b20d30
+          path: xsh
+          persist-credentials: false
+      - name: Verify exact source and pinned native musl inputs
+        run: |
+          test "$(uname -s):$(uname -m)" = Linux:aarch64
+          test "$(git -C base rev-parse HEAD)" = 559b2fcadc9a668f95f924f5b410437512ada6bc
+          test "$(git -C candidate rev-parse HEAD)" = 7f0485e4633493f34ba8277d14d3fa5dbe4a4b92
+          test "$(git -C xsh rev-parse HEAD)" = 7a6d9268412c77d3ceb25e9bec2159b893b20d30
+          cmp base/setup/rustc.commit candidate/setup/rustc.commit
+          cmp base/rust-toolchain.toml candidate/rust-toolchain.toml
+          cmp base/sources.lock.json candidate/sources.lock.json
+          grep -F 'default = ["allocator-bun", "native-tests", "net", "ssh", "tools"]' xsh/Cargo.toml
+          test "$(sha256sum xsh/Dockerfile.test | cut -d ' ' -f 1)" = "$(sed -n '2p' xsh/dev/images.lock)"
+          image="$(sed -n '1p' xsh/dev/images.lock)"
+          docker pull --platform linux/arm64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/arm64
+          echo "PROOF_IMAGE=$image" >> "$GITHUB_ENV"
+          tag=$(jq -er '.tools.forge.tag' xsh/.github/tools.lock.json)
+          asset=$(jq -er '.tools.forge.assets["aarch64-unknown-linux-musl"].name' xsh/.github/tools.lock.json)
+          sha=$(jq -er '.tools.forge.assets["aarch64-unknown-linux-musl"].sha256' xsh/.github/tools.lock.json)
+          mkdir owned
+          curl --proto '=https' --tlsv1.2 -fSsL --retry 2 "https://github.com/laputa-systems/forge/releases/download/$tag/$asset" -o owned/forge.tar.xz
+          printf '%s  %s\n' "$sha" owned/forge.tar.xz | sha256sum -c -
+          tar -xJf owned/forge.tar.xz -C owned --strip-components=1
+      - name: Build exact backends and compare immutable branch workloads
+        run: |
+          docker run --rm --platform linux/arm64 -w /proof -v "$PWD:/proof" "$PROOF_IMAGE" bash -euo pipefail -c '
+            export RUSTUP_TOOLCHAIN=nightly-2026-11-09
+            rustc -vV
+            test "$(rustc -vV | sed -n "s/^host: //p")" = aarch64-unknown-linux-musl
+            test "$(rustc -vV | sed -n "s/^commit-hash: //p")" = "$(cat base/setup/rustc.commit)"
+            if ! rustup component list --installed | grep -q "^rustc-dev-"; then
+              rustup component add --toolchain "$RUSTUP_TOOLCHAIN" rustc-dev
+            fi
+            sha256sum /proof/owned/bin/forge
+            for side in base candidate; do
+              (cd "/proof/$side" && RUSTFLAGS="-C target-feature=-crt-static" cargo build --locked --release -p rustc_codegen_forge --target aarch64-unknown-linux-musl --target-dir "/proof/backend-$side")
+              backend="/proof/backend-$side/aarch64-unknown-linux-musl/release/librustc_codegen_forge.so"
+              test -s "$backend"
+              sha256sum "$backend"
+              export FORGE_BACKEND="$backend" FORGE_HOME="/tmp/forge-$side" CARGO_INCREMENTAL=0
+              export FORGE_NO_LLVM_FALLBACK=1
+              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
+              (cd /proof/xsh && /proof/owned/bin/forge build --locked --no-store --no-llvm-fallback --profile dist --target-dir "/proof/xsh-$side" --target aarch64-unknown-linux-musl -p xsh --bin xsh --no-default-features --features allocator-bun,net,ssh,tools)
+              binary="/proof/xsh-$side/aarch64-unknown-linux-musl/dist/xsh"
+              sha256sum "$binary"
+              readelf -h "$binary" | grep -E "Machine:.*AArch64"
+              readelf -lW "$binary" > "/tmp/$side.phdr"
+              readelf -dW "$binary" > "/tmp/$side.dynamic"
+              if grep -q INTERP "/tmp/$side.phdr" || grep -q NEEDED "/tmp/$side.dynamic"; then
+                echo "non-static XSH: $side" >&2; exit 1
+              fi
+              for case in branch-a branch-b; do
+                (cd /proof/xsh && LC_ALL=C XSH_PREPARED_CACHE=off "$binary" -- "dev/performance/abstraction/$case.xsh") > "/tmp/$side-$case.stdout" 2> "/tmp/$side-$case.stderr"
+                test ! -s "/tmp/$side-$case.stderr"
+                test "$(cat "/tmp/$side-$case.stdout")" = -100000
+                printf "%s %s: " "$side" "$case"
+                cat "/tmp/$side-$case.stdout"
+              done
+            done
+            for case in branch-a branch-b; do
+              cmp "/tmp/base-$case.stdout" "/tmp/candidate-$case.stdout"
+              cmp "/tmp/base-$case.stderr" "/tmp/candidate-$case.stderr"
+            done
+            echo "Native ARM64 XSH branch workloads agree; not a timing qualification."
+          '
