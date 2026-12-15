@@ -19,11 +19,11 @@ Next: 6
 - **Fix with:** root-cause
 - **Effort:** M
 
-### FRG-5 · P3 · The x86-64 low_mask flags test is killed on Apple Silicon macOS
+### FRG-5 · P3 · XProtect kills the x86-64 low_mask flags test program on Apple Silicon macOS
 
 - **Area:** tests, x86-64 programs run under Rosetta on macOS arm64
 - **Where:** `crates/forge-x86_64/tests/low_mask.rs`, test `flags_after_the_mask_are_its_results`; the `run` helper builds its program with `cc -arch x86_64` and runs it
-- **Problem:** On Apple Silicon macOS (the sentry host), `cargo test --workspace --locked` fails only this test: its generated program exits on signal 9 (SIGKILL) within 0.13 s, and the assertion at `low_mask.rs:91` reports it. The file's other ten tests, which build and run their programs the same way, pass. It failed 3 of 3 runs at `4aafc513` and 3 of 3 at `634c0261`, before #25, so the AArch64 label work did not cause it. Linux x86-64 CI passes it. Not yet known: whether the kill comes from Rosetta translating the emitted flag-reading sequence, from code signing, or from the program itself.
-- **Recommendation:** Keep the program the test builds (skip its removal), run it directly and under `arch -x86_64`, and read the kill reason from `log show`. If the emitted bytes are wrong, fix codegen. If Rosetta rejects valid code, skip only that run on macOS arm64 with the reason and keep it running on x86-64 hosts. Acceptance: `cargo test -p forge-x86_64 --test low_mask` passes on Apple Silicon macOS, and the test still runs its programs on x86-64 Linux.
+- **Problem:** On Apple Silicon macOS (the sentry host, macOS 27), `cargo test --workspace --locked` fails only this test: its program exits on SIGKILL and the assertion at `low_mask.rs:91` reports `signal: 9`. It failed 3 of 3 runs at `4aafc513` and 3 of 3 at `634c0261`, before #25. The file's other ten tests, built and run the same way, pass, and Linux x86-64 CI passes this one. Rebuilding the program by hand from the test's kept `x64-lowmask-flags.s` and `.c` shows the cause is the host, not Forge's bytes: `cc` exits 0, the first exec (directly or under `arch -x86_64`) exits 137, and the executable and an identical copy made before the exec are both deleted. The system log shows `syspolicyd` querying `XprotectFramework.AnalysisService` at that exec, so XProtect is treating the program as malware.
+- **Recommendation:** Confirm the classification (for example, the same program runs on Intel macOS or with XProtect's verdict logged at a higher level), then change the test program's shape so it no longer matches, without changing what it checks: for example, split the flags cases into a separate program or vary the C driver. Do not skip the run on macOS. Acceptance: `cargo test -p forge-x86_64 --test low_mask` passes on Apple Silicon macOS, and the test still runs its programs on x86-64 Linux.
 - **Fix with:** root-cause
 - **Effort:** S
