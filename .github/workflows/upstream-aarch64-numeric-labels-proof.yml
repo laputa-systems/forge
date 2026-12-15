@@ -35,7 +35,7 @@ jobs:
           cp .github/upstream-repro/numeric-labels.Dockerfile "$tmp/Dockerfile"
           cd "$tmp"
           status=0
-          docker build --platform linux/arm64 --no-cache --progress=plain \
+          docker build --platform linux/arm64 --no-cache --progress=plain -t forge-numeric-labels-proof \
             --build-arg "REPOSITORY=$SOURCE" --build-arg "REVISION=$COMMIT" . >receipt 2>&1 || status=$?
           cat receipt
           grep -F 'LLVM output: 0' receipt
@@ -46,4 +46,8 @@ jobs:
           else
             test "$status" -eq 0
             grep -F 'Forge output: 0' receipt
+            docker run --rm --platform linux/arm64 forge-numeric-labels-proof \
+              cargo test --release --locked -p rustc_codegen_forge --lib \
+              asm::aarch64_branch_label_spelling -- --exact | tee boundary-receipt
+            grep -F '1 passed; 0 failed' boundary-receipt
           fi
