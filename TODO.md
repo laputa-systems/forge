@@ -1,5 +1,5 @@
 Prefix: FRG
-Next: 5
+Next: 6
 
 ### FRG-3 · P2 · Releases cannot compile for x86_64-unknown-none, so the Asterinas guest kernel has no released backend
 
