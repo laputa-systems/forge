@@ -30,6 +30,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 #[lang = "eh_personality"]
 extern "C" fn personality() {}
 
+// SAFETY: This fixture is the sole definition of the linker script's entry symbol.
 #[unsafe(no_mangle)]
 pub extern "C" fn __multiboot_boot() -> ! {
     let n = core::hint::black_box(17_u128);

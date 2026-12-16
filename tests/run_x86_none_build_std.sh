@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 target=x86_64-unknown-none
-if [ -n "${FORGE_UNIT_LOG:-}" ]; then
+if [ "$#" -gt 0 ] && [ -n "${FORGE_UNIT_LOG:-}" ]; then
     is_target=no
     emit=no
     backend=
@@ -36,7 +36,7 @@ cp -R "$root/tests/x86_none_build_std/." "$out/"
 cd "$out"
 git -C "${ASTERINAS:-$HOME/repos/laputa-systems/asterinas}" show \
     5c35fa56ec8e1427dbfcddb32c2acf0f07243fc5:osdk/src/base_crate/x86_64.ld.template > x86_64.ld
-unset CARGO_ENCODED_RUSTFLAGS __FORGE_LLVM_CODEGEN
+unset CARGO_ENCODED_RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CARGO_INCREMENTAL __FORGE_LLVM_CODEGEN
 export RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER=''
 export LC_ALL=C
 export RUSTFLAGS="-C link-arg=-Tx86_64.ld -C relocation-model=static -C relro-level=off -C force-unwind-tables=yes --check-cfg cfg(ktest) -C no-redzone=y -C target-feature=+ermsb"
