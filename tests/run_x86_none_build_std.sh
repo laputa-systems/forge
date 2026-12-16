@@ -112,15 +112,37 @@ for unit in core alloc compiler_builtins none_builtins; do
 done
 
 if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
-    rustc --edition=2024 --target="$target" --crate-type=lib -Copt-level=2 \
-        -Crelocation-model=static --emit=obj -Zcodegen-backend="$PLUGIN" quad.rs -o quad.o
-    nm -u quad.o > quad.undefined
-    for helper in __floatuntitf __extenddftf2 __multf3 __addtf3 __subtf3 __divtf3 \
-        __getf2 __netf2 __fixtfti __fixunstfti __trunctfdf2; do
-        rg -q " U $helper$" quad.undefined
-        rg -qx "$helper" forge.providers
+    set -- rustc --edition=2024 --target="$target" --crate-type=lib -Copt-level=2 \
+        -Crelocation-model=static --emit=obj quad.rs
+    "$@" -Zcodegen-backend=llvm -o llvm.quad.o
+    CARGO_CRATE_NAME=quad "$RUSTC_WRAPPER" "$@" -Zcodegen-backend="$PLUGIN" -o forge.quad.o
+    cc -c "$root/tests/asterinas-softfloat-arithmetic/start.S" -o start.o
+    cc -O2 -ffreestanding -c hosted.c -o hosted.o
+    objdump -d hosted.o > hosted.dis
+    grep -E 'divsd.*%xmm1, *%xmm0' hosted.dis > hosted.division
+    awk 'NR == FNR {provider[$1] = 1; next} $3 in provider && $3 ~ /^__/ {print $3}' providers symbols > live.helpers
+    printf '%s\n' __udivti3 __floatuntidf __divdf3 __floatuntitf __extenddftf2 __multf3 > expected.helpers
+    sort -o expected.helpers expected.helpers
+    sort -o live.helpers live.helpers
+    diff -u expected.helpers live.helpers
+    printf '%s\n' __addtf3 __subtf3 __divtf3 __getf2 __netf2 __fixtfti __fixunstfti __trunctfdf2 >> expected.helpers
+    for caller in llvm forge; do
+        nm -u "$caller.quad.o" > "$caller.undefined"
+        while IFS= read -r helper; do
+            rg -q " U $helper$" "$caller.undefined"
+            rg -qx "$helper" forge.providers
+        done < expected.helpers
+        for archive in "$llvm_archive" "$forge_archive"; do
+            ld -static --gc-sections -e _start start.o "$caller.quad.o" "$archive" -o quad
+            timeout 5 ./quad
+        done
+        ld -static --gc-sections -e _start start.o "$caller.quad.o" hosted.o "$forge_archive" -o mixed
+        if timeout 5 ./mixed; then
+            echo "error: $caller accepted hosted __divdf3" >&2
+            exit 1
+        else
+            test "$?" -eq 4
+        fi
     done
-    cc -no-pie -nodefaultlibs quad.o "$forge_archive" -lc -o quad
-    ./quad
-    echo "ok   Forge binary128 product"
+    echo "ok   LLVM and Forge helper ABI in both directions, hosted division rejected"
 fi

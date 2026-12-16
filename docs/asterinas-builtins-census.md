@@ -166,13 +166,29 @@ With this change alone the original boot function passes the integer
 guard. The linker reports only `__floatuntitf`, `__extenddftf2` and
 `__multf3` missing.
 
-On x86-64 Linux the script also compiles `quad.rs` as a freestanding
-object and runs it with the Forge archive. This needs the pinned
-x86_64-unknown-none rust-std component, nm and a host C linker.
-The product of 2^80 + 1 and 1.5 has significant bits in both result
-words. The probe checks those bits, signed arithmetic, comparisons and
-casts. It exercises the helper ABI in a Linux process. The kernel ELF
-itself is only cross-linked.
+On x86-64 Linux the script compiles `quad.rs` with LLVM and Forge using
+the pinned x86_64-unknown-none rust-std component. Each caller runs
+against each rebuilt archive. The static links use the arithmetic
+probe's `start.S` and no host libraries. Section garbage collection
+keeps unrelated LLVM math routines out of the executable.
+
+The fixture's six live double-underscore providers must be imports in
+both callers. The probe divides 9 × 2^80 + 3 by 3 as u128 (`__udivti3`).
+Converting the quotient and divisor to f64 (`__floatuntidf`) and
+dividing (`__divdf3`) gives exactly 2^80 after rounding. Converting the
+integer quotient and that result to f128 and multiplying gives
+3 × 2^160 + 2^80. LLVM can fold the checked quotient's conversion.
+A second product, (2^80 + 1) × 1.5, exercises both conversions
+(`__floatuntitf`, `__extenddftf2`) and both return words of `__multf3`.
+Further cases check signed arithmetic, comparisons and casts.
+
+As a negative control, the host C compiler builds the same division
+operation with the hosted XMM calling convention in `hosted.c`. Both
+freestanding callers must link with that strong `__divdf3` definition
+and the Forge archive, then return exactly 4 for the incorrect f64 bits.
+A crash or timeout fails the control. This checks the observed helper
+calls in a Linux process. It does not establish every archive ABI,
+exercise kernel execution or replace the object provenance check.
 
 ## Archive with binary128 providers
 
