@@ -671,7 +671,7 @@ pub(crate) fn codegen_intrinsic_call<'tcx>(
                 BackendRepr::Scalar(s) => fx.scalar_ty(s),
                 _ => unreachable!(),
             };
-            let r = crate::num::int_or_float_cast(fx, v, false, to, type_sign(ret.layout().ty));
+            let r = crate::num::scalar_cast(fx, v, f.layout().ty, to, ret.layout().ty);
             ret.write_cvalue(fx, CValue::by_val(r, ret.layout()));
         }
         sym::raw_eq => {
@@ -1055,15 +1055,15 @@ fn wide_rmw_value(fx: &mut FunctionCx<'_, '_, '_>, intrinsic: rustc_span::Symbol
     }
 }
 
-/// Float intrinsics on `f128` (`Type::V128`).
 fn quad_float_intrinsic<'tcx>(
     fx: &mut FunctionCx<'_, '_, 'tcx>,
     base: &str,
     args: &[Spanned<Operand<'tcx>>],
 ) -> Option<Value> {
+    let quad = crate::num::quad_type(fx.tcx);
     let libcall = |fx: &mut FunctionCx<'_, '_, 'tcx>, sym_name: &str, nargs: usize| -> Value {
         let vals: Vec<Value> = args[..nargs].iter().map(|a| codegen_operand(fx, &a.node).load_scalar(fx)).collect();
-        fx.lib_call(sym_name, &vec![Type::V128; nargs], &[Type::V128], &vals)[0]
+        fx.lib_call(sym_name, &vec![quad; nargs], &[quad], &vals)[0]
     };
     let minmax = |fx: &mut FunctionCx<'_, '_, 'tcx>, is_min: bool, propagate_nan: bool| -> Value {
         let av = codegen_operand(fx, &args[0].node);
@@ -1100,7 +1100,7 @@ fn quad_float_intrinsic<'tcx>(
             let not_b_nan = fx.bcx.select(b_nan, a_bits, ordered);
             fx.bcx.select(a_nan, b_bits, not_b_nan)
         };
-        fx.bitcast_to(res_bits, Type::V128)
+        fx.bitcast_to(res_bits, quad)
     };
     Some(match base {
         "fabs" => {
@@ -1108,7 +1108,7 @@ fn quad_float_intrinsic<'tcx>(
             let bits = fx.bitcast_to(a, Type::I128);
             let mask = fx.iconst_bits(Type::I128, u128::MAX >> 1);
             let cleared = fx.bcx.band(bits, mask);
-            fx.bitcast_to(cleared, Type::V128)
+            fx.bitcast_to(cleared, quad)
         }
         "copysign" => {
             let a = codegen_operand(fx, &args[0].node).load_scalar(fx);
@@ -1120,12 +1120,12 @@ fn quad_float_intrinsic<'tcx>(
             let mag = fx.bcx.band(a_bits, mag_mask);
             let sign = fx.bcx.band(b_bits, sign_mask);
             let combined = fx.bcx.bor(mag, sign);
-            fx.bitcast_to(combined, Type::V128)
+            fx.bitcast_to(combined, quad)
         }
         "powi" => {
             let b = codegen_operand(fx, &args[1].node).load_scalar(fx);
             let a = codegen_operand(fx, &args[0].node).load_scalar(fx);
-            fx.lib_call("__powitf2", &[Type::V128, Type::I32], &[Type::V128], &[a, b])[0]
+            fx.lib_call("__powitf2", &[quad, Type::I32], &[quad], &[a, b])[0]
         }
         "minimum_number_nsz" | "minnum" => minmax(fx, true, false),
         "maximum_number_nsz" | "maxnum" => minmax(fx, false, false),

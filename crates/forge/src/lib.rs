@@ -7,7 +7,10 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod builtin_graph;
 mod soft_float;
+
+pub use builtin_graph::prelegalize as legalize_freestanding_builtins;
 
 pub use forge_codegen as codegen;
 pub use forge_codegen::{CodegenError, CompiledFunction, FramePointers, TargetIsa, TlsModel, TlsOptions, Triple};

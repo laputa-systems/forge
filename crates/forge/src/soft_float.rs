@@ -2,12 +2,19 @@
 //! Arithmetic and selected casts call the target's compiler-builtins; no hosted math or FPU.
 use crate::{Error, ir::{BinaryOp, FloatCC, Function, Inst, InstData, IntCC, Linkage, Module, ModuleDecls, Signature, Type, UnaryOp, Value}};
 
-const HELPERS: &[&str] = &[
+pub(crate) const HELPERS: &[&str] = &[
     "__addsf3", "__adddf3", "__subsf3", "__subdf3",
     "__mulsf3", "__muldf3", "__divsf3", "__divdf3",
     "__floatsisf", "__floatsidf", "__floatdisf", "__floatdidf",
     "__floatunsisf", "__floatunsidf", "__floatundisf", "__floatundidf",
     "__extendsfdf2", "__truncdfsf2",
+    "__addtf3", "__subtf3", "__multf3", "__divtf3", "__powitf2",
+    "__eqtf2", "__netf2", "__lttf2", "__letf2", "__gttf2", "__getf2",
+    "__floatsitf", "__floatditf", "__floattitf", "__floatunsitf", "__floatunditf", "__floatuntitf",
+    "__fixtfsi", "__fixtfdi", "__fixtfti", "__fixunstfsi", "__fixunstfdi", "__fixunstfti",
+    "__extendsftf2", "__extenddftf2", "__trunctfsf2", "__trunctfdf2",
+    "fmodf128", "fmaf128", "sqrtf128", "floorf128", "ceilf128", "truncf128",
+    "roundf128", "roundevenf128", "rintf128",
 ];
 
 fn arithmetic_helper(op: BinaryOp, ty: Type) -> Option<&'static str> {
@@ -42,15 +49,46 @@ fn cast_helper(op: UnaryOp, src: Type, dst: Type) -> Option<(&'static str, Type)
     Some((name, promoted))
 }
 
+/// The helper this operation would need if scalar legalization admits it.
+pub(crate) fn proposed_helper(f: &Function, inst: InstData) -> Option<&'static str> {
+    match inst {
+        InstData::Binary { op, args } => arithmetic_helper(op, f.value_type(args[0])),
+        InstData::Unary { op, ty, arg } => cast_helper(op, f.value_type(arg), ty).map(|(name, _)| name),
+        _ => None,
+    }
+}
+
+pub(crate) fn proposed_helper_signature(f: &Function, inst: InstData) -> Result<Signature, Error> {
+    let shape = match inst {
+        InstData::Binary { op, args } => {
+            let src = f.value_type(args[0]);
+            arithmetic_helper(op, src).map(|_| (vec![src, src], src))
+        }
+        InstData::Unary { op, ty, arg } =>
+            cast_helper(op, f.value_type(arg), ty).map(|(_, promoted)| (vec![promoted], ty)),
+        _ => None,
+    };
+    let (params, ret) = shape.ok_or_else(|| Error(format!("{}: unrecognized prospective helper", f.name)))?;
+    let params = params.into_iter().map(carrier).collect::<Result<Vec<_>, _>>()?;
+    Ok(Signature::new(&params, &[carrier(ret)?]))
+}
+
+pub(crate) fn carrier_signature(sig: &Signature) -> Result<Signature, Error> {
+    let mut converted = sig.clone();
+    signature(&mut converted)?;
+    Ok(converted)
+}
+
 fn call_helper(
     f: &mut Function,
     decls: &mut ModuleDecls,
     building_helpers: bool,
+    approved: Option<Option<crate::ir::FuncId>>,
     name: &str,
     sig: Signature,
     args: &[Value],
 ) -> Result<InstData, Error> {
-    if building_helpers {
+    if building_helpers && approved.is_none() {
         return Err(Error(format!(
             "{}: recursive freestanding soft-float lowering to {name} is forbidden while building compiler-builtins; implement the helper with integer operations",
             f.name
@@ -60,6 +98,15 @@ fn call_helper(
         return Err(Error(format!(
             "{}: data symbol conflicts with freestanding soft-float helper {name}", f.name
         )));
+    }
+    if let Some(Some(callee)) = approved {
+        let d = decls.func(callee);
+        if d.name != name || !d.linkage.is_definition() || d.sig != sig || !d.nounwind {
+            return Err(Error(format!(
+                "{}: incompatible same-CGU ABI or unwind contract for {name}", f.name
+            )));
+        }
+        return Ok(InstData::Call { callee, args: f.make_list(args) });
     }
     if let Some(id) = decls.func_by_name(name) {
         let d = decls.func(id);
@@ -91,6 +138,18 @@ fn signature(sig: &mut Signature) -> Result<(), Error> {
 }
 
 pub(crate) fn legalize(module: &mut Module, compiler_builtins: bool) -> Result<(), Error> {
+    legalize_with_proof(module, compiler_builtins, None)
+}
+
+pub(crate) fn legalize_audited(module: &mut Module, proof: &super::builtin_graph::CguProof<'_>) -> Result<(), Error> {
+    legalize_with_proof(module, true, Some(proof))
+}
+
+fn legalize_with_proof(
+    module: &mut Module,
+    compiler_builtins: bool,
+    proof: Option<&super::builtin_graph::CguProof<'_>>,
+) -> Result<(), Error> {
     // Every compiler-builtins CGU is guarded, including a CGU that merely
     // calls a helper defined in another CGU. Also guard raw IR modules that
     // define one of these symbols but have no rustc crate metadata.
@@ -99,14 +158,21 @@ pub(crate) fn legalize(module: &mut Module, compiler_builtins: bool) -> Result<(
     for d in &mut module.decls.funcs {
         signature(&mut d.sig)?;
     }
-    for f in module.bodies.iter_mut().flatten() {
-        body(f, &mut module.decls, building_helpers)?;
+    for (id, f) in module.bodies.iter_mut().enumerate() {
+        if let Some(f) = f {
+            body(f, &mut module.decls, building_helpers, proof.map(|p| (p, crate::ir::FuncId::new(id))))?;
+        }
     }
     module.bodies.resize_with(module.decls.funcs.len(), || None);
     Ok(())
 }
 
-fn body(f: &mut Function, decls: &mut ModuleDecls, building_helpers: bool) -> Result<(), Error> {
+fn body(
+    f: &mut Function,
+    decls: &mut ModuleDecls,
+    building_helpers: bool,
+    proof: Option<(&super::builtin_graph::CguProof<'_>, crate::ir::FuncId)>,
+) -> Result<(), Error> {
     if f.values.iter().any(|v| v.ty.is_float()) {
         for b in f.layout.clone() {
             let old = std::mem::take(&mut f.blocks[b.index()].insts);
@@ -152,7 +218,8 @@ fn body(f: &mut Function, decls: &mut ModuleDecls, building_helpers: bool) -> Re
                             )))?;
                             let bits = carrier(ty)?;
                             let sig = Signature::new(&[bits, bits], &[bits]);
-                            Some(call_helper(f, decls, building_helpers, name, sig, &args)?)
+                            let approved = proof.map(|(p, id)| p.binding(id, i, name)).transpose()?;
+                            Some(call_helper(f, decls, building_helpers, approved, name, sig, &args)?)
                         }
                         InstData::Unary {
                             op: op @ (UnaryOp::SToF | UnaryOp::UToF | UnaryOp::FPromote | UnaryOp::FDemote),
@@ -176,8 +243,11 @@ fn body(f: &mut Function, decls: &mut ModuleDecls, building_helpers: bool) -> Re
                                 arg
                             };
                             let sig = Signature::new(&[carrier(arg_ty)?], &[carrier(dst)?]);
-                            Some(call_helper(f, decls, building_helpers, name, sig, &[arg])?)
+                            let approved = proof.map(|(p, id)| p.binding(id, i, name)).transpose()?;
+                            Some(call_helper(f, decls, building_helpers, approved, name, sig, &[arg])?)
                         }
+                        InstData::Unary { op: UnaryOp::Nearest, arg, .. } =>
+                            Some(round_nearest(f, &mut new, i, arg)?),
                         InstData::Unary { op: op @ (UnaryOp::FToSSat | UnaryOp::FToUSat), ty, arg } =>
                             Some(saturating_cast(f, &mut new, i, op == UnaryOp::FToSSat, ty, arg)?),
                         InstData::Fcmp { cc, args } => Some(fcmp(f, &mut new, i, cc, args)?),
@@ -331,6 +401,65 @@ fn bitwise_binary(f: &mut Function, new: &mut Vec<Inst>, loc: Inst, op: BinaryOp
 }
 
 
+/// IEEE scalar round-to-integral, ties to even. Preserve signs (including
+/// zero) and the pinned soft-float roundeven helper's NaN payload behavior.
+fn round_nearest(f: &mut Function, new: &mut Vec<Inst>, loc: Inst, arg: Value) -> Result<InstData, Error> {
+    let (ty, fraction, bias, sign) = match f.value_type(arg) {
+        Type::F32 => (Type::I32, 23, 127, i64::from(i32::MIN)),
+        Type::F64 => (Type::I64, 52, 1023, i64::MIN),
+        ty => return Err(Error(format!("{}: unsupported freestanding soft-float nearest type {ty}", f.name))),
+    };
+    let mut emit = |data, ty| {
+        let i = f.make_inst(data, &[ty]);
+        f.copy_loc(loc, i);
+        new.push(i);
+        f.first_result(i)
+    };
+    let imm = |imm| InstData::Iconst { ty, imm };
+    let bin = |op, a, b| InstData::Binary { op, args: [a, b] };
+    let cmp = |cc, a, b| InstData::Icmp { cc, args: [a, b] };
+    let sel = |cond, a, b| InstData::Select { cond, args: [a, b] };
+    let zero = emit(imm(0), ty);
+    let one = emit(imm(1), ty);
+    let sign_bit = emit(imm(sign), ty);
+    let mag_mask = emit(imm(sign.wrapping_neg().wrapping_sub(1)), ty);
+    let mag = emit(bin(BinaryOp::Band, arg, mag_mask), ty);
+    let sign = emit(bin(BinaryOp::Band, arg, sign_bit), ty);
+
+    let as_one = emit(imm(bias << fraction), ty);
+    let as_half = emit(imm((bias - 1) << fraction), ty);
+    let integral_limit = emit(imm((bias + fraction) << fraction), ty);
+    let below_one = emit(cmp(IntCC::Ult, mag, as_one), Type::I8);
+    let above_half = emit(cmp(IntCC::Ugt, mag, as_half), Type::I8);
+    let already_integral = emit(cmp(IntCC::Uge, mag, integral_limit), Type::I8);
+    let small = emit(sel(above_half, as_one, zero), ty);
+
+    let mid_lo = emit(sel(below_one, as_one, mag), ty);
+    let mid = emit(sel(already_integral, as_one, mid_lo), ty);
+    let fraction = emit(imm(fraction), ty);
+    let exp = emit(bin(BinaryOp::Ushr, mid, fraction), ty);
+    let exp_limit = emit(bin(BinaryOp::Ushr, integral_limit, fraction), ty);
+    let shift = emit(bin(BinaryOp::Isub, exp_limit, exp), ty);
+    let unit = emit(bin(BinaryOp::Ishl, one, shift), ty);
+    let half_unit = emit(bin(BinaryOp::Ushr, unit, one), ty);
+    let mask = emit(bin(BinaryOp::Isub, unit, one), ty);
+    let remainder = emit(bin(BinaryOp::Band, mid, mask), ty);
+    let kept = emit(bin(BinaryOp::Isub, mid, remainder), ty);
+    let parity = emit(bin(BinaryOp::Band, kept, unit), ty);
+    let unit_is_implicit = emit(cmp(IntCC::Eq, shift, fraction), Type::I8);
+    let explicit_odd = emit(cmp(IntCC::Ne, parity, zero), Type::I8);
+    let odd = emit(bin(BinaryOp::Bor, unit_is_implicit, explicit_odd), Type::I8);
+    let more = emit(cmp(IntCC::Ugt, remainder, half_unit), Type::I8);
+    let tie = emit(cmp(IntCC::Eq, remainder, half_unit), Type::I8);
+    let odd_tie = emit(bin(BinaryOp::Band, tie, odd), Type::I8);
+    let upward = emit(bin(BinaryOp::Bor, more, odd_tie), Type::I8);
+    let incr = emit(sel(upward, unit, zero), ty);
+    let rounded = emit(bin(BinaryOp::Iadd, kept, incr), ty);
+    let bounded = emit(sel(below_one, small, rounded), ty);
+    let final_mag = emit(sel(already_integral, mag, bounded), ty);
+    Ok(bin(BinaryOp::Bor, sign, final_mag))
+}
+
 /// Rust's saturating float-to-int cast on scalar IEEE carriers. All shifts
 /// operate on u64 bits and receive an in-range shift on *both* selected paths.
 fn saturating_cast(
@@ -430,6 +559,40 @@ fn saturating_cast(
 mod tests {
     use super::*;
     use forge_interp::{Interpreter, Val};
+
+    #[test]
+    fn freestanding_nearest_ties_even_preserves_sign_and_special_bits() {
+        for (float, int, bits, frac) in [(Type::F32, Type::I32, 32u32, 23u32), (Type::F64, Type::I64, 64, 52)] {
+            let snip = format!("func @round({float}) -> {float} export {{\nblock0(x: {float}):\n  r = nearest.{float} x\n  return r\n}}\n");
+            let mut module = crate::ir::parse::parse_module(&snip).unwrap();
+            crate::ir::verify::verify_module(&module).unwrap();
+            legalize(&mut module, true).unwrap();
+            crate::ir::verify::verify_module(&module).unwrap();
+            assert_eq!(module.decls.funcs.len(), 1);
+            let mut vm = Interpreter::new(&module);
+            let sign = 1u64 << (bits - 1);
+            let inf = sign - (1u64 << frac);
+            let bias = (1u64 << (bits - frac - 2)) - 1;
+            let half = (bias - 1) << frac;
+            let one = bias << frac;
+            let two = (bias + 1) << frac;
+            let three = two | (1 << (frac - 1));
+            let limit = (bias + u64::from(frac)) << frac;
+            for (a, want) in [
+                (0, 0), (1, 0), ((1 << frac) - 1, 0),
+                (half - 1, 0), (half, 0), (half + 1, one), (one, one),
+                (one + (1 << (frac - 1)) - 1, one), (one + (1 << (frac - 1)), two),
+                (two + (1 << (frac - 2)), two), (two + (1 << (frac - 2)) + 1, three),
+                (limit - 1, limit), (limit, limit), (limit + 1, limit + 1),
+                (inf - 1, inf - 1), (inf, inf), (inf + 1, inf + 1), (inf + (1 << (frac - 1)), inf + (1 << (frac - 1))),
+            ] {
+                for sign in [0, sign] {
+                    let got = vm.call("round", &[Val::new(int, u128::from(a | sign))]).unwrap();
+                    assert_eq!(got, [Val::new(int, u128::from(want | sign))], "{float} bits {:#x}", a | sign);
+                }
+            }
+        }
+    }
 
     #[test]
     fn freestanding_saturation_preserves_ieee_cast_edges() {
