@@ -68,6 +68,28 @@ then checks each live address and owning object in rust-lld's `units.map`
 against the exact Forge rlib path. Rechecking with LLVM as the expected
 owner must fail. This covers the linked fixture only.
 
+## Whole-archive check
+
+The same replay uses Linux x86-64 binutils and saves temporary objects
+for the Forge compiler-builtins invocation only. `archive.sh` matches
+the 16 CGU names and byte counts against Forge's emission log, checks
+the exact member list, then compares each Rust object and CGU 07's
+stack assembly byte for byte against rustc's saved files. It records
+the object, archive and plugin hashes in `builtins.sha256`. The two
+metadata members must contain no allocated or code sections.
+
+The replay deletes the stack member, duplicates CGU 00 and replaces
+CGU 00 with the corresponding LLVM object under the Forge name in
+three separate copies. The first two must fail the inventory check
+and the third must fail the byte comparison.
+
+`ld -r --whole-archive` links the intact archive into `whole.o`.
+The result must define the assembly's stack probe, have no undefined
+symbols and use only the observed x86-64 32, 64, PC32 and PLT32
+relocations. This verifies the saved objects from this build. It
+does not independently prove every calling convention, verify the
+contents of Rust metadata or establish which archive a kernel used.
+
 ## Results
 
 At Forge `65d2d136` (plugin SHA-256
@@ -144,13 +166,29 @@ With this change alone the original boot function passes the integer
 guard. The linker reports only `__floatuntitf`, `__extenddftf2` and
 `__multf3` missing.
 
-On x86-64 Linux the script also compiles `quad.rs` as a freestanding
-object and runs it with the Forge archive. This needs the pinned
-x86_64-unknown-none rust-std component, nm and a host C linker.
-The product of 2^80 + 1 and 1.5 has significant bits in both result
-words. The probe checks those bits, signed arithmetic, comparisons and
-casts. It exercises the helper ABI in a Linux process. The kernel ELF
-itself is only cross-linked.
+On x86-64 Linux the script compiles `quad.rs` with LLVM and Forge using
+the pinned x86_64-unknown-none rust-std component. Each caller runs
+against each rebuilt archive. The static links use the arithmetic
+probe's `start.S` and no host libraries. Section garbage collection
+keeps unrelated LLVM math routines out of the executable.
+
+The fixture's six live double-underscore providers must be imports in
+both callers. The probe divides 9 × 2^80 + 3 by 3 as u128 (`__udivti3`).
+Converting the quotient and divisor to f64 (`__floatuntidf`) and
+dividing (`__divdf3`) gives exactly 2^80 after rounding. Converting the
+integer quotient and that result to f128 and multiplying gives
+3 × 2^160 + 2^80. LLVM can fold the checked quotient's conversion.
+A second product, (2^80 + 1) × 1.5, exercises both conversions
+(`__floatuntitf`, `__extenddftf2`) and both return words of `__multf3`.
+Further cases check signed arithmetic, comparisons and casts.
+
+As a negative control, the host C compiler builds the same division
+operation with the hosted XMM calling convention in `hosted.c`. Both
+freestanding callers must link with that strong `__divdf3` definition
+and the Forge archive, then return exactly 4 for the incorrect f64 bits.
+A crash or timeout fails the control. This checks the observed helper
+calls in a Linux process. It does not establish every archive ABI,
+exercise kernel execution or replace the object provenance check.
 
 ## Archive with binary128 providers
 
