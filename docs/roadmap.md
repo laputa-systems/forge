@@ -7,14 +7,23 @@ reference until a consumer is qualified on published bytes.
 
 ## Status
 
-Updated 2026-12-16. Main is at 86af30ed.
+Updated 2026-12-16.
 
 - Starting point is main. #10 is closed; #16 superseded it. #17 is superseded by upstream
   8afd854d, which made the ARM heuristic opt-in. Do not merge #17, and never stack both
   variants. #18 (optimizer, packed SLP, ARM JSConv) stays off the critical path unless a
   retained change fixes a demonstrated consumer failure.
-- Slice 1: in progress on `lane/s1-baseline`.
-- Slice 2: in progress on `lane/s2-builtins-archive`. The historical census at
+- The x86-64 Linux producer baseline at `86af30ed` passed workspace tests, clippy,
+  both target modes, the freestanding and CPUID probes, and two clean publisher
+  builds with identical archives and manifests. Native aarch64 Linux and a
+  repeat with the compiler fixes are still required.
+- [#31](https://github.com/laputa-systems/forge/pull/31) establishes the new
+  compiler-builtins census. Its link map covers the live providers in the fixture.
+  A stock member inside a correctly named archive can evade a path check. Compare
+  each emitted object with its archive member, including the stack assembly, and
+  check ABI facts at lowering time where the function types are available.
+  Keep [#21](https://github.com/laputa-systems/forge/issues/21) open.
+  The historical census at
   0feb2d65 cannot be replayed, for three reasons:
   - Its plugin build (2c861358) is lost.
   - Its narrow capture's environment was never written.
