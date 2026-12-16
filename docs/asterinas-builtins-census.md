@@ -1,74 +1,61 @@
-# Asterinas compiler-builtins census
+# Asterinas freestanding build-std baseline
 
-No new 16-unit census is qualified. Keep the results at Forge
-`0feb2d653ea9dd4a120f48ec6eecec519dd8ea10` as historical evidence.
+The fixture follows the default kernel ELF build at
+[Asterinas 5c35fa56](https://github.com/laputa-systems/asterinas/tree/5c35fa56ec8e1427dbfcddb32c2acf0f07243fc5).
+Cargo rebuilds the standard crates from rust-src. No historical guest,
+captured rustc arguments or frontier diagnostics are required.
 
-## Capture boundary
+## Kernel inputs
 
-At [Asterinas 250b2cae](https://github.com/laputa-systems/asterinas/tree/250b2cae43977836faf2e4cf83702f22e74787ca),
-`docs/forge-pvh-native-pair-runner.md` identifies the narrow division
-fixture by the SHA-256 of its NUL-separated rustc arguments,
-`f82ba3bb581ffe564611a725b477587365e6c5447684003c6628ae5d49029a0c`.
-It refers to the paired witness for capture instructions. That path runs
-OSDK for x86_64-unknown-none with vmm-direct and pvh_boot.
-`test/qualification/forge-osdk-source/verify.sh capture` requires
-`d9ed689e39209f1c6d0731889295e0f33848e631339490673fb762ca1a5996c2`
-for compiler_builtins. The wrapper saves argv, cwd and OUT_DIR.
-The review supplies neither a separate generation command for the narrow
-vector nor the environment selection for that capture. The paired hash
-cannot validate a narrow capture.
-
-The guest source is pinned but unavailable from the tested remote. Check
-availability from an Asterinas scratch clone with the following commands.
-
-```sh
-git fetch --no-tags --depth=1 git@github.com:laputa-systems/asterinas.git 0fb0860c0af7433a74af51f55e46dd0c69907b49
-git rev-parse '0fb0860c0af7433a74af51f55e46dd0c69907b49^{tree}'
-```
-
-The required tree is `790f2b1808d6ac8ae0535ff86cf3252ad40702dc`.
-The review checkout itself has the expected OSDK lock file but the paired
-runner checks the pristine guest commit independently. A reproducible new
-capture needs accessible guest sources and an explicit narrow invocation
-and environment contract. Compare two fresh captures before pinning any
-new manifest.
-
-## Backend requirement
-
-The historical `run-native-frontier.sh` consumes ordered `CB_FRONTIER`
-rows emitted inside `rustc_codegen_forge/src/driver.rs` and checks refusal
-diagnostics from `src/lib.rs`. Neither the row producer nor the
-`FORGE_AUDIT_PINNED_BUILTINS_NATIVE_FRONTIER` selector exists at
-`86af30ed`. A shell-only port cannot collect those rows from that plugin.
-
-## Build and check the plugin
-
-From Forge `86af30ed28f5fece1231202aad1088087357c551` on native x86-64
-Alpine Linux musl, use the installed Nov 9 nightly with rustc-dev,
-rust-src, llvm-tools and the x86_64-unknown-none target. Override the
-repository's Nov 13 default for both commands. Start with a fresh target
-directory.
-
-```sh
-export TMPDIR="$PWD/.work/tmp" RUSTC_WRAPPER=kache
-mkdir -p "$TMPDIR"
-export CARGO_TARGET_DIR="$PWD/.work/tmp/backend09" CARGO_BUILD_JOBS=4
-export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
-export RUSTFLAGS='-Ctarget-feature=-crt-static -Clink-arg=-fuse-ld=mold'
-cargo +nightly-2026-11-09 build --locked --offline -p rustc_codegen_forge
-export FORGE_TOOLCHAIN=nightly-2026-11-09 PLUGIN="$CARGO_TARGET_DIR/debug/librustc_codegen_forge.so"
-sha256sum "$PLUGIN"
-tests/run_x86_none.sh
-```
-
-Observed SHA-256 values for this build follow. The plugin digest identifies
-one build. The smoke test checks default refusal, explicit Forge codegen
-with fallback disabled and native execution against LLVM (19 equal lines).
-It does not exercise the compiler-builtins archive.
-
-| Input or output | SHA-256 |
+| Source in Asterinas | Setting |
 | --- | --- |
-| Cargo.lock | `b5ba9de9e5ba5af2ac7617e1892acaf886f754ac0cdb7c24e34dca1acc21d070` |
-| cargo | `581047db3fcbc3729c5749c5862428518612ff10ee2198f4da105fd4163f6f55` |
-| rustc at `5b7b37aefcb5b2fba3c2392bc9065b9e4602d494` | `5fcbc97a7f522e5fc88dfe5d9071139a13b1ac027b0d87cfe48dafd514660d31` |
-| librustc_codegen_forge.so | `a259c1a5e607b6de781b69ccf49ad61185492bfc961778a66dd688fac8159968` |
+| `rust-toolchain.toml`, `osdk/src/arch.rs` | `nightly-2026-11-09`, `Arch::X86_64` selects `--target x86_64-unknown-none` |
+| `osdk/src/commands/util.rs` | `-Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem` |
+| `osdk/src/cli.rs`, `osdk/src/config/scheme/action.rs` | OSDK appends environment RUSTFLAGS to the configured flags. The fixture assumes an empty input and coverage off. The root `OSDK.toml` supplies no extra kernel rustflags. The root `.cargo/config.toml` selects registries only. |
+| `osdk/src/commands/build/mod.rs`, `build_kernel_elf` | `-C link-arg=-Tx86_64.ld -C relocation-model=static -C relro-level=off -C force-unwind-tables=yes --check-cfg cfg(ktest) -C no-redzone=y -C target-feature=+ermsb` |
+| `osdk/src/base_crate/mod.rs` | The generated binary uses `osdk/src/base_crate/x86_64.ld.template` and copies the workspace profiles. The fixture extracts that linker script at the pin and defines its entry symbol. |
+| `Makefile`, `osdk/src/config/scheme/action.rs`, root `Cargo.toml` | Default `RELEASE=0 RELEASE_LTO=0` selects dev, panic = unwind in the manifest, opt-level 0, debuginfo 2, no explicit CGU count or LTO. RELEASE=1 selects release with thin LTO and unwind. RELEASE_LTO=1 selects release-lto with full LTO, abort and one CGU. Only dev is exercised here. |
+
+Check the target defaults with
+`rustc +nightly-2026-11-09 -Zunstable-options --print target-spec-json --target x86_64-unknown-none`.
+The code model is kernel, the ABI is softfloat and the features are
+`-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,+soft-float`
+before OSDK adds ermsb. The target defaults to panic abort. Cargo passed
+no explicit `-C panic` in the observed dev invocations. Unwind tables
+are forced for backtraces. The PIE and +crt-static flags in
+`osdk/src/commands/build/bin.rs` apply to linux-bzimage-setup separately.
+
+## Replay on x86-64 Linux musl
+
+Install the pinned toolchain with rustc-dev, rust-src and llvm-tools-preview.
+Set ASTERINAS to a Git checkout containing the commit if it is outside
+`$HOME/repos/laputa-systems/asterinas`. Run from the Forge root.
+
+```sh
+export TMPDIR="$PWD/.work/tmp"
+mkdir -p "$TMPDIR"
+export PLUGIN="$TMPDIR/backend09/debug/librustc_codegen_forge.so"
+CARGO_TARGET_DIR="$TMPDIR/backend09" CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=0 \
+  CARGO_PROFILE_DEV_DEBUG=0 RUSTC_WRAPPER=kache \
+  RUSTFLAGS='-Ctarget-feature=-crt-static -Clink-arg=-fuse-ld=mold' \
+  cargo +nightly-2026-11-09 build --locked --offline -p rustc_codegen_forge
+tests/run_x86_none_build_std.sh
+```
+
+Each run prints its fresh working directory. Inspect `llvm.log`, `forge.log`
+and `units` there. Host build scripts use rustc's default backend. The
+Forge wrapper checks target invocations before executing rustc directly
+with the plugin, clears the LLVM selector and requires all four target
+crates for success. The allocator always fails. This is a cross-link test,
+with no kernel boot or runtime claim.
+
+## Results
+
+At Forge `65d2d136` (plugin SHA-256
+`a259c1a5e607b6de781b69ccf49ad61185492bfc961778a66dd688fac8159968`),
+LLVM linked. Running `nm llvm/x86_64-unknown-none/debug/none-builtins`
+showed `__udivti3`, `__floatuntidf`, `__divdf3` and `__multf3`.
+Forge reached compiler_builtins 0.1.160 and refused libm's
+`acos::r` in CGU 0 with “recursive freestanding soft-float lowering to
+__muldf3 is forbidden while building compiler-builtins”. The fixture
+itself had not reached Forge code generation.
