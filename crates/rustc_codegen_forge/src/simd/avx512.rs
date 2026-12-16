@@ -1096,15 +1096,58 @@ fn is_packed_range(rest: &str) -> bool {
     matches!(rest.rsplit_once('.'), Some(("avx512.mask.range.ps" | "avx512.mask.range.pd", "128" | "256" | "512")))
 }
 
+fn is_packed_fpclass(rest: &str) -> bool {
+    matches!(rest.rsplit_once('.'), Some(("avx512.fpclass.ps" | "avx512.fpclass.pd", "128" | "256" | "512")))
+}
+
+/// Integer representation, magnitude mask, infinity and quiet bit.
+fn float_encoding(ft: Type) -> (Type, i64, i64, i64) {
+    if ft == Type::F32 {
+        (Type::I32, i64::from(i32::MAX), 0x7f80_0000, 1 << 22)
+    } else {
+        (Type::I64, i64::MAX, 0x7ff0_0000_0000_0000, 1 << 51)
+    }
+}
+
+/// VFPCLASS tests raw bits so a signaling NaN stays distinct from a quiet
+/// NaN. Negative subnormals match both the denormal and negative classes.
+fn fpclass_lane(fx: &mut FunctionCx<'_, '_, '_>, x: Value, imm: u8) -> Value {
+    let (it, magnitude, infinity, quiet) = float_encoding(fx.bcx.ty(x));
+    let bits = fx.bitcast_to(x, it);
+    let abs = fx.bcx.band_imm(bits, magnitude);
+    let mut hit = fx.bcx.iconst(Type::I8, 0);
+    for bit in 0..8 {
+        if imm & (1 << bit) == 0 {
+            continue;
+        }
+        let test = match bit {
+            0 => fx.bcx.icmp_imm(IntCC::Uge, abs, infinity + quiet),
+            1 => fx.bcx.icmp_imm(IntCC::Eq, bits, 0),
+            2 => fx.bcx.icmp_imm(IntCC::Eq, bits, !magnitude),
+            3 => fx.bcx.icmp_imm(IntCC::Eq, bits, infinity),
+            4 => fx.bcx.icmp_imm(IntCC::Eq, bits, !magnitude | infinity),
+            5..=7 => {
+                let (v, lo, hi) = match bit {
+                    5 => (abs, 0, quiet * 2),
+                    6 => (bits, !magnitude, !magnitude | infinity),
+                    _ => (abs, infinity, infinity + quiet),
+                };
+                let above = fx.bcx.icmp_imm(IntCC::Ugt, v, lo);
+                let below = fx.bcx.icmp_imm(IntCC::Ult, v, hi);
+                fx.bcx.band(above, below)
+            }
+            _ => unreachable!(),
+        };
+        hit = fx.bcx.bor(hit, test);
+    }
+    hit
+}
+
 /// VRANGE compares numbers or magnitudes. Equal magnitudes choose the negative
 /// for min and the positive for max. A signaling NaN bypasses sign control.
 fn range_lane(fx: &mut FunctionCx<'_, '_, '_>, a: Value, b: Value, imm: i64) -> Value {
     let ft = fx.bcx.ty(a);
-    let (it, magnitude, infinity, quiet) = if ft == Type::F32 {
-        (Type::I32, i64::from(i32::MAX), 0x7f80_0000, 1 << 22)
-    } else {
-        (Type::I64, i64::MAX, 0x7ff0_0000_0000_0000, 1 << 51)
-    };
+    let (it, magnitude, infinity, quiet) = float_encoding(ft);
     let a = fx.bitcast_to(a, it);
     let b = fx.bitcast_to(b, it);
     let ax = fx.bcx.band_imm(a, magnitude);
@@ -1150,11 +1193,11 @@ fn range_lane(fx: &mut FunctionCx<'_, '_, '_>, a: Value, b: Value, imm: i64) -> 
     fx.bitcast_to(r, ft)
 }
 
-/// Whether `llvm.x86.<rest>` is one of the conversions, gathers, scatters
-/// or scalar roundings of [`codegen_x86_avx512_exact`].
+/// Whether `llvm.x86.<rest>` is handled by [`codegen_x86_avx512_exact`].
 #[cfg(test)]
 pub(super) fn is_exact(rest: &str) -> bool {
-    cvt_form(rest).is_some() || gather_form(rest).is_some() || is_round_scale_scalar(rest) || is_packed_range(rest)
+    cvt_form(rest).is_some() || gather_form(rest).is_some() || is_round_scale_scalar(rest)
+        || is_packed_range(rest) || is_packed_fpclass(rest)
 }
 
 /// A rounding direction.
@@ -1310,6 +1353,26 @@ pub(super) fn codegen_x86_avx512_exact<'tcx>(
 ) -> bool {
     if let Some(scatter) = gather_form(rest) {
         codegen_gather_scatter(fx, scatter, args, ret);
+        return true;
+    }
+    if is_packed_fpclass(rest) {
+        let Some(imm) = const_arg(fx, args, 1).and_then(|i| u8::try_from(i).ok()) else {
+            fx.tcx.dcx().span_fatal(span, format!("(llvm.x86.{rest}): expected a constant byte"));
+        };
+        let BackendRepr::Scalar(s) = ret.layout().backend_repr else { return false };
+        let rty = fx.scalar_ty(s);
+        let a = codegen_operand(fx, &args[0].node);
+        let l = lanes(fx, a.layout().ty);
+        let p = mem(fx, a);
+        let mut mask = fx.bcx.iconst(rty, 0);
+        for i in 0..l.count {
+            let x = rd(fx, p, l.ty, i);
+            let hit = fpclass_lane(fx, x, imm);
+            let bit = fx.bcx.iconst(rty, 1 << i);
+            let set = fx.bcx.bor(mask, bit);
+            mask = fx.bcx.select(hit, set, mask);
+        }
+        ret.write_cvalue(fx, CValue::by_val(mask, ret.layout()));
         return true;
     }
     if is_packed_range(rest) {

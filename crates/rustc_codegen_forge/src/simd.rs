@@ -10279,6 +10279,9 @@ mod x86_avx512_tier_tests {
             ("avx512.mask.vcvtps2ph.256", X86Tier::Exact),
             ("avx512.mask.rndscale.ss", X86Tier::Exact),
             ("avx512.mask.rndscale.sd", X86Tier::Exact),
+            ("avx512.fpclass.ps.128", X86Tier::Exact),
+            ("avx512.fpclass.pd.512", X86Tier::Exact),
+            ("avx512.mask.fpclass.sd", X86Tier::Fatal),
             ("avx512.mask.range.pd.128", X86Tier::Exact),
             ("avx512.mask.range.ps.512", X86Tier::Exact),
             ("avx512.mask.range.ss", X86Tier::Fatal),
@@ -10300,14 +10303,14 @@ mod x86_avx512_tier_tests {
     }
 
     const TIER1: usize = 183;
-    const TIER2: usize = 181;
-    const TIER3: usize = 397;
+    const TIER2: usize = 187;
+    const TIER3: usize = 391;
     /// Names of the features that stay masked, the 8 AVX-VNNI forms that
     /// `avx512vnni.rs` declares (for AVX512-VNNI too) included.
     const MASKED: usize = 257;
     /// Names exposed with the extensions: GFNI (9), VAES (8) and AVX-VNNI (8).
     const EXT: usize = 25;
-    const FATAL: usize = 194;
+    const FATAL: usize = 188;
 
     /// The fixture matches the `core::arch` sources of the toolchain it
     /// names. Skipped when that toolchain or its `rust-src` is absent.

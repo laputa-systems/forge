@@ -4,6 +4,7 @@
 // * `_mm512_{max,min}_{ps,pd}` (and the `_round` and masked forms):
 //   `a > b ? a : b`, so the second operand where either is a NaN or both
 //   are zeros;
+// * packed VRANGE with all 16 controls and VFPCLASS with separate and combined classes.
 // * `_mm512_permutevar_{ps,pd}`;
 // * `_mm{,256,512}_rcp14_{ps,pd}` and `_rsqrt14_`: the CPU's own estimates;
 // * the float/integer and `f32`/`f64` conversions of AVX512F and AVX512DQ
@@ -322,7 +323,23 @@ mod x86 {
         Inputs { a, b, c, d, i, k, src }
     }
 
-    // ------------------------------------------------- max, min, permutevar
+    #[target_feature(enable = "avx512dq,avx512vl")]
+    fn packed_fpclass(h: &mut Digest, x: &Inputs) {
+        // SAFETY: Each bitcast preserves 512 bits of plain numeric lanes.
+        let (a, c): (__m512, __m512d) = unsafe { (transmute(x.a), transmute(x.c)) };
+        let k = x.k as u8;
+        h.add(_mm_fpclass_ps_mask::<129>(_mm512_castps512_ps128(a)));
+        h.add(_mm_fpclass_pd_mask::<24>(_mm512_castpd512_pd128(c)));
+        h.add(_mm256_mask_fpclass_ps_mask::<153>(k, _mm512_castps512_ps256(a)));
+        h.add(_mm256_mask_fpclass_pd_mask::<191>(k, _mm512_castpd512_pd256(c)));
+        macro_rules! classes {
+            ($($i:literal),*) => {$(
+                h.add(_mm512_mask_fpclass_ps_mask::<$i>(x.k, a));
+                h.add(_mm512_mask_fpclass_pd_mask::<$i>(k, c));
+            )*};
+        }
+        classes!(0, 1, 2, 4, 8, 16, 32, 64, 128, 24, 129, 153, 191, 255);
+    }
 
     #[target_feature(enable = "avx512dq,avx512vl")]
     fn packed_range(h: &mut Digest, x: &Inputs) {
@@ -361,6 +378,7 @@ mod x86 {
         controls!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     }
 
+    // ------------------------------------------------- max, min, permutevar
     #[target_feature(enable = "avx512f")]
     unsafe fn max_min(h: &mut Digest, x: &Inputs) {
         unsafe {
@@ -909,7 +927,7 @@ mod x86 {
         for (i, b) in g.page().iter_mut().enumerate() {
             *b = (i as u8).wrapping_mul(29) ^ (i >> 8) as u8;
         }
-        let mut groups: [(&str, Digest); 10] = [
+        let mut groups: [(&str, Digest); 11] = [
             ("max_min", Digest(0xcbf2_9ce4_8422_2325)),
             ("permutevar", Digest(0xcbf2_9ce4_8422_2325)),
             ("estimates", Digest(0xcbf2_9ce4_8422_2325)),
@@ -920,6 +938,7 @@ mod x86 {
             ("gathers", Digest(0xcbf2_9ce4_8422_2325)),
             ("scatters", Digest(0xcbf2_9ce4_8422_2325)),
             ("packed_range", Digest(0xcbf2_9ce4_8422_2325)),
+            ("packed_fpclass", Digest(0xcbf2_9ce4_8422_2325)),
         ];
         for round in 0..ROUNDS {
             let x = inputs(&mut rng, round);
@@ -939,6 +958,8 @@ mod x86 {
                 scatters(&mut groups[8].1, &g, &x, &mut rng);
                 packed_range(&mut groups[9].1, &x);
                 packed_range(&mut groups[9].1, &full);
+                packed_fpclass(&mut groups[10].1, &x);
+                packed_fpclass(&mut groups[10].1, &full);
             }
         }
         let mut all = Digest(0);
