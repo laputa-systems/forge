@@ -204,6 +204,34 @@ pub(crate) fn lower_ahead(tcx: TyCtxt<'_>) {
     // Reset any per-crate lowering state before entering `codegen_crate`.
     *LOWERED.lock().unwrap() = None;
     *BATCH_LOWER.lock().unwrap() = BatchLowerState::new();
+    #[cfg(feature = "backend")]
+    if tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
+        && tcx.sess.opts.target_triple == rustc_target::spec::TargetTuple::from_tuple("x86_64-unknown-none")
+        && tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
+        && crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE")
+        && crate::env_flag("FORGE_NO_LLVM_FALLBACK")
+        && tcx.sess.opts.incremental.is_none()
+        && !tcx.dep_graph.is_fully_enabled()
+        && !tcx.sess.opts.unstable_opts.no_codegen
+        && tcx.sess.opts.output_types.should_codegen()
+    {
+        let mut units: Vec<_> = tcx.collect_and_partition_mono_items(()).codegen_units.iter()
+            .map(|cgu| (cgu.name(), codegen_cgu(tcx, cgu.name()))).collect();
+        if units.iter().any(|(_, m)| m.dump_ir || !matches!(m.lto, crate::lto::Role::None) || !m.opts.compiler_builtins) {
+            tcx.dcx().fatal("freestanding builtins require native CGUs without IR dumps or LTO");
+        }
+        let modules = units.iter_mut().map(|(_, m)| std::mem::take(&mut m.module)).collect();
+        let (modules, (roots, reachable)) = forge::legalize_freestanding_builtins(modules)
+            .unwrap_or_else(|e| tcx.dcx().fatal(format!("compiler_builtins: {e}")));
+        if modules.len() != units.len() || roots == 0 || reachable < roots {
+            tcx.dcx().fatal("incomplete compiler-builtins helper graph");
+        }
+        for ((_, unit), module) in units.iter_mut().zip(modules) {
+            unit.module = module;
+        }
+        *LOWERED.lock().unwrap() = Some(units.into_iter().collect());
+        return;
+    }
     let threads = frontend_threads(tcx);
     if threads <= 1 {
         return;

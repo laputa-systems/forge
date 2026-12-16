@@ -59,3 +59,7 @@ Forge reached compiler_builtins 0.1.160 and refused libm's
 `acos::r` in CGU 0 with “recursive freestanding soft-float lowering to
 __muldf3 is forbidden while building compiler-builtins”. The fixture
 itself had not reached Forge code generation.
+
+1. With whole-crate helper resolution, the same call fails the ABI check.
+   Both carrier signatures are `(i64, i64) -> i64`, but Forge recorded
+   `nounwind=false` for the definition. The helper graph rejects it.
