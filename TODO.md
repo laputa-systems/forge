@@ -1,5 +1,14 @@
 Prefix: FRG
-Next: 5
+Next: 6
+
+### FRG-5 · P1 · The x86-64 XSH dist build still sends the target proc_macro library to LLVM
+
+- **Area:** Forge target selection and x86 code generation
+- **Where:** crates/forge-tool/src/wrapper.rs, Invocation::uses_forge and Invocation::refused
+- **Problem:** At XSH b5b27a540489471bbfbf1eec89837105cb11a3a6 with the locked Forge release-f69f189183dca49437143aad9144c8ffb0cbc62e, run XSH_CODEGEN=forge FORGE_NO_LLVM_FALLBACK=1 cargo dev dist on native Linux x86-64 with XSH_DOCKER_FORGE pointing to that installation. The target rust-src proc_macro/src/lib.rs invocation has --target x86_64-unknown-linux-musl --crate-type lib --emit=dep-info,metadata,link and __FORGE_NO_LLVM_FALLBACK=1, but no Forge plugin. The documented build-std exception remains at Forge 499535c2. Both smoke suites pass, which does not prove target-unit closure.
+- **Recommendation:** Qualify the real target proc_macro crate on Forge, including the f16 API that motivated the exception. Preserve host proc-macro behavior. Test target selection and prove the exact native Linux dist build has no target LLVM units before promoting a compiler.
+- **Fix with:** root-cause
+- **Effort:** M
 
 ### FRG-3 · P2 · Releases cannot compile for x86_64-unknown-none, so the Asterinas guest kernel has no released backend
 
