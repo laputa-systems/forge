@@ -1,0 +1,48 @@
+name: Native ARM SIMD qualification
+on:
+  push:
+    branches: [qualification/fearless-arm64]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 100
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-11-09
+      FORGE_TOOLCHAIN: nightly-2026-11-09
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: producer
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: linebender/fearless_simd
+          ref: 2ac6acdd13efb7689a6e80049a4933516a57ec20
+          persist-credentials: false
+          path: upstream
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: joshuarli/play
+          ref: 67538aceb61d8ab63a33d9833dfb7a9a47264082
+          persist-credentials: false
+          path: play
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /vendor/oxideav-h264/
+            /vendor/oxideav-core/
+            /vendor/fearless-simd/
+      - name: Install producer toolchain
+        run: rustup toolchain install nightly-2026-11-09 --profile minimal --component rustc-dev,llvm-tools,rust-src
+      - name: Build backend and CLI
+        working-directory: producer
+        run: cargo build --locked --release -p forge-tool -p rustc_codegen_forge
+      - name: Compare LLVM with strict Forge
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const { qualify } = await import(`${process.env.GITHUB_WORKSPACE}/producer/.github/workflows/scripts/simd.ts`);
+            qualify({core});

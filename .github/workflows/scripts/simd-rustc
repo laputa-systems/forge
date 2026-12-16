@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+printf '%s\n' "${__FORGE_NO_LLVM_FALLBACK:-unset}" "$@" >"$GITHUB_WORKSPACE/trace/$$.args"
+exec "$REAL_RUSTC" "$@"
