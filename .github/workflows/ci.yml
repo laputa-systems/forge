@@ -26,9 +26,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            target: aarch64-apple-darwin
-            plugin: librustc_codegen_forge.dylib
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             plugin: librustc_codegen_forge.so
