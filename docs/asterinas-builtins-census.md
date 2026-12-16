@@ -63,3 +63,6 @@ itself had not reached Forge code generation.
 1. With whole-crate helper resolution, the same call fails the ABI check.
    Both carrier signatures are `(i64, i64) -> i64`, but Forge recorded
    `nounwind=false` for the definition. The helper graph rejects it.
+2. Preserving rustc's unwind fact for local definitions gets past that
+   check. The next failure is in libm's `Float::roundeven` with
+   “unsupported freestanding soft-float operation nearest”.

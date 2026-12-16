@@ -287,6 +287,10 @@ impl<'tcx> ModuleCx<'tcx> {
             decl.nounwind = !fn_abi.can_unwind || std_leaf_never_unwinds(tcx, instance);
         } else {
             decl.noreturn = fn_abi.ret.layout.is_uninhabited();
+            #[cfg(feature = "backend")]
+            if linkage.is_definition() && instance.def_id().is_local() && crate::driver::audit_builtins(tcx) {
+                decl.nounwind = !fn_abi.can_unwind;
+            }
         }
         self.instances.insert(instance, id);
         id

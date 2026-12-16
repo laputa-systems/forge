@@ -205,16 +205,7 @@ pub(crate) fn lower_ahead(tcx: TyCtxt<'_>) {
     *LOWERED.lock().unwrap() = None;
     *BATCH_LOWER.lock().unwrap() = BatchLowerState::new();
     #[cfg(feature = "backend")]
-    if tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
-        && tcx.sess.opts.target_triple == rustc_target::spec::TargetTuple::from_tuple("x86_64-unknown-none")
-        && tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
-        && crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE")
-        && crate::env_flag("FORGE_NO_LLVM_FALLBACK")
-        && tcx.sess.opts.incremental.is_none()
-        && !tcx.dep_graph.is_fully_enabled()
-        && !tcx.sess.opts.unstable_opts.no_codegen
-        && tcx.sess.opts.output_types.should_codegen()
-    {
+    if audit_builtins(tcx) {
         let mut units: Vec<_> = tcx.collect_and_partition_mono_items(()).codegen_units.iter()
             .map(|cgu| (cgu.name(), codegen_cgu(tcx, cgu.name()))).collect();
         if units.iter().any(|(_, m)| m.dump_ir || !matches!(m.lto, crate::lto::Role::None) || !m.opts.compiler_builtins) {
@@ -2300,6 +2291,19 @@ fn lower_cgu_with_task(tcx: TyCtxt<'_>, cgu_name: Symbol) -> (ModuleCodegen<Forg
         forge_ir::time::print(format_args!("cgu {cgu_name}: MIR->IR {elapsed:?}"));
     }
     (module, elapsed.as_nanos() as u64)
+}
+
+#[cfg(feature = "backend")]
+pub(crate) fn audit_builtins(tcx: TyCtxt<'_>) -> bool {
+    tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
+        && tcx.sess.opts.target_triple == rustc_target::spec::TargetTuple::from_tuple("x86_64-unknown-none")
+        && tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
+        && crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE")
+        && crate::env_flag("FORGE_NO_LLVM_FALLBACK")
+        && tcx.sess.opts.incremental.is_none()
+        && !tcx.dep_graph.is_fully_enabled()
+        && !tcx.sess.opts.unstable_opts.no_codegen
+        && tcx.sess.opts.output_types.should_codegen()
 }
 
 /// Number of CGUs lowered together in each parallel batch after rustc's

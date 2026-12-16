@@ -327,6 +327,19 @@ mod tests {
     }
 
     #[test]
+    fn nounwind_import_cannot_supply_a_missing_provider_fact() {
+        let caller = || module(
+            "decl @__muldf3(f64, f64) -> f64 import\nfunc @acos(f64, f64) -> f64 export {\nblock0(a: f64, b: f64):\n  r = call @__muldf3(a, b)\n  return r\n}\n",
+            &["__muldf3"],
+        );
+        let err = prelegalize(vec![caller(), module(MUL_LEAF, &[])]).unwrap_err();
+        assert!(err.to_string().contains("incompatible ABI or unwind contract for __muldf3"));
+        let (out, _) = prelegalize(vec![caller(), module(MUL_LEAF, &["__muldf3"])]).unwrap();
+        let helper = out[1].decls.func_by_name("__muldf3").unwrap();
+        assert!(out[1].decls.func(helper).nounwind);
+    }
+
+    #[test]
     fn exact_carrier_abi_and_nounwind_are_independent_requirements() {
         use crate::ir::{ArgExt, CallConv};
 
