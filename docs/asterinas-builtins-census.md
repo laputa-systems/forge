@@ -68,6 +68,28 @@ then checks each live address and owning object in rust-lld's `units.map`
 against the exact Forge rlib path. Rechecking with LLVM as the expected
 owner must fail. This covers the linked fixture only.
 
+## Whole-archive check
+
+The same replay uses Linux x86-64 binutils and saves temporary objects
+for the Forge compiler-builtins invocation only. `archive.sh` matches
+the 16 CGU names and byte counts against Forge's emission log, checks
+the exact member list, then compares each Rust object and CGU 07's
+stack assembly byte for byte against rustc's saved files. It records
+the object, archive and plugin hashes in `builtins.sha256`. The two
+metadata members must contain no allocated or code sections.
+
+The replay deletes the stack member, duplicates CGU 00 and replaces
+CGU 00 with the corresponding LLVM object under the Forge name in
+three separate copies. The first two must fail the inventory check
+and the third must fail the byte comparison.
+
+`ld -r --whole-archive` links the intact archive into `whole.o`.
+The result must define the assembly's stack probe, have no undefined
+symbols and use only the observed x86-64 32, 64, PC32 and PLT32
+relocations. This verifies the saved objects from this build. It
+does not independently prove every calling convention, verify the
+contents of Rust metadata or establish which archive a kernel used.
+
 ## Results
 
 At Forge `65d2d136` (plugin SHA-256

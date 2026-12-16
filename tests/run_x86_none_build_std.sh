@@ -21,6 +21,8 @@ if [ "$#" -gt 0 ] && [ -n "${FORGE_UNIT_LOG:-}" ]; then
         fi
         if [ "$CARGO_CRATE_NAME" = none_builtins ]; then
             set -- "$@" -C "link-arg=-Map=$FORGE_UNIT_LOG.map" -C link-arg=--no-demangle
+        elif [ "$CARGO_CRATE_NAME" = compiler_builtins ]; then
+            set -- "$@" -Csave-temps
         fi
         log=$(mktemp "$FORGE_UNIT_LOG.$CARGO_CRATE_NAME.XXXXXX")
         FORGE_TIME=1 __FORGE_TIME_LOG="$log" "$@"
@@ -90,6 +92,7 @@ for backend in llvm forge; do
     nm -gj --defined-only "$1" > "$backend.providers"
     if [ "$backend" = forge ]; then
         forge_archive=$1
+        sh archive.sh "$forge_archive" "$llvm_archive"
         cat llvm.providers forge.providers > providers
         nm --defined-only "$backend/$target/debug/none-builtins" > symbols
         awk -v archive="$forge_archive" -f owners.awk providers symbols units.map
