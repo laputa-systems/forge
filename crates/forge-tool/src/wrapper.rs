@@ -779,11 +779,6 @@ impl<'a> Invocation<'a> {
             // Respect the unit's existing choice instead of overriding it.
             && !self.has_explicit_codegen_backend()
             && (self.target_code(ctx) || (ctx.host_macros && self.host_code(ctx)))
-            // `proc_macro`, which `-Zbuild-std=std` always builds for the
-            // target too: `Literal::f16_suffixed` takes an `f16`, which
-            // Forge only has on AArch64. Nothing links it into the
-            // program (proc-macros load the host's), so LLVM's is as good.
-            && !(self.crate_name == "proc_macro" && self.target.is_some_and(|t| !t.starts_with("aarch64") && !t.starts_with("arm64")))
             && self.target.is_none_or(supported_target)
             && self.emit.contains(&"link")
     }
@@ -9544,11 +9539,11 @@ mod tests {
         assert_eq!(refused(&strict, &format!("{abort} -Zcodegen-backend=llvm")), None);
         let checked = format!("{abort} --target=aarch64-unknown-linux-gnu -Zcodegen-backend=llvm").replace("dep-info,metadata,link", "dep-info,metadata");
         assert_eq!(refused(&strict, &checked), None);
-        // The standard library under `-Zbuild-std` is not checked:
-        // `proc_macro` for x86_64 stays LLVM's, as the prebuilt one is.
-        let std = format!("{abort} --target=x86_64-unknown-linux-gnu").replace("--crate-name foo", "--crate-name proc_macro");
-        assert!(!parse_invocation(&std).unwrap().uses_forge(&strict));
-        assert_eq!(refused(&strict, &std), None);
+        for target in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
+            let std = format!("{abort} --target={target}").replace("--crate-name foo", "--crate-name proc_macro");
+            assert!(parse_invocation(&std).unwrap().uses_forge(&strict));
+            assert_eq!(refused(&strict, &std), None);
+        }
     }
 
     /// Link arguments that ask for a position-independent link are ordinary
