@@ -193,7 +193,9 @@ impl CodegenBackend for ForgeCodegenBackend {
             has_reliable_f16: false,
             has_reliable_f16_math: false,
             has_reliable_f16b: false,
-            has_reliable_f128: false,
+            has_reliable_f128: x86_none(sess)
+                && env_flag("FORGE_EXPERIMENTAL_X86_NONE")
+                && env_flag("FORGE_NO_LLVM_FALLBACK"),
             has_reliable_f128_math: false,
         }
     }
@@ -776,6 +778,11 @@ fn x86_target_config_features(
         }
     }
     X86_CFG_FEATURES.into_iter().zip(on).filter_map(|(feature, on)| on.then_some(feature)).collect()
+}
+
+fn x86_none(sess: &EarlySession) -> bool {
+    sess.target.llvm_target == "x86_64-unknown-none-elf"
+        && matches!(&sess.opts.target_triple, rustc_target::spec::TargetTuple::TargetTuple(t) if t == "x86_64-unknown-none")
 }
 
 pub(crate) fn env_flag(name: &str) -> bool {

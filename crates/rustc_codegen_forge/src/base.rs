@@ -287,6 +287,10 @@ impl<'tcx> ModuleCx<'tcx> {
             decl.nounwind = !fn_abi.can_unwind || std_leaf_never_unwinds(tcx, instance);
         } else {
             decl.noreturn = fn_abi.ret.layout.is_uninhabited();
+            #[cfg(feature = "backend")]
+            if linkage.is_definition() && instance.def_id().is_local() && crate::driver::audit_builtins(tcx) {
+                decl.nounwind = !fn_abi.can_unwind;
+            }
         }
         self.instances.insert(instance, id);
         id
@@ -471,7 +475,7 @@ pub(crate) fn try_scalar_to_ir(tcx: TyCtxt<'_>, s: Scalar) -> Option<Type> {
             Float::F16 if matches!(tcx.sess.target.arch, rustc_target::spec::Arch::AArch64 | rustc_target::spec::Arch::X86_64) => Type::F16,
             Float::F32 => Type::F32,
             Float::F64 => Type::F64,
-            Float::F128 if matches!(tcx.sess.target.arch, rustc_target::spec::Arch::AArch64 | rustc_target::spec::Arch::X86_64) => Type::V128,
+            Float::F128 if matches!(tcx.sess.target.arch, rustc_target::spec::Arch::AArch64 | rustc_target::spec::Arch::X86_64) => crate::num::quad_type(tcx),
             _ => return None,
         },
         Primitive::Pointer(_) => Type::I64,
@@ -1814,7 +1818,7 @@ fn codegen_rvalue<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, lval: CPlace<'tcx>, r
                     let ty = fx.bcx.ty(val);
                     match layout.ty.kind() {
                         ty::Int(_) => CValue::by_val(fx.bcx.unary(UnaryOp::Ineg, ty, val), layout),
-                        ty::Float(ty::FloatTy::F128) if ty == Type::V128 => {
+                        ty::Float(ty::FloatTy::F128) => {
                             let bits = fx.bitcast_to(val, Type::I128);
                             let sign = fx.iconst_bits(Type::I128, 1 << 127);
                             let bits = fx.bcx.bxor(bits, sign);
@@ -1886,7 +1890,7 @@ fn codegen_rvalue<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, lval: CPlace<'tcx>, r
                     BackendRepr::Scalar(s) => fx.scalar_ty(s),
                     _ => bug(format_args!("cast to non-scalar {to_ty:?}")),
                 };
-                let res = crate::num::int_or_float_cast(fx, from, type_sign(from_ty), to_ir, type_sign(to_ty));
+                let res = crate::num::scalar_cast(fx, from, from_ty, to_ir, to_ty);
                 lval.write_cvalue(fx, CValue::by_val(res, dest_layout));
             }
         }
