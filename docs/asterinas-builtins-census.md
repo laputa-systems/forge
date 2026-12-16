@@ -66,3 +66,49 @@ itself had not reached Forge code generation.
 2. Preserving rustc's unwind fact for local definitions gets past that
    check. The next failure is in libm's `Float::roundeven` with
    “unsupported freestanding soft-float operation nearest”.
+3. Integer ties-to-even lowering for f32 and f64 lets Forge build core,
+   compiler_builtins and alloc. All four target invocations selected the
+   plugin. The script exits 1 during fixture code generation at
+   `__multiboot_boot` with “freestanding x86-64 supports integer ABI and
+   values only (no variadics or hosted stack protector)”. The f128 path
+   remains in the fixture. No Forge ELF was linked.
+
+## Archive difference after the third fix
+
+From the printed run directory, compare the two rlibs. The pinned Cargo
+on this host uses the following layout.
+
+```sh
+export LC_ALL=C
+for b in llvm forge; do
+    set -- "$b"/x86_64-unknown-none/debug/build/compiler_builtins/*/out/libcompiler_builtins-*.rlib
+    ar t "$1" > "$b.members"
+    nm -gj --defined-only "$1" > "$b.names"
+    sort -u "$b.names" > "$b.sorted"
+done
+wc -l *.members *.sorted
+comm -23 llvm.sorted forge.sorted
+comm -13 llvm.sorted forge.sorted
+```
+
+| Inventory | LLVM | Forge |
+| --- | ---: | ---: |
+| Metadata members | 2 | 2 |
+| CGU objects | 16 | 8 |
+| Separate assembly objects | 0 | 1 |
+| Unique defined global names | 1822 | 1409 |
+| Names starting with `__` | 155 | 105 |
+
+Of 489 LLVM-only names, 403 are Rust-mangled, 50 start with `__` and
+36 are f16/f128 math functions. All 76 Forge-only names are Rust-mangled.
+Both archives define `__udivti3`, `__floatuntidf` and `__divdf3`.
+Only LLVM defines `__multf3`, `__floatuntitf` and `__extenddftf2`.
+
+The pinned rust-src `library/compiler-builtins/libm/configure.rs` reads
+`CARGO_CFG_TARGET_HAS_RELIABLE_F16` and `CARGO_CFG_TARGET_HAS_RELIABLE_F128`.
+Only LLVM's log shows the corresponding `cargo:rustc-cfg=f16_enabled` and
+`cargo:rustc-cfg=f128_enabled`. Forge reports both capabilities as false
+in `crates/rustc_codegen_forge/src/lib.rs`. The remaining work includes
+freestanding wide-float transport and arithmetic, qualifying the missing
+providers, and linking the unchanged fixture. Symbol counts alone cannot
+establish ABI or arithmetic correctness.
