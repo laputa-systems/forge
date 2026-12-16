@@ -112,3 +112,69 @@ in `crates/rustc_codegen_forge/src/lib.rs`. The remaining work includes
 freestanding wide-float transport and arithmetic, qualifying the missing
 providers, and linking the unchanged fixture. Symbol counts alone cannot
 establish ABI or arithmetic correctness.
+
+## Freestanding binary128
+
+Disassemble the LLVM reference with
+`objdump -d --disassemble=__multiboot_boot llvm/x86_64-unknown-none/debug/none-builtins`.
+The two operands of `__multf3` occupy rdi/rsi and rdx/rcx, low word
+first. The result is in rax/rdx. Use the i128 carrier for scalar f128
+on this target and retain the Rust source and destination types for
+conversions. In particular u128 to f128 still needs `__floatuntitf`.
+With this change alone the original boot function passes the integer
+guard. The linker reports only `__floatuntitf`, `__extenddftf2` and
+`__multf3` missing.
+
+On x86-64 Linux the script also compiles `quad.rs` as a freestanding
+object and runs it with the Forge archive. This needs the pinned
+x86_64-unknown-none rust-std component, nm and a host C linker.
+The product of 2^80 + 1 and 1.5 has significant bits in both result
+words. The probe checks those bits, signed arithmetic, comparisons and
+casts. It exercises the helper ABI in a Linux process. The kernel ELF
+itself is only cross-linked.
+
+## Archive with binary128 providers
+
+The exact target with both opt-in and no-fallback enabled now reports
+`target_has_reliable_f128`. The separate math capability stays off.
+Compiler-builtins sets `f128_enabled`. Direct binary128 helper calls
+participate in the archive's signature, unwind and cycle checks.
+Both backends link the unchanged fixture. The Forge ELF defines
+`__multiboot_boot` and the three helpers above and has no undefined
+symbols. All four target invocations in `units` select Forge.
+
+Repeat the archive comparison above. Both archives contain two metadata
+members and 16 Rust CGU objects. Forge has one additional assembly
+object for CGU 07. LLVM defines 1,822 unique globals including 155
+`__` names. Forge defines 1,649 including 135 `__` names. Of the
+272 LLVM-only names, 234 are Rust-mangled. All 99 Forge-only names
+are Rust-mangled. Mangled names include crate and instantiation
+identities and are counted separately from runtime entry points.
+
+### Half-precision exceptions
+
+Forge cannot yet legalize F16 through its freestanding integer carrier
+pass. It keeps `target_has_reliable_f16` off. In pinned rust-src,
+`compiler-builtins/libm/configure.rs` consequently omits `f16_enabled`.
+The following table accounts for every LLVM-only unmangled definition.
+
+| Reason for exclusion | Names |
+| --- | --- |
+| Half arithmetic and comparisons in `src/float` require f16 operands | `__addhf3`, `__subhf3`, `__mulhf3`, `__eqhf2`, `__nehf2`, `__gehf2`, `__gthf2`, `__lehf2`, `__lthf2`, `__unordhf2` |
+| Conversions in `float/extend.rs` and `float/trunc.rs` require a half input or result, including the GNU bit wrappers and both binary128 bridges | `__extendhfdf2`, `__extendhfsf2`, `__extendhftf2`, `__truncdfhf2`, `__truncsfhf2`, `__trunctfhf2`, `__gnu_f2h_ieee`, `__gnu_h2f_ieee` |
+| Complex arithmetic in `float/complex` requires half components | `__rust_divhc3`, `__rust_mulhc3` |
+| Half math exports in `src/math/mod.rs` require the f16 libm implementations | `ceilf16`, `copysignf16`, `fabsf16`, `fdimf16`, `floorf16`, `fmaf16`, `fmaxf16`, `fmaximum_numf16`, `fmaximumf16`, `fminf16`, `fminimum_numf16`, `fminimumf16`, `fmodf16`, `rintf16`, `roundevenf16`, `roundf16`, `sqrtf16`, `truncf16` |
+
+From the run directory, these checks show no references to those
+providers in the rebuilt libraries and no explicit f16 use in the
+pinned Asterinas Rust sources. Revisit the exclusion if either gains
+a user. This does not cover a full kernel dependency build or boot.
+
+```sh
+comm -23 llvm.sorted forge.sorted | rg -v '^_R' > missing
+nm -uj forge/x86_64-unknown-none/debug/build/*/*/out/*.rlib > undef
+sort -u undef > undef.sorted
+comm -12 missing undef.sorted
+nm -u forge/x86_64-unknown-none/debug/none-builtins
+git -C "${ASTERINAS:-$HOME/repos/laputa-systems/asterinas}" grep -nE '\bf16\b' 5c35fa56 -- '*.rs'
+```

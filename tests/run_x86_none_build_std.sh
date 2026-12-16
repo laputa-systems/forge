@@ -66,11 +66,12 @@ if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
     set -- forge/"$target"/debug/build/compiler_builtins/*/out/libcompiler_builtins-*.rlib
     test "$#" -eq 1
     nm -gj --defined-only "$1" > forge.providers
-    for helper in __floatuntitf __extenddftf2 __multf3; do
+    for helper in __floatuntitf __extenddftf2 __multf3 __addtf3 __subtf3 __divtf3 \
+        __getf2 __netf2 __fixtfti __fixunstfti __trunctfdf2; do
         rg -q " U $helper$" quad.undefined
         rg -qx "$helper" forge.providers
     done
-    cc -no-pie quad.o "$1" -o quad
+    cc -no-pie -nodefaultlibs quad.o "$1" -lc -o quad
     ./quad
     echo "ok   Forge binary128 product"
 fi

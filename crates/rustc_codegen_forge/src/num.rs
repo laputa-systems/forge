@@ -209,9 +209,7 @@ fn int_min_max(fx: &mut FunctionCx<'_, '_, '_>, ty: Type, signed: bool) -> (Valu
 }
 
 pub(crate) fn quad_type(tcx: rustc_middle::ty::TyCtxt<'_>) -> Type {
-    if tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
-        && matches!(&tcx.sess.opts.target_triple, rustc_target::spec::TargetTuple::TargetTuple(t) if t == "x86_64-unknown-none")
-    {
+    if crate::x86_none(tcx.sess) {
         Type::I128
     } else {
         Type::V128

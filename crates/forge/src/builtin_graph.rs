@@ -373,6 +373,22 @@ mod tests {
     }
 
     #[test]
+    fn binary128_calls_require_an_acyclic_provider() {
+        let caller = || module(
+            "decl @__multf3(i128, i128) -> i128 import\nfunc @product(i128, i128) -> i128 export {\nblock0(a: i128, b: i128):\n  r = call @__multf3(a, b)\n  return r\n}\n",
+            &["__multf3"],
+        );
+        let missing = prelegalize(vec![caller()]).unwrap_err().to_string();
+        assert!(missing.contains("unresolved") && missing.contains("__multf3"), "{missing}");
+        let recursive = module(
+            "func @__multf3(i128, i128) -> i128 export {\nblock0(a: i128, b: i128):\n  r = call @__multf3(a, b)\n  return r\n}\n",
+            &["__multf3"],
+        );
+        let cycle = prelegalize(vec![caller(), recursive]).unwrap_err().to_string();
+        assert!(cycle.contains("__multf3 -> __multf3"), "{cycle}");
+    }
+
+    #[test]
     fn prelegalization_rejects_signature_unwind_ambiguity_cycles_and_unsupported_ops() {
         let fresh = || module(MULTIPLY, &[]);
         let reject = |modules| prelegalize(modules).unwrap_err().to_string();

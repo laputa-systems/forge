@@ -8,6 +8,13 @@ pub(crate) const HELPERS: &[&str] = &[
     "__floatsisf", "__floatsidf", "__floatdisf", "__floatdidf",
     "__floatunsisf", "__floatunsidf", "__floatundisf", "__floatundidf",
     "__extendsfdf2", "__truncdfsf2",
+    "__addtf3", "__subtf3", "__multf3", "__divtf3", "__powitf2",
+    "__eqtf2", "__netf2", "__lttf2", "__letf2", "__gttf2", "__getf2",
+    "__floatsitf", "__floatditf", "__floattitf", "__floatunsitf", "__floatunditf", "__floatuntitf",
+    "__fixtfsi", "__fixtfdi", "__fixtfti", "__fixunstfsi", "__fixunstfdi", "__fixunstfti",
+    "__extendsftf2", "__extenddftf2", "__trunctfsf2", "__trunctfdf2",
+    "fmodf128", "fmaf128", "sqrtf128", "floorf128", "ceilf128", "truncf128",
+    "roundf128", "roundevenf128", "rintf128",
 ];
 
 fn arithmetic_helper(op: BinaryOp, ty: Type) -> Option<&'static str> {

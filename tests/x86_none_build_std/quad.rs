@@ -1,6 +1,7 @@
 #![no_std]
 #![feature(f128)]
 
+// SAFETY: This standalone probe supplies the sole C entry point.
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> i32 {
     let x = core::hint::black_box((1u128 << 80) + 1);

@@ -2295,8 +2295,7 @@ fn lower_cgu_with_task(tcx: TyCtxt<'_>, cgu_name: Symbol) -> (ModuleCodegen<Forg
 
 #[cfg(feature = "backend")]
 pub(crate) fn audit_builtins(tcx: TyCtxt<'_>) -> bool {
-    tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
-        && tcx.sess.opts.target_triple == rustc_target::spec::TargetTuple::from_tuple("x86_64-unknown-none")
+    crate::x86_none(tcx.sess)
         && tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE)
         && crate::env_flag("FORGE_EXPERIMENTAL_X86_NONE")
         && crate::env_flag("FORGE_NO_LLVM_FALLBACK")
