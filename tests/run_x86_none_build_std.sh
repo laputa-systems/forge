@@ -58,3 +58,19 @@ done
 for unit in core alloc compiler_builtins none_builtins; do
     rg -q -- "--crate-name $unit " units || { echo "missing Forge unit $unit" >&2; exit 1; }
 done
+
+if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+    rustc --edition=2024 --target="$target" --crate-type=lib -Copt-level=2 \
+        -Crelocation-model=static --emit=obj -Zcodegen-backend="$PLUGIN" quad.rs -o quad.o
+    nm -u quad.o > quad.undefined
+    set -- forge/"$target"/debug/build/compiler_builtins/*/out/libcompiler_builtins-*.rlib
+    test "$#" -eq 1
+    nm -gj --defined-only "$1" > forge.providers
+    for helper in __floatuntitf __extenddftf2 __multf3; do
+        rg -q " U $helper$" quad.undefined
+        rg -qx "$helper" forge.providers
+    done
+    cc -no-pie quad.o "$1" -o quad
+    ./quad
+    echo "ok   Forge binary128 product"
+fi

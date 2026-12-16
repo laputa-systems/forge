@@ -208,9 +208,19 @@ fn int_min_max(fx: &mut FunctionCx<'_, '_, '_>, ty: Type, signed: bool) -> (Valu
     (fx.iconst_bits(ty, min), fx.iconst_bits(ty, max))
 }
 
+pub(crate) fn quad_type(tcx: rustc_middle::ty::TyCtxt<'_>) -> Type {
+    if tcx.sess.target.llvm_target == "x86_64-unknown-none-elf"
+        && matches!(&tcx.sess.opts.target_triple, rustc_target::spec::TargetTuple::TargetTuple(t) if t == "x86_64-unknown-none")
+    {
+        Type::I128
+    } else {
+        Type::V128
+    }
+}
+
 /// Binary128 arithmetic and comparisons via compiler-builtins / libgcc.
-/// AAPCS64 and SysV x86-64 pass and return binary128 directly in `q0..q7` / `xmm0..xmm7` (`Type::V128`).
 pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs: CValue<'tcx>, rhs: CValue<'tcx>) -> CValue<'tcx> {
+    let quad = quad_type(fx.tcx);
     let cmp = match op {
         BinOp::Eq => Some(("__eqtf2", IntCC::Eq)),
         BinOp::Ne => Some(("__netf2", IntCC::Ne)),
@@ -228,7 +238,7 @@ pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs
         let cmp_ty = if fx.tcx.sess.target.arch == rustc_target::spec::Arch::AArch64 { Type::I32 } else { Type::I64 };
         let a = lhs.load_scalar(fx);
         let b = rhs.load_scalar(fx);
-        let r = fx.lib_call(name, &[Type::V128, Type::V128], &[cmp_ty], &[a, b])[0];
+        let r = fx.lib_call(name, &[quad, quad], &[cmp_ty], &[a, b])[0];
         let r = if cmp_ty != Type::I32 { fx.bcx.int_cast(r, Type::I32, false) } else { r };
         return CValue::by_val(fx.bcx.icmp_imm(cc, r, 0), fx.layout_of(fx.tcx.types.bool));
     }
@@ -242,7 +252,7 @@ pub(crate) fn quad_binop<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, op: BinOp, lhs
     };
     let a = lhs.load_scalar(fx);
     let b = rhs.load_scalar(fx);
-    let v = fx.lib_call(name, &[Type::V128, Type::V128], &[Type::V128], &[a, b])[0];
+    let v = fx.lib_call(name, &[quad, quad], &[quad], &[a, b])[0];
     CValue::by_val(v, lhs.layout())
 }
 
@@ -345,14 +355,24 @@ fn codegen_ptr_binop<'tcx>(
     }
 }
 
-/// Binary128 conversions via compiler-builtins / libgcc.
-/// On AAPCS64 and SysV x86-64, both binary128 (`Type::V128`) and i128 (`Type::I128`)
-/// are passed and returned directly by value.
-fn quad_cast(fx: &mut FunctionCx<'_, '_, '_>, value: Value, signed: bool, to: Type, to_signed: bool) -> Value {
+pub(crate) fn scalar_cast<'tcx>(
+    fx: &mut FunctionCx<'_, '_, 'tcx>, value: Value, src: Ty<'tcx>, to: Type, dst: Ty<'tcx>,
+) -> Value {
+    let f128 = fx.tcx.types.f128;
+    if src == f128 && dst == f128 {
+        return value;
+    }
+    if src == f128 || dst == f128 {
+        return quad_cast(fx, value, type_sign(src), to, type_sign(dst), dst == f128);
+    }
+    int_or_float_cast(fx, value, type_sign(src), to, type_sign(dst))
+}
+
+fn quad_cast(fx: &mut FunctionCx<'_, '_, '_>, value: Value, signed: bool, to: Type, to_signed: bool, to_quad: bool) -> Value {
+    let quad = quad_type(fx.tcx);
     let from = fx.bcx.ty(value);
-    if to == Type::V128 {
+    if to_quad {
         let (param, name) = match (from, signed) {
-            (Type::V128, _) => return value,
             (Type::F16, _) => (value, "__extendhftf2"),
             (Type::F32, _) => (value, "__extendsftf2"),
             (Type::F64, _) => (value, "__extenddftf2"),
@@ -363,7 +383,7 @@ fn quad_cast(fx: &mut FunctionCx<'_, '_, '_>, value: Value, signed: bool, to: Ty
             (_, true) => (fx.bcx.int_cast(value, Type::I32, true), "__floatsitf"),
             (_, false) => (fx.bcx.int_cast(value, Type::I32, false), "__floatunsitf"),
         };
-        return fx.lib_call(name, &[fx.bcx.ty(param)], &[Type::V128], &[param])[0];
+        return fx.lib_call(name, &[fx.bcx.ty(param)], &[quad], &[param])[0];
     }
     if to.is_float() {
         let name = match to {
@@ -371,7 +391,7 @@ fn quad_cast(fx: &mut FunctionCx<'_, '_, '_>, value: Value, signed: bool, to: Ty
             Type::F32 => "__trunctfsf2",
             _ => "__trunctfdf2",
         };
-        return fx.lib_call(name, &[Type::V128], &[to], &[value])[0];
+        return fx.lib_call(name, &[quad], &[to], &[value])[0];
     }
 
     // Outside the integer range the runtime helper is unspecified. Feed it
@@ -394,8 +414,8 @@ fn quad_cast(fx: &mut FunctionCx<'_, '_, '_>, value: Value, signed: bool, to: Ty
         (_, true) => ("__fixtfsi", Type::I32),
         (_, false) => ("__fixunstfsi", Type::I32),
     };
-    let arg = fx.bitcast_to(safe, Type::V128);
-    let raw = fx.lib_call(name, &[Type::V128], &[carrier], &[arg])[0];
+    let arg = fx.bitcast_to(safe, quad);
+    let raw = fx.lib_call(name, &[quad], &[carrier], &[arg])[0];
     let raw = if to == Type::I128 { fx.bitcast_to(raw, to) } else { fx.bcx.int_cast(raw, to, false) };
     let maximum = u128::MAX >> (128 - exponent);
     let max = fx.iconst_bits(to, maximum);
@@ -417,8 +437,11 @@ pub(crate) fn int_or_float_cast(
     to_signed: bool,
 ) -> Value {
     let from_ty = fx.bcx.ty(from);
+    if from_ty == to {
+        return from;
+    }
     if from_ty == Type::V128 || to == Type::V128 {
-        return quad_cast(fx, from, from_signed, to, to_signed);
+        return quad_cast(fx, from, from_signed, to, to_signed, to == Type::V128);
     }
     if from_ty == Type::F16 && to == Type::I128 {
         let from = fx.bcx.unary(UnaryOp::FPromote, Type::F32, from);
