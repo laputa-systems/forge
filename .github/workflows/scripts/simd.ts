@@ -16,6 +16,7 @@ export function qualify({core}: {core: {info: (line: string) => void}}) {
   core.info(output("sha256sum", release + "/forge", plugin));
   output("diff", "-qr", "upstream/fearless_simd/src", "play/vendor/fearless-simd/src");
   mkdirSync("trace");
+  const failures: unknown[] = [];
   for (const backend of ["llvm", "forge"]) {
     const strict = backend === "forge";
     const env = {
@@ -23,15 +24,19 @@ export function qualify({core}: {core: {info: (line: string) => void}}) {
       CARGO_TARGET_DIR: resolve("out-" + backend),
       FORGE_HOME: resolve("home"),
       FORGE_BACKEND: plugin,
-      FORGE_RUSTC: resolve("producer/.github/workflows/scripts/simd-rustc"),
+      FORGE_RUSTC: resolve("producer/.github/workflows/scripts/rustc"),
       FORGE_CARGO: output("rustup", "which", "cargo"),
       REAL_RUSTC: output("rustup", "which", "rustc"),
     };
     const test = (cwd: string, ...args: string[]) => {
       core.info(backend + " " + cwd);
-      execFileSync(strict ? release + "/forge" : "cargo",
-        ["test", ...(strict ? ["--no-store", "--no-llvm-fallback"] : []),
-         "--locked", "--target", target, ...args], {cwd, env, stdio: "inherit"});
+      try {
+        execFileSync(strict ? release + "/forge" : "cargo",
+          ["test", ...(strict ? ["--no-store", "--no-llvm-fallback"] : []),
+           "--locked", "--target", target, ...args], {cwd, env, stdio: "inherit"});
+      } catch (error) {
+        failures.push(error);
+      }
     };
     test("play/vendor/oxideav-h264", "--features", "nightly", "--release", "--lib", "deblock_simd_witness");
     test("upstream", "--workspace", "--all-features", "--no-fail-fast");
@@ -49,5 +54,6 @@ export function qualify({core}: {core: {info: (line: string) => void}}) {
     links++;
   }
   core.info(links + " strict target link invocations: " + [...seen].sort().join(", "));
+  if (failures.length) throw new AggregateError(failures, "Consumer qualification failed");
   for (const name of ["tests", "fearless_simd", "oxideav_h264"]) assert(seen.has(name), name);
 }
