@@ -38,7 +38,7 @@ export function qualify({core}: {core: {info: (line: string) => void}}) {
         failures.push(error);
       }
     };
-    test("play/vendor/oxideav-h264", "--features", "nightly", "--release", "--lib", "deblock_simd_witness");
+    test("play/vendor/oxideav-h264", "--features", "nightly", "--release", "--lib", "--", "deblock_simd_witness", "luma_and_chroma_match_reference_interpolators");
     test("upstream", "--workspace", "--all-features", "--no-fail-fast");
   }
   const seen = new Set<string>();

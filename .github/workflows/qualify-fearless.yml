@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: joshuarli/play
-          ref: 67538aceb61d8ab63a33d9833dfb7a9a47264082
+          ref: f63fa3fa3714f9d68383673ce87d4e5c294186cf
           persist-credentials: false
           path: play
           sparse-checkout-cone-mode: false
