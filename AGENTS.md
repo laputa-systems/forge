@@ -15,8 +15,9 @@ upstreamable fixes with evidence from real workloads.
 - For compiler changes, require relevant targeted regressions and a real
   no-target-fallback consumer check. Distinguish native platform execution
   from cross-compilation. Keep freestanding x86-64 opt-in and default refusal.
-- LLVM remains the Asterinas default and reference. The exhaustive native
-  compiler-builtins archive is off the critical path. Do not repin consumers
-  as part of refreshing the fork.
+- Forge qualification and integration are on the XSH/Asterinas critical path.
+  Close the required native compiler-builtins archive and consumer gates.
+  LLVM remains the differential/rollback reference and current default until
+  promotion is qualified. Do not repin consumers merely to refresh the fork.
 
 For upstream updates use the [forge-rebase skill](.agents/skills/forge-rebase/SKILL.md).
