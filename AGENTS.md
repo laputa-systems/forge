@@ -20,4 +20,6 @@ upstreamable fixes with evidence from real workloads.
   LLVM remains the differential/rollback reference and current default until
   promotion is qualified. Do not repin consumers merely to refresh the fork.
 
+Active work and its status are in the [roadmap](docs/roadmap.md).
+
 For upstream updates use the [forge-rebase skill](.agents/skills/forge-rebase/SKILL.md).
