@@ -55,9 +55,19 @@ pub fn prelegalize(mut modules: Vec<Module>) -> Result<(Vec<Module>, (usize, usi
     if modules.is_empty() {
         return Err(Error("cannot audit an empty freestanding compiler-builtins archive".into()));
     }
+    let mut providers = BTreeSet::new();
     for m in &modules {
         crate::ir::verify::verify_module(m).map_err(|e| Error(format!("before archive prelegalization: {e}")))?;
+        for d in &m.decls.funcs {
+            if d.linkage.is_definition()
+                && super::soft_float::HELPERS.contains(&d.name.as_str())
+                && !providers.insert(&d.name)
+            {
+                return Err(Error(format!("ambiguous helper dependency {} across compiler-builtins CGUs", d.name)));
+            }
+        }
     }
+    drop(providers);
 
     let refs = modules.iter().collect::<Vec<_>>();
     let before = inspect(&refs, View::Prospective)?;
@@ -183,6 +193,9 @@ fn resolve(
         && let Some(id) = modules[unit].decls.func_by_name(name)
         && modules[unit].decls.func(id).linkage == Linkage::Local
     {
+        if globals.contains_key(name) {
+            return Err(Error(format!("ambiguous helper dependency {name} across compiler-builtins CGUs")));
+        }
         return Ok((unit, id));
     }
     match globals.get(name).map(Vec::as_slice) {
@@ -323,6 +336,20 @@ mod tests {
             let d = out[unit].decls.func(out[unit].decls.func_by_name(name).unwrap());
             assert_eq!(d.linkage, Linkage::Import);
             assert!(d.nounwind);
+        }
+    }
+
+    #[test]
+    fn reject_conflicting_helper_definitions_even_without_a_rewrite() {
+        for linkage in ["local", "export"] {
+            let other = MUL_LEAF.replace("export", linkage).replace("return a", "return b");
+            for caller in [MULTIPLY, ""] {
+                let err = prelegalize(vec![
+                    module(&format!("{caller}{other}"), &["__muldf3"]),
+                    module(MUL_LEAF, &["__muldf3"]),
+                ]).unwrap_err();
+                assert!(err.to_string().contains("ambiguous helper dependency __muldf3"), "{err}");
+            }
         }
     }
 

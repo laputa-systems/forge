@@ -27,7 +27,8 @@ are forced for backtraces. The PIE and +crt-static flags in
 
 ## Replay on x86-64 Linux musl
 
-Install the pinned toolchain with rustc-dev, rust-src and llvm-tools-preview.
+Install the pinned toolchain with rustc-dev, rust-src, llvm-tools-preview
+and the x86_64-unknown-none target for the isolated rustc probe.
 Set ASTERINAS to a Git checkout containing the commit if it is outside
 `$HOME/repos/laputa-systems/asterinas`. Run from the Forge root.
 
@@ -43,11 +44,29 @@ tests/run_x86_none_build_std.sh
 ```
 
 Each run prints its fresh working directory. Inspect `llvm.log`, `forge.log`
-and `units` there. Host build scripts use rustc's default backend. The
-Forge wrapper checks target invocations before executing rustc directly
-with the plugin, clears the LLVM selector and requires all four target
-crates for success. The allocator always fails. This is a cross-link test,
-with no kernel boot or runtime claim.
+and `units` there. Host build scripts use rustc's default backend. With
+incremental builds disabled and the LLVM selector cleared, the wrapper
+requires a fresh Forge object emission record in `units.<crate>.*` for
+each target invocation before recording it. All four crates must appear.
+The allocator always fails. This is a cross-link test with no kernel boot
+or runtime claim.
+
+The isolated `unwind.rs` compiler-builtins crate forces a multiply rewrite
+to its own C ABI definition. The probe requires the relocation to
+`__muldf3`. Removing the audited definition's assignment from
+`!fn_abi.can_unwind` in `base.rs` fails compilation with `nounwind=false`.
+The wrapper must reject both a successful LLVM object and a missing plugin.
+Run `PLUGIN=llvm dash tests/run_x86_none_build_std.sh` and repeat with
+`PLUGIN="$TMPDIR/missing.so"` to check rejection at the script entry point.
+
+For the pinned source and target, `readelf -Ws` on each builtins rlib
+reports `__muldf3` as `WEAK HIDDEN` with LLVM and `WEAK DEFAULT` with
+Forge. Both keep weak binding. The graph rejects duplicate soft-float
+definitions including local shadows. At link time, `owners.awk` matches
+final ELF symbols against the union of both archives' global definitions,
+then checks each live address and owning object in rust-lld's `units.map`
+against the exact Forge rlib path. Rechecking with LLVM as the expected
+owner must fail. This covers the linked fixture only.
 
 ## Results
 
