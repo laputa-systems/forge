@@ -1,0 +1,74 @@
+name: Qualify upstream NEON faddv
+on:
+  push:
+    branches: [dot/qualify-neon-faddv-3f84f0b]
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repository: 0xtlt/forge
+            revision: 3f84f0b8360df85c7c2be9b7c5d9a9a7c6b90c08
+            expected: "3f800000"
+          - repository: laputa-systems/forge
+            revision: a554aa660ad6bab1c5c95e6fc89ab5ec71dd457e
+            expected: "00000000"
+    steps:
+      - name: Replay direct-backend regression
+        shell: bash
+        env:
+          REPOSITORY: ${{ matrix.repository }}
+          REVISION: ${{ matrix.revision }}
+          EXPECTED: ${{ matrix.expected }}
+        run: |
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          cat > Dockerfile <<'DOCKER'
+          # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+          FROM rust@sha256:6757e19ce30d85d3a0bcbdcbdd629812e31e1ccc6e19a996e04a30777df51a8a
+          ARG REPOSITORY=0xtlt/forge
+          ARG REVISION=3f84f0b8360df85c7c2be9b7c5d9a9a7c6b90c08
+          ADD https://codeload.github.com/${REPOSITORY}/tar.gz/${REVISION} /forge.tar.gz
+          WORKDIR /forge
+          SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+          RUN tar xf /forge.tar.gz --strip-components=1 \
+           && CARGO_BUILD_JOBS=4 cargo build --release --locked -p rustc_codegen_forge
+          RUN <<'SH'
+          test "$(uname -m)" = aarch64
+          rustc -Vv
+          cat >/tmp/faddv.rs <<'RS'
+          use std::arch::aarch64::{vaddvq_f32, vld1q_f32};
+          use std::hint::black_box;
+          fn main() {
+              let lanes = black_box([1.0e30_f32, 1.0, -1.0e30, 1.0]);
+              let sum = unsafe { vaddvq_f32(vld1q_f32(lanes.as_ptr())) };
+              println!("{:08x}", sum.to_bits());
+          }
+          RS
+          rustc --edition=2021 -Copt-level=2 /tmp/faddv.rs -o /tmp/llvm
+          CC_aarch64_unknown_linux_gnu=/usr/bin/gcc rustc --edition=2021 -Copt-level=2 \
+            "-Zcodegen-backend=$PWD/target/release/librustc_codegen_forge.so" /tmp/faddv.rs -o /tmp/forge
+          printf "LLVM sum bits: %s\n" "$(/tmp/llvm)"
+          printf "Forge sum bits: %s\n" "$(/tmp/forge)"
+          test "$(/tmp/llvm)" = 00000000
+          test "$(/tmp/forge)" = 00000000
+          SH
+          DOCKER
+          set +e
+          docker build --platform linux/arm64 --no-cache --progress=plain \
+            --build-arg REPOSITORY="$REPOSITORY" --build-arg REVISION="$REVISION" . 2>&1 | tee receipt
+          result=${PIPESTATUS[0]}
+          set -e
+          grep -E '^#[0-9]+ [0-9]+(\.[0-9]+)? LLVM sum bits: 00000000$' receipt
+          grep -E "^#[0-9]+ [0-9]+(\.[0-9]+)? Forge sum bits: $EXPECTED$" receipt
+          if [ "$EXPECTED" = 00000000 ]; then
+            test "$result" -eq 0
+          else
+            test "$result" -ne 0
+          fi
