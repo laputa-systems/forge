@@ -1,0 +1,90 @@
+{
+  "driver_source": {
+    "pin": "e60cae23e7ada35653bbf11056e54f17e031f36d",
+    "driver_blob": "f34aaba410c8bd6bc3b110a94ef5a9189cbc0f7f",
+    "proof_blob": "9c3fc7176ddc4e5ce1f11eeecf8ae1a678d210f4"
+  },
+  "scope": "Three independently repeated frozen action cases in a fresh study path from byte-verified committed capture.sh and capsule.py. Compared each with its own same-path checked Cargo baseline. No portable output or arbitrary-receipt safety claim.",
+  "fixed_receipt_script_bytes_match_git_blobs": true,
+  "worktree_clean_after_all_three": true,
+  "cases": {
+    "base": {
+      "counts": {
+        "rustc": 25,
+        "script": 5,
+        "test": 1
+      },
+      "refused_before_target_mutation": [
+        "lock bytes",
+        "build-script environment",
+        "generated source input",
+        "ignored workspace input",
+        "invalid resolved edge"
+      ],
+      "static_elf_sha256_with_same_path_cargo_oracle": "01ac93227eb61a23ebf5982f14b5682562729c521b1dc3ecd3338a47c9575c73",
+      "test_cases": [
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "r1_replay_body_and_feature_control"
+      ]
+    },
+    "changed": {
+      "counts": {
+        "rustc": 25,
+        "script": 5,
+        "test": 1
+      },
+      "refused_before_target_mutation": [
+        "lock bytes",
+        "build-script environment",
+        "generated source input",
+        "ignored workspace input",
+        "invalid resolved edge"
+      ],
+      "static_elf_sha256_with_same_path_cargo_oracle": "a2f4c90c82eadf9fa0f6ae4f26627120f5cdec12834d27714ce3d5e9004a3bce",
+      "test_cases": [
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "r1_replay_body_and_feature_control"
+      ]
+    },
+    "generated": {
+      "counts": {
+        "rustc": 25,
+        "script": 5,
+        "test": 1
+      },
+      "refused_before_target_mutation": [
+        "lock bytes",
+        "build-script environment",
+        "generated source input",
+        "ignored workspace input",
+        "invalid resolved edge"
+      ],
+      "static_elf_sha256_with_same_path_cargo_oracle": "c56f0634f906d8bcdbcdf172eb89268ed30964d56587fa36f46edac551ed391a",
+      "test_cases": [
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "r1_replay_body_and_feature_control"
+      ]
+    }
+  }
+}
