@@ -1,0 +1,10 @@
+{"pass":"parse_crate","time":0.000357492,"rss_start":34918400,"rss_end":36098048}
+{"pass":"macro_expand_crate","time":0.176178213,"rss_start":40464384,"rss_end":87302144}
+{"pass":"resolve_crate","time":0.07522778,"rss_start":87449600,"rss_end":101449728}
+{"pass":"type_check_crate","time":0.329753659,"rss_start":114331648,"rss_end":168550400}
+{"pass":"MIR_checking","time":0.456663579,"rss_start":168550400,"rss_end":201469952}
+{"pass":"generate_crate_metadata","time":0.550806419,"rss_start":202534912,"rss_end":276328448}
+{"pass":"codegen_to_LLVM_IR","time":0.415768313,"rss_start":276484096,"rss_end":325050368}
+{"pass":"LLVM_passes","time":0.558533231,"rss_start":282255360,"rss_end":259518464}
+{"pass":"link","time":0.008749596,"rss_start":253403136,"rss_end":246579200}
+{"pass":"total","time":2.381632752,"rss_start":24993792,"rss_end":85946368}

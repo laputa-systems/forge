@@ -1,7 +1,10 @@
 # Rust development stack: independent frontend and build-system research
 
-Status: authorized research; not started. Owner direction: 2026-12-18.
-Campaign: `rust-stack-research`. Activation: explicit owner dispatch. Owner: Forge.
+Status: preliminary feasibility complete; no production changes authorized. Owner direction: 2026-12-18.
+See the [measured verdict and recommended architecture](research/rust-stack-preliminary-verdict.md).
+Retain rustc and Cargo in production; locked real executor replay succeeded in a bounded
+LLVM experiment, but the typed executor and independent frontend gates are not met.
+Campaign: `rust-stack-research`. Activation: owner-dispatched preliminary research, 2026-12-18. Owner: Forge.
 This is separate from [forge-critical-path](roadmap.md), not a prerequisite for it.
 Read [charter.md](charter.md), [architecture.md](architecture.md), AGENTS.md and the
 [Fleet Creed](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md).

@@ -1,0 +1,16 @@
+[package]
+name = "rust-stack-fixture"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+
+[workspace]
+members = ["leaf", "make-number"]
+resolver = "3"
+
+[dependencies]
+leaf = { path = "leaf", features = ["target"] }
+make-number = { path = "make-number" }
+
+[build-dependencies]
+leaf = { path = "leaf", features = ["host"] }

@@ -1,0 +1,151 @@
+[
+  {
+    "role": "rustc",
+    "package": "proc-macro2",
+    "target": false
+  },
+  {
+    "role": "script",
+    "package": "proc-macro2",
+    "stdout_sha256": "6fb9b93018b48c773e7da2fd981ecd249289527845798c9f0e1658678696ec24",
+    "generated_files": {}
+  },
+  {
+    "role": "rustc",
+    "package": "quote",
+    "target": false
+  },
+  {
+    "role": "rustc",
+    "package": "unicode-ident",
+    "target": false
+  },
+  {
+    "role": "rustc",
+    "package": "proc-macro2",
+    "target": false
+  },
+  {
+    "role": "script",
+    "package": "quote",
+    "stdout_sha256": "e18aa0a6d8bc038d8be01c064d207eaefa1412edd991b27eb123b0664c53fecc",
+    "generated_files": {}
+  },
+  {
+    "role": "rustc",
+    "package": "quote",
+    "target": false
+  },
+  {
+    "role": "rustc",
+    "package": "deser-core",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "syn",
+    "target": false
+  },
+  {
+    "role": "rustc",
+    "package": "deser-derive",
+    "target": false
+  },
+  {
+    "role": "rustc",
+    "package": "zmij",
+    "target": false
+  },
+  {
+    "role": "rustc",
+    "package": "libc",
+    "target": false
+  },
+  {
+    "role": "script",
+    "package": "libc",
+    "stdout_sha256": "425a12207c5bfe7c3d4ba249841d7da1f5ca9b4a4dbf8e4eefe52ec4ee6f398f",
+    "generated_files": {}
+  },
+  {
+    "role": "script",
+    "package": "zmij",
+    "stdout_sha256": "c0b8aa6f3fd9897b28fc79459a2eee7a119105af18f0e05bc79bb3f1ea0ad94e",
+    "generated_files": {}
+  },
+  {
+    "role": "rustc",
+    "package": "deser",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "equivalent",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "hashbrown",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "indexmap",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "zmij",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "libc",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "simdutf8",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "itoa",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "deser-json",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "kache-core",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "deser-value",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "kache-format",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "rustc-hash",
+    "target": true
+  },
+  {
+    "role": "rustc",
+    "package": "kache-protocol",
+    "target": true
+  },
+  {
+    "role": "test",
+    "cases": 8,
+    "artifact_sha256": "0a69eeb73812dd795fd3c4567d64b93e65911eb726fb5583d0ef6ccfe4b2ed1f"
+  }
+]
