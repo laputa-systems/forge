@@ -1,0 +1,92 @@
+{
+  "changed-generated": {
+    "elf_sha256": "ecba5a6a67774d01684e4608ddff2dd963acdf9efdba1fc7580c0e0643832354",
+    "event_outcomes": {
+      "local_hit": 28,
+      "miss": 2,
+      "passthrough": 4
+    },
+    "fixture_value": 47,
+    "generated_sha256": "3013833a2c83e9d27c8577f476c0c1f915dfffbcdcb2a385807886d22157faaf",
+    "native_test_names": [
+      "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+      "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+      "execution::tests::handoff_states_have_distinct_wire_messages",
+      "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+      "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+      "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+      "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+      "execution::unix::tests::control_frames_allow_eight_mebibytes",
+      "r1_replay_body_and_feature_control"
+    ],
+    "selected_miss_units": {
+      "build_script_run": 1,
+      "kache_protocol": 1
+    }
+  },
+  "plain-generated": {
+    "elf_sha256": "ba986ce6909ab398427add76431da9aa21e80e427272bce56eb6eece6fe8bef4",
+    "event_outcomes": {},
+    "fixture_value": 47,
+    "generated_sha256": "3013833a2c83e9d27c8577f476c0c1f915dfffbcdcb2a385807886d22157faaf",
+    "native_test_names": [
+      "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+      "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+      "execution::tests::handoff_states_have_distinct_wire_messages",
+      "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+      "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+      "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+      "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+      "execution::unix::tests::control_frames_allow_eight_mebibytes",
+      "r1_replay_body_and_feature_control"
+    ],
+    "selected_miss_units": {}
+  },
+  "restore": {
+    "elf_sha256": "8c444cfbf4c91ead6d5370b4a6b2cc3267efae66f078d2eef330d063514a8c30",
+    "event_outcomes": {
+      "local_hit": 30,
+      "passthrough": 4
+    },
+    "fixture_value": 43,
+    "generated_sha256": "3f292fa08e96c948ce77920f1a45e83342efe6228a880d31863531b92b574c1d",
+    "native_test_names": [
+      "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+      "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+      "execution::tests::handoff_states_have_distinct_wire_messages",
+      "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+      "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+      "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+      "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+      "execution::unix::tests::control_frames_allow_eight_mebibytes",
+      "r1_replay_body_and_feature_control"
+    ],
+    "selected_miss_units": {}
+  },
+  "seed": {
+    "elf_sha256": "8c444cfbf4c91ead6d5370b4a6b2cc3267efae66f078d2eef330d063514a8c30",
+    "event_outcomes": {
+      "local_hit": 27,
+      "miss": 3,
+      "passthrough": 4
+    },
+    "fixture_value": 43,
+    "generated_sha256": "3f292fa08e96c948ce77920f1a45e83342efe6228a880d31863531b92b574c1d",
+    "native_test_names": [
+      "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+      "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+      "execution::tests::handoff_states_have_distinct_wire_messages",
+      "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+      "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+      "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+      "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+      "execution::unix::tests::control_frames_allow_eight_mebibytes",
+      "r1_replay_body_and_feature_control"
+    ],
+    "selected_miss_units": {
+      "build_script_build": 1,
+      "build_script_run": 1,
+      "kache_protocol": 1
+    }
+  }
+}
