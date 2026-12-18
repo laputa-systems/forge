@@ -32,11 +32,28 @@ The harness pins guest CPUs 0–3, uses an independent timeout and blocking wait
 
 ## Real static-musl replay and tool checks
 
-Create a detached Kache worktree at W/capsule/kache pinned as above, a private W/capsule/home, and access to the verified tool and prefetched registry as W/capsule/tool and W/capsule/cargo-home. Run capture.sh for base, changed then generated. This deliberately captures a trusted single slice with pinned Cargo first; the replay is same-path with empty outputs, not a general replay API. Do not accept receipts from outside that private experiment.
+Create an isolated detached Kache worktree and new scratch roots, using the exact source and lock above. For example, after the required compiler/registry prefetch using the repository's mirror config:
+
+```sh
+mkdir -p "$W/capsule/home"
+git -C "$W/kache" worktree add --detach "$W/capsule/kache" 9fdff05299498b03ac3aa608e1f20c5d23a52cb0
+ln -s "$W/tool" "$W/capsule/tool"
+ln -s "$W/cargo-home" "$W/capsule/cargo-home"
+for case in base changed generated; do
+    bash "$R/capture.sh" "$W/capsule" "$W/capsule-results" "$case"
+done
+```
+
+This deliberately captures a trusted single slice with pinned Cargo first. It
+executes actual locked build scripts/proc macros and can replace the
+destination target inside that scratch tree; it is **not an OS sandbox** or
+general replay API. Use a credential-free disposable copy, no arbitrary
+external command logs, and no source/targets already used by a developer.
+If preparation is interrupted, inspect the private worktree before retrying.
 
 For the typed Buildlib projection, put the exact [check_graph.xsh](https://github.com/laputa-systems/buildlib/blob/7f25666945e7d7f83dc94fe9d17e696d99e994ba/src/buildlib/xsh/check_graph.xsh) beside preview-buildlib-graph.xsh in graph/. Its Git blob must be 71e2ca3728c83f7b27f7cc486d0518fb391696ba. graph-probe.sh verifies the owned prebuilt XSH SHA and tests three real closed plans plus two malformed graph refusals. Full-completion waves do not reproduce metadata pipelining.
 
-cache-pilot.sh uses the exact prebuilt Kache CLI and engine under an isolated socket and store; it does not install or configure Kache globally. Bank native results and wrapper counters separately. mitts.sh uses the verified upstream executable and offline, distinct test target trees; no package replacement or donor intake is implied.
+cache-pilot.sh uses the exact prebuilt Kache CLI and engine under an isolated socket and store; it does not install or configure Kache globally. Keep native outcomes and wrapper counters separate. mitts.sh uses the verified upstream executable and offline, distinct test target trees; no package replacement or donor import is implied. Run the mirror-compatibility test only in a disposable, credential-free, network-denied environment: the tested donor attempted its sparse registry's config.json even with the offline flags. Do not enable network on that donor command to make its offline comparison pass. For the positive vendored fixture, ordinary Cargo acquires locked archives first, then both test commands run offline against the same local checksummed sources.
 
 
 ## Larger scoped workloads and cohort admission
