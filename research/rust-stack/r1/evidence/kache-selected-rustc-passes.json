@@ -1,0 +1,538 @@
+{
+  "incremental": {
+    "base": {
+      "events": 2752,
+      "outer_run": {
+        "allowed_cpus_before": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "command_end_monotonic_ns": 2045599874422,
+        "command_start_monotonic_ns": 2044629925617,
+        "end_utc": "2026-12-18T09:54:45Z",
+        "exit_code": 0,
+        "guest_load_after": [
+          0.1572265625,
+          0.9052734375,
+          1.0556640625
+        ],
+        "guest_load_before": [
+          0.1572265625,
+          0.9052734375,
+          1.0556640625
+        ],
+        "largest_waited_child_rss_kib": 208892,
+        "lowest_guest_memavailable_bytes": 7053004800,
+        "peak_sampled_group_rss_bytes": 292196352,
+        "peak_sampled_process": {
+          "comm": "rustc",
+          "rss_bytes": 206934016
+        },
+        "peak_visible_processes": 5,
+        "period_seconds": 0.1,
+        "pin_cpus": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "samples": 10,
+        "system_cpu_s": 0.37305,
+        "timeout": false,
+        "user_cpu_s": 0.607344,
+        "wall_ns": 969948805
+      },
+      "selected_present_passes": [
+        {
+          "pass": "parse_crate",
+          "rss_end": 36470784,
+          "rss_start": 35008512,
+          "time": 0.000574974
+        },
+        {
+          "pass": "macro_expand_crate",
+          "rss_end": 112963584,
+          "rss_start": 62083072,
+          "time": 0.170636299
+        },
+        {
+          "pass": "resolve_crate",
+          "rss_end": 129798144,
+          "rss_start": 113963008,
+          "time": 0.037159103
+        },
+        {
+          "pass": "coherence_checking",
+          "rss_end": 156712960,
+          "rss_start": 145915904,
+          "time": 0.011667751
+        },
+        {
+          "pass": "type_check_crate",
+          "rss_end": 171286528,
+          "rss_start": 145850368,
+          "time": 0.025212198
+        },
+        {
+          "pass": "MIR_checking",
+          "rss_end": 173924352,
+          "rss_start": 171286528,
+          "time": 0.009319873
+        },
+        {
+          "pass": "monomorphization_collector_graph_walk",
+          "rss_end": 197881856,
+          "rss_start": 191668224,
+          "time": 0.018427111
+        },
+        {
+          "pass": "codegen_crate",
+          "rss_end": 211738624,
+          "rss_start": 191258624,
+          "time": 0.054928799
+        },
+        {
+          "pass": "LLVM_passes",
+          "rss_end": 211746816,
+          "rss_start": 202592256,
+          "time": 0.020506594
+        },
+        {
+          "pass": "incr_comp_serialize_result_cache",
+          "rss_end": 213123072,
+          "rss_start": 210038784,
+          "time": 0.031978178
+        },
+        {
+          "pass": "serialize_dep_graph",
+          "rss_end": 213123072,
+          "rss_start": 213331968,
+          "time": 0.045401467
+        },
+        {
+          "pass": "run_linker",
+          "rss_end": 176799744,
+          "rss_start": 176783360,
+          "time": 0.272660981
+        },
+        {
+          "pass": "link",
+          "rss_end": 176807936,
+          "rss_start": 175923200,
+          "time": 0.275186622
+        },
+        {
+          "pass": "total",
+          "rss_end": 86540288,
+          "rss_start": 24993792,
+          "time": 0.856592953
+        }
+      ]
+    },
+    "body": {
+      "events": 2752,
+      "outer_run": {
+        "allowed_cpus_before": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "command_end_monotonic_ns": 2046574651811,
+        "command_start_monotonic_ns": 2045644691476,
+        "end_utc": "2026-12-18T09:54:46Z",
+        "exit_code": 0,
+        "guest_load_after": [
+          0.1572265625,
+          0.9052734375,
+          1.0556640625
+        ],
+        "guest_load_before": [
+          0.1572265625,
+          0.9052734375,
+          1.0556640625
+        ],
+        "largest_waited_child_rss_kib": 207908,
+        "lowest_guest_memavailable_bytes": 7027425280,
+        "peak_sampled_group_rss_bytes": 278396928,
+        "peak_sampled_process": {
+          "comm": "rustc",
+          "rss_bytes": 199020544
+        },
+        "peak_visible_processes": 5,
+        "period_seconds": 0.1,
+        "pin_cpus": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "samples": 10,
+        "system_cpu_s": 0.352031,
+        "timeout": false,
+        "user_cpu_s": 0.5949099999999999,
+        "wall_ns": 929960335
+      },
+      "selected_present_passes": [
+        {
+          "pass": "parse_crate",
+          "rss_end": 36540416,
+          "rss_start": 35012608,
+          "time": 0.000643686
+        },
+        {
+          "pass": "macro_expand_crate",
+          "rss_end": 112844800,
+          "rss_start": 61972480,
+          "time": 0.166292392
+        },
+        {
+          "pass": "resolve_crate",
+          "rss_end": 129724416,
+          "rss_start": 113844224,
+          "time": 0.034753752
+        },
+        {
+          "pass": "coherence_checking",
+          "rss_end": 156545024,
+          "rss_start": 145969152,
+          "time": 0.024214888
+        },
+        {
+          "pass": "type_check_crate",
+          "rss_end": 171229184,
+          "rss_start": 145903616,
+          "time": 0.05590614
+        },
+        {
+          "pass": "MIR_checking",
+          "rss_end": 173985792,
+          "rss_start": 171229184,
+          "time": 0.021118789
+        },
+        {
+          "pass": "monomorphization_collector_graph_walk",
+          "rss_end": 196829184,
+          "rss_start": 190410752,
+          "time": 0.020792604
+        },
+        {
+          "pass": "codegen_crate",
+          "rss_end": 210853888,
+          "rss_start": 189444096,
+          "time": 0.063726527
+        },
+        {
+          "pass": "LLVM_passes",
+          "rss_end": 210845696,
+          "rss_start": 201728000,
+          "time": 0.020256468
+        },
+        {
+          "pass": "incr_comp_serialize_result_cache",
+          "rss_end": 212377600,
+          "rss_start": 209305600,
+          "time": 0.032234891
+        },
+        {
+          "pass": "serialize_dep_graph",
+          "rss_end": 212377600,
+          "rss_start": 212414464,
+          "time": 0.045900919
+        },
+        {
+          "pass": "run_linker",
+          "rss_end": 175714304,
+          "rss_start": 175697920,
+          "time": 0.22620768
+        },
+        {
+          "pass": "link",
+          "rss_end": 175722496,
+          "rss_start": 174833664,
+          "time": 0.228809766
+        },
+        {
+          "pass": "total",
+          "rss_end": 86380544,
+          "rss_start": 24997888,
+          "time": 0.879277062
+        }
+      ]
+    }
+  },
+  "nonincremental": {
+    "base": {
+      "events": 2742,
+      "outer_run": {
+        "allowed_cpus_before": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "command_end_monotonic_ns": 2042402404607,
+        "command_start_monotonic_ns": 2040092224299,
+        "end_utc": "2026-12-18T09:54:42Z",
+        "exit_code": 0,
+        "guest_load_after": [
+          0.1572265625,
+          0.9052734375,
+          1.0556640625
+        ],
+        "guest_load_before": [
+          0.08349609375,
+          0.9033203125,
+          1.05615234375
+        ],
+        "largest_waited_child_rss_kib": 247892,
+        "lowest_guest_memavailable_bytes": 7143669760,
+        "peak_sampled_group_rss_bytes": 306085888,
+        "peak_sampled_process": {
+          "comm": "rustc",
+          "rss_bytes": 248385536
+        },
+        "peak_visible_processes": 5,
+        "period_seconds": 0.1,
+        "pin_cpus": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "samples": 23,
+        "system_cpu_s": 0.88957,
+        "timeout": false,
+        "user_cpu_s": 1.523722,
+        "wall_ns": 2310180308
+      },
+      "selected_present_passes": [
+        {
+          "pass": "parse_crate",
+          "rss_end": 36466688,
+          "rss_start": 35004416,
+          "time": 0.000380395
+        },
+        {
+          "pass": "macro_expand_crate",
+          "rss_end": 90828800,
+          "rss_start": 40820736,
+          "time": 0.288087304
+        },
+        {
+          "pass": "resolve_crate",
+          "rss_end": 107175936,
+          "rss_start": 91885568,
+          "time": 0.06011229
+        },
+        {
+          "pass": "coherence_checking",
+          "rss_end": 139358208,
+          "rss_start": 120205312,
+          "time": 0.065708191
+        },
+        {
+          "pass": "type_check_crate",
+          "rss_end": 181022720,
+          "rss_start": 120139776,
+          "time": 0.442389826
+        },
+        {
+          "pass": "MIR_checking",
+          "rss_end": 210296832,
+          "rss_start": 181022720,
+          "time": 0.527746095
+        },
+        {
+          "pass": "monomorphization_collector_graph_walk",
+          "rss_end": 229941248,
+          "rss_start": 211845120,
+          "time": 0.081157988
+        },
+        {
+          "pass": "codegen_crate",
+          "rss_end": 253190144,
+          "rss_start": 211656704,
+          "time": 0.183621231
+        },
+        {
+          "pass": "serialize_dep_graph",
+          "rss_end": 250392576,
+          "rss_start": 250392576,
+          "time": 0.000012208
+        },
+        {
+          "pass": "LLVM_passes",
+          "rss_end": 207577088,
+          "rss_start": 236601344,
+          "time": 0.091290844
+        },
+        {
+          "pass": "run_linker",
+          "rss_end": 204546048,
+          "rss_start": 204529664,
+          "time": 0.413203125
+        },
+        {
+          "pass": "link",
+          "rss_end": 202440704,
+          "rss_start": 203546624,
+          "time": 0.415069586
+        },
+        {
+          "pass": "total",
+          "rss_end": 88035328,
+          "rss_start": 24997888,
+          "time": 2.137661867
+        }
+      ]
+    },
+    "body": {
+      "events": 2742,
+      "outer_run": {
+        "allowed_cpus_before": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "command_end_monotonic_ns": 2044401516160,
+        "command_start_monotonic_ns": 2042446436874,
+        "end_utc": "2026-12-18T09:54:44Z",
+        "exit_code": 0,
+        "guest_load_after": [
+          0.1572265625,
+          0.9052734375,
+          1.0556640625
+        ],
+        "guest_load_before": [
+          0.1572265625,
+          0.9052734375,
+          1.0556640625
+        ],
+        "largest_waited_child_rss_kib": 247596,
+        "lowest_guest_memavailable_bytes": 7064760320,
+        "peak_sampled_group_rss_bytes": 306241536,
+        "peak_sampled_process": {
+          "comm": "rustc",
+          "rss_bytes": 251416576
+        },
+        "peak_visible_processes": 5,
+        "period_seconds": 0.1,
+        "pin_cpus": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "samples": 20,
+        "system_cpu_s": 0.6109439999999999,
+        "timeout": false,
+        "user_cpu_s": 1.465431,
+        "wall_ns": 1955079286
+      },
+      "selected_present_passes": [
+        {
+          "pass": "parse_crate",
+          "rss_end": 36532224,
+          "rss_start": 35004416,
+          "time": 0.000380695
+        },
+        {
+          "pass": "macro_expand_crate",
+          "rss_end": 90836992,
+          "rss_start": 40894464,
+          "time": 0.17034433
+        },
+        {
+          "pass": "resolve_crate",
+          "rss_end": 107126784,
+          "rss_start": 91893760,
+          "time": 0.03574289
+        },
+        {
+          "pass": "coherence_checking",
+          "rss_end": 139296768,
+          "rss_start": 120164352,
+          "time": 0.051022426
+        },
+        {
+          "pass": "type_check_crate",
+          "rss_end": 180973568,
+          "rss_start": 120098816,
+          "time": 0.335325285
+        },
+        {
+          "pass": "MIR_checking",
+          "rss_end": 210214912,
+          "rss_start": 180973568,
+          "time": 0.56569646
+        },
+        {
+          "pass": "monomorphization_collector_graph_walk",
+          "rss_end": 229822464,
+          "rss_start": 211709952,
+          "time": 0.095454122
+        },
+        {
+          "pass": "codegen_crate",
+          "rss_end": 248418304,
+          "rss_start": 211517440,
+          "time": 0.220529427
+        },
+        {
+          "pass": "serialize_dep_graph",
+          "rss_end": 249524224,
+          "rss_start": 249516032,
+          "time": 0.000015012
+        },
+        {
+          "pass": "LLVM_passes",
+          "rss_end": 207507456,
+          "rss_start": 236548096,
+          "time": 0.118853539
+        },
+        {
+          "pass": "run_linker",
+          "rss_end": 204500992,
+          "rss_start": 204484608,
+          "time": 0.378433185
+        },
+        {
+          "pass": "link",
+          "rss_end": 204365824,
+          "rss_start": 203501568,
+          "time": 0.379659966
+        },
+        {
+          "pass": "total",
+          "rss_end": 88100864,
+          "rss_start": 24997888,
+          "time": 1.898033713
+        }
+      ]
+    }
+  }
+}
