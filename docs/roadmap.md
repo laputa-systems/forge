@@ -84,3 +84,13 @@ Slices 1–4 can run in parallel. Slice 5 waits for 3 and 4; slice 6 waits for 1
   `SHA256SUMS` are added to the same release when the macOS build finishes.
 - Windows is opt-in and experimental. Forge tests do not run on macOS hosts beyond the
   Darwin release build and package.
+
+## Separate research campaign: future Rust development stack
+
+Owner authorized 2026-12-18. **Not started; manually activated.** See the full
+[rust-stack-research campaign](rust-stack-research.md) for the pinned donor set,
+parallel spikes, correctness and performance contracts, and decision gates. Evaluate
+independent Rust semantic frontends (RA/rustd and Blaze), Cargo-free Buildlib
+orchestration, and item-granular reuse against the existing rustc + Forge baseline.
+This is strategic research, not a dependency of slices 1–6 or authorization to
+change production compilers, consumer pins, or release machinery.
