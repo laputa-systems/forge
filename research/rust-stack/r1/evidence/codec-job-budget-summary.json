@@ -1,0 +1,34 @@
+{
+  "job_budget_cold": {
+    "n": 1,
+    "j2Ms": 17033.342,
+    "j4Ms": 9779.62,
+    "j4OverJ2": [
+      0.5741,
+      0.5741,
+      0.5741
+    ],
+    "j4Faster": 1,
+    "j2CPU": 32.173,
+    "j4CPU": 31.88,
+    "j2PeakMiB": 404.137,
+    "j4PeakMiB": 718.355,
+    "shapeSame": 1
+  },
+  "job_budget_body": {
+    "n": 10,
+    "j2Ms": 646.03,
+    "j4Ms": 707.981,
+    "j4OverJ2": [
+      0.8298,
+      1.0592,
+      1.4852
+    ],
+    "j4Faster": 3,
+    "j2CPU": 0.949,
+    "j4CPU": 1.186,
+    "j2PeakMiB": 319.787,
+    "j4PeakMiB": 436.375,
+    "shapeSame": 10
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "different-path-B": {
+    "absolute_worktree_path": 0,
+    "local_registry_prefix": 0,
+    "normalized_registry_prefix": 82
+  },
+  "different-path-body-B": {
+    "absolute_worktree_path": 0,
+    "local_registry_prefix": 0,
+    "normalized_registry_prefix": 82
+  },
+  "oracle-base": {
+    "absolute_worktree_path": 0,
+    "local_registry_prefix": 82,
+    "normalized_registry_prefix": 0
+  },
+  "oracle-body": {
+    "absolute_worktree_path": 0,
+    "local_registry_prefix": 82,
+    "normalized_registry_prefix": 0
+  }
+}
