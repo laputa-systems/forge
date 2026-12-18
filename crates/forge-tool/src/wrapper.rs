@@ -3059,10 +3059,15 @@ fn is_name_byte(byte: u8) -> bool {
 
 /// Can an absolute path start right after `before`? Not in the middle of a
 /// longer path (`/home/u` + `/work`, or `src` + `/work`). A `\n` escape or the
-/// end of a color (`\u001b[0m`) in JSON ends a path like any other byte.
+/// end of a color (`\u001b[0m`) in JSON ends a path like any other byte, and
+/// so does an option the path is joined to (`-L/work/target`).
 fn path_starts_after(before: &[u8]) -> bool {
     let Some((&last, rest)) = before.split_last() else { return true };
     if !is_name_byte(last) {
+        return true;
+    }
+    let word = before.len() - before.iter().rev().take_while(|b| is_name_byte(**b)).count();
+    if before[word] == b'-' {
         return true;
     }
     match last {
@@ -11334,6 +11339,9 @@ mod tests {
             b"a\\n/work/src/lib.rs",
             b"\\u001b[0m/work/src/lib.rs",
             b"//work/src",
+            b"-L/work/target/debug/deps",
+            b"cc -I/work/include -c x.c",
+            b"-Wl,-rpath,/work/lib",
             // A name that is not the root's does not hide the root.
             b"/work_list.rs /work/src/lib.rs",
             b"/workflows /work",
