@@ -80,6 +80,7 @@ Slices 1–4 can run in parallel. Slice 5 waits for 3 and 4; slice 6 waits for 1
 ## Decisions
 
 - Before dispatching release automation, the owner confirms the connected sentry runner
-  and its trust path. The publisher needs all three host builds, including Darwin.
+  and its trust path. The Linux archives publish as soon as they are built; the Darwin archive and the refreshed
+  `SHA256SUMS` are added to the same release when the macOS build finishes.
 - Windows is opt-in and experimental. Forge tests do not run on macOS hosts beyond the
   Darwin release build and package.

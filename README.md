@@ -15,7 +15,7 @@ Forge is a code generation backend for `rustc`, written in Rust, plus a `forge` 
 
 ## Install
 
-The fleet installs Forge from the archives this repository publishes for [`laputa-systems/buildlib`](https://github.com/laputa-systems/buildlib): `forge` and its backend for `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin`. [`setup/`](setup/README.md) is the CI action that installs one. To build it yourself, see below.
+The fleet installs Forge from the archives this repository publishes for [`laputa-systems/buildlib`](https://github.com/laputa-systems/buildlib): `forge` and its backend for `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin`. Each `main` commit whose `CI` run passed is released automatically as a `release-<sha>` pre-release. The Linux archives publish first; the Darwin archive and the completed `SHA256SUMS` follow on the same release, so pin a release with `buildlib tools lock forge release-<sha>` only once its `SHA256SUMS` lists all three targets. [`setup/`](setup/README.md) is the CI action that installs one. To build it yourself, see below.
 
 ### From source
 

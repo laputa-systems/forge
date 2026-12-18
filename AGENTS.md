@@ -20,6 +20,20 @@ upstreamable fixes with evidence from real workloads.
   LLVM remains the differential/rollback reference and current default until
   promotion is qualified. Do not repin consumers merely to refresh the fork.
 
+## Releasing
+
+A green `CI` run on a `main` push releases that exact commit as `release-<sha>` through
+`.github/workflows/buildlib-release.yml`, even after `main` has moved on. Buildlib's `release-gate`
+decides: `.github/workflows/ci.yml` must have passed on the commit and the tag must be free. The builds
+take up to two hours, so the workflow runs one release at a time and keeps only the newest waiting run;
+a commit superseded while it waits is not released. The Linux archives, their manifests and
+`SHA256SUMS` publish first. A later job adds the Darwin archive and manifest and refreshes
+`SHA256SUMS` on the same release; until it finishes, the release has no Darwin asset, and a Darwin
+failure leaves the Linux release in place. Rerun the failed jobs of that run to add the Darwin archive.
+`gh workflow run buildlib-release.yml` on `main` is the exception path for the head of `main` when its
+release did not start automatically; it needs the same passing `CI` run and every other run of that commit
+passing too. Do not tag releases by hand.
+
 Active work and its status are in the [roadmap](docs/roadmap.md).
 
 For upstream updates use the [forge-rebase skill](.agents/skills/forge-rebase/SKILL.md).
