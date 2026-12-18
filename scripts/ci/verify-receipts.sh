@@ -65,7 +65,9 @@ for target in "$@"; do
             bad=1
         fi
     done
-    echo "verify-receipts.sh: $target: $(wc -l <"$work/expected.sorted" | tr -d ' ') checks expected, $(wc -l <"$work/actual.sorted" | tr -d ' ') passed"
+    expected_count=$(wc -l <"$work/expected.sorted")
+    actual_count=$(wc -l <"$work/actual.sorted")
+    echo "verify-receipts.sh: $target: $((expected_count)) checks expected, $((actual_count)) passed"
 done
 if [ "$bad" != 0 ]; then
     exit 1

@@ -56,8 +56,8 @@ mkdir -p "$RUNNER_TEMP"
 expect_ok "check.sh records a passing check" "$ROOT/scripts/ci/check.sh" first -- true
 expect_fail "check.sh passes the failing status on" "$ROOT/scripts/ci/check.sh" second -- false
 expect_fail "check.sh needs a command" "$ROOT/scripts/ci/check.sh" third
-[ "$(cat "$RUNNER_TEMP/receipt/job-x86_64-unknown-linux-gnu.txt")" = "x86_64-unknown-linux-gnu first" ] ||
-    die "the receipt holds exactly the passing check"
+recorded=$(cat "$RUNNER_TEMP/receipt/job-x86_64-unknown-linux-gnu.txt")
+[ "$recorded" = "x86_64-unknown-linux-gnu first" ] || die "the receipt holds exactly the passing check"
 note "check.sh leaves no receipt for a failing check"
 
 checks=$work/checks.txt
@@ -119,7 +119,8 @@ done
 rm -rf "$RUNNER_TEMP/receipt"
 plugin_scripts() { (cd "$repo" && RAN="$work/ran" CI_TARGET=x86_64-unknown-linux-gnu FORGE_TOOLCHAIN=t scripts/ci/plugin-scripts.sh x86_64 x86_64-unknown-linux-gnu /plugin.so); }
 expect_ok "plugin-scripts runs this arch's scripts" plugin_scripts
-[ "$(cat "$work/ran")" = "run_a.sh 
+ran=$(cat "$work/ran")
+[ "$ran" = "run_a.sh 
 run_b.sh x86_64-unknown-linux-gnu" ] || die "plugin-scripts ran exactly run_a (without TARGET) and run_b"
 note "plugin-scripts skips the other arch and passes TARGET only where listed"
 printf '#!/bin/sh\nexit 1\n' >"$repo/tests/run_a.sh"
@@ -179,7 +180,8 @@ expect_fail "verify-archives rejects a manifest that renames its archive" verify
 
 fresh
 expect_ok "sha256sums writes and checks SHA256SUMS" "$ROOT/scripts/release/sha256sums.sh" "$work/dist"
-[ "$(wc -l <"$work/dist/SHA256SUMS" | tr -d ' ')" = 4 ] || die "SHA256SUMS lists the four files"
+sum_lines=$(wc -l <"$work/dist/SHA256SUMS")
+[ "$((sum_lines))" = 4 ] || die "SHA256SUMS lists the four files"
 expect_ok "verify-archives ignores SHA256SUMS" verify_dist
 note "SHA256SUMS lists the archives and manifests"
 
@@ -219,8 +221,10 @@ artifacts false >"$fixtures/artifacts-7.json"
 ci_run() { PATH="$bin:$PATH" REPOSITORY=o/r SHA="$rev" DEFAULT_BRANCH=main RUN_ID="${1:-}" "$ROOT/scripts/release/ci-run.sh" "$x86" "$arm"; }
 
 expect_ok "ci-run accepts the run that triggered the release" ci_run 7
-[ "$(cat "$work/out")" = 7 ] || die "ci-run prints the run id"
-printf '{"workflow_runs": [%s, %s]}\n' "$(run_json 5 success push "$rev" main o/r .github/workflows/ci.yml)" "$good" >"$fixtures/runs.json"
+printed=$(cat "$work/out")
+[ "$printed" = 7 ] || die "ci-run prints the run id"
+older=$(run_json 5 success push "$rev" main o/r .github/workflows/ci.yml)
+printf '{"workflow_runs": [%s, %s]}\n' "$older" "$good" >"$fixtures/runs.json"
 expect_ok "ci-run finds the green run for a commit when dispatched" ci_run
 note "ci-run names the newest green run"
 run_json 7 failure push "$rev" main o/r .github/workflows/ci.yml >"$fixtures/run-7.json"

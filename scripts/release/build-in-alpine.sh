@@ -31,8 +31,11 @@ status=0
 docker run --rm "$@" "$image" \
     sh -c 'cp -R /checkout /src && sh /src/scripts/release/buildlib.sh "$1" /out' sh "$target" || status=$?
 # The container wrote as root: hand the files back, so the runner can cache and upload them.
-sudo chown -R "$(id -u):$(id -g)" "$out"
+uid=$(id -u)
+gid=$(id -g)
+owner=$uid:$gid
+sudo chown -R "$owner" "$out"
 if [ -n "$rustup_dir" ]; then
-    sudo chown -R "$(id -u):$(id -g)" "$rustup_dir"
+    sudo chown -R "$owner" "$rustup_dir"
 fi
 exit "$status"

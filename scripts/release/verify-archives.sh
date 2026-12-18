@@ -82,5 +82,6 @@ for target in $targets; do
     (cd "$work/$target/$name" && sha256sum -c "$work/$target.sums" >/dev/null) || fail "$target: a file's hash differs from the manifest's"
 done
 LC_ALL=C sort -u "$work/versions" >"$work/versions.unique"
-[ "$(wc -l <"$work/versions.unique" | tr -d ' ')" = 1 ] || fail "the targets disagree on the version"
+version_count=$(wc -l <"$work/versions.unique")
+[ "$((version_count))" = 1 ] || fail "the targets disagree on the version"
 echo "verify-archives.sh: $targets verified for $sha"

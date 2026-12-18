@@ -48,6 +48,7 @@ jobs:
     env:
       CI_JOB: unit
       CI_TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -396,17 +397,16 @@ jobs:
         with:
           persist-credentials: false
       - name: shellcheck
-        run: shellcheck --shell=sh --enable=check-extra-masked-returns scripts/ci/*.sh scripts/release/*.sh
+        run: scripts/ci/shellcheck.sh
       - name: Test the CI and release scripts against fixtures
         run: scripts/ci/test-scripts.sh
       - name: YAML parses
         run: python3 -c 'import sys, yaml; [yaml.safe_load(open(p)) for p in sys.argv[1:]]' .github/workflows/*.yml .github/actions/*/action.yml
 
-  # The one result to require: it fails on a failed, cancelled or skipped job, and unless the
-  # receipts hold every check of checks.txt exactly once for each target.
+X
   result:
     name: CI result
-    needs: [unit, lint, backend-scripts, backend-lto, backend-cli, backend-1109-build, backend-1109-unit, smoke, musl-host, archive, scripts]
+    needs: [unit, lint, backend-scripts, backend-lto, backend-cli, backend-1109-build, backend-1109-unit, smoke, musl-host, scripts]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -7,7 +7,8 @@ set -eu
 
 : "${PLUGIN:?PLUGIN is not set}"
 : "${FORGE_TOOLCHAIN:?FORGE_TOOLCHAIN is not set}"
-test "$(uname -m)" = aarch64
+machine=$(uname -m)
+test "$machine" = aarch64
 tmp=$(mktemp -d)
 cleanup() { rm -rf "$tmp"; }
 trap cleanup EXIT
