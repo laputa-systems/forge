@@ -1,9 +1,12 @@
 # Rust development stack: independent frontend and build-system research
 
-Status: preliminary feasibility complete; no production changes authorized. Owner direction: 2026-12-18.
-See the [measured verdict and recommended architecture](research/rust-stack-preliminary-verdict.md).
-Retain rustc and Cargo in production; locked real executor replay succeeded in a bounded
-LLVM experiment, but the typed executor and independent frontend gates are not met.
+Status: calibrated feasibility pass in progress; no production changes authorized. Owner direction: 2026-12-18.
+See the [R1 measured decision and architecture](research/rust-stack-r1.md) and
+the [R0 feasibility notebook](research/rust-stack-preliminary-verdict.md).
+Retain rustc and Cargo in production. Bounded locked real action replay and
+local cross-worktree cache reuse work; neither the independent frontend nor
+the production executor replacement gate is met. Exact shipping Forge/musl
+qualification remains a separate gate.
 Campaign: `rust-stack-research`. Activation: owner-dispatched preliminary research, 2026-12-18. Owner: Forge.
 This is separate from [forge-critical-path](roadmap.md), not a prerequisite for it.
 Read [charter.md](charter.md), [architecture.md](architecture.md), AGENTS.md and the

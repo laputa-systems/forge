@@ -1,0 +1,19 @@
+{
+  "diagnostic": true,
+  "predispatch": {
+    "before_root_start_seconds": 0.029898535,
+    "infinite_acceleration_speedup_upper_bound": 1.0348932198175054,
+    "share": 0.03371673439280879,
+    "whole_command_wall_seconds": 0.886756548
+  },
+  "qualifier": "Idealized elimination of measured spans only, in two distinct paired instrumentation probes; not predicted or additive savings. Sum can overcount nested passes.",
+  "type_and_mir_checking": {
+    "nominal_together_speedup_upper_bound": 1.0903057001247292,
+    "nominal_together_whole_command_share_ceiling": 0.08282603687607816,
+    "rustc_action_seconds": 0.879277062,
+    "rustc_mir_checking_seconds": 0.021118789,
+    "rustc_type_checking_seconds": 0.05590614,
+    "whole_command_wall_seconds": 0.929960335
+  }
+}
+

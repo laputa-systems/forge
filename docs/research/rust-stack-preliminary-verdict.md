@@ -1,4 +1,6 @@
-# Rust stack research: preliminary feasibility verdict
+# Rust stack research: R0 feasibility notebook
+
+**Historical exploratory pass.** See [the calibrated R1 measurements and decisions](rust-stack-r1.md) before citing a performance result or recommending changes.
 
 **Keep rustc. Keep Cargo's resolver and executor in production. Prioritize reuse, not a new frontend.** Keep Forge as the existing qualified backend and LLVM as reference/rollback; don't change consumer picks. Buildlib should own locked inputs and outer orchestration, with Kache as the shared immutable reuse plane. A Cargo-free replay rebuilt one real Kache slice byte-for-byte, but needed Cargo to generate a full command receipt first. That is a strong boundary proof, not a general executor or a performance win.
 
