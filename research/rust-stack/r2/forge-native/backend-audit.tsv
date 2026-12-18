@@ -1,0 +1,25 @@
+crate	crate_type	test	role	backend
+unicode_ident	lib		host	forge
+build_script_build	bin		host	forge
+build_script_build	bin		host	forge
+deser_core	lib		target	forge
+proc_macro2	lib		host	forge
+quote	lib		host	forge
+syn	lib		host	forge
+build_script_build	bin		host	forge
+build_script_build	bin		host	forge
+equivalent	lib		target	forge
+hashbrown	lib		target	forge
+deser_derive	proc-macro		host	llvm
+indexmap	lib		target	forge
+libc	lib		target	forge
+zmij	lib		target	forge
+deser	lib		target	forge
+itoa	lib		target	forge
+simdutf8	lib		target	forge
+kache_format	lib		target	forge
+deser_json	lib		target	forge
+kache_core	lib		target	forge
+deser_value	lib		target	forge
+rustc_hash	lib		target	forge
+kache_protocol	-	test	target	forge
