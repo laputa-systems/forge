@@ -1,0 +1,198 @@
+{
+  "default_dev_seed": {
+    "arms": {
+      "kache": {
+        "lowest_guest_available_mib": {
+          "max": 6133.859375,
+          "median": 6133.859375,
+          "min": 6133.859375,
+          "q25": 6133.859375,
+          "q75": 6133.859375
+        },
+        "max_one_group_sampled_rss_mib": {
+          "max": 308.527344,
+          "median": 308.527344,
+          "min": 308.527344,
+          "q25": 308.527344,
+          "q75": 308.527344
+        },
+        "waited_cpu_s": {
+          "max": 4.632289,
+          "median": 4.632289,
+          "min": 4.632289,
+          "q25": 4.632289,
+          "q75": 4.632289
+        },
+        "wall_s": {
+          "max": 4.017615,
+          "median": 4.017615,
+          "min": 4.017615,
+          "q25": 4.017615,
+          "q75": 4.017615
+        },
+        "workers": {
+          "max": 1,
+          "median": 1,
+          "min": 1,
+          "q25": 1,
+          "q75": 1
+        }
+      },
+      "plain": {
+        "lowest_guest_available_mib": {
+          "max": 5392.199219,
+          "median": 5392.199219,
+          "min": 5392.199219,
+          "q25": 5392.199219,
+          "q75": 5392.199219
+        },
+        "max_one_group_sampled_rss_mib": {
+          "max": 661.335938,
+          "median": 661.335938,
+          "min": 661.335938,
+          "q25": 661.335938,
+          "q75": 661.335938
+        },
+        "waited_cpu_s": {
+          "max": 25.441064,
+          "median": 25.441064,
+          "min": 25.441064,
+          "q25": 25.441064,
+          "q75": 25.441064
+        },
+        "wall_s": {
+          "max": 15.199244,
+          "median": 15.199244,
+          "min": 15.199244,
+          "q25": 15.199244,
+          "q75": 15.199244
+        },
+        "workers": {
+          "max": 1,
+          "median": 1,
+          "min": 1,
+          "q25": 1,
+          "q75": 1
+        }
+      }
+    },
+    "first_arm_counts": {
+      "kache": 1
+    },
+    "identity_matches": true,
+    "paired_n": 1,
+    "paired_wall_ratio_by_first_arm": null,
+    "paired_wall_treatment_over_reference": null,
+    "substantive_wins": null,
+    "timing_label": "descriptive, sequential n=1 control"
+  },
+  "default_dev_unique_edit": {
+    "arms": {
+      "kache": {
+        "lowest_guest_available_mib": {
+          "max": 5639.253906,
+          "median": 5605.525391,
+          "min": 5589.871094,
+          "q25": 5595.694336,
+          "q75": 5621.826172
+        },
+        "max_one_group_sampled_rss_mib": {
+          "max": 315.019531,
+          "median": 270.439453,
+          "min": 262.839844,
+          "q25": 270.152344,
+          "q75": 271.087891
+        },
+        "waited_cpu_s": {
+          "max": 3.099012,
+          "median": 0.972684,
+          "min": 0.814901,
+          "q25": 0.879149,
+          "q75": 1.028395
+        },
+        "wall_s": {
+          "max": 3.031721,
+          "median": 0.985422,
+          "min": 0.815611,
+          "q25": 0.881227,
+          "q75": 1.038581
+        },
+        "workers": {
+          "max": 1,
+          "median": 1,
+          "min": 1,
+          "q25": 1,
+          "q75": 1
+        }
+      },
+      "plain": {
+        "lowest_guest_available_mib": {
+          "max": 5687.175781,
+          "median": 5599.34375,
+          "min": 5556.605469,
+          "q25": 5586.607422,
+          "q75": 5624.553711
+        },
+        "max_one_group_sampled_rss_mib": {
+          "max": 276.570312,
+          "median": 271.607422,
+          "min": 270.574219,
+          "q25": 271.431641,
+          "q75": 271.916992
+        },
+        "waited_cpu_s": {
+          "max": 1.359835,
+          "median": 0.978904,
+          "min": 0.738419,
+          "q25": 0.863823,
+          "q75": 1.160386
+        },
+        "wall_s": {
+          "max": 1.38566,
+          "median": 0.979959,
+          "min": 0.736854,
+          "q25": 0.865999,
+          "q75": 1.192037
+        },
+        "workers": {
+          "max": 1,
+          "median": 1,
+          "min": 1,
+          "q25": 1,
+          "q75": 1
+        }
+      }
+    },
+    "first_arm_counts": {
+      "kache": 5,
+      "plain": 5
+    },
+    "identity_matches": true,
+    "paired_n": 10,
+    "paired_wall_ratio_by_first_arm": {
+      "kache": {
+        "max": 1.372569,
+        "median": 1.137115,
+        "min": 0.789436,
+        "q25": 1.014386,
+        "q75": 1.267562
+      },
+      "plain": {
+        "max": 2.187926,
+        "median": 0.962288,
+        "min": 0.791692,
+        "q25": 0.870962,
+        "q75": 1.159425
+      }
+    },
+    "paired_wall_treatment_over_reference": {
+      "max": 2.187926,
+      "median": 1.07575,
+      "min": 0.789436,
+      "q25": 0.893793,
+      "q75": 1.240527
+    },
+    "substantive_wins": 4,
+    "timing_label": "balanced paired blocks; do not treat workers as replicate pairs"
+  }
+}

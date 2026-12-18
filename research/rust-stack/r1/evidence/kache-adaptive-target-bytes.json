@@ -1,0 +1,16 @@
+{
+  "kache": {
+    "private_incremental_bytes_by_kind": {
+      "incremental": 0,
+      "incremental.kache-auto": 17817600
+    },
+    "total_allocated_bytes": 66879488
+  },
+  "plain": {
+    "private_incremental_bytes_by_kind": {
+      "incremental": 25436160,
+      "incremental.kache-auto": 0
+    },
+    "total_allocated_bytes": 63188992
+  }
+}
