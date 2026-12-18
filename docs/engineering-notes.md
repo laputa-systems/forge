@@ -18,7 +18,7 @@ RUSTFLAGS="-Zcodegen-backend=$PWD/target/release/librustc_codegen_forge.dylib" \
 ```
 
 Passing `--target` keeps build scripts and proc-macros on LLVM (they run
-inside the compiler). Debug knobs: `FORGE_DUMP_IR=1` (+ `FORGE_DUMP_FILTER`),
+while cargo builds; `forge` decides per unit, see "Panics" below). Debug knobs: `FORGE_DUMP_IR=1` (+ `FORGE_DUMP_FILTER`),
 `FORGE_VERIFY=1`, `FORGE_OPT=0..3`, `FORGE_TIME=1`, `FORGE_PRINT_AFTER=<pass>`,
 `FORGE_RA_EDIT_STATS=1` (one `raedits` line per function: the register
 allocator's copies and moves by kind and place, with their loop weight),
@@ -567,7 +567,10 @@ unless the profile says `"abort"`, and always unwinding for `test` and
 `-C panic=abort` are host code (build scripts, proc-macro dependencies):
 build scripts stay on LLVM, proc-macros and their dependencies are Forge's
 on macOS and glibc Linux hosts unless `--no-host-macros` (see "Proc-macros
-and host libraries with Forge" below).
+and host libraries with Forge" below). In a build that unwinds for this
+machine (the default; always for `test` and `bench`) there is no such
+host code but proc-macros: the build scripts and the libraries are the
+target's units, and Forge compiles them whatever the option says.
 
 **When LLVM is used instead**, with a one-line reason: `--llvm`,
 an unsupported target, or a missing plugin
@@ -578,9 +581,9 @@ line is a `forge: warning:` that points to `forge doctor`, printed even with
 `FORGE_THREADS` is set: a build nobody meant for LLVM does not burn the CPU
 time of the parallel frontend too. The wrapper accepts the targets listed in
 [Cross-compilation](cross-compilation.md). Per
-crate: build scripts (they run inside the compiler and unwind), proc-macros
-and their dependencies with `--no-host-macros` or on other hosts than macOS
-and glibc Linux, and any crate the backend cannot compile yet
+crate: proc-macros and, in a cross or `panic = "abort"` build, their
+dependencies and the build scripts' with `--no-host-macros` or on other hosts
+than macOS and glibc Linux (the build scripts of such a build always), and any crate the backend cannot compile yet
 (today: e.g. `portable-atomic`, whose 128-bit atomics are inline assembly
 with loops). In that case
 the first attempt fails, `forge` records it in the store and runs cargo
@@ -598,7 +601,12 @@ the plugin panic in a crate, for the test of this in
 `forge build` also gives the Forge backend the proc-macros and the
 libraries of the host side: what a proc-macro or a build script links
 (`proc-macro2`, `quote`, `syn`, ...). Build scripts themselves stay on
-LLVM. Only on a macOS or a glibc Linux (Arm64, x86-64) host with the plugin
+LLVM, in the builds that tell the host side from the target's (a cross or
+`panic = "abort"` build); in an unwinding build for this machine the host
+side's libraries and the build scripts are target code, Forge's whatever the
+option says, and only the proc-macros follow it (the table in
+[CLI](cli.md#which-backend-compiles-a-unit), checked by
+`tests/run_forge_unit_backends.sh`). Only on a macOS or a glibc Linux (Arm64, x86-64) host with the plugin
 in use (`build`, `run`, `test`...; not `--llvm`); elsewhere nothing changes
 and nothing is said. `--no-host-macros` (or `FORGE_HOST_MACROS=0`, `false`,
 `no`, `off`) turns it off, `--host-macros` (or any other non-empty value of
@@ -678,9 +686,9 @@ so that the commands of an edit loop (`forge check`, `forge build`,
 `forge test --no-run`) keep the units cargo shares between them:
 
 * target code depends on all of them;
-* the host code LLVM compiles in a Forge build (build scripts; with
-  `--no-host-macros`, proc-macros and the host libraries of a cross or
-  `panic = "abort"` build) depends
+* the host code LLVM compiles in a Forge build (the build scripts of a cross
+  or `panic = "abort"` build; with `--no-host-macros`, its proc-macros and
+  host libraries too) depends
   on what makes it host code and on what LLVM is told, not on the plugin or
   on its options: a new plugin leaves it alone;
 * a unit that only writes metadata (`check`, `clippy`) depends on what
