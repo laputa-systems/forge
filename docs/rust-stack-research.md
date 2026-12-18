@@ -1,6 +1,10 @@
 # Rust development stack: independent frontend and build-system research
 
-Status: R1 preliminary feasibility complete on its measured scopes; no production rollout authorized. Owner direction: 2026-12-18.
+Status: R2 complete on its measured scopes; no production rollout authorized. Owner direction: 2026-12-18.
+The [R2 verdict, architecture and cross-repository roadmap](research/rust-stack-r2.md) supersedes the
+R1 summary below where they differ: keep rustc and Cargo, restore from a seeded store on worktree arrival
+and keep private incremental state after, and converge Forge's store onto Kache through the Forge receipt
+provider (FKC-01) once it qualifies. The native Linux ARM64 and XSH-suite Forge differential remains blocked.
 See the [measured decision, evidence and phase-2 handoff](research/rust-stack-r1.md)
 and [historical R0 notebook](research/rust-stack-preliminary-verdict.md).
 Retain mandatory rustc and Cargo's resolver/executor. Use private incremental
