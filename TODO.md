@@ -1,5 +1,5 @@
 Prefix: FRG
-Next: 7
+Next: 8
 
 ### FRG-3 · P2 · Releases cannot compile for x86_64-unknown-none, so the Asterinas guest kernel has no released backend
 
@@ -18,3 +18,12 @@ Next: 7
 - **Recommendation:** Let `forge` verify each library's module record before it hands a fresh build to cargo, and rebuild only the damaged crate. Run `tests/run_forge_lto_sidecar.sh` on macOS and AArch64.
 - **Fix with:** root-cause
 - **Effort:** M
+
+### FRG-7 · P4 · Target and OUT_DIR placeholders replace any text that starts with the directory, not whole paths
+
+- **Area:** store keys, relocatable diagnostics and dep-info
+- **Where:** `crates/forge-tool/src/wrapper.rs` (`replace_if_present` in `Paths::norm`, `Paths::resolve_input` and `Paths::template_paths`, for `target_dir`, `out_dir` and the build script's `OUT_DIR`)
+- **Problem:** The workspace root is replaced by `replace_path_in`, which skips `/a/proj` in `/a/proj-2` and `/b/a/proj`. The target directory and `OUT_DIR` still go through `replace_if_present`, a plain substring replace. With the target at `/work/target`, a diagnostic or dep-info line that names `/work/target-x/y` is stored as `$FORGE{TARGET}-x/y` and comes back as another path in a checkout with a different target directory. The leak check that refuses a unit is whole-path since the fix for the `/work` checkout (`contains_path`); this templating is not. No report of it happening: the target directory is usually a name of its own below the checkout.
+- **Recommendation:** Template these directories with `replace_path_in` and the same `Text` kinds as the workspace root, and add the `/work/target` against `/work/target-x` case to `only_whole_paths_are_replaced`. Store format unchanged: only text that was mangled changes.
+- **Fix with:** root-cause
+- **Effort:** S
