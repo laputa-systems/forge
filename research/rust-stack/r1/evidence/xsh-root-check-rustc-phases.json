@@ -1,0 +1,301 @@
+{
+  "arms": {
+    "incremental": {
+      "allowed_cpus_before": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "cargo_artifacts_fresh": 228,
+      "cargo_artifacts_rebuilt": [
+        "xsh"
+      ],
+      "checked_artifacts": [
+        {
+          "bytes": 18823072,
+          "role": "xsh_lib_rmeta",
+          "sha256": "7f526e26ed34d0b0a953d9ddedf11cfdabbb66a0c6ded762b0d70b2eb890a3f9"
+        }
+      ],
+      "command_end_monotonic_ns": 6952716764998,
+      "command_start_monotonic_ns": 6939632143838,
+      "end_utc": "2026-12-18T11:16:32Z",
+      "error_codes": [],
+      "exit_code": 0,
+      "guest_load_after": [
+        1.07373046875,
+        1.1396484375,
+        1.70654296875
+      ],
+      "guest_load_before": [
+        1.095703125,
+        1.14697265625,
+        1.71826171875
+      ],
+      "largest_waited_child_rss_kib": 1654628,
+      "lock_sha256": "e0765d6835cd83518014a265136dceee11d038600ab79793be6c399735e0e3c0",
+      "lowest_guest_memavailable_bytes": 4113629184,
+      "named_passes": [
+        {
+          "pass": "expand_crate",
+          "rss_end": 998002688,
+          "rss_start": 373293056,
+          "time": 2.056085963
+        },
+        {
+          "pass": "macro_expand_crate",
+          "rss_end": 998002688,
+          "rss_start": 373293056,
+          "time": 2.056165071
+        },
+        {
+          "pass": "late_resolve_crate",
+          "rss_end": 1073262592,
+          "rss_start": 995954688,
+          "time": 0.901108977
+        },
+        {
+          "pass": "resolve_crate",
+          "rss_end": 1074978816,
+          "rss_start": 998068224,
+          "time": 1.067556495
+        },
+        {
+          "pass": "coherence_checking",
+          "rss_end": 1270607872,
+          "rss_start": 1241202688,
+          "time": 0.205306696
+        },
+        {
+          "pass": "type_check_crate",
+          "rss_end": 1289281536,
+          "rss_start": 1241137152,
+          "time": 0.421101057
+        },
+        {
+          "pass": "MIR_checking",
+          "rss_end": 1329881088,
+          "rss_start": 1289281536,
+          "time": 0.850706562
+        },
+        {
+          "pass": "lint_checking",
+          "rss_end": 1554292736,
+          "rss_start": 1550991360,
+          "time": 0.31998562
+        },
+        {
+          "pass": "privacy_checking_modules",
+          "rss_end": 1554362368,
+          "rss_start": 1554292736,
+          "time": 0.010375532
+        },
+        {
+          "pass": "misc_checking_3",
+          "rss_end": 1554362368,
+          "rss_start": 1329881088,
+          "time": 1.646807395
+        },
+        {
+          "pass": "generate_crate_metadata",
+          "rss_end": 1667366912,
+          "rss_start": 1554362368,
+          "time": 1.321967791
+        },
+        {
+          "pass": "incr_comp_persist_result_cache",
+          "rss_end": 1583947776,
+          "rss_start": 1667084288,
+          "time": 0.785169287
+        },
+        {
+          "pass": "serialize_dep_graph",
+          "rss_end": 1583947776,
+          "rss_start": 1667084288,
+          "time": 0.785438347
+        },
+        {
+          "pass": "total",
+          "rss_end": 87588864,
+          "rss_start": 25083904,
+          "time": 12.9177164
+        }
+      ],
+      "normalized_errors": [],
+      "pass_event_count_before_filter": 34822,
+      "peak_sampled_group_rss_bytes": 1728237568,
+      "peak_sampled_process": {
+        "comm": "rustc",
+        "rss_bytes": 1683066880
+      },
+      "peak_visible_processes": 2,
+      "period_seconds": 0.1,
+      "pin_cpus": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "samples": 127,
+      "source_changed_sha256": "8d3180ce84572c26e72128f8a1c8791083536f03623acf7749206717313d1950",
+      "state": "body",
+      "system_cpu_s": 2.91929,
+      "test_names": [],
+      "timeout": false,
+      "user_cpu_s": 10.575794,
+      "wall_ns": 13084621160
+    },
+    "nonincremental": {
+      "allowed_cpus_before": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "cargo_artifacts_fresh": 228,
+      "cargo_artifacts_rebuilt": [
+        "xsh"
+      ],
+      "checked_artifacts": [
+        {
+          "bytes": 18735365,
+          "role": "xsh_lib_rmeta",
+          "sha256": "632315cd34943230af6d0094553468946cb6471de446b1736ff61a7b8dab9cb7"
+        }
+      ],
+      "command_end_monotonic_ns": 6938580589435,
+      "command_start_monotonic_ns": 6885597841555,
+      "end_utc": "2026-12-18T11:16:18Z",
+      "error_codes": [],
+      "exit_code": 0,
+      "guest_load_after": [
+        1.095703125,
+        1.14697265625,
+        1.71826171875
+      ],
+      "guest_load_before": [
+        1.0390625,
+        1.14404296875,
+        1.75439453125
+      ],
+      "largest_waited_child_rss_kib": 2953388,
+      "lock_sha256": "e0765d6835cd83518014a265136dceee11d038600ab79793be6c399735e0e3c0",
+      "lowest_guest_memavailable_bytes": 2926182400,
+      "named_passes": [
+        {
+          "pass": "expand_crate",
+          "rss_end": 662847488,
+          "rss_start": 41144320,
+          "time": 2.023736431
+        },
+        {
+          "pass": "macro_expand_crate",
+          "rss_end": 662847488,
+          "rss_start": 41144320,
+          "time": 2.023813025
+        },
+        {
+          "pass": "late_resolve_crate",
+          "rss_end": 736100352,
+          "rss_start": 660393984,
+          "time": 0.736007941
+        },
+        {
+          "pass": "resolve_crate",
+          "rss_end": 736329728,
+          "rss_start": 662978560,
+          "time": 0.889855083
+        },
+        {
+          "pass": "coherence_checking",
+          "rss_end": 998555648,
+          "rss_start": 872595456,
+          "time": 1.084873911
+        },
+        {
+          "pass": "type_check_crate",
+          "rss_end": 1659125760,
+          "rss_start": 872529920,
+          "time": 19.54758246
+        },
+        {
+          "pass": "MIR_checking",
+          "rss_end": 2897412096,
+          "rss_start": 1659125760,
+          "time": 23.52360242
+        },
+        {
+          "pass": "lint_checking",
+          "rss_end": 2958868480,
+          "rss_start": 2903113728,
+          "time": 1.540933965
+        },
+        {
+          "pass": "privacy_checking_modules",
+          "rss_end": 2958966784,
+          "rss_start": 2958868480,
+          "time": 0.388053894
+        },
+        {
+          "pass": "misc_checking_3",
+          "rss_end": 2958966784,
+          "rss_start": 2897412096,
+          "time": 2.203976493
+        },
+        {
+          "pass": "generate_crate_metadata",
+          "rss_end": 2992541696,
+          "rss_start": 2958966784,
+          "time": 0.360844945
+        },
+        {
+          "pass": "serialize_dep_graph",
+          "rss_end": 2992328704,
+          "rss_start": 2992328704,
+          "time": 0.000012028
+        },
+        {
+          "pass": "total",
+          "rss_end": 103825408,
+          "rss_start": 25088000,
+          "time": 52.828564915
+        }
+      ],
+      "normalized_errors": [],
+      "pass_event_count_before_filter": 34813,
+      "peak_sampled_group_rss_bytes": 3054854144,
+      "peak_sampled_process": {
+        "comm": "rustc",
+        "rss_bytes": 3009814528
+      },
+      "peak_visible_processes": 2,
+      "period_seconds": 0.1,
+      "pin_cpus": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "samples": 524,
+      "source_changed_sha256": "8d3180ce84572c26e72128f8a1c8791083536f03623acf7749206717313d1950",
+      "state": "body",
+      "system_cpu_s": 7.595869,
+      "test_names": [],
+      "timeout": false,
+      "user_cpu_s": 45.70358,
+      "wall_ns": 52982747880
+    }
+  },
+  "scope": "one instrumented repair after earlier compile-fail control in each arm; stock GNU/LLVM cargo check --lib; no execution. Passes may be nested; totals are not additive."
+}
