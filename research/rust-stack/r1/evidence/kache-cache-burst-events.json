@@ -1,0 +1,205 @@
+{
+  "cohorts": [
+    {
+      "eligible_compiler_runs": 0,
+      "pair": 1,
+      "passthrough_categories": {
+        "not-a-compile": 48
+      },
+      "reported_event_counts": {
+        "local_hit": 336,
+        "passthrough": 48
+      },
+      "restore_reported_bytes": {
+        "copied_bytes": 381160860,
+        "hardlinked_bytes": 60491028,
+        "reflinked_bytes": 0,
+        "restore_copy_cross_device_bytes": 0,
+        "restore_copy_exclusive_bytes": 181473084,
+        "restore_copy_other_bytes": 0,
+        "restore_copy_permission_bytes": 0
+      }
+    },
+    {
+      "eligible_compiler_runs": 0,
+      "pair": 2,
+      "passthrough_categories": {
+        "not-a-compile": 48
+      },
+      "reported_event_counts": {
+        "local_hit": 336,
+        "passthrough": 48
+      },
+      "restore_reported_bytes": {
+        "copied_bytes": 381160860,
+        "hardlinked_bytes": 60491028,
+        "reflinked_bytes": 0,
+        "restore_copy_cross_device_bytes": 0,
+        "restore_copy_exclusive_bytes": 181473084,
+        "restore_copy_other_bytes": 0,
+        "restore_copy_permission_bytes": 0
+      }
+    },
+    {
+      "eligible_compiler_runs": 0,
+      "pair": 3,
+      "passthrough_categories": {
+        "not-a-compile": 48
+      },
+      "reported_event_counts": {
+        "local_hit": 336,
+        "passthrough": 48
+      },
+      "restore_reported_bytes": {
+        "copied_bytes": 378825840,
+        "hardlinked_bytes": 62826048,
+        "reflinked_bytes": 0,
+        "restore_copy_cross_device_bytes": 0,
+        "restore_copy_exclusive_bytes": 179138064,
+        "restore_copy_other_bytes": 0,
+        "restore_copy_permission_bytes": 0
+      }
+    },
+    {
+      "eligible_compiler_runs": 0,
+      "pair": 4,
+      "passthrough_categories": {
+        "not-a-compile": 48
+      },
+      "reported_event_counts": {
+        "local_hit": 336,
+        "passthrough": 48
+      },
+      "restore_reported_bytes": {
+        "copied_bytes": 372865036,
+        "hardlinked_bytes": 68786852,
+        "reflinked_bytes": 0,
+        "restore_copy_cross_device_bytes": 0,
+        "restore_copy_exclusive_bytes": 173177260,
+        "restore_copy_other_bytes": 0,
+        "restore_copy_permission_bytes": 0
+      }
+    },
+    {
+      "eligible_compiler_runs": 0,
+      "pair": 5,
+      "passthrough_categories": {
+        "not-a-compile": 48
+      },
+      "reported_event_counts": {
+        "local_hit": 336,
+        "passthrough": 48
+      },
+      "restore_reported_bytes": {
+        "copied_bytes": 370234570,
+        "hardlinked_bytes": 71417318,
+        "reflinked_bytes": 0,
+        "restore_copy_cross_device_bytes": 0,
+        "restore_copy_exclusive_bytes": 170546794,
+        "restore_copy_other_bytes": 0,
+        "restore_copy_permission_bytes": 0
+      }
+    },
+    {
+      "eligible_compiler_runs": 0,
+      "pair": 6,
+      "passthrough_categories": {
+        "not-a-compile": 48
+      },
+      "reported_event_counts": {
+        "local_hit": 336,
+        "passthrough": 48
+      },
+      "restore_reported_bytes": {
+        "copied_bytes": 367953036,
+        "hardlinked_bytes": 73698852,
+        "reflinked_bytes": 0,
+        "restore_copy_cross_device_bytes": 0,
+        "restore_copy_exclusive_bytes": 168265260,
+        "restore_copy_other_bytes": 0,
+        "restore_copy_permission_bytes": 0
+      }
+    },
+    {
+      "eligible_compiler_runs": 0,
+      "pair": 7,
+      "passthrough_categories": {
+        "not-a-compile": 48
+      },
+      "reported_event_counts": {
+        "local_hit": 336,
+        "passthrough": 48
+      },
+      "restore_reported_bytes": {
+        "copied_bytes": 381160860,
+        "hardlinked_bytes": 60491028,
+        "reflinked_bytes": 0,
+        "restore_copy_cross_device_bytes": 0,
+        "restore_copy_exclusive_bytes": 181473084,
+        "restore_copy_other_bytes": 0,
+        "restore_copy_permission_bytes": 0
+      }
+    },
+    {
+      "eligible_compiler_runs": 0,
+      "pair": 8,
+      "passthrough_categories": {
+        "not-a-compile": 48
+      },
+      "reported_event_counts": {
+        "local_hit": 336,
+        "passthrough": 48
+      },
+      "restore_reported_bytes": {
+        "copied_bytes": 374516652,
+        "hardlinked_bytes": 67135236,
+        "reflinked_bytes": 0,
+        "restore_copy_cross_device_bytes": 0,
+        "restore_copy_exclusive_bytes": 174828876,
+        "restore_copy_other_bytes": 0,
+        "restore_copy_permission_bytes": 0
+      }
+    },
+    {
+      "eligible_compiler_runs": 0,
+      "pair": 9,
+      "passthrough_categories": {
+        "not-a-compile": 48
+      },
+      "reported_event_counts": {
+        "local_hit": 336,
+        "passthrough": 48
+      },
+      "restore_reported_bytes": {
+        "copied_bytes": 367903444,
+        "hardlinked_bytes": 73748444,
+        "reflinked_bytes": 0,
+        "restore_copy_cross_device_bytes": 0,
+        "restore_copy_exclusive_bytes": 168215668,
+        "restore_copy_other_bytes": 0,
+        "restore_copy_permission_bytes": 0
+      }
+    },
+    {
+      "eligible_compiler_runs": 0,
+      "pair": 10,
+      "passthrough_categories": {
+        "not-a-compile": 48
+      },
+      "reported_event_counts": {
+        "local_hit": 336,
+        "passthrough": 48
+      },
+      "restore_reported_bytes": {
+        "copied_bytes": 375005588,
+        "hardlinked_bytes": 66646300,
+        "reflinked_bytes": 0,
+        "restore_copy_cross_device_bytes": 0,
+        "restore_copy_exclusive_bytes": 175317812,
+        "restore_copy_other_bytes": 0,
+        "restore_copy_permission_bytes": 0
+      }
+    }
+  ],
+  "scope": "four-admitted private native test commands, twelve distinct target directories per arm; size counters at wrapper, not physical writes"
+}
