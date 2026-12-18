@@ -17,3 +17,11 @@ run_arm() { # extra cargo args after
     $FD/bin/forge test --frozen --no-store --no-llvm-fallback --no-host-macros -p kache-protocol --lib --target $T -j2 "$@" -- --test-threads=1
   fi
 }
+# MATCH=1: give the LLVM arm Forge's default -Zthreads=4. RUSTFLAGS replaces the
+# config's target rustflags, so the mold link arg is restated.
+if [ "${MATCH:-}" = 1 ] && [ "$ARM" != forge ]; then
+  export RUSTFLAGS="-Clink-arg=-B/usr/local/libexec/mold -Zthreads=4"
+fi
+if [ "${MATCH:-}" = 1 ] && [ "$ARM" = forge ]; then
+  export FORGE_THREADS=4
+fi

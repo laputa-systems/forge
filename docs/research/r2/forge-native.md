@@ -53,6 +53,17 @@ Findings: (a) every target-role unit is Forge-compiled, no LLVM fallback; (b) de
 
 Test executable (readelf/file), both arms: ELF 64-bit PIE, x86-64, **static-pie**, no ELF interpreter, stripped. Sizes: LLVM 2,696,984 B, Forge 2,419,032 B. `.comment` identical in both (rustc version, "Linker: LLD 23.1.3", GCC 9.4.0): the linker path is the same.
 
+### 3a. Re-check of `--no-host-macros` (follow-up, execve argv, three configurations)
+
+Raw: [`host-macros-audit.tsv`](../../../research/rust-stack/r2/forge-native/host-macros-audit.tsv); driver `hostaudit.sh`. Fresh cold `forge test --no-run` per configuration: (flag) `--no-host-macros`; (default) neither flag nor env; (envzero) `FORGE_HOST_MACROS=0` only. All three exit 0 and give the **identical** per-unit result: 4 build scripts, `unicode_ident`, `proc_macro2`, `quote`, `syn` (host role, no `--target`) carry `-Zcodegen-backend=<forge>/lib/librustc_codegen_forge.so`; only the `deser_derive` proc-macro has none (LLVM). Neither the flag nor the env var changes anything on this host.
+
+Exact decisive argv fragments (flag config; paths and --extern/--check-cfg elided):
+
+- build script: `rustc --crate-name build_script_build --edition=2021 ... --crate-type bin --emit=dep-info,link -C embed-bitcode=no ... -C linker=clang -C strip=symbols --cap-lints allow ... -Zcodegen-backend=<forge>/lib/librustc_codegen_forge.so`
+- host rlib: `rustc --crate-name proc_macro2 --edition=2021 ... --crate-type lib --emit=dep-info,metadata,link -Z embed-metadata=no -C embed-bitcode=no ... -C linker=clang -C strip=symbols --cap-lints allow ... -Zthreads=4 -Zcodegen-backend=<forge>/lib/librustc_codegen_forge.so`
+
+Pinned binary's own `forge help` says: "--no-host-macros  compile proc-macros and host libraries with LLVM (also FORGE_HOST_MACROS=0). By default Forge compiles them too on macOS and Linux glibc hosts, and one that rustc cannot load, or that crashes it, goes back to LLVM by itself". Verdict: for **host libraries** (proc_macro2, quote, syn, unicode_ident) the observation **contradicts** that text on this musl host, with or without the flag. Proc-macros match it (LLVM in all three configs, so the musl default already behaves as the flag). The help text does not mention build scripts, and the CLI docs exempt build scripts and proc-macros from `--no-llvm-fallback`; build scripts being Forge-compiled is therefore unspecified rather than contradicted. Not diagnosed further (no source reading of the pinned release).
+
 ## 4. Edit and input controls (both arms, same sources, [`controls.tsv`](../../../research/rust-stack/r2/forge-native/controls.tsv))
 
 Both arms ran every step from warm targets, each step's sources applied once and run by LLVM then Forge. Steps are rebuilds of `kache-protocol` only (one `Compiling` line each arm).
@@ -70,6 +81,8 @@ Both arms ran every step from warm targets, each step's sources applied once and
 | c5 invalid edit (use after move) | 101, **E0382** at `crates/kache-protocol/src/lib.rs:377:5`, no test launch | 101, **E0382** same span, no test launch | yes; diagnostic text (first 12 lines) identical |
 | c6 repair | 0, 8 ok | 0, 8 ok | yes |
 
+Test count: R1 reported nine kache-protocol tests, this export runs eight. R1's drivers (`research/rust-stack/r1/cache-generated.py`, `kache-pass-probe.py`) assert "9 passed" because they inject a generated-input fixture (`build.rs` plus a tracked source file) into kache-protocol, adding one test; the unmodified 9fdff052 export has 8, and my c4a control reproduces 9 by adding one analogous test. I did not diff R1's fixture against mine beyond that.
+
 Test-name lists were identical per step (per-step sorted `ok` lists diffed equal). The c4 test compares the compiled constant to the runtime env, so a stale build script output would fail; c4b/c4c passing in both arms shows the generated input was re-derived. Limits: one crate, small edits, no release profile, no proc-macro/dependency edit, no generic cross-crate inlining.
 
 ## 5. Timing (shared host: descriptive; load stated)
@@ -86,13 +99,25 @@ Cold (prefetched, empty target, stores off, incremental off; ABBA/BAAB order, n=
 
 Descriptive only (n<10, load 95 to 236). Wall not distinguishable (ranges overlap); Forge CPU about 9% lower on every run.
 
-Warm unique body edit then test (10 balanced AB/BA pairs, unique `r2_probe` literal per pair, incremental off, stores off, same edit applied to both arms before each run):
+**Frontend-thread confound (follow-up).** Forge adds `-Zthreads=4` only to units with at least 150 kB of `.rs` source (docs/cli.md), the LLVM arm has none. execve capture of the cold Forge test graph shows `-Zthreads=4` on deser_core, proc_macro2, syn, deser_derive, hashbrown, indexmap, libc, deser_json and **no** `-Zthreads` on `kache_protocol` (68 KB of source). So the cold timings above are affected by the mismatch (large dependencies), but the warm edit, which recompiles only `kache_protocol`, ran that unit at one frontend thread in both arms already. The matched variant below still forces 4 threads in both arms for the timed unit.
+
+Warm unique body edit then test, **flags as first run (Forge default, LLVM none; the timed unit is single-threaded in both, so only nominally confounded)** (10 balanced AB/BA pairs, unique `r2_probe` literal per pair, incremental off, stores off, same edit applied to both arms before each run):
 
 | Metric | LLVM median | Forge median | Forge/LLVM paired ratio (median, range) | Forge wins |
 |---|---|---|---|---|
 | wall s | 5.62 | 5.17 | 0.897 (0.791 to 0.970) | 10/10 |
 | CPU user+sys s | 5.28 | 4.74 | 0.892 (0.854 to 0.984) | 10/10 |
 | peak RSS | 310 MB | 296 MB | | |
+
+**Matched at 4 frontend threads** (`timing-pairs-matched.tsv`): LLVM arm `RUSTFLAGS="-Clink-arg=-B/usr/local/libexec/mold -Zthreads=4"` (RUSTFLAGS replaces the config's target rustflags, so the mold arg is restated), Forge arm `FORGE_THREADS=4`. execve of one warm edit per arm (`matchwarm.sh`): the `kache_protocol` rustc lines carry exactly `-C embed-bitcode=no -C linker=clang -C strip=symbols -Clink-arg=-B/usr/local/libexec/mold -Zthreads=4` in both arms, Forge additionally `-Zcodegen-backend`; `-Zthreads=4` appears once in each (no duplicate). All 20 runs exit 0, 8 tests.
+
+| Metric | LLVM median | Forge median | Forge/LLVM paired ratio (median, range) | Forge wins |
+|---|---|---|---|---|
+| wall s | 6.30 | 5.96 | 0.945 (0.707 to 1.100) | 8/10 |
+| CPU user+sys s | 5.77 | 5.37 | 0.932 (0.840 to 0.986) | 10/10 |
+| peak RSS | 316 MB | 304 MB | 0.959 (0.955 to 0.969) | 10/10 |
+
+Load during the matched pairs was 484 to 659 (the first set: 313 to 372), pinned to the same CPUs 8-15. The matched wall effect is small and not separated from noise (range crosses 1.0); the CPU advantage of about 7% is consistent in 10/10. Read the two tables as: no regression, and a small CPU saving that survives frontend-thread matching; wall is within noise on this host.
 
 Interpretation, bounded: on a shared host at load about 340, Forge was ahead in all 10 pairs by 3 to 21% (wall) and 2 to 15% (CPU), but absolute times of about 5 s include cargo workspace resolution and a one-crate test compile + link plus test run; the per-phase breakdown was not separated for the LLVM arm. Treat as "no regression and a plausible small win on this scope", not a rate. Sub-10% effects are within the load noise.
 
