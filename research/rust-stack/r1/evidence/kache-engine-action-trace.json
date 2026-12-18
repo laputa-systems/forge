@@ -1,0 +1,4712 @@
+{
+  "incremental": {
+    "run": {
+      "allowed_cpus_before": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "command_end_monotonic_ns": 4943590154477,
+      "command_start_monotonic_ns": 4925359407926,
+      "end_utc": "2026-12-18T10:43:03Z",
+      "exit_code": 0,
+      "guest_load_after": [
+        1.2158203125,
+        1.13916015625,
+        1.1015625
+      ],
+      "guest_load_before": [
+        1.27783203125,
+        1.146484375,
+        1.1044921875
+      ],
+      "largest_waited_child_rss_kib": 1656308,
+      "lowest_guest_memavailable_bytes": 4233351168,
+      "peak_sampled_group_rss_bytes": 1726308352,
+      "peak_sampled_process": {
+        "comm": "rustc",
+        "rss_bytes": 1689636864
+      },
+      "peak_visible_processes": 5,
+      "period_seconds": 0.1,
+      "pin_cpus": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "samples": 176,
+      "system_cpu_s": 3.180867,
+      "timeout": false,
+      "user_cpu_s": 15.149842,
+      "wall_ns": 18230746551
+    },
+    "trace": {
+      "attribution_chain": [
+        [
+          51,
+          {
+            "kind": "lib",
+            "name": "kache"
+          },
+          0.064392675,
+          18.159582305,
+          18.09518963
+        ]
+      ],
+      "before_first_recorded_chain_start_s": 0.064392675,
+      "chain_queue_seconds": 0,
+      "chain_running_seconds": 18.09518963,
+      "event_counts": {
+        "build-started": 1,
+        "resolution-finished": 1,
+        "resolution-started": 1,
+        "unit-fingerprint": 133,
+        "unit-finished": 1,
+        "unit-graph-finished": 1,
+        "unit-graph-started": 1,
+        "unit-peak-memory": 1,
+        "unit-registered": 133,
+        "unit-section-finished": 2,
+        "unit-section-started": 2,
+        "unit-started": 1
+      },
+      "executed_units": 1,
+      "fingerprints": {
+        "dirty": 1,
+        "fresh": 132
+      },
+      "last_finish_s": 18.159582305,
+      "phases": {
+        "resolution-finished": 0.050405952,
+        "resolution-started": 0.010779447,
+        "unit-graph-finished": 0.051422523,
+        "unit-graph-started": 0.050509196
+      },
+      "qualifier": "observed scheduler's last-dependency trace; not a comparative theoretical optimum",
+      "roots": [
+        51
+      ],
+      "toolchain": {
+        "host": "x86_64-unknown-linux-gnu",
+        "jobs": 1,
+        "num_cpus": 4,
+        "profile": "test",
+        "rustc_version": "1.102.0-nightly",
+        "rustc_version_verbose": "rustc 1.102.0-nightly (5b7b37aef 2026-11-08)\nbinary: rustc\ncommit-hash: 5b7b37aefcb5b2fba3c2392bc9065b9e4602d494\ncommit-date: 2026-11-08\nhost: x86_64-unknown-linux-gnu\nrelease: 1.102.0-nightly\nLLVM version: 23.1.5\n"
+      },
+      "total_units": 133,
+      "unblock_counts": {},
+      "units": {
+        "0": {
+          "deps": [
+            78
+          ],
+          "features": [
+            "perf-literal",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "aho_corasick"
+          }
+        },
+        "1": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "anstyle"
+          }
+        },
+        "2": {
+          "deps": [
+            3
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "anyhow"
+          }
+        },
+        "3": {
+          "deps": [
+            4
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "4": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "5": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "arrayvec"
+          }
+        },
+        "6": {
+          "deps": [
+            1,
+            7,
+            14,
+            86,
+            87,
+            88,
+            122
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "assert_cmd"
+          }
+        },
+        "7": {
+          "deps": [
+            8
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "8": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "9": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "autocfg"
+          }
+        },
+        "10": {
+          "deps": [],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "bitflags"
+          }
+        },
+        "11": {
+          "deps": [
+            5,
+            12,
+            18,
+            19,
+            20
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "blake3"
+          }
+        },
+        "12": {
+          "deps": [
+            13
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "13": {
+          "deps": [
+            17
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "14": {
+          "deps": [
+            78,
+            96
+          ],
+          "features": [
+            "alloc",
+            "default",
+            "std",
+            "unicode"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "bstr"
+          }
+        },
+        "15": {
+          "deps": [
+            16,
+            35,
+            44,
+            84,
+            105,
+            116
+          ],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "buffa"
+          }
+        },
+        "16": {
+          "deps": [],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "bytes"
+          }
+        },
+        "17": {
+          "deps": [
+            33,
+            50,
+            68,
+            108
+          ],
+          "features": [
+            "parallel"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "cc"
+          }
+        },
+        "18": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "cfg_if"
+          }
+        },
+        "19": {
+          "deps": [],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "constant_time_eq"
+          }
+        },
+        "20": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "cpufeatures"
+          }
+        },
+        "21": {
+          "deps": [
+            22,
+            23
+          ],
+          "features": [
+            "default",
+            "derive",
+            "io",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser"
+          }
+        },
+        "22": {
+          "deps": [],
+          "features": [
+            "derive",
+            "io",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser_core"
+          }
+        },
+        "23": {
+          "deps": [
+            89,
+            92,
+            112
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser_derive"
+          }
+        },
+        "24": {
+          "deps": [
+            22,
+            49,
+            109,
+            123
+          ],
+          "features": [
+            "default",
+            "io",
+            "speedups",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser_json"
+          }
+        },
+        "25": {
+          "deps": [
+            22,
+            49,
+            109,
+            123
+          ],
+          "features": [
+            "default",
+            "io",
+            "speedups"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser_toml"
+          }
+        },
+        "26": {
+          "deps": [
+            22,
+            48
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser_value"
+          }
+        },
+        "27": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "difflib"
+          }
+        },
+        "28": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "equivalent"
+          }
+        },
+        "29": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "default"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "fallible_iterator"
+          }
+        },
+        "30": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "fallible_streaming_iterator"
+          }
+        },
+        "31": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "fastrand"
+          }
+        },
+        "32": {
+          "deps": [
+            18,
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "filetime"
+          }
+        },
+        "33": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "find_msvc_tools"
+          }
+        },
+        "34": {
+          "deps": [
+            81
+          ],
+          "features": [
+            "default",
+            "num-traits",
+            "ratio"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "float_cmp"
+          }
+        },
+        "35": {
+          "deps": [],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "foldhash"
+          }
+        },
+        "36": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "foldhash"
+          }
+        },
+        "37": {
+          "deps": [
+            18,
+            38,
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "getrandom"
+          }
+        },
+        "38": {
+          "deps": [
+            39
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "39": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "40": {
+          "deps": [
+            18,
+            41,
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "getrandom"
+          }
+        },
+        "41": {
+          "deps": [
+            42
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "42": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "43": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "glob"
+          }
+        },
+        "44": {
+          "deps": [
+            35
+          ],
+          "features": [
+            "default-hasher"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "hashbrown"
+          }
+        },
+        "45": {
+          "deps": [
+            36
+          ],
+          "features": [
+            "default-hasher"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "hashbrown"
+          }
+        },
+        "46": {
+          "deps": [
+            45
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "hashlink"
+          }
+        },
+        "47": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "heck"
+          }
+        },
+        "48": {
+          "deps": [
+            28,
+            45
+          ],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "indexmap"
+          }
+        },
+        "49": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "itoa"
+          }
+        },
+        "50": {
+          "deps": [
+            68
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "jobserver"
+          }
+        },
+        "51": {
+          "deps": [
+            2,
+            6,
+            11,
+            21,
+            24,
+            25,
+            26,
+            32,
+            36,
+            40,
+            43,
+            52,
+            54,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            69,
+            77,
+            78,
+            79,
+            86,
+            97,
+            99,
+            101,
+            113,
+            114,
+            126
+          ],
+          "diagnostic_reason_only": null,
+          "features": [
+            "default"
+          ],
+          "finish": 18.159582305,
+          "fresh": "dirty",
+          "mode": "test",
+          "peak_waited_child_rss_bytes": 1696059392,
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {
+            "codegen": {
+              "finished": 17.286128619,
+              "started": 8.108515416
+            },
+            "link": {
+              "finished": 17.771671115,
+              "started": 17.330115734
+            }
+          },
+          "start": 0.064392675,
+          "target": {
+            "kind": "lib",
+            "name": "kache"
+          }
+        },
+        "52": {
+          "deps": [
+            53
+          ],
+          "features": [
+            "default"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "53": {
+          "deps": [],
+          "features": [
+            "default"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "54": {
+          "deps": [
+            2,
+            55,
+            57,
+            62,
+            64,
+            65,
+            69,
+            77
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_client"
+          }
+        },
+        "55": {
+          "deps": [
+            56
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "56": {
+          "deps": [
+            47,
+            100,
+            112
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "57": {
+          "deps": [
+            2,
+            11,
+            21,
+            25,
+            26,
+            43,
+            58,
+            61,
+            65,
+            77
+          ],
+          "features": [
+            "file-write",
+            "test-support"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_config"
+          }
+        },
+        "58": {
+          "deps": [
+            21,
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_core"
+          }
+        },
+        "59": {
+          "deps": [
+            15,
+            69,
+            111
+          ],
+          "features": [
+            "launch",
+            "local",
+            "wire"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_daemon"
+          }
+        },
+        "60": {
+          "deps": [
+            21
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_format"
+          }
+        },
+        "61": {
+          "deps": [
+            69,
+            101,
+            102,
+            114
+          ],
+          "features": [
+            "default",
+            "staging",
+            "testing"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_fs"
+          }
+        },
+        "62": {
+          "deps": [
+            2,
+            21,
+            24,
+            59,
+            61,
+            64,
+            69,
+            77,
+            101
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_ipc"
+          }
+        },
+        "63": {
+          "deps": [
+            77
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_log"
+          }
+        },
+        "64": {
+          "deps": [
+            21,
+            58,
+            60,
+            101
+          ],
+          "features": [
+            "test-support"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_protocol"
+          }
+        },
+        "65": {
+          "deps": [
+            61,
+            69,
+            101
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_shims"
+          }
+        },
+        "66": {
+          "deps": [
+            2,
+            11,
+            21,
+            24,
+            58,
+            60,
+            61,
+            69,
+            77,
+            99,
+            101,
+            114
+          ],
+          "features": [
+            "test-support"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_store"
+          }
+        },
+        "67": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "lexopt"
+          }
+        },
+        "68": {
+          "deps": [
+            70
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "libc"
+          }
+        },
+        "69": {
+          "deps": [
+            71
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "libc"
+          }
+        },
+        "70": {
+          "deps": [
+            72
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "71": {
+          "deps": [
+            72
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "72": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "73": {
+          "deps": [
+            74
+          ],
+          "features": [
+            "bundled",
+            "bundled_bindings",
+            "cc",
+            "default",
+            "min_sqlite_version_3_45_3",
+            "pkg-config",
+            "vcpkg"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "libsqlite3_sys"
+          }
+        },
+        "74": {
+          "deps": [
+            75
+          ],
+          "features": [
+            "bundled",
+            "bundled_bindings",
+            "cc",
+            "default",
+            "min_sqlite_version_3_45_3",
+            "pkg-config",
+            "vcpkg"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "75": {
+          "deps": [
+            17,
+            85,
+            121
+          ],
+          "features": [
+            "bundled",
+            "bundled_bindings",
+            "cc",
+            "default",
+            "min_sqlite_version_3_45_3",
+            "pkg-config",
+            "vcpkg"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "76": {
+          "deps": [],
+          "features": [
+            "auxvec",
+            "elf",
+            "errno",
+            "general",
+            "ioctl",
+            "no_std",
+            "prctl"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "linux_raw_sys"
+          }
+        },
+        "77": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "log"
+          }
+        },
+        "78": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "memchr"
+          }
+        },
+        "79": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "mutants"
+          }
+        },
+        "80": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "normalize_line_endings"
+          }
+        },
+        "81": {
+          "deps": [
+            82
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "num_traits"
+          }
+        },
+        "82": {
+          "deps": [
+            83
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "83": {
+          "deps": [
+            9
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "84": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "race",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "once_cell"
+          }
+        },
+        "85": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "pkg_config"
+          }
+        },
+        "86": {
+          "deps": [
+            1,
+            27,
+            34,
+            80,
+            87,
+            95
+          ],
+          "features": [
+            "color",
+            "default",
+            "diff",
+            "float-cmp",
+            "normalize-line-endings",
+            "regex"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "predicates"
+          }
+        },
+        "87": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "predicates_core"
+          }
+        },
+        "88": {
+          "deps": [
+            87,
+            115
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "predicates_tree"
+          }
+        },
+        "89": {
+          "deps": [
+            90,
+            120
+          ],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "proc_macro2"
+          }
+        },
+        "90": {
+          "deps": [
+            91
+          ],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "91": {
+          "deps": [],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "92": {
+          "deps": [
+            89,
+            93
+          ],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "quote"
+          }
+        },
+        "93": {
+          "deps": [
+            94
+          ],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "94": {
+          "deps": [],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "95": {
+          "deps": [
+            0,
+            78,
+            96,
+            98
+          ],
+          "features": [
+            "default",
+            "perf",
+            "perf-backtrack",
+            "perf-cache",
+            "perf-dfa",
+            "perf-inline",
+            "perf-literal",
+            "perf-onepass",
+            "std",
+            "unicode",
+            "unicode-age",
+            "unicode-bool",
+            "unicode-case",
+            "unicode-gencat",
+            "unicode-perl",
+            "unicode-script",
+            "unicode-segment"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "regex"
+          }
+        },
+        "96": {
+          "deps": [
+            0,
+            78,
+            98
+          ],
+          "features": [
+            "alloc",
+            "dfa-onepass",
+            "dfa-search",
+            "hybrid",
+            "meta",
+            "nfa-backtrack",
+            "nfa-pikevm",
+            "nfa-thompson",
+            "perf-inline",
+            "perf-literal",
+            "perf-literal-multisubstring",
+            "perf-literal-substring",
+            "std",
+            "syntax",
+            "unicode",
+            "unicode-age",
+            "unicode-bool",
+            "unicode-case",
+            "unicode-gencat",
+            "unicode-perl",
+            "unicode-script",
+            "unicode-segment",
+            "unicode-word-boundary"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "regex_automata"
+          }
+        },
+        "97": {
+          "deps": [],
+          "features": [
+            "default",
+            "std",
+            "string"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "regex_lite"
+          }
+        },
+        "98": {
+          "deps": [],
+          "features": [
+            "default",
+            "std",
+            "unicode",
+            "unicode-age",
+            "unicode-bool",
+            "unicode-case",
+            "unicode-gencat",
+            "unicode-perl",
+            "unicode-script",
+            "unicode-segment"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "regex_syntax"
+          }
+        },
+        "99": {
+          "deps": [
+            10,
+            29,
+            30,
+            46,
+            73,
+            110
+          ],
+          "features": [
+            "bundled",
+            "cache",
+            "default",
+            "ffi-sqlite-wasm-rs",
+            "hashlink",
+            "modern_sqlite"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "rusqlite"
+          }
+        },
+        "100": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "rustc_hash"
+          }
+        },
+        "101": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "rustc_hash"
+          }
+        },
+        "102": {
+          "deps": [
+            10,
+            76,
+            103
+          ],
+          "features": [
+            "alloc",
+            "default",
+            "fs",
+            "process",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "rustix"
+          }
+        },
+        "103": {
+          "deps": [
+            104
+          ],
+          "features": [
+            "alloc",
+            "default",
+            "fs",
+            "process",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "104": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "default",
+            "fs",
+            "process",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "105": {
+          "deps": [
+            106
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "rustversion"
+          }
+        },
+        "106": {
+          "deps": [
+            107
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "107": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "108": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "shlex"
+          }
+        },
+        "109": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "simdutf8"
+          }
+        },
+        "110": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "smallvec"
+          }
+        },
+        "111": {
+          "deps": [
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "socket2"
+          }
+        },
+        "112": {
+          "deps": [
+            89,
+            92,
+            120
+          ],
+          "features": [
+            "clone-impls",
+            "default",
+            "derive",
+            "parsing",
+            "printing",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "syn"
+          }
+        },
+        "113": {
+          "deps": [
+            32,
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "tar"
+          }
+        },
+        "114": {
+          "deps": [
+            31,
+            37,
+            84,
+            102
+          ],
+          "features": [
+            "default",
+            "getrandom"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "tempfile"
+          }
+        },
+        "115": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "termtree"
+          }
+        },
+        "116": {
+          "deps": [
+            117,
+            119
+          ],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "thiserror"
+          }
+        },
+        "117": {
+          "deps": [
+            118
+          ],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "118": {
+          "deps": [],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "119": {
+          "deps": [
+            89,
+            92,
+            112
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "thiserror_impl"
+          }
+        },
+        "120": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "unicode_ident"
+          }
+        },
+        "121": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "vcpkg"
+          }
+        },
+        "122": {
+          "deps": [
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "wait_timeout"
+          }
+        },
+        "123": {
+          "deps": [
+            124
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "zmij"
+          }
+        },
+        "124": {
+          "deps": [
+            125
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "125": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "126": {
+          "deps": [
+            127
+          ],
+          "features": [
+            "arrays",
+            "default",
+            "legacy",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "zstd"
+          }
+        },
+        "127": {
+          "deps": [
+            128,
+            130
+          ],
+          "features": [
+            "alloc",
+            "arrays",
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "zstd_safe"
+          }
+        },
+        "128": {
+          "deps": [
+            129,
+            131
+          ],
+          "features": [
+            "alloc",
+            "arrays",
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "129": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "arrays",
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "130": {
+          "deps": [
+            131
+          ],
+          "features": [
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "zstd_sys"
+          }
+        },
+        "131": {
+          "deps": [
+            132
+          ],
+          "features": [
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "132": {
+          "deps": [
+            17,
+            85
+          ],
+          "features": [
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        }
+      }
+    }
+  },
+  "nonincremental": {
+    "run": {
+      "allowed_cpus_before": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "command_end_monotonic_ns": 4908711030761,
+      "command_start_monotonic_ns": 4852505208693,
+      "end_utc": "2026-12-18T10:42:28Z",
+      "exit_code": 0,
+      "guest_load_after": [
+        1.0703125,
+        1.10400390625,
+        1.08984375
+      ],
+      "guest_load_before": [
+        1.17919921875,
+        1.1279296875,
+        1.099609375
+      ],
+      "largest_waited_child_rss_kib": 2223648,
+      "lowest_guest_memavailable_bytes": 3827310592,
+      "peak_sampled_group_rss_bytes": 2295463936,
+      "peak_sampled_process": {
+        "comm": "rustc",
+        "rss_bytes": 2258796544
+      },
+      "peak_visible_processes": 5,
+      "period_seconds": 0.1,
+      "pin_cpus": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "samples": 550,
+      "system_cpu_s": 5.206726,
+      "timeout": false,
+      "user_cpu_s": 51.116672,
+      "wall_ns": 56205822068
+    },
+    "trace": {
+      "attribution_chain": [
+        [
+          51,
+          {
+            "kind": "lib",
+            "name": "kache"
+          },
+          0.054689375,
+          56.185071648,
+          56.130382272999995
+        ]
+      ],
+      "before_first_recorded_chain_start_s": 0.054689375,
+      "chain_queue_seconds": 0,
+      "chain_running_seconds": 56.130382272999995,
+      "event_counts": {
+        "build-started": 1,
+        "resolution-finished": 1,
+        "resolution-started": 1,
+        "unit-fingerprint": 133,
+        "unit-finished": 1,
+        "unit-graph-finished": 1,
+        "unit-graph-started": 1,
+        "unit-peak-memory": 1,
+        "unit-registered": 133,
+        "unit-section-finished": 2,
+        "unit-section-started": 2,
+        "unit-started": 1
+      },
+      "executed_units": 1,
+      "fingerprints": {
+        "dirty": 1,
+        "fresh": 132
+      },
+      "last_finish_s": 56.185071648,
+      "phases": {
+        "resolution-finished": 0.041358023,
+        "resolution-started": 0.009270587,
+        "unit-graph-finished": 0.042463156,
+        "unit-graph-started": 0.041452924
+      },
+      "qualifier": "observed scheduler's last-dependency trace; not a comparative theoretical optimum",
+      "roots": [
+        51
+      ],
+      "toolchain": {
+        "host": "x86_64-unknown-linux-gnu",
+        "jobs": 1,
+        "num_cpus": 4,
+        "profile": "test",
+        "rustc_version": "1.102.0-nightly",
+        "rustc_version_verbose": "rustc 1.102.0-nightly (5b7b37aef 2026-11-08)\nbinary: rustc\ncommit-hash: 5b7b37aefcb5b2fba3c2392bc9065b9e4602d494\ncommit-date: 2026-11-08\nhost: x86_64-unknown-linux-gnu\nrelease: 1.102.0-nightly\nLLVM version: 23.1.5\n"
+      },
+      "total_units": 133,
+      "unblock_counts": {},
+      "units": {
+        "0": {
+          "deps": [
+            78
+          ],
+          "features": [
+            "perf-literal",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "aho_corasick"
+          }
+        },
+        "1": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "anstyle"
+          }
+        },
+        "2": {
+          "deps": [
+            3
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "anyhow"
+          }
+        },
+        "3": {
+          "deps": [
+            4
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "4": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "5": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "arrayvec"
+          }
+        },
+        "6": {
+          "deps": [
+            1,
+            7,
+            14,
+            86,
+            87,
+            88,
+            122
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "assert_cmd"
+          }
+        },
+        "7": {
+          "deps": [
+            8
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "8": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "9": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "autocfg"
+          }
+        },
+        "10": {
+          "deps": [],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "bitflags"
+          }
+        },
+        "11": {
+          "deps": [
+            5,
+            12,
+            18,
+            19,
+            20
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "blake3"
+          }
+        },
+        "12": {
+          "deps": [
+            13
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "13": {
+          "deps": [
+            17
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "14": {
+          "deps": [
+            78,
+            96
+          ],
+          "features": [
+            "alloc",
+            "default",
+            "std",
+            "unicode"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "bstr"
+          }
+        },
+        "15": {
+          "deps": [
+            16,
+            35,
+            44,
+            84,
+            105,
+            116
+          ],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "buffa"
+          }
+        },
+        "16": {
+          "deps": [],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "bytes"
+          }
+        },
+        "17": {
+          "deps": [
+            33,
+            50,
+            68,
+            108
+          ],
+          "features": [
+            "parallel"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "cc"
+          }
+        },
+        "18": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "cfg_if"
+          }
+        },
+        "19": {
+          "deps": [],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "constant_time_eq"
+          }
+        },
+        "20": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "cpufeatures"
+          }
+        },
+        "21": {
+          "deps": [
+            22,
+            23
+          ],
+          "features": [
+            "default",
+            "derive",
+            "io",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser"
+          }
+        },
+        "22": {
+          "deps": [],
+          "features": [
+            "derive",
+            "io",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser_core"
+          }
+        },
+        "23": {
+          "deps": [
+            89,
+            92,
+            112
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser_derive"
+          }
+        },
+        "24": {
+          "deps": [
+            22,
+            49,
+            109,
+            123
+          ],
+          "features": [
+            "default",
+            "io",
+            "speedups",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser_json"
+          }
+        },
+        "25": {
+          "deps": [
+            22,
+            49,
+            109,
+            123
+          ],
+          "features": [
+            "default",
+            "io",
+            "speedups"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser_toml"
+          }
+        },
+        "26": {
+          "deps": [
+            22,
+            48
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "deser_value"
+          }
+        },
+        "27": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "difflib"
+          }
+        },
+        "28": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "equivalent"
+          }
+        },
+        "29": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "default"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "fallible_iterator"
+          }
+        },
+        "30": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "fallible_streaming_iterator"
+          }
+        },
+        "31": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "fastrand"
+          }
+        },
+        "32": {
+          "deps": [
+            18,
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "filetime"
+          }
+        },
+        "33": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "find_msvc_tools"
+          }
+        },
+        "34": {
+          "deps": [
+            81
+          ],
+          "features": [
+            "default",
+            "num-traits",
+            "ratio"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "float_cmp"
+          }
+        },
+        "35": {
+          "deps": [],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "foldhash"
+          }
+        },
+        "36": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "foldhash"
+          }
+        },
+        "37": {
+          "deps": [
+            18,
+            38,
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "getrandom"
+          }
+        },
+        "38": {
+          "deps": [
+            39
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "39": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "40": {
+          "deps": [
+            18,
+            41,
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "getrandom"
+          }
+        },
+        "41": {
+          "deps": [
+            42
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "42": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "43": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "glob"
+          }
+        },
+        "44": {
+          "deps": [
+            35
+          ],
+          "features": [
+            "default-hasher"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "hashbrown"
+          }
+        },
+        "45": {
+          "deps": [
+            36
+          ],
+          "features": [
+            "default-hasher"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "hashbrown"
+          }
+        },
+        "46": {
+          "deps": [
+            45
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "hashlink"
+          }
+        },
+        "47": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "heck"
+          }
+        },
+        "48": {
+          "deps": [
+            28,
+            45
+          ],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "indexmap"
+          }
+        },
+        "49": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "itoa"
+          }
+        },
+        "50": {
+          "deps": [
+            68
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "jobserver"
+          }
+        },
+        "51": {
+          "deps": [
+            2,
+            6,
+            11,
+            21,
+            24,
+            25,
+            26,
+            32,
+            36,
+            40,
+            43,
+            52,
+            54,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            69,
+            77,
+            78,
+            79,
+            86,
+            97,
+            99,
+            101,
+            113,
+            114,
+            126
+          ],
+          "diagnostic_reason_only": null,
+          "features": [
+            "default"
+          ],
+          "finish": 56.185071648,
+          "fresh": "dirty",
+          "mode": "test",
+          "peak_waited_child_rss_bytes": 2277015552,
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {
+            "codegen": {
+              "finished": 55.627562831,
+              "started": 26.434976206
+            },
+            "link": {
+              "finished": 56.097363679,
+              "started": 55.627591754
+            }
+          },
+          "start": 0.054689375,
+          "target": {
+            "kind": "lib",
+            "name": "kache"
+          }
+        },
+        "52": {
+          "deps": [
+            53
+          ],
+          "features": [
+            "default"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "53": {
+          "deps": [],
+          "features": [
+            "default"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "54": {
+          "deps": [
+            2,
+            55,
+            57,
+            62,
+            64,
+            65,
+            69,
+            77
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_client"
+          }
+        },
+        "55": {
+          "deps": [
+            56
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "56": {
+          "deps": [
+            47,
+            100,
+            112
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "57": {
+          "deps": [
+            2,
+            11,
+            21,
+            25,
+            26,
+            43,
+            58,
+            61,
+            65,
+            77
+          ],
+          "features": [
+            "file-write",
+            "test-support"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_config"
+          }
+        },
+        "58": {
+          "deps": [
+            21,
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_core"
+          }
+        },
+        "59": {
+          "deps": [
+            15,
+            69,
+            111
+          ],
+          "features": [
+            "launch",
+            "local",
+            "wire"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_daemon"
+          }
+        },
+        "60": {
+          "deps": [
+            21
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_format"
+          }
+        },
+        "61": {
+          "deps": [
+            69,
+            101,
+            102,
+            114
+          ],
+          "features": [
+            "default",
+            "staging",
+            "testing"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_fs"
+          }
+        },
+        "62": {
+          "deps": [
+            2,
+            21,
+            24,
+            59,
+            61,
+            64,
+            69,
+            77,
+            101
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_ipc"
+          }
+        },
+        "63": {
+          "deps": [
+            77
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_log"
+          }
+        },
+        "64": {
+          "deps": [
+            21,
+            58,
+            60,
+            101
+          ],
+          "features": [
+            "test-support"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_protocol"
+          }
+        },
+        "65": {
+          "deps": [
+            61,
+            69,
+            101
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_shims"
+          }
+        },
+        "66": {
+          "deps": [
+            2,
+            11,
+            21,
+            24,
+            58,
+            60,
+            61,
+            69,
+            77,
+            99,
+            101,
+            114
+          ],
+          "features": [
+            "test-support"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "kache_store"
+          }
+        },
+        "67": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "lexopt"
+          }
+        },
+        "68": {
+          "deps": [
+            70
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "libc"
+          }
+        },
+        "69": {
+          "deps": [
+            71
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "libc"
+          }
+        },
+        "70": {
+          "deps": [
+            72
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "71": {
+          "deps": [
+            72
+          ],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "72": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "73": {
+          "deps": [
+            74
+          ],
+          "features": [
+            "bundled",
+            "bundled_bindings",
+            "cc",
+            "default",
+            "min_sqlite_version_3_45_3",
+            "pkg-config",
+            "vcpkg"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "libsqlite3_sys"
+          }
+        },
+        "74": {
+          "deps": [
+            75
+          ],
+          "features": [
+            "bundled",
+            "bundled_bindings",
+            "cc",
+            "default",
+            "min_sqlite_version_3_45_3",
+            "pkg-config",
+            "vcpkg"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "75": {
+          "deps": [
+            17,
+            85,
+            121
+          ],
+          "features": [
+            "bundled",
+            "bundled_bindings",
+            "cc",
+            "default",
+            "min_sqlite_version_3_45_3",
+            "pkg-config",
+            "vcpkg"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "76": {
+          "deps": [],
+          "features": [
+            "auxvec",
+            "elf",
+            "errno",
+            "general",
+            "ioctl",
+            "no_std",
+            "prctl"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "linux_raw_sys"
+          }
+        },
+        "77": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "log"
+          }
+        },
+        "78": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "memchr"
+          }
+        },
+        "79": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "mutants"
+          }
+        },
+        "80": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "normalize_line_endings"
+          }
+        },
+        "81": {
+          "deps": [
+            82
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "num_traits"
+          }
+        },
+        "82": {
+          "deps": [
+            83
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "83": {
+          "deps": [
+            9
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "84": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "race",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "once_cell"
+          }
+        },
+        "85": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "pkg_config"
+          }
+        },
+        "86": {
+          "deps": [
+            1,
+            27,
+            34,
+            80,
+            87,
+            95
+          ],
+          "features": [
+            "color",
+            "default",
+            "diff",
+            "float-cmp",
+            "normalize-line-endings",
+            "regex"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "predicates"
+          }
+        },
+        "87": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "predicates_core"
+          }
+        },
+        "88": {
+          "deps": [
+            87,
+            115
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "predicates_tree"
+          }
+        },
+        "89": {
+          "deps": [
+            90,
+            120
+          ],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "proc_macro2"
+          }
+        },
+        "90": {
+          "deps": [
+            91
+          ],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "91": {
+          "deps": [],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "92": {
+          "deps": [
+            89,
+            93
+          ],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "quote"
+          }
+        },
+        "93": {
+          "deps": [
+            94
+          ],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "94": {
+          "deps": [],
+          "features": [
+            "default",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "95": {
+          "deps": [
+            0,
+            78,
+            96,
+            98
+          ],
+          "features": [
+            "default",
+            "perf",
+            "perf-backtrack",
+            "perf-cache",
+            "perf-dfa",
+            "perf-inline",
+            "perf-literal",
+            "perf-onepass",
+            "std",
+            "unicode",
+            "unicode-age",
+            "unicode-bool",
+            "unicode-case",
+            "unicode-gencat",
+            "unicode-perl",
+            "unicode-script",
+            "unicode-segment"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "regex"
+          }
+        },
+        "96": {
+          "deps": [
+            0,
+            78,
+            98
+          ],
+          "features": [
+            "alloc",
+            "dfa-onepass",
+            "dfa-search",
+            "hybrid",
+            "meta",
+            "nfa-backtrack",
+            "nfa-pikevm",
+            "nfa-thompson",
+            "perf-inline",
+            "perf-literal",
+            "perf-literal-multisubstring",
+            "perf-literal-substring",
+            "std",
+            "syntax",
+            "unicode",
+            "unicode-age",
+            "unicode-bool",
+            "unicode-case",
+            "unicode-gencat",
+            "unicode-perl",
+            "unicode-script",
+            "unicode-segment",
+            "unicode-word-boundary"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "regex_automata"
+          }
+        },
+        "97": {
+          "deps": [],
+          "features": [
+            "default",
+            "std",
+            "string"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "regex_lite"
+          }
+        },
+        "98": {
+          "deps": [],
+          "features": [
+            "default",
+            "std",
+            "unicode",
+            "unicode-age",
+            "unicode-bool",
+            "unicode-case",
+            "unicode-gencat",
+            "unicode-perl",
+            "unicode-script",
+            "unicode-segment"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "regex_syntax"
+          }
+        },
+        "99": {
+          "deps": [
+            10,
+            29,
+            30,
+            46,
+            73,
+            110
+          ],
+          "features": [
+            "bundled",
+            "cache",
+            "default",
+            "ffi-sqlite-wasm-rs",
+            "hashlink",
+            "modern_sqlite"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "rusqlite"
+          }
+        },
+        "100": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "rustc_hash"
+          }
+        },
+        "101": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "rustc_hash"
+          }
+        },
+        "102": {
+          "deps": [
+            10,
+            76,
+            103
+          ],
+          "features": [
+            "alloc",
+            "default",
+            "fs",
+            "process",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "rustix"
+          }
+        },
+        "103": {
+          "deps": [
+            104
+          ],
+          "features": [
+            "alloc",
+            "default",
+            "fs",
+            "process",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "104": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "default",
+            "fs",
+            "process",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "105": {
+          "deps": [
+            106
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "rustversion"
+          }
+        },
+        "106": {
+          "deps": [
+            107
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "107": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "108": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "shlex"
+          }
+        },
+        "109": {
+          "deps": [],
+          "features": [
+            "default",
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "simdutf8"
+          }
+        },
+        "110": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "smallvec"
+          }
+        },
+        "111": {
+          "deps": [
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "socket2"
+          }
+        },
+        "112": {
+          "deps": [
+            89,
+            92,
+            120
+          ],
+          "features": [
+            "clone-impls",
+            "default",
+            "derive",
+            "parsing",
+            "printing",
+            "proc-macro"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "syn"
+          }
+        },
+        "113": {
+          "deps": [
+            32,
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "tar"
+          }
+        },
+        "114": {
+          "deps": [
+            31,
+            37,
+            84,
+            102
+          ],
+          "features": [
+            "default",
+            "getrandom"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "tempfile"
+          }
+        },
+        "115": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "termtree"
+          }
+        },
+        "116": {
+          "deps": [
+            117,
+            119
+          ],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "thiserror"
+          }
+        },
+        "117": {
+          "deps": [
+            118
+          ],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "118": {
+          "deps": [],
+          "features": [
+            "std"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "119": {
+          "deps": [
+            89,
+            92,
+            112
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "thiserror_impl"
+          }
+        },
+        "120": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "unicode_ident"
+          }
+        },
+        "121": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "vcpkg"
+          }
+        },
+        "122": {
+          "deps": [
+            69
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "wait_timeout"
+          }
+        },
+        "123": {
+          "deps": [
+            124
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "zmij"
+          }
+        },
+        "124": {
+          "deps": [
+            125
+          ],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "125": {
+          "deps": [],
+          "features": [],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "126": {
+          "deps": [
+            127
+          ],
+          "features": [
+            "arrays",
+            "default",
+            "legacy",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "zstd"
+          }
+        },
+        "127": {
+          "deps": [
+            128,
+            130
+          ],
+          "features": [
+            "alloc",
+            "arrays",
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "zstd_safe"
+          }
+        },
+        "128": {
+          "deps": [
+            129,
+            131
+          ],
+          "features": [
+            "alloc",
+            "arrays",
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "129": {
+          "deps": [],
+          "features": [
+            "alloc",
+            "arrays",
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "130": {
+          "deps": [
+            131
+          ],
+          "features": [
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "lib",
+            "name": "zstd_sys"
+          }
+        },
+        "131": {
+          "deps": [
+            132
+          ],
+          "features": [
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "run-custom-build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        },
+        "132": {
+          "deps": [
+            17,
+            85
+          ],
+          "features": [
+            "legacy",
+            "std",
+            "zdict_builder"
+          ],
+          "fresh": "fresh",
+          "mode": "build",
+          "platform": "x86_64-unknown-linux-gnu",
+          "sections": {},
+          "target": {
+            "kind": "build-script",
+            "name": "build-script-build"
+          }
+        }
+      }
+    }
+  }
+}

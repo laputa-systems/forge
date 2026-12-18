@@ -1,0 +1,10 @@
+{
+  "incremental": {
+    "allocated_bytes": 866844672,
+    "apparent_bytes": 859407946
+  },
+  "nonincremental": {
+    "allocated_bytes": 225366016,
+    "apparent_bytes": 221991498
+  }
+}
