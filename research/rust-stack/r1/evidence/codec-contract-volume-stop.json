@@ -1,0 +1,27 @@
+{
+  "configured_scope": "fresh private native GNU targets under hosted tmpfs",
+  "failed_command": "block 10 unique manifest incremental arm (unqualified)",
+  "log_signals": {
+    "linker_setup": {
+      "enospc_detected": true,
+      "git_worktree_lock_error": true,
+      "llvm_output_io_error": false
+    },
+    "rustc_codec": {
+      "enospc_detected": true,
+      "git_worktree_lock_error": false,
+      "llvm_output_io_error": true
+    },
+    "vendor_fetch": {
+      "enospc_detected": true,
+      "git_worktree_lock_error": false,
+      "llvm_output_io_error": false
+    }
+  },
+  "observation": "first codec signature and manifest cohort halted on ENOSPC, retained a partial sample; linker did not start after exhausted scratch, not a linker-regression signal",
+  "partial_rows": 19,
+  "target_allocated_after_failure": {
+    "incremental": 1032835072,
+    "nonincremental": 666779648
+  }
+}
