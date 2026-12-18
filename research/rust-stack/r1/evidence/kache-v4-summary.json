@@ -1,0 +1,308 @@
+{
+  "prefetched_sources_cold": {
+    "n": 1,
+    "aba": 0,
+    "wallMs": {
+      "nonincremental": 9736.187,
+      "incremental": 9865.186
+    },
+    "ratio": [
+      1.0132,
+      1.0132,
+      1.0132
+    ],
+    "incFaster": 0,
+    "matchingCargoRebuildCounts": 1,
+    "tests": [
+      9
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "build-script-build+build-script-build+build-script-build+build-script-build+deser+deser_core+deser_derive+deser_json+deser_value+equivalent+hashbrown+indexmap+itoa+kache_core+kache_format+kache_protocol+libc+proc_macro2+quote+rustc_hash+simdutf8+syn+unicode_ident+zmij"
+      ],
+      "incremental": [
+        "build-script-build+build-script-build+build-script-build+build-script-build+deser+deser_core+deser_derive+deser_json+deser_value+equivalent+hashbrown+indexmap+itoa+kache_core+kache_format+kache_protocol+libc+proc_macro2+quote+rustc_hash+simdutf8+syn+unicode_ident+zmij"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 17.363,
+      "incremental": 16.772
+    },
+    "groupMiB": {
+      "nonincremental": 667.16,
+      "incremental": 667.27
+    }
+  },
+  "feature_first_activation": {
+    "n": 1,
+    "aba": 1,
+    "wallMs": {
+      "nonincremental": 2067.298,
+      "incremental": 2203.538
+    },
+    "ratio": [
+      1.0659,
+      1.0659,
+      1.0659
+    ],
+    "incFaster": 0,
+    "matchingCargoRebuildCounts": 1,
+    "tests": [
+      9
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "kache_protocol"
+      ],
+      "incremental": [
+        "kache_protocol"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 2.157,
+      "incremental": 2.292
+    },
+    "groupMiB": {
+      "nonincremental": 291.645,
+      "incremental": 314.441
+    }
+  },
+  "no_op": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 44.235,
+      "incremental": 41.406
+    },
+    "ratio": [
+      0.4478,
+      0.9403,
+      1.3517
+    ],
+    "incFaster": 6,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      9
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        ""
+      ],
+      "incremental": [
+        ""
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 0.043,
+      "incremental": 0.039
+    },
+    "groupMiB": {
+      "nonincremental": 0.625,
+      "incremental": 0.625
+    }
+  },
+  "repair": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 1601.982,
+      "incremental": 868.6
+    },
+    "ratio": [
+      0.4809,
+      0.5354,
+      0.6401
+    ],
+    "incFaster": 10,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      9
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "kache_protocol"
+      ],
+      "incremental": [
+        "kache_protocol"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 1.66,
+      "incremental": 0.863
+    },
+    "groupMiB": {
+      "nonincremental": 291.24,
+      "incremental": 276.719
+    }
+  },
+  "interface": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 1582.906,
+      "incremental": 733.705
+    },
+    "ratio": [
+      0.4388,
+      0.4893,
+      0.5355
+    ],
+    "incFaster": 10,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      9
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "kache_protocol"
+      ],
+      "incremental": [
+        "kache_protocol"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 1.645,
+      "incremental": 0.733
+    },
+    "groupMiB": {
+      "nonincremental": 291.355,
+      "incremental": 274.496
+    }
+  },
+  "shared": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 1723,
+      "incremental": 859.68
+    },
+    "ratio": [
+      0.3897,
+      0.4918,
+      0.5541
+    ],
+    "incFaster": 10,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      9
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "kache_core+kache_protocol"
+      ],
+      "incremental": [
+        "kache_core+kache_protocol"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 1.812,
+      "incremental": 0.854
+    },
+    "groupMiB": {
+      "nonincremental": 291.375,
+      "incremental": 258.826
+    }
+  },
+  "body": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 1635.559,
+      "incremental": 825.985
+    },
+    "ratio": [
+      0.4189,
+      0.5147,
+      0.6592
+    ],
+    "incFaster": 10,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      9
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "kache_protocol"
+      ],
+      "incremental": [
+        "kache_protocol"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 1.706,
+      "incremental": 0.82
+    },
+    "groupMiB": {
+      "nonincremental": 291.332,
+      "incremental": 276.916
+    }
+  },
+  "feature": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 1558.42,
+      "incremental": 769.586
+    },
+    "ratio": [
+      0.4124,
+      0.4744,
+      0.5897
+    ],
+    "incFaster": 10,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      9
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "kache_protocol"
+      ],
+      "incremental": [
+        "kache_protocol"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 1.619,
+      "incremental": 0.762
+    },
+    "groupMiB": {
+      "nonincremental": 291.623,
+      "incremental": 254.465
+    }
+  },
+  "invalid": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 1208.606,
+      "incremental": 465.502
+    },
+    "ratio": [
+      0.3335,
+      0.3664,
+      0.4578
+    ],
+    "incFaster": 10,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      0
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        ""
+      ],
+      "incremental": [
+        ""
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 1.205,
+      "incremental": 0.46
+    },
+    "groupMiB": {
+      "nonincremental": 231.809,
+      "incremental": 178.209
+    }
+  }
+}
