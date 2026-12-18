@@ -2,96 +2,155 @@
 # pre-release tagged release-<sha>: one forge-<version>-<target>.tar.xz and
 # .manifest.json per target, and SHA256SUMS over the rest. Consumers pin it
 # with `buildlib tools lock forge release-<sha>`. scripts/release/buildlib.sh
-# builds, smoke-tests and packages each archive.
+# builds, smoke-tests and packages each archive: CI builds the Linux archives for
+# every commit it tests, and this workflow promotes the ones its green run on that
+# commit built. Only the Darwin archive is built here.
 name: buildlib release
 
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
 
 permissions: {}
-
-concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
-  cancel-in-progress: false
 
 defaults:
   run:
     shell: bash -euo pipefail {0}
 
 env:
-  # alpine:3.24, pinned by digest so the musl builder cannot change under a tag.
-  ALPINE: alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  RELEASE_TAG: release-${{ github.event.workflow_run.head_sha || github.sha }}
 
+# A green CI run on a main push releases that exact commit, even after main has moved.
+# Dispatch releases the dispatched default-branch head under the same gate, which also needs
+# every other run of that commit to pass. The Linux archives are CI's, checked and published
+# within a minute of the green run; the Darwin archive is built after that, and it and the
+# refreshed SHA256SUMS are added to the same release when the macOS build finishes.
+#
+# Concurrency is per job, not per workflow, so the macOS build of one commit never holds back
+# the Linux release of the next. The Linux publish takes seconds, so a green commit that is not
+# superseded within them is released. The macOS build is scarce: one runs at a time and only the
+# newest waiting one is kept, so a commit whose macOS build was superseded keeps its Linux
+# release without a Darwin archive until its failed jobs are rerun.
 jobs:
   preflight:
-    name: Require the default branch and green CI
+    name: Require green CI
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch && github.event.workflow_run.head_repository.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
-      checks: read
+      actions: read
+    outputs:
+      publish: ${{ steps.gate.outputs.publish }}
     steps:
+      - name: Require the default branch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REF: ${{ github.ref }}
+        run: |
+          if [[ -z "$DEFAULT_BRANCH" || "$REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "Release dispatch rejected: expected refs/heads/$DEFAULT_BRANCH, got $REF" >&2
+            exit 1
+          fi
+
+      - name: Require green CI for this commit and a free release tag
+        id: gate
+        uses: laputa-systems/buildlib/release-gate@cc4e57befb7c781175cda55b070b07fe3444d29b # release-cc4e57be
+        with:
+          workflows: |
+            .github/workflows/ci.yml
+          sha: ${{ env.RELEASE_SHA }}
+          default-branch: ${{ github.event.repository.default_branch }}
+          event-name: ${{ github.event_name }}
+          workflow: ${{ github.workflow }}
+
+  publish:
+    name: Promote CI's Linux archives
+    needs: preflight
+    if: needs.preflight.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: buildlib-release-linux
+      cancel-in-progress: false
+    env:
+      LINUX_TARGETS: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+    steps:
+      # The scripts come from the default branch; the archives are the ones CI built for RELEASE_SHA.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/workflows/scripts
 
-      - name: Require the default branch and green checks
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Find the green CI run that built the archives
+        id: ci
         env:
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        with:
-          script: |
-            const { requireGreenDefaultBranch } = await import(`${process.env.GITHUB_WORKSPACE}/.github/workflows/scripts/release-preflight.ts`);
-            await requireGreenDefaultBranch({ github, context });
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ env.RELEASE_SHA }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: scripts/release/ci-run.sh $LINUX_TARGETS
 
-  build:
-    name: Build (${{ matrix.target }})
-    needs: preflight
-    runs-on: ${{ matrix.runner }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ steps.ci.outputs.run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          pattern: release-*-linux-musl
+          path: dist
+          merge-multiple: true
+
+      - name: Check the archives and manifests
+        run: scripts/release/verify-archives.sh dist "$RELEASE_SHA" $LINUX_TARGETS
+
+      - name: Write SHA256SUMS
+        run: scripts/release/sha256sums.sh dist
+
+      - name: Tag and publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/publish-linux.sh "$GITHUB_REPOSITORY" "$RELEASE_SHA" "$RELEASE_TAG" dist
+
+  build-darwin:
+    name: Build (aarch64-apple-darwin)
+    # After the Linux release, so a commit that was not released builds nothing on macOS.
+    needs: [preflight, publish]
+    if: needs.preflight.outputs.publish == 'true' && needs.publish.result == 'success'
+    concurrency:
+      group: buildlib-release-darwin
+      cancel-in-progress: false
+    runs-on: macos-15
     timeout-minutes: 120
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-          - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-          - runner: macos-15
-            target: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Build in Alpine
-        if: endsWith(matrix.target, '-linux-musl')
-        # A copy owned by the container's root, as in the musl-host CI job.
-        run: |
-          mkdir -p dist
-          docker run --rm -v "$PWD:/checkout:ro" -v "$PWD/dist:/out" "$ALPINE" \
-            sh -c 'cp -R /checkout /src && sh /src/scripts/release/buildlib.sh "$1" /out' \
-            sh "${{ matrix.target }}"
+          ref: ${{ env.RELEASE_SHA }}
 
       - name: Build on macOS
-        if: endsWith(matrix.target, '-apple-darwin')
         run: |
           command -v gtar >/dev/null || brew install gnu-tar
-          scripts/release/buildlib.sh "${{ matrix.target }}" dist
+          scripts/release/buildlib.sh aarch64-apple-darwin dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ matrix.target }}
+          name: release-aarch64-apple-darwin
           path: dist/
           if-no-files-found: error
 
-  publish:
-    name: Publish release-${{ github.sha }}
-    needs: build
+  publish-darwin:
+    name: Add the Darwin archive
+    needs: [publish, build-darwin]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -99,41 +158,42 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: release-*
-          path: dist
-          merge-multiple: true
+          name: release-aarch64-apple-darwin
+          path: darwin
 
-      - name: Check the archives and write SHA256SUMS
-        working-directory: dist
-        run: |
-          ls -l
-          test "$(ls *.tar.xz | wc -l)" = 3
-          test "$(ls *.manifest.json | wc -l)" = 3
-          for m in *.manifest.json; do
-            a=${m%.manifest.json}.tar.xz
-            jq -e --arg sha "$(sha256sum "$a" | cut -d ' ' -f 1)" --arg rev "$GITHUB_SHA" \
-              '.schema_version == 1 and .product == "forge" and .archive_sha256 == $sha and .source_revision == $rev' "$m"
-          done
-          test "$(jq -r .version *.manifest.json | sort -u | wc -l)" = 1
-          sha256sum -- * | LC_ALL=C sort -k 2 > "$RUNNER_TEMP/SHA256SUMS"
-          mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
-          sha256sum -c SHA256SUMS
-
-      - name: Tag and publish the pre-release
+      - name: Download the published checksums and manifests
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="release-$GITHUB_SHA"
-          if response=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" 2>&1); then
-            echo "::error::tag $tag already exists"
-            exit 1
-          elif [[ "$response" != *'HTTP 404'* ]]; then
-            echo "::error::could not check tag $tag: $response"
-            exit 1
-          fi
-          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA"
-          version=$(jq -r .version dist/*.manifest.json | head -n 1)
-          printf 'Forge %s for laputa-systems/buildlib, built from %s.\n\nPin it with `buildlib tools lock forge %s`.\n' \
-            "$version" "$GITHUB_SHA" "$tag" > "$RUNNER_TEMP/notes.md"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --verify-tag \
-            --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" dist/*
+          mkdir published
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir published \
+            --pattern SHA256SUMS --pattern '*-linux-musl.manifest.json'
+
+      - name: Check the Darwin archive and refresh SHA256SUMS
+        run: |
+          ls -l darwin published
+          test "$(ls darwin | wc -l)" = 2
+          test "$(ls darwin/*.tar.xz | wc -l)" = 1
+          test "$(ls darwin/*.manifest.json | wc -l)" = 1
+          test "$(ls published/*.manifest.json | wc -l)" = 2
+          (cd published && grep -F -- '-linux-musl.manifest.json' SHA256SUMS | sha256sum -c)
+          (cd darwin && for m in *.manifest.json; do
+            a=${m%.manifest.json}.tar.xz
+            jq -e --arg sha "$(sha256sum "$a" | cut -d ' ' -f 1)" --arg rev "$RELEASE_SHA" \
+              '.schema_version == 1 and .product == "forge" and .archive_sha256 == $sha and .source_revision == $rev' "$m"
+          done)
+          test "$(jq -r .version darwin/*.manifest.json published/*.manifest.json | sort -u | wc -l)" = 1
+          mkdir refreshed
+          cp darwin/* refreshed/
+          { grep -v -- '-aarch64-apple-darwin\.' published/SHA256SUMS; (cd darwin && sha256sum -- *); } \
+            | LC_ALL=C sort -k 2 > refreshed/SHA256SUMS
+          (cd refreshed && grep -F -- '-aarch64-apple-darwin.' SHA256SUMS | sha256sum -c)
+          test "$(wc -l < refreshed/SHA256SUMS)" = 6
+
+      - name: Upload the Darwin archive, then SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            refreshed/*.tar.xz refreshed/*.manifest.json
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber refreshed/SHA256SUMS

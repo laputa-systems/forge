@@ -31,6 +31,16 @@ Updated 2026-12-16.
 
   Decision: establish a new census baseline with today's backend. Keep the old census as
   historical evidence only, and never edit expected hashes to fit new output.
+- CI and release timing (2026-12-18, [#40](https://github.com/laputa-systems/forge/pull/40)): the
+  checks run as parallel jobs and `CI result` was green 7.4 minutes after the trigger on a warm
+  rerun (11.2 minutes with 60 to 250 seconds of runner queue, which an account-wide hosted slot
+  limit adds and the layout cannot remove). The Linux release archives are built in CI, in jobs
+  off `CI result`, and promoted by the release after verification, so a green commit is a published
+  Linux release about a minute after its archives finish: 11 to 12 minutes from the push, against
+  57 minutes. The optimized x86-64 musl build, 8.3 to 10.7 minutes on hosted runners, is the floor;
+  building the plugin and the CLI side by side did not shorten it (9m00 against 8m52 in turn).
+  Docs-only changes run no CI and release nothing. Every check is listed once in
+  `scripts/ci/checks.txt`; a check that is missing, repeated or failed fails `CI result`.
 - Slice 3, part A: in progress on xsh `feat/forge-linux-dist`. This is Linux
   `XSH_CODEGEN=forge` selection for dist.
 - Slice 3, Crabc fixtures: owned by the XSH gate-fixtures lane. It fixes the unquoted
@@ -80,6 +90,17 @@ Slices 1–4 can run in parallel. Slice 5 waits for 3 and 4; slice 6 waits for 1
 ## Decisions
 
 - Before dispatching release automation, the owner confirms the connected sentry runner
-  and its trust path. The publisher needs all three host builds, including Darwin.
+  and its trust path. The Linux archives publish as soon as they are built; the Darwin archive and the refreshed
+  `SHA256SUMS` are added to the same release when the macOS build finishes.
 - Windows is opt-in and experimental. Forge tests do not run on macOS hosts beyond the
   Darwin release build and package.
+
+## Separate research campaign: future Rust development stack
+
+Owner authorized 2026-12-18. **Not started; manually activated.** See the full
+[rust-stack-research campaign](rust-stack-research.md) for the pinned donor set,
+parallel spikes, correctness and performance contracts, and decision gates. Evaluate
+independent Rust semantic frontends (RA/rustd and Blaze), Cargo-free Buildlib
+orchestration, and item-granular reuse against the existing rustc + Forge baseline.
+This is strategic research, not a dependency of slices 1–6 or authorization to
+change production compilers, consumer pins, or release machinery.
