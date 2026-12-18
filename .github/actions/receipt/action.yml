@@ -1,0 +1,12 @@
+name: Upload the check receipt
+description: Uploads the receipt scripts/ci/check.sh wrote, for the CI result job. Call it with if always().
+runs:
+  using: composite
+  steps:
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: receipt-${{ env.CI_JOB }}-${{ env.CI_TARGET }}
+        path: ${{ runner.temp }}/receipt/
+        if-no-files-found: ignore
+        retention-days: 7
+        overwrite: true

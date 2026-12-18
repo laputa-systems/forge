@@ -66,7 +66,18 @@ toolchain=$(lock_field version)
 manifest_url=$(lock_field url)
 manifest_sha=$(lock_field sha256)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+plugin_pid=
+cli_pid=
+# Ends the builds still running and removes the work directory, on every exit.
+cleanup() {
+    for pid in $plugin_pid $cli_pid; do
+        kill "$pid" 2>/dev/null || :
+    done
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'cleanup; trap - INT; kill -INT $$' INT
+trap 'cleanup; trap - TERM; kill -TERM $$' TERM
 curl --proto '=https' --tlsv1.2 -sSfL "$manifest_url" -o "$work/channel.toml"
 if [ "$(sha256 "$work/channel.toml")" != "$manifest_sha" ]; then
     echo "buildlib.sh: $manifest_url does not match sources.lock.json" >&2
@@ -97,8 +108,24 @@ remap="--remap-path-prefix=$ROOT=/forge --remap-path-prefix=$cargo_home=/cargo -
 
 plugin_flags=$remap
 case "$target" in *-linux-musl) plugin_flags="-C target-feature=-crt-static $remap" ;; esac
-RUSTFLAGS=$plugin_flags cargo build --locked --release -p rustc_codegen_forge --target-dir "$work/plugin"
-RUSTFLAGS=$remap cargo build --locked --release -p forge-tool --target-dir "$work/cli"
+# The plugin and the CLI are independent builds in separate target directories,
+# so they build side by side: each is serial in its last crate, and together they
+# keep a 4-vCPU runner busy. Each log is printed in full after its build ends.
+RUSTFLAGS=$plugin_flags cargo build --locked --release -p rustc_codegen_forge --target-dir "$work/plugin" >"$work/plugin.log" 2>&1 &
+plugin_pid=$!
+RUSTFLAGS=$remap cargo build --locked --release -p forge-tool --target-dir "$work/cli" >"$work/cli.log" 2>&1 &
+cli_pid=$!
+built=1
+wait "$plugin_pid" || built=0
+plugin_pid=
+wait "$cli_pid" || built=0
+cli_pid=
+echo "buildlib.sh: plugin build log" && cat "$work/plugin.log"
+echo "buildlib.sh: cli build log" && cat "$work/cli.log"
+if [ "$built" != 1 ]; then
+    echo "buildlib.sh: the plugin or the CLI failed to build" >&2
+    exit 1
+fi
 case "$target" in
     *-linux-musl)
         if readelf -l "$work/cli/release/forge" | grep -q INTERP; then
