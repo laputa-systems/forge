@@ -10,7 +10,8 @@ show bounded executor feasibility, not a reason to replace Cargo. The
 independent frontend and production executor-replacement gates were **not
 met**; the production static-musl Forge differential remains **not run**.
 Do not activate the conditional A/B frontend lanes or change a pin based on
-this decision. Apply the independent phase-2 gates from the measured handoff.
+this decision. Apply the independent phase-2 gates from the measured handoff and the
+[R2 steering below](#9-r2-steering--close-strategic-research-prove-reuse-integration).
 Campaign: `rust-stack-research`. Activation: owner-dispatched preliminary research, 2026-12-18. Owner: Forge.
 This is separate from [forge-critical-path](roadmap.md), not a prerequisite for it.
 Read [charter.md](charter.md), [architecture.md](architecture.md), AGENTS.md and the
@@ -412,3 +413,149 @@ and a better Rust development stack, not independence at any cost.
       experiments and hardware limitations.
 - [ ] Decision record with retain/replace/defer recommendations for each axis,
       migration costs, exit strategy and next owner-approved steps.
+
+
+## 9. R2 steering — close strategic research, prove reuse integration
+
+Direction following review of [R1 at a8f84939](https://github.com/laputa-systems/forge/blob/a8f84939a89be57a527867cf01ef56a3f8479808/docs/research/rust-stack-r1.md):
+retain rustc and Cargo (resolver **and** executor). R1 is enough to defer
+independent semantic frontends and replacement executors on the measured
+workloads. Archive the sealed replay and Mitts probes as evidence, not product
+code. No new semantic daemon, resolver, scheduler, CAS, IR or generic build
+framework. Reopen only on the existing decision gates or explicit owner
+direction. Do not repeat R1's donor survey or grow its experimental harness
+without a concrete unanswered question.
+
+The next question is how much of the observed reuse benefit survives the actual
+agent lifecycle, and how to preserve it with the qualified Forge backend.
+R1's ~32x fresh-target local seeded-cache makespan improvement is not a dirty
+edit or remote-store result; ~4.5x whole-root XSH check improvement is metadata
+only; Kache adaptive warm edits did not demonstrate a general speedup. Preserve
+these distinctions. No promotion claims from GNU-hosted or scoped LLVM results.
+
+### R2-A — Forge/Kache closed artifact contract (highest architectural priority)
+
+Start immediately with source inspection and a bounded isolated prototype, in
+parallel with B and native-host preflight C. Pin the actual selected Kache,
+Forge, Buildlib and consumer revisions and tool/engine/backend bytes. Inspect
+Forge's real wrapper, store, LTO, backend selection, host-helper and object
+contracts and Kache's Rust compiler cache eligibility, backend trust, output
+enumeration, remapping, target GC and daemon/local paths. Compare the current
+separate mechanisms before proposing any replacement.
+
+- Prescribe one owner per responsibility: Cargo resolves/schedules; rustc
+  checks and owns private mutable incremental state; Forge owns native lowering,
+  optimization, LTO semantics and backend-specific artifacts; Kache owns generic
+  immutable action reuse/transport/eviction; Buildlib pins and supplies the
+  environment and resource admission. usr supplies the existing agent lifecycle.
+  Treat this as the preferred hypothesis, not proof that Forge's LTO store can
+  be removed.
+- Design the smallest closed output receipt that supports a genuine Forge action:
+  object files, metadata, archives, LTO modules/sidecars, dep-info, emitted
+  diagnostics/status as applicable, host vs target role, complete dependency
+  closure, compiler/sysroot/backend dylib and dynamic dependencies, ABI/profile,
+  feature/config/env/generated inputs, path-remapping policy and output digests.
+  Check the actual code and output modes; do not invent universal artifact types.
+  Bind trust to exact reviewed backend identity. Never disable Kache's unqualified
+  backend guard or stack wrappers as a shortcut. No unchecked cache hits, shared
+  mutable incremental directories, or implicit fallback.
+- On a disposable trusted scope, first establish reference outputs with stores off,
+  then test seeded restore across two paths, source/feature/build-script/generated
+  input changes, backend/ABI changes, missing/corrupt sidecars, incomplete or
+  incompatible output receipts, compile failures and interrupted restoration.
+  A bad or unverifiable receipt must refuse or miss safely; a partial restoration
+  must not masquerade as a complete hit. Check actual executable behavior, native
+  artifacts, LTO and host/target provenance, and repeat fixed-path byte equality
+  separately from cross-path semantic equivalence.
+- Prototype through existing seams only where justified. Compare current separate
+  paths versus the proposed single trusted output contract at matched compiler,
+  profile, target, store condition and workload. Exercise XSH and a second real
+  consumer on an eligible native host before claiming joint qualification. Measure
+  CPU/wall, cache bytes, duplication, disk and retention; show precisely which
+  machinery could be deleted. Keep specialized Forge storage until equivalence is
+  proved. If C is blocked, finish interface analysis, fixture-level negative tests
+  and a pinned handoff, but label live integration and performance unavailable.
+
+### R2-B — replay realistic agent lifecycles, derive a practical policy
+
+Use R1's calibrated harness and existing consumer commands, not a new agent
+orchestration system. Predeclare a representative workload mix from real fleet
+operations (XSH plus Kache, or clearly named comparable native scopes); retain
+source snapshots, edit sequences, expected diagnostics and test outcomes. Use a
+fixed shared CPU/RAM/disk budget, with both single-client and 12-ready/four-admitted
+conditions or the actual admitted capacity. Run balanced paired blocks on isolated
+hosts; use at least ten pairs for decisive scoped comparisons, and >=30 representative
+pairs per decision-critical stratum before claiming rollout p90.
+
+- Replay new worktrees from a common pinned base; unique successive body edits,
+  checked invalid edit and repair, shared dependency/signature/feature/generated
+  changes, matching checks/tests, teardown and later agents starting from both
+  original and evolved bases. Include short-lived and long-lived worktrees and
+  divergent branches, not just twelve identical restores.
+- Compare plain Cargo with private incremental state, stock Kache adaptive on
+  the same compiler settings, verified immutable restore to fresh targets, and a
+  combined lifecycle policy (reuse completed outputs on arrival, then retain private
+  incremental state only where existing supported behavior permits). Include a
+  cold-store arm and a genuinely preseeded local-store arm, count seed/acquisition
+  and eviction costs in lifecycle totals, and measure remote transfer only if an
+  actual qualified remote store is available. Otherwise mark remote unavailable.
+  No redundant check before test unless that is the explicitly matched workflow.
+- Report per-agent time to first checked result, edit-to-check/test latency,
+  makespan, completed tasks per hour, CPU, sampled peak memory, allocated target
+  and store bytes, retention/eviction, hits/misses by cause and actual compile
+  counts. Separate cache-eligible compiles, restore costs and noncompile queries;
+  distinguish native tests from checked metadata. Verify all arms have the same
+  selected outcomes and coverage; preserve failures. Measure the installed Kache
+  release/engine/daemon path rather than generalizing R1's local-wrapper numbers
+  to newer builds.
+- Derive a concrete default candidate and escape hatch for retained vs ephemeral
+  worktrees, stable target identity, memory/disk admission and existing GC/liveness.
+  Sweep a small set of Cargo/rustc budgets at fixed host capacity; optimize completed
+  tasks/hour and latency, not maximum job count. Identify whether direct LLD earns a
+  bounded consumer-specific change (XSH's existing test image already uses it).
+  Keep all such defaults as proposals until the actual consumer rollout gates pass.
+
+### R2-C — strict native Forge differential (independent qualification prerequisite)
+
+Use R1's [exact native gate and pinned recipe](research/rust-stack-r1.md#reproduction-remaining-work-and-exact-strict-forge-gate),
+including host/target distinction, verified consumer image/tool lock and backend
+identity. An approved native Linux musl host with enough private scratch/RAM and
+normal container capabilities is required; native ARM64 is the required XSH CI
+gate. An x86-64 pilot is useful but not a replacement. Coordinate with the main
+Forge qualification and fleet CI P0 owners; do not preempt their capacity.
+If the consumer has deliberately advanced its approved lock, preserve R1's
+historical comparison and record a distinct new baseline with explicit provenance
+rather than quietly substituting versions.
+
+Run the bounded Kache protocol differential first, then the actual XSH build-once/
+sharded suite and decisive paired edits on the same host with matched profiles,
+linkers, flags, tests and CPU budget. Require strict target no-LLVM-fallback,
+audit named host-helper exceptions, disable stores/wrappers for initial correctness
+and cold controls, then compare qualified warm reuse separately. Keep measured
+compiler phases, runtime/size and full failure denominators. Do not use the
+previous GNU host plus musl target as a compatible Forge plugin host, or weaken
+the suite to fit a guest. If unavailable, record the exact blocker and a minimal
+reproducible handoff; stop expanding GNU proxy benchmarks.
+
+### R2 integration and exit
+
+A, B and C are independent until a live joint cache comparison requires C's
+qualified backend and A's closed output contract. One coordinator owns the
+shared comparison matrix, pins and final decision; one writer per experiment.
+Use existing worktrees and budget discipline. Start cheap A/B work while C is
+blocked; do not make all progress wait for native hardware. No open-ended
+benchmark expansion, new frontend work or cross-repo production changes.
+
+Commit a concise R2 report at `docs/research/rust-stack-r2.md`, linked from this
+campaign, with commands, revision/tool pins, measured results, rejected designs,
+prototype commits, evidence paths, limitations and a consolidated architecture
+decision. Record exact proposed follow-up work for Forge, Kache, Buildlib, XSH
+and usr (owners, scope, dependencies, acceptance and rollback), including any
+cross-repo roadmap changes as proposed text unless separately authorized.
+Classify each item as demonstrated, bounded feasibility, blocked or deferred.
+A strategic decision to retain Cargo/rustc and proceed with scoped reuse work is
+a valid campaign closure even if native hardware blocks the final integration
+proof. Carry that blocker into the existing qualification campaign, not an
+indefinite research loop. Do not claim production readiness until each named
+consumer qualifies the exact artifact and runtime. Keep all changes on the
+research branch; no main merge, release, consumer repin or default change.
