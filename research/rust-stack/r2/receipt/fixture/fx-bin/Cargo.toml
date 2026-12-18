@@ -1,0 +1,10 @@
+[package]
+name = "fx-bin"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+extra = ["fx-lib/extra"]
+
+[dependencies]
+fx-lib = { path = "../fx-lib" }

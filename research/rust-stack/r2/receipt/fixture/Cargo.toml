@@ -1,0 +1,7 @@
+[workspace]
+members = ["fx-lib", "fx-bin"]
+resolver = "2"
+
+[profile.release]
+# No lto key: Forge's FORGE_LTO=auto turns whole-program mode on for the executable.
+opt-level = 2
