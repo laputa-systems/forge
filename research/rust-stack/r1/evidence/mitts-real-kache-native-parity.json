@@ -1,0 +1,76 @@
+{
+  "cargo": {
+    "build_cache": "none",
+    "cause_categories_not_diagnosis": [],
+    "configured_rustc_mentioned_in_verbose_trace": false,
+    "error_codes": [],
+    "exit": 0,
+    "gnu_host_target_selection": "explicit x86_64-unknown-linux-musl target",
+    "passing_native_test_count": 14,
+    "passing_native_test_names": [
+      "complete_envelopes_keep_legacy_gc_shape",
+      "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+      "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+      "execution::tests::handoff_states_have_distinct_wire_messages",
+      "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+      "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+      "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+      "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+      "execution::unix::tests::control_frames_allow_eight_mebibytes",
+      "hash_requests_preserve_fingerprints_and_accept_pre_inode_clients",
+      "legacy_compile_notifications_keep_their_defaults",
+      "legacy_health_and_configuration_remain_distinguishable",
+      "old_transfer_records_keep_their_schema_and_direction",
+      "only_build_requests_keep_the_machine_busy_and_only_some_declare_a_release"
+    ],
+    "test_artifacts": [
+      {
+        "bytes": 2646872,
+        "no_dt_needed": true,
+        "no_pt_interp": true,
+        "posix_x86_64": true,
+        "role": "kache_protocol",
+        "sha256": "ce8c73705e2a228e0d5d72cec283f8b0baad93617d26d3ce55848be9495eb980"
+      },
+      {
+        "bytes": 3060568,
+        "no_dt_needed": true,
+        "no_pt_interp": true,
+        "posix_x86_64": true,
+        "role": "compatibility",
+        "sha256": "2b77d002f4a8dec3adf4c3ca8274beca450e058478170a3b42039a5af7e157f7"
+      }
+    ],
+    "test_summaries": [
+      "test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "checkout": "9fdff05299498b03ac3aa608e1f20c5d23a52cb0",
+  "contract": {
+    "both_have_static_elf_test_artifacts": false,
+    "both_native_outputs_completed": false,
+    "explain_has_complete_flags": false,
+    "native_test_names_equal": false
+  },
+  "mitts": {
+    "build_cache": "none",
+    "cause_categories_not_diagnosis": [],
+    "configured_rustc_mentioned_in_verbose_trace": false,
+    "error_codes": [],
+    "exit": 1,
+    "gnu_host_target_selection": "explicit x86_64-unknown-linux-musl target",
+    "passing_native_test_count": 0,
+    "passing_native_test_names": [],
+    "test_artifacts": [],
+    "test_summaries": []
+  },
+  "rustc": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+  "scope": "locked offline exact unmodified real kache-protocol with integration tests, two private targets",
+  "observations": {
+    "explain_cannot_choose_locked_offline_target": true,
+    "final_error_class": "sparse registry config.json not retrieved; no native compile",
+    "observed_network_config_dns_failure_lines": 210,
+    "observed_rustc_invocation_lines": 0
+  }
+}
