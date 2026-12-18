@@ -13,7 +13,7 @@ AGD=$ROOT/$AG; SRC=$AGD/src; TGT=$AGD/target; CWD=$(wl_cwd "$WL" "$SRC")
 mkdir -p "$S/logs"; ROWS=$OUT/steps.tsv
 init_state "$WL" "$BK"
 EVF=${KACHE_RUNTIME_DIR:-/nonexistent}/events.jsonl
-ev_n() { if [ "$ARM" = P ]; then echo 0; else rg -cF -e "$SRC" "$EVF" 2>/dev/null || echo 0; fi; }
+ev_n() { if [ "$ARM" = P ]; then echo 0; else rg -cF -e "$AGD" "$EVF" 2>/dev/null || echo 0; fi; }
 
 row() { # step exit wall_ms user sys rss_mb rebuilt fresh ntest nfail errs sig evb eva t0 t1 note
   printf '%s\n' "$COND	$ARM	$WL	$BLOCK	$AG	$BK	$LEN	$JOBS	$*" | tr '|' ' ' >> "$ROWS"
