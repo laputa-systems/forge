@@ -1,0 +1,48 @@
+cohort-j1-a4	S	edit	passthrough	adaptive active	350	350	493909	0	512987
+cohort-j1-a4	S	edit	passthrough	adaptive seed	190	190	791474	0	1187393
+cohort-j1-a4	S	first	local_hit		3330	0	4584764	11519	501779
+cohort-j1-a4	S	first	miss		30	30	90835	0	190243
+cohort-j1-a4	S	first	passthrough	not-a-compile	480	0	0	0	40901
+cohort-j1-a4	S	seed	miss		280	240	386287	0	499017
+cohort-j1-a4	S	seed	passthrough	not-a-compile	40	0	0	0	2918
+cohort-j1-a4	S	seed	passthrough	unsupported	10	0	0	0	1629
+cohort-j2-a2	S	edit	passthrough	adaptive active	105	105	153722	0	160330
+cohort-j2-a2	S	edit	passthrough	adaptive seed	57	57	213854	0	304592
+cohort-j2-a2	S	first	local_hit		999	0	1580936	3646	172004
+cohort-j2-a2	S	first	miss		9	9	28393	0	41973
+cohort-j2-a2	S	first	passthrough	not-a-compile	144	0	0	0	12255
+cohort-j2-a2	S	seed	miss		84	72	133492	0	172635
+cohort-j2-a2	S	seed	passthrough	not-a-compile	12	0	0	0	1170
+cohort-j2-a2	S	seed	passthrough	unsupported	3	0	0	0	593
+cohort-j4-a1	S	edit	passthrough	adaptive active	105	105	165940	0	172095
+cohort-j4-a1	S	edit	passthrough	adaptive seed	57	57	237838	0	281449
+cohort-j4-a1	S	first	local_hit		999	0	2644556	5326	216150
+cohort-j4-a1	S	first	miss		9	9	33778	0	49093
+cohort-j4-a1	S	first	passthrough	not-a-compile	144	0	0	0	13681
+cohort-j4-a1	S	seed			1	0	0	0	0
+cohort-j4-a1	S	seed	miss		84	72	222409	0	275503
+cohort-j4-a1	S	seed	passthrough	not-a-compile	12	0	0	0	1126
+cohort-j4-a1	S	seed	passthrough	unsupported	3	0	0	0	1007
+noagent	passthrough				0	0	0	0	0
+single	K	?			1	0	0	0	0
+single	K	?	miss		112	96	363960	0	425912
+single	K	?	passthrough	adaptive active	20	20	40868	0	42568
+single	K	?	passthrough	adaptive seed	8	8	37770	0	43741
+single	K	?	passthrough	unsupported	4	0	0	0	1034
+single	K	edit	passthrough	adaptive active	30	30	52978	0	55121
+single	K	edit	passthrough	adaptive seed	12	12	46989	0	56093
+single	K	first	miss		168	144	510337	0	600080
+single	K	first	passthrough	not-a-compile	40	0	0	0	5164
+single	K	first	passthrough	unsupported	6	0	0	0	2028
+single	S	?	local_hit		112	0	322654	573	26449
+single	S	?	miss		112	96	322654	0	382846
+single	S	?	passthrough	adaptive active	20	20	42387	0	44249
+single	S	?	passthrough	adaptive seed	8	8	37558	0	43510
+single	S	?	passthrough	unsupported	4	0	0	0	1261
+single	S	edit	passthrough	adaptive active	30	30	56327	0	58374
+single	S	edit	passthrough	adaptive seed	12	12	53882	0	62642
+single	S	first	local_hit		168	0	457003	848	30629
+single	S	first	passthrough	not-a-compile	40	0	0	0	4837
+single	S	seed	miss		168	144	457003	0	536306
+single	S	seed	passthrough	not-a-compile	40	0	0	0	4514
+single	S	seed	passthrough	unsupported	6	0	0	0	1808

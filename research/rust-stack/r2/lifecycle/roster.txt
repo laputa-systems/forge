@@ -1,0 +1,1 @@
+a01:O:long a02:E1:long a03:O:short a04:E2:long a05:O:long a06:E1:short a07:O:short a08:E2:short a09:O:long a10:E1:long a11:O:short a12:E2:long
