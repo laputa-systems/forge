@@ -1,0 +1,72 @@
+{
+  "counts": {
+    "rustc": 25,
+    "script": 5,
+    "test": 1
+  },
+  "key_portability": "absolute-local study, no cache applied",
+  "receipts": [
+    {
+      "generated": {
+        "files": 0,
+        "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "script": "proc-macro2",
+      "stdout_sha256": "6fb9b93018b48c773e7da2fd981ecd249289527845798c9f0e1658678696ec24",
+      "unit": 18
+    },
+    {
+      "generated": {
+        "files": 0,
+        "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "script": "quote",
+      "stdout_sha256": "e18aa0a6d8bc038d8be01c064d207eaefa1412edd991b27eb123b0664c53fecc",
+      "unit": 21
+    },
+    {
+      "generated": {
+        "files": 0,
+        "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "script": "zmij",
+      "stdout_sha256": "c0b8aa6f3fd9897b28fc79459a2eee7a119105af18f0e05bc79bb3f1ea0ad94e",
+      "unit": 28
+    },
+    {
+      "generated": {
+        "files": 0,
+        "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "script": "libc",
+      "stdout_sha256": "d6cf35d8c03450ac5096d1faf3e0c8c91fdafda11c04166a22cd75e1f2bb9d43",
+      "unit": 15
+    },
+    {
+      "generated": {
+        "files": 1,
+        "sha256": "ff3f2c29bb95a81fa6809ffb23be209ed210aae54eee5aa55aee6ce8b27a3376"
+      },
+      "script": "kache-protocol",
+      "stdout_sha256": "145f5415dd411b903e83d482c678da434734b82347da05615c07ddbf46c4b9bd",
+      "unit": 12
+    },
+    {
+      "binary_sha256": "6a87eb528f6eef11a67137b51e0ecda6597dee3c6e45df7f9e721710640d8e2d",
+      "static_no_interp_needed": true,
+      "test_cases": [
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "r1_replay_body_and_feature_control"
+      ]
+    }
+  ],
+  "scenario": "changed",
+  "unit_graph": "59c82383f9fc3e73f018fdb3c3acc371ddeb6c98fecc1653fb6aa041d4579905"
+}

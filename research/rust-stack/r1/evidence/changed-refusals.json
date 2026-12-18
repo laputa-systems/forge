@@ -1,0 +1,27 @@
+[
+  {
+    "changed": "lock bytes",
+    "evidence": "canonical lock drift",
+    "target_inode_unchanged": true
+  },
+  {
+    "changed": "build-script environment",
+    "evidence": "changed build-script env scope drift",
+    "target_inode_unchanged": true
+  },
+  {
+    "changed": "generated source input",
+    "evidence": "generated input drift",
+    "target_inode_unchanged": true
+  },
+  {
+    "changed": "ignored workspace input",
+    "evidence": "preview identity changed; do not reuse receipt",
+    "target_inode_unchanged": true
+  },
+  {
+    "changed": "invalid resolved edge",
+    "evidence": "invalid graph edge",
+    "target_inode_unchanged": true
+  }
+]

@@ -1,0 +1,9 @@
+{
+  "counts": {
+    "rustc": 25,
+    "script": 5,
+    "test": 1
+  },
+  "keys": 31,
+  "seal_sha256": "86b934385498b08ba33b05f841965141e729ebc264eb7ab4dc1b3f9a0a2a0ffc"
+}
