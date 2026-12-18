@@ -1,0 +1,49 @@
+== rustc -vV
+rustc 1.102.0-nightly (5b7b37aef 2026-11-08)
+binary: rustc
+commit-hash: 5b7b37aefcb5b2fba3c2392bc9065b9e4602d494
+commit-date: 2026-11-08
+host: x86_64-unknown-linux-musl
+release: 1.102.0-nightly
+LLVM version: 23.1.5
+== forge --version
+forge v0.2.0 (dev channel)
+cargo 1.102.0-nightly (c07ac2c4d 2026-11-06)
+== forge --forge-version
+forge v0.2.0 (dev channel)
+toolchain 1.100.1, 1.99.1 (stable), nightly-2026-11-13
+host x86_64-unknown-linux-musl
+== plugin sha256
+71afc2dd638ae491c1cc6aaa6ef9d354d644f49ec2e9fed304f94fbd4c41ddfa
+42e0e42090adaba0f68b1c971f64a7f4dd1b580c427400e2d5aae846a41ab7e2
+== ldd plugin (standalone: librustc_driver is resolved from the loading rustc; unresolved symbols are expected outside rustc)
+	/lib/ld-musl-x86_64.so.1 (0x7fefa5a42000)
+Error loading shared library librustc_driver-640d82e8b6e1301c.so: No such file or directory (needed by /home/josh/repos/laputa-systems/forge/.work/wt/rust-stack-research/.work/tools/forge-f69f1891/forge-0.2.0.nightly20261109-x86_64-unknown-linux-musl/lib/librustc_codegen_forge.so)
+	libgcc_s.so.1 => /usr/lib/libgcc_s.so.1 (0x7fefa5a0e000)
+	libc.musl-x86_64.so.1 => /lib/ld-musl-x86_64.so.1 (0x7fefa5a42000)
+== readelf NEEDED
+ 0x0000000000000001 (NEEDED)             Shared library: [librustc_driver-640d82e8b6e1301c.so]
+ 0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.musl-x86_64.so.1]
+== ldd forge
+	/lib/ld-musl-x86_64.so.1 (0x7f2addf2b000)
+== forge doctor
+warn  PATH       no `forge` on PATH
+                 forge setup
+pass  host       x86_64-unknown-linux-musl: native Linux host, rustc loads librustc_codegen_forge.so
+pass  toolchain  nightly-2026-11-09 (FORGE_CARGO): rustc 1.102.0-nightly (5b7b37aef 2026-11-08)
+warn  project    /home/josh/repos/laputa-systems/forge/.work/wt/rsr-forge-native/rust-toolchain.toml asks for nightly-2026-11-13; `forge` builds with nightly-2026-11-09
+                 `forge +nightly-2026-11-13 build` uses the project's (with LLVM, unless it is the plugin's rustc)
+warn  plugin     /home/josh/repos/laputa-systems/forge/.work/wt/rust-stack-research/.work/tools/forge-f69f1891/forge-0.2.0.nightly20261109-x86_64-unknown-linux-musl/lib/librustc_codegen_forge.so, built for this rustc, has no marker
+                 forge setup
+pass  linker     /usr/bin/cc
+pass  wasip2     no wasm32-wasip2 standard library (the toolchain has wasm32-unknown-unknown): `--target wasm32-wasip2` does not build until it is installed
+                 rustup target add --toolchain nightly-2026-11-09 wasm32-wasip2
+pass  ccache     /usr/bin/ccache
+pass  store      /home/josh/repos/laputa-systems/forge/.work/wt/rsr-forge-native/.work/fstore: 0 units, 0 files (0 B), reused 0 times (env FORGE_STORE)
+
+Forge works (3 warnings).
+== host
+Linux 7.2.9-2-stable x86_64
+32
+3.25.0_alpha20260805

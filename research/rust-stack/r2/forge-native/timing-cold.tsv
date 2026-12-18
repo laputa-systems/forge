@@ -1,0 +1,9 @@
+kind	seq	order	arm	rc	wall_s	user_s	sys_s	maxrss_kb	load1_before	tests_ok
+cold	1	1	llvm	0	30.95	42.95	4.87	462512	94.94	8
+cold	1	2	forge	0	35.59	40.87	4.88	456636	109.85	8
+cold	2	1	forge	0	31.62	39.46	4.68	456344	118.53	8
+cold	2	2	llvm	0	30.59	44.12	5.04	461788	125.26	8
+cold	3	1	forge	0	33.24	40.16	4.57	456988	123.61	8
+cold	3	2	llvm	0	35.41	45.10	5.00	461532	129.83	8
+cold	4	1	llvm	0	33.06	44.66	4.98	462656	172.77	8
+cold	4	2	forge	0	34.90	40.26	4.78	458744	236.17	8
