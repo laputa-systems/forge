@@ -1,0 +1,30 @@
+{
+  "n": 10,
+  "plainFirst": 5,
+  "plainMs": 10561.867,
+  "cachedMs": 225.189,
+  "cachedOverPlain": [
+    0.0191,
+    0.0208,
+    0.095
+  ],
+  "cachedFaster": 10,
+  "processCpuSeconds": {
+    "plain": 19.001,
+    "cached": 0.322
+  },
+  "groupRssMiB": {
+    "plain": 667.176,
+    "cached": 42.406
+  },
+  "counts": [
+    {
+      "compiler_runs": 0,
+      "local_hits": 28,
+      "misses": 0,
+      "passthroughs": 4,
+      "restored_bytes": 36804324
+    }
+  ],
+  "sampledExecutionMode": "no daemon was running"
+}
