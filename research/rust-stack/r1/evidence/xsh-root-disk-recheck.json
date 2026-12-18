@@ -1,0 +1,100 @@
+{
+  "check": {
+    "allowed_cpus_before": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "command_end_monotonic_ns": 2796166765999,
+    "command_start_monotonic_ns": 2639096772003,
+    "end_utc": "2026-12-18T10:07:15Z",
+    "exit_code": 0,
+    "guest_load_after": [
+      0.9951171875,
+      1.10693359375,
+      1.07568359375
+    ],
+    "guest_load_before": [
+      1.93994140625,
+      1.2734375,
+      1.11865234375
+    ],
+    "largest_waited_child_rss_kib": 2954344,
+    "lowest_guest_memavailable_bytes": 4225146880,
+    "peak_sampled_group_rss_bytes": 3072319488,
+    "peak_sampled_process": {
+      "comm": "rustc",
+      "rss_bytes": 3021709312
+    },
+    "peak_visible_processes": 5,
+    "period_seconds": 0.1,
+    "pin_cpus": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "samples": 1536,
+    "system_cpu_s": 21.554953,
+    "timeout": false,
+    "user_cpu_s": 125.968099,
+    "wall_ns": 157069993996
+  },
+  "compile": {
+    "allowed_cpus_before": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "command_end_monotonic_ns": 2989495320421,
+    "command_start_monotonic_ns": 2796205109889,
+    "end_utc": "2026-12-18T10:10:29Z",
+    "exit_code": 101,
+    "guest_load_after": [
+      1.03173828125,
+      1.099609375,
+      1.08203125
+    ],
+    "guest_load_before": [
+      0.9951171875,
+      1.10693359375,
+      1.07568359375
+    ],
+    "largest_waited_child_rss_kib": 5826288,
+    "lowest_guest_memavailable_bytes": 1309192192,
+    "peak_sampled_group_rss_bytes": 6007730176,
+    "peak_sampled_process": {
+      "comm": "rustc",
+      "rss_bytes": 5964677120
+    },
+    "peak_visible_processes": 2,
+    "period_seconds": 0.1,
+    "pin_cpus": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "samples": 1893,
+    "system_cpu_s": 20.298852,
+    "timeout": false,
+    "user_cpu_s": 171.074125,
+    "wall_ns": 193290210532
+  },
+  "exit_cause_observed": "signal: 9, SIGKILL: kill",
+  "focused": "not executed by this attempt",
+  "full_lib": "not executed by this attempt",
+  "scope": "GNU host, exact pin, serial, incremental off, disk-backed target, no rustc pass instrumentation"
+}

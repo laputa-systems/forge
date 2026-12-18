@@ -1,0 +1,63 @@
+{
+  "feature_control": {
+    "names_for_misses": {
+      "kache_protocol": 1
+    },
+    "passthrough_reasons": {
+      "not-a-compile": 4
+    },
+    "records": 32,
+    "results": {
+      "local_hit": 27,
+      "miss": 1,
+      "passthrough": 4
+    }
+  },
+  "seed_and_reuse_smoke": {
+    "names_for_misses": {
+      "build_script_build": 4,
+      "build_script_run": 4,
+      "deser": 1,
+      "deser_core": 1,
+      "deser_derive": 1,
+      "deser_json": 1,
+      "deser_value": 1,
+      "equivalent": 1,
+      "hashbrown": 1,
+      "indexmap": 1,
+      "itoa": 1,
+      "kache_core": 1,
+      "kache_format": 1,
+      "kache_protocol": 2,
+      "libc": 1,
+      "proc_macro2": 1,
+      "quote": 1,
+      "rustc_hash": 1,
+      "simdutf8": 1,
+      "syn": 1,
+      "unicode_ident": 1,
+      "zmij": 1
+    },
+    "passthrough_reasons": {
+      "not-a-compile": 17,
+      "unsupported": 1
+    },
+    "records": 130,
+    "results": {
+      "local_hit": 83,
+      "miss": 29,
+      "passthrough": 18
+    }
+  },
+  "warm_timed": {
+    "names_for_misses": {},
+    "passthrough_reasons": {
+      "not-a-compile": 40
+    },
+    "records": 320,
+    "results": {
+      "local_hit": 280,
+      "passthrough": 40
+    }
+  }
+}

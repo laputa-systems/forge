@@ -1,0 +1,133 @@
+{
+  "base": {
+    "host_proc_macros": [
+      {
+        "features": [],
+        "name": "deser_derive",
+        "platform": "host"
+      }
+    ],
+    "modes": [
+      [
+        "build",
+        "host",
+        10
+      ],
+      [
+        "build",
+        "x86_64-unknown-linux-musl",
+        14
+      ],
+      [
+        "run-custom-build",
+        "host",
+        2
+      ],
+      [
+        "run-custom-build",
+        "x86_64-unknown-linux-musl",
+        3
+      ],
+      [
+        "test",
+        "x86_64-unknown-linux-musl",
+        1
+      ]
+    ],
+    "requested": [
+      {
+        "features": [],
+        "mode": "test",
+        "platform": "x86_64-unknown-linux-musl"
+      }
+    ]
+  },
+  "changed": {
+    "host_proc_macros": [
+      {
+        "features": [],
+        "name": "deser_derive",
+        "platform": "host"
+      }
+    ],
+    "modes": [
+      [
+        "build",
+        "host",
+        10
+      ],
+      [
+        "build",
+        "x86_64-unknown-linux-musl",
+        14
+      ],
+      [
+        "run-custom-build",
+        "host",
+        2
+      ],
+      [
+        "run-custom-build",
+        "x86_64-unknown-linux-musl",
+        3
+      ],
+      [
+        "test",
+        "x86_64-unknown-linux-musl",
+        1
+      ]
+    ],
+    "requested": [
+      {
+        "features": [
+          "test-support"
+        ],
+        "mode": "test",
+        "platform": "x86_64-unknown-linux-musl"
+      }
+    ]
+  },
+  "generated": {
+    "host_proc_macros": [
+      {
+        "features": [],
+        "name": "deser_derive",
+        "platform": "host"
+      }
+    ],
+    "modes": [
+      [
+        "build",
+        "host",
+        10
+      ],
+      [
+        "build",
+        "x86_64-unknown-linux-musl",
+        14
+      ],
+      [
+        "run-custom-build",
+        "host",
+        2
+      ],
+      [
+        "run-custom-build",
+        "x86_64-unknown-linux-musl",
+        3
+      ],
+      [
+        "test",
+        "x86_64-unknown-linux-musl",
+        1
+      ]
+    ],
+    "requested": [
+      {
+        "features": [],
+        "mode": "test",
+        "platform": "x86_64-unknown-linux-musl"
+      }
+    ]
+  }
+}
