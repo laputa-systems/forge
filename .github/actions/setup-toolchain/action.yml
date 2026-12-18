@@ -28,7 +28,7 @@ runs:
         path: |
           ~/.rustup/toolchains/${{ steps.channel.outputs.channel }}-*
           ~/.rustup/update-hashes/${{ steps.channel.outputs.channel }}-*
-        key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ steps.channel.outputs.channel }}-${{ inputs.components }}
+        key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ steps.channel.outputs.channel }}-${{ replace(inputs.components, ',', '+') }}
 
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
