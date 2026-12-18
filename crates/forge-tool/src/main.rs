@@ -107,11 +107,15 @@ fn usage_text() -> &'static str {
          \x20     --explain-misses  record what went into the key of each unit stored or reused, and end\n\
          \x20                  with why units were compiled instead of taken from the store (also\n\
          \x20                  FORGE_EXPLAIN_MISSES=1; off by default, and then free)\n\
-         \x20     --no-host-macros  compile proc-macros and host libraries with LLVM (also\n\
-         \x20                  FORGE_HOST_MACROS=0). By default Forge compiles them too on macOS and\n\
-         \x20                  Linux glibc hosts, and one that rustc cannot load, or that crashes it,\n\
-         \x20                  goes back to LLVM by itself; --host-macros turns it on again (the last\n\
-         \x20                  flag wins, and a flag wins over FORGE_HOST_MACROS)\n\
+         \x20     --no-host-macros  compile proc-macros, and the host libraries of a cross build or a\n\
+         \x20                  panic = \"abort\" build, with LLVM (also FORGE_HOST_MACROS=0). By default\n\
+         \x20                  Forge compiles them too on macOS and Linux glibc hosts, and one that rustc\n\
+         \x20                  cannot load, or that crashes it, goes back to LLVM by itself; --host-macros\n\
+         \x20                  turns it on again (the last flag wins, and a flag wins over\n\
+         \x20                  FORGE_HOST_MACROS). Build scripts are LLVM's in those builds. In an unwinding\n\
+         \x20                  build for this machine (cargo's default, and tests) every unit but a\n\
+         \x20                  proc-macro, build scripts included, is target code: Forge's either way.\n\
+         \x20                  Elsewhere (musl Linux) LLVM compiles them whatever the option says\n\
          \x20     --no-llvm-fallback  fail instead of compiling target code with LLVM (also\n\
          \x20                  FORGE_NO_LLVM_FALLBACK=1; for CI and release gates)\n\
          \x20     --power auto|eco|max  how much of the machine to use (also FORGE_POWER): auto leaves up to\n\
