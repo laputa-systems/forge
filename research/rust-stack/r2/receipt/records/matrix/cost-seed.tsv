@@ -1,0 +1,4 @@
+round	order	arm	wall_s	user_s	sys_s	maxrss_kb	hits	misses	load1	tests
+seed	seed	a-kache	1.27	0.31	0.18	88052	28	0	481.70
+seed	seed	b-forge-llvm	49.18	46.63	4.90	473012	0	25	481.70
+seed	seed	c-forge	39.77	41.55	5.07	459228	0	25	492.28
