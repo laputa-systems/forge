@@ -130,7 +130,10 @@ the production workspace or in a clearly isolated experimental workspace so its
 dependencies do not inflate the release. No new release target, automated macOS
 CI gate, service, management layer or bespoke merge queue. Small tested merges
 inside the research branch; coordinator owns shared fixture schema, baseline
-lock, integration and decision record. The owner chooses when to activate.
+lock, integration and decision record. The owner chooses when to activate, after Stuff STUF-225 and the Forge qualification
+critical path no longer compete for the necessary hosts, runners or review capacity.
+R0 may be separately authorized as a cheap profiling-only exercise; that does not
+activate donor implementation.
 
 ### R0 — freeze the experiment, one coordinator
 
@@ -148,26 +151,50 @@ lock, integration and decision record. The owner chooses when to activate.
 - Review donor licenses and third-party provenance; record what is reusable and
   incompatible before vendoring. Build only in disposable environments.
 - Measure a tuned-upstream control before any donor work: the pinned rustc with
-  the settings the fleet could adopt today (parallel frontend `-Zthreads`,
-  `-Zshare-generics`, incremental, pipelined `cargo check`, the fleet linker,
-  split debuginfo, and test selection where coverage is proved equivalent). Every
-  threshold in section 6 is measured against this control, not against defaults.
-  A gain any of these knobs already delivers is not credited to a new stack.
+  the settings the fleet could adopt today. Probe the exact pinned compiler's flags:
+  parallel frontend (`-Zthreads` or `--jobs-frontend` as supported), Cargo jobserver
+  and backend/linker parallelism, `-Zshare-generics`, incremental, codegen units,
+  normal Cargo pipelining, fleet linker, split debuginfo and equivalent test selection.
+  Measure rather than assume each knob helps; record unsupported combinations.
+  Avoid running a redundant `cargo check` before `cargo test` unless measuring a
+  separate diagnostics workflow. Sweep representative thread/job combinations under
+  the fixed total CPU/RAM budget, including concurrent worktrees; retain the best
+  reproducible settings per workflow. Compare the current deployed configuration,
+  defaults and tuned controls; tune Forge separately where qualified, without
+  sacrificing equivalent semantics or output profile. Attribute each gain once.
 - Attribute the checked edit -> test loop on XSH and kache (leaf edit, shared
   dependency edit, signature change; 1 and 12 worktrees; kache warm and cold) to
   process startup, resolution and scheduling, frontend phases (`-Zself-profile`
   or `-Ztime-passes`), codegen, link and test execution. Publish the table with
-  the R0 manifest.
-- **Axis gate.** Start lanes A and B only if frontend phases are at least 40% of
-  the median checked edit loop under the tuned control on at least one of those
-  workloads; otherwise they become the bounded source-inspection survey in lane
-  E. Start lane C only if orchestration, scheduling or cache misses are at least
-  20%. The coordinator records the decision and the numbers; the owner can
-  override it.
+  the R0 manifest. Collect uninstrumented wall-time pairs and separate diagnostic
+  traces (Cargo timings, rustc self-profile, process/link/test spans). Reconstruct the
+  unit DAG's critical path; overlapping task durations or summed CPU time are not
+  fractions of wall time. Report CPU work separately, plus queueing, memory pressure,
+  end-to-end per-agent latency and aggregate throughput at fixed host capacity.
+  Include actual cache hit/miss reasons, duplicate work, key invalidation and bytes.
+  Record cold and warm results separately; identify a representative scenario mix
+  before looking at outcomes, rather than selecting the fastest example afterward.
+- **Axis gate.** A 40% addressable frontend share admits at most a small A/B first
+  slice, not a commitment to a new compiler. Amdahl's ideal bound is 1/(1-p+p/s),
+  where p is the addressable critical-path share and s the plausible component
+  speedup. At p=0.40 even infinite speed gives 1.67x; a 2x goal with a 5x component
+  speedup requires p>=0.625. Estimate the achievable total gain from measured
+  phase acceleration AND explicitly demonstrated elimination of work, not from raw
+  phase percentages. Admit A/B on >=40% share in a representative workload, or
+  evidence of strategic independence value / avoidable work approved by the owner;
+  otherwise use a bounded source-inspection survey in E. For C use >=20% addressable
+  orchestration or demonstrated avoidable downstream work (e.g. cross-worktree
+  duplicate compilation, false cache misses, scheduling stalls). Do not count all
+  cache misses as orchestration overhead or double-count their compilation time.
+  A cheap graph/cache-key audit in R0 is allowed regardless. Prioritize C if it
+  has the strongest measured opportunity. C may use tuned rustc+LLVM as an explicitly
+  named executor-isolation control if Forge is unavailable; never present that as
+  a Forge result. Coordinator records the achievable bound, cost and gate decision;
+  owner may override. No adapter implementation before the gate.
 - Deliver: immutable input manifest, reproducible commands and initial reference
   results; identify which evidence is missing due to hardware or toolchain skew.
 
-### R1 — parallel lanes, start as soon as their fixture/interface is ready
+### R1 — parallel admitted lanes, start after R0's axis gate and fixture/interface readiness
 
 | Lane | Owner boundary | Concrete deliverable |
 |---|---|---|
@@ -179,10 +206,14 @@ lock, integration and decision record. The owner chooses when to activate.
 
 Run in two phases. Phase 1 is R0, D's baseline harness, E's measurements and the
 lanes the axis gate admits. Phase 2 continues an admitted lane past R2 slice 2
-only on the feasibility gate in section 5. Each lane has a fixed budget set at
-activation (worker sessions and calendar days); a lane that exhausts it without
-the slice it was budgeted for stops and reports, and does not get a second budget
-without the owner. Fleet CI speed (Stuff STUF-225) and forge-critical-path keep
+only on its axis-specific feasibility gate in section 5 and an evidence-backed
+benefit/maintenance projection. Each lane has a fixed budget set at activation
+(worker sessions, calendar days and host/core-hour ceiling). A/B first-phase default
+ceiling: two worker sessions per donor and two calendar days, including reproduction;
+no full borrow-checker implementation or sysroot port in that budget. C's first
+phase ends at one real locked graph replay and cache-key diagnosis. A lane that
+exhausts its budget stops and reports; only the owner may extend it. Phase 2 requires
+explicit owner approval of the evidence and next budget. Fleet CI speed (Stuff STUF-225) and forge-critical-path keep
 priority for hosts, runners and review.
 
 A and B run independently. C does not wait for a new frontend; D and E do not wait
@@ -211,8 +242,11 @@ beyond the inputs actually needed.
    continuing. Build/native tests use existing consumer workflows and real fixtures.
 6. Optional integrated prototype: independently selected frontend and build executor,
    with existing Forge and kache/Buildlib. Integrate only after individual benefit
-   and correctness evidence. If neither donor passes minimum feasibility, stop
-   rather than forcing an adapter.
+   and correctness evidence. If neither frontend donor passes minimum feasibility,
+   stop frontend work rather than forcing an adapter; C can proceed independently.
+   C has its own sequence: oracle graph -> exact locked replay -> real incremental
+   edit/cache invalidation -> multi-worktree measurements. It need not pass frontend
+   milestones.
 
 At each slice publish actual commands, source/patch hashes, results, coverage gaps,
 unsupported constructs, code retained/removed and a clear go/no-go. Do not implement
@@ -256,10 +290,15 @@ where required and explain any nondeterminism. Cache tests must mutate each
 semantic key input and show misses/reuse as expected; independently check
 cold outputs so a cache hit cannot hide a codegen or semantics failure.
 
-**Feasibility gate:** at least one independent source-to-native vertical slice,
-cross-crate fixture, no accidental fallback, zero observed wrong accepts or
-miscompiles on the claimed supported fixture subset, and complete evidence of
-remaining gaps. A donor without safe-code rejection can still be a reference or
+**Frontend feasibility gate:** at least one independent source-to-native vertical
+slice, cross-crate fixture, no accidental fallback, zero observed wrong accepts or
+miscompiles on a predefined supported fixture subset (including meaningful negative
+ownership/lifetime cases, not just syntax/type errors), and complete evidence of
+remaining gaps. Unsupported/refused cases are not conformance passes. **Build-executor
+feasibility gate:** exact oracle unit/feature graph and equivalent outputs/tests on
+one locked real workload, explicit host/target and generated-input provenance,
+correct invalidation and no hidden Cargo executor, plus a measured opportunity
+against the same tuned compiler/backend. It does not require an independent frontend. A donor without safe-code rejection can still be a reference or
 explicit rustc-checked edit-loop experiment, never an independent candidate
 qualified for production. **Promotion is not part of this campaign**: a subsequent
 proposal must define a full consumer-specific conformance envelope, security and
@@ -282,13 +321,16 @@ warm state, machine details and confidence. Separate setup/download from build.
 Do not compare lazy first frame to full optimized binary build; report both
 time-to-useful-result and completion, and JIT latency vs steady-state execution.
 
-Compare five controls where supported: Cargo+rustc+LLVM with tuned upstream
-settings (R0), Cargo+rustc+LLVM defaults, Cargo+rustc+Forge (no fallback),
-Cargo-free executor+rustc+Forge, donor frontend+Forge; integrated donor native
-mode as an additional independent reference. The Forge controls exist only for
-workloads forge-critical-path already builds without fallback; elsewhere, report
-the control as unavailable rather than substituting LLVM. Keep each comparison
-single-variable where possible. Record frontend parsing/expansion/type/borrow/
+Compare current fleet configuration, Cargo+rustc+LLVM defaults, tuned
+Cargo+rustc+LLVM, tuned Cargo+rustc+Forge (no fallback), Cargo-free executor with
+the same tuned compiler/backend, and donor frontend+Forge with the same executor
+as its matched reference; integrated donor native mode is an additional reference.
+Measure architecture-level gains against the best available tuned compatible
+control. Isolate frontend gains against tuned rustc+Forge and executor gains against
+the same compiler/backend/profile; measure combined gains separately. Forge controls
+exist only for workloads already demonstrated without fallback; elsewhere mark the
+Forge comparison unavailable. An explicitly labelled LLVM-only executor experiment
+is a separate useful result, never a substitute for a missing Forge result. Record frontend parsing/expansion/type/borrow/
 mono time, codegen/optimization, link, scheduling, test execution, cache read/write
 and process startup. Disable incremental/store and wrappers for cold proof; warm
 and cross-worktree experiments explicitly enable identical documented mechanisms.
@@ -305,7 +347,8 @@ granularity. Do not count a skipped check or optimization as speedup.
 
 Provisional decision thresholds (research hypotheses, not promotion gates):
 seek >=2x median end-to-end checked edit-to-test improvement or >=25% cold build
-improvement on at least two real representative workloads; retain a path below
+improvement against the best matched tuned baseline on at least two real
+representative workloads; retain a path below
 these only if it demonstrates substantial removal of dependencies/maintenance or
 a strategic capability with measured costs. For comparable optimized code target
 <=3% runtime regression and <=5% binary size growth versus rustc+Forge; explain
@@ -335,8 +378,11 @@ wrong accepts with no credible semantic plan, or cost exceeding measured benefit
 Keep useful isolated regressions/research notes and discard failed prototypes.
 Record why each eliminated donor lost; if the evidence is inconclusive, retain
 rustc+Forge and name the upstream milestone that would reopen research (for
-example a stable parallel frontend by default, a stable `rustc_public` covering
-what the Forge adapter reads, or a donor reaching safe-code rejection on `core`). No
+example a material upstream frontend speedup/stabilization, a stable
+`rustc_public` covering what the Forge adapter reads, or a donor independently
+compiling `core` while rejecting a predefined ownership/lifetime/unsafe-obligation
+negative corpus). Parallel frontend became nightly-default in November 2026;
+verify the pinned nightly and distinguish this from stable-channel availability. No
 permanent fork, dependency expansion, consumer repin, build-system migration or
 release until owner approves the recommendation. The goal is fewer mechanisms
 and a better Rust development stack, not independence at any cost.
@@ -345,9 +391,10 @@ and a better Rust development stack, not independence at any cost.
 
 - [ ] R0 pins, reference harness, trust and licenses recorded.
 - [ ] Tuned-upstream control and edit-loop time attribution published; axis gate decided.
-- [ ] RA/rustd and Blaze independently reproduced or explicitly blocked; both
-      attempted against the shared native vertical slice.
-- [ ] Buildlib-based Cargo-executor experiment and exact graph comparison complete.
+- [ ] Admitted RA/rustd and Blaze lanes attempted the shared native vertical slice
+      within budget, or documented gate-based deferral/source-inspection findings.
+- [ ] Admitted Buildlib-based executor experiment and graph comparison complete,
+      or documented gate-based deferral; explicit unavailable comparisons.
 - [ ] Relax and established independent compilers evaluated as targeted donors;
       no unsubstantiated compatibility claims.
 - [ ] Semantic test matrix and no-fallback evidence with complete denominators.
