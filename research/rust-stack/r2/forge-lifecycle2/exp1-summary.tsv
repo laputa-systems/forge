@@ -1,0 +1,10 @@
+base	edit1	FP	10	3.00	2.95
+base	edit1	FS	10	6.06	5.92	2.01	1.82	2.08	0/10	2.03	1.82	2.19	0/10
+base	edit1	FSI	10	2.97	2.88	0.97	0.82	1.08	7/10	0.98	0.92	1.09	6/10
+base	edit2	FP	10	1.91	1.88
+base	edit2	FS	10	2.08	1.97	1.04	0.95	1.10	2/10	1.08	0.95	1.26	2/10
+base	edit2	FSI	10	2.00	1.91	1.00	0.90	1.08	5/10	1.04	0.95	1.33	2/10
+base	first	FP	10	31.06	46.35
+base	first	FS	10	0.57	0.64	0.01	0.01	0.01	10/10	0.02	0.01	0.02	10/10
+base	first	FSI	10	0.55	0.62	0.01	0.01	0.01	10/10	0.02	0.02	0.02	10/10
+rev	step	arm	n	wall_med	cpu_med	cpu_ratio_vs_FP_med	min	max	wins	wall_ratio_med	min	max	wins

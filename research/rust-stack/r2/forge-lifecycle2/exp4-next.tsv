@@ -1,0 +1,15 @@
+level	rev	n	wall_med	cpu_med	hit_over_compiled
+none	base	5	0.56	0.57	25/0
+none	e2f	5	0.65	0.57	25/0
+old2d_aged	base	5	0.44	0.54	25/0
+old2d_aged	e2f	5	7.05	6.81	23/2
+old2d_unaged	base	5	0.43	0.52	25/0
+old2d_unaged	e2f	5	0.38	0.55	25/0
+s15	base	5	13.87	17.37	19/6
+s15	e2f	5	13.53	17.51	19/6
+s30	base	5	6.33	6.22	24/1
+s30	e2f	5	6.53	6.46	24/1
+s50	base	5	6.27	6.20	24/1
+s50	e2f	5	6.41	6.20	24/1
+s80	base	5	6.30	6.30	24/1
+s80	e2f	5	0.53	0.55	25/0

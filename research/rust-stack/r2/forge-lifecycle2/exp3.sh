@@ -13,11 +13,13 @@ r=$A
 while [ "$r" -le "$B" ]; do
   case $(( r % 3 )) in 0) vs="W C P";; 1) vs="C P W";; 2) vs="P W C";; esac
   [ $(( (r / 3) % 2 )) = 1 ] && vs=$(echo $vs | awk '{print $3, $2, $1}')
+  vs=${VARIANTS:-$vs}   # extra blocks: VARIANTS="N C" (N = C with FORGE_SINGLE_FLIGHT=0)
   for v in $vs; do
     free=$(df -k / | awk 'NR==2{print $4}'); [ "$free" -gt 10485760 ] || { echo "disk low" >&2; exit 3; }
     arm=FSI; [ $v = P ] && arm=FP
     SD=$WT/.work/stores/c-$r-$v; rm -rf "$SD"
-    case $v in W) cp -a "$WT/.work/store-base-fsi" "$SD";; C) mkdir -p "$SD";; esac
+    case $v in W) cp -a "$WT/.work/store-base-fsi" "$SD";; C|N) mkdir -p "$SD";; esac
+    case $v in N) export FORGE_SINGLE_FLIGHT=0;; *) unset FORGE_SINGLE_FLIGHT;; esac
     echo "exp3 block $r $v load $(cut -d' ' -f1-3 /proc/loadavg)" >> "$WT/.work/run3.log"
     l0=$(cut -d' ' -f1 /proc/loadavg)
     t0=$(cut -d' ' -f1 /proc/uptime)
@@ -25,7 +27,7 @@ while [ "$r" -le "$B" ]; do
     for rev in base e1 e2c e2f; do
       ai=$((ai + 1))
       case $v in P) unset SHARED_STORE;; *) export SHARED_STORE=$SD;; esac
-      LITBASE=$((900000 + r * 1000 + $(case $v in W) echo 100;; C) echo 200;; *) echo 300;; esac) + ai * 10)) \
+      LITBASE=$((900000 + r * 1000 + $(case $v in W) echo 100;; C) echo 200;; N) echo 400;; *) echo 300;; esac) + ai * 10)) \
         sh "$HERE/agent.sh" "$WT" "c-$r-$v-$rev" "$arm" "$rev" "$r" - first edit1 edit2 edit3 bad fix > /dev/null 2>&1 &
     done
     wait

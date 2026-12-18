@@ -1,0 +1,8 @@
+level	args	gc_rc	gc_wall_s	before_total_kb	after_total_kb	units_before	units_after	final_before	final_after	incr_before	incr_after	blobs_before	blobs_after
+none		0	0.00	221156	221212	41	41	9	9	18	18	367	367
+s80	--max-size 176940K	0	0.04	221092	169984	41	38	9	6	18	15	367	357
+s50	--max-size 110588K	0	0.05	221092	105636	41	34	9	2	18	11	367	349
+s30	--max-size 66352K	0	0.06	221092	66304	41	31	9		18	8	367	235
+s15	--max-size 33176K	0	0.06	221092	32604	41	21	9		18	2	367	196
+old2d	--older-than 2	0	0.04	221092	220784	41	41	9	9	18	18	367	367
+old2d-touch-t	--older-than 2 (non-base units aged 10 days)	0	0.07	221092	63364	40	25	9	1	18	3	367	311

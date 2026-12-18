@@ -1,0 +1,6 @@
+cell	n	setup_failed	ttfr_wall_med	cpu_med	hit/compiled	rustc_units	build_scripts_run	clang_exec_med
+g1	5	0	19.05	17.68	-/- 	8	1	179
+g2	5	0	1.56	1.37	-/- 	2	0	27
+g3	5	0	2.12	1.71	8/0 	0	1	11
+g4	5	0	1.89	1.42	8/0 	0	1	11
+g5	5	0	1.31	1.03	0/1 	1	0	4
