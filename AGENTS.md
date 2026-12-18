@@ -20,6 +20,35 @@ upstreamable fixes with evidence from real workloads.
   LLVM remains the differential/rollback reference and current default until
   promotion is qualified. Do not repin consumers merely to refresh the fork.
 
+## Releasing
+
+A green `CI` run on a `main` push releases that exact commit as `release-<sha>` through
+`.github/workflows/buildlib-release.yml`, even after `main` has moved on. CI builds the two Linux
+archives for every commit it tests (`archive` jobs, `scripts/release/buildlib.sh` in the pinned Alpine
+image) and keeps them as artifacts of a push run; the release does not rebuild them. Buildlib's
+`release-gate` decides: `.github/workflows/ci.yml` must have passed on the commit and the tag must be
+free. The release then takes the archives of that green run, checks each manifest against its archive,
+the commit and the files inside (`scripts/release/verify-archives.sh`), and publishes the Linux archives,
+their manifests and `SHA256SUMS` within about a minute. Only the Darwin archive is built at release time,
+after the Linux release, on one macOS runner at a time with only the newest waiting build kept. It adds
+the Darwin archive and manifest and refreshes `SHA256SUMS` on the same release; until it finishes, or if
+it is superseded or fails, the release has no Darwin asset and the Linux release stays. Rerun the failed
+jobs of that run to add the Darwin archive. Archive artifacts expire after 14 days; a release after that
+needs the CI run's `archive` jobs rerun first. `gh workflow run buildlib-release.yml` on `main` is the
+exception path for the head of `main` when its release did not start automatically; it needs the same
+passing `CI` run and every other run of that commit passing too. Do not tag releases by hand.
+
+Changes that touch only `docs/**` or Markdown files run no CI, so they release nothing; the next
+change to code does. Dispatching a release for a head commit of that kind fails the gate for want of a
+CI run.
+
+CI's `CI result` job is the one to require: it fails on any failed, cancelled or skipped job of the
+checks, and unless the receipts of both Linux targets hold every check of `scripts/ci/checks.txt`
+exactly once. A new check goes into that file and runs through `scripts/ci/check.sh`. The `archive`
+jobs are not among its needs, so the result is ready when the checks are; the run, which the release
+waits for, completes when the archives do, and a failed archive job fails the run and so the release.
+`scripts/ci/test-scripts.sh` tests these scripts and the release promotion offline.
+
 Active work and its status are in the [roadmap](docs/roadmap.md).
 
 For upstream updates use the [forge-rebase skill](.agents/skills/forge-rebase/SKILL.md).

@@ -1,0 +1,49 @@
+# Every CI check that must run exactly once per target, one per line:
+#   ID  ARCH  ENV
+# ARCH is x86_64, aarch64 or all. scripts/ci/check.sh records a check in its job's
+# receipt when it passes; scripts/ci/verify-receipts.sh fails the CI result job unless
+# the receipts of a target hold exactly the checks listed for it, once each.
+# A "script:" check runs tests/<name> through scripts/ci/plugin-scripts.sh with
+# PLUGIN set, and TARGET too when ENV is TARGET.
+unit	all	-
+clippy	all	-
+freestanding-opt-in	x86_64	-
+aarch64-label-compare	aarch64	-
+script:run_sse_convert.sh	x86_64	TARGET
+script:run_inline_asm.sh	x86_64	TARGET
+script:run_x86_none.sh	x86_64	-
+script:run_x86_sha512.sh	x86_64	TARGET
+script:run_x86_sm3_sm4.sh	x86_64	TARGET
+script:run_x86_sse4a.sh	x86_64	TARGET
+script:run_x86_ifma.sh	x86_64	TARGET
+script:run_x86_avx512_vbmi.sh	x86_64	TARGET
+script:run_x86_pternlog.sh	x86_64	TARGET
+script:run_x86_cpuid_crypto.sh	x86_64	TARGET
+script:run_x86_simd_phase1a.sh	x86_64	TARGET
+script:run_x86_simd_p1.sh	x86_64	TARGET
+script:run_x86_vpclmulqdq.sh	x86_64	TARGET
+script:run_x86_gfni.sh	x86_64	TARGET
+script:run_x86_vnni.sh	x86_64	TARGET
+script:run_x86_cpu_extensions.sh	x86_64	TARGET
+script:run_x86_avx_ne_convert.sh	x86_64	TARGET
+script:run_x86_avx512_bf16.sh	x86_64	TARGET
+script:run_x86_avx512_p3.sh	x86_64	TARGET
+script:run_x86_avx512_tier2.sh	x86_64	TARGET
+script:run_x86_avx512_common.sh	x86_64	TARGET
+script:run_x86_avx512_rndscale.sh	x86_64	TARGET
+script:run_x86_sse2_packed.sh	x86_64	TARGET
+script:run_x86_avx512_fma.sh	x86_64	TARGET
+script:run_neon_pairwise_abd.sh	aarch64	TARGET
+script:run_neon_structured.sh	aarch64	TARGET
+script:run_c_variadic.sh	x86_64	TARGET
+script:run_stack_lifetimes.sh	all	-
+script:run_simd_gather_scatter.sh	all	-
+script:run_simd_transcendental.sh	all	-
+script:run_simd_select_mul_test.sh	all	-
+script:run_x86_mulhi_avg.sh	x86_64	-
+edit-loop	all	-
+lto-lib	all	-
+lto-cli	all	-
+lazy-libs	all	-
+backend-1109-unit	all	-
+smoke	all	-

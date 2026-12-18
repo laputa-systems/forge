@@ -1,9 +1,17 @@
 name: CI
 
+# Docs and Markdown cannot change a test or an archive, so a change that touches only
+# them runs no CI and so releases nothing; the next change to code releases.
 on:
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -16,355 +24,282 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
+  # Test builds keep file and line tables, not full debug info: the same tests run, and
+  # a panic or backtrace still names its line. Release builds are not affected.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
+# The checks that used to run one after another in one test job per target are separate
+# jobs that start together. scripts/ci/checks.txt lists every check; each job runs its
+# checks through scripts/ci/check.sh, which records the passing ones in a receipt, and
+# the "CI result" job fails unless every job succeeded and the receipts of both targets
+# hold every check exactly once.
 jobs:
-  test:
-    name: test (${{ matrix.target }})
+  # cargo test --workspace stays one invocation: the tests find the backend next to the
+  # workspace build, and a test run per package would skip them without saying so.
+  unit:
+    name: unit (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            plugin: librustc_codegen_forge.so
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            plugin: librustc_codegen_forge.so
+    env:
+      CI_JOB: unit
+      CI_TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-toolchain
-      - uses: actions/cache@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-registry-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-registry-${{ matrix.target }}-
-
+          persist-credentials: false
+      - uses: ./.github/actions/setup-toolchain
       - name: cargo test
-        run: cargo test --workspace --locked
+        run: scripts/ci/check.sh unit -- cargo test --workspace --locked
+      - uses: ./.github/actions/receipt
+        if: ${{ !cancelled() }}
 
+  lint:
+    name: clippy and freestanding opt-in (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: aarch64
+    env:
+      CI_JOB: lint
+      CI_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-toolchain
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: scripts/ci/check.sh clippy -- cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # The freestanding x86-64 target is opt-in: the run above checks the
-      # refusal, this one checks what the opt-in compiles.
+      # The freestanding x86-64 target is opt-in: the unit job checks the refusal, this
+      # one checks what the opt-in compiles.
       - name: cargo test (freestanding x86-64 opt-in)
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: ${{ !cancelled() && matrix.arch == 'x86_64' }}
         env:
           FORGE_EXPERIMENTAL_X86_NONE: "1"
-        run: cargo test -p forge --test targets --locked
+        run: scripts/ci/check.sh freestanding-opt-in -- cargo test -p forge --test targets --locked
+      - uses: ./.github/actions/receipt
+        if: ${{ !cancelled() }}
 
+  backend-scripts:
+    name: backend scripts (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: aarch64
+    env:
+      CI_JOB: backend-scripts
+      CI_TARGET: ${{ matrix.target }}
+      CI_ARCH: ${{ matrix.arch }}
+      PLUGIN: ${{ github.workspace }}/target-plugin/release/librustc_codegen_forge.so
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-toolchain
       - name: Build the release backend
-        if: ${{ success() || (!cancelled() && matrix.target == 'aarch64-unknown-linux-gnu') }}
-        id: release-backend
         run: cargo build --release --locked -p rustc_codegen_forge --target-dir target-plugin
 
-      # Keep the focused receipt available if the unrelated full suite fails.
+      # Kept apart from the scripts below so its receipt survives a failure in them.
       - name: Compare AArch64 inline branch label spelling with LLVM
-        if: ${{ !cancelled() && steps.release-backend.outcome == 'success' && matrix.target == 'aarch64-unknown-linux-gnu' }}
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: |
-          test "$(uname -m)" = aarch64
-          tmp=$(mktemp -d)
-          trap 'rm -rf "$tmp"' EXIT
-          cat > "$tmp/labels.rs" <<'RS'
-          fn main() {
-              let mut n = std::hint::black_box(5u64);
-              unsafe {
-                  std::arch::asm!(
-                      "b 3 f",
-                      "2:",
-                      "sub {n}, {n}, #1",
-                      "3:",
-                      "cbnz {n}, 2 b",
-                      n = inout(reg) n
-                  );
-              }
-              println!("{n}");
-          }
-          RS
-          rustc "+$FORGE_TOOLCHAIN" -C opt-level=2 "$tmp/labels.rs" -o "$tmp/llvm"
-          rustc "+$FORGE_TOOLCHAIN" -C opt-level=2 "-Zcodegen-backend=$PLUGIN" "$tmp/labels.rs" -o "$tmp/forge"
-          llvm=$("$tmp/llvm")
-          forge=$("$tmp/forge")
-          printf 'AArch64 spaced labels: LLVM=%s Forge=%s\n' "$llvm" "$forge"
-          test "$llvm" = 0
-          test "$forge" = 0
+        if: ${{ !cancelled() && matrix.arch == 'aarch64' }}
+        run: scripts/ci/check.sh aarch64-label-compare -- scripts/ci/aarch64-label-compare.sh
 
-      - name: Test SSE2 conversions on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_sse_convert.sh
-
-      - name: Test x86-64 inline assembly against LLVM
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_inline_asm.sh
-
-      - name: Test freestanding x86_64-unknown-none through the plugin on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: |
-          rustup target add --toolchain "$FORGE_TOOLCHAIN" x86_64-unknown-none
-          tests/run_x86_none.sh
-
-      - name: Test x86-64 SHA512 on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_sha512.sh
-
-      - name: Test x86-64 SM3/SM4 on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_sm3_sm4.sh
-
-      - name: Test x86-64 SSE4a on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_sse4a.sh
-
-      - name: Test x86-64 IFMA on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_ifma.sh
-
-      - name: Test x86-64 AVX512-VBMI on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_avx512_vbmi.sh
-
-      - name: Test x86-64 AVX-512 ternary logic on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_pternlog.sh
-
-      - name: Test x86-64 CPUID, AES-NI, SHA-NI, and CRC32C on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_cpuid_crypto.sh
-
-      - name: Test x86-64 SIMD Phase 1A native encodings on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_simd_phase1a.sh
-
-      - name: Test x86-64 SIMD Phase 1B runtime detection and execution on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_simd_p1.sh
-
-      - name: Test x86-64 VPCLMULQDQ on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_vpclmulqdq.sh
-
-      - name: Test x86-64 GFNI on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_gfni.sh
-
-      - name: Test x86-64 VNNI dot products on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_vnni.sh
-
-      - name: Test the x86-64 extensions exposed to run-time detection on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_cpu_extensions.sh
-
-      - name: Test x86-64 AVX-NE-CONVERT on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_avx_ne_convert.sh
-
-      - name: Test x86-64 AVX512-BF16 on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_avx512_bf16.sh
-
-      - name: Test x86-64 AVX-512 instruction families on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_avx512_p3.sh
-
-      - name: Test x86-64 AVX-512 F16C and VAES models on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_avx512_tier2.sh
-
-      - name: Test x86-64 AVX-512 conversions, gathers and scatters on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_avx512_common.sh
-
-      - name: Test x86-64 AVX-512 roundscale on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_avx512_rndscale.sh
-
-      - name: Test x86-64 SSE2 packed helpers on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_sse2_packed.sh
-
-      - name: Test x86-64 AVX-512 FMA on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_x86_avx512_fma.sh
-
-      - name: Test AArch64 NEON pairwise and absolute differences
-        if: startsWith(matrix.target, 'aarch64')
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_neon_pairwise_abd.sh
-
-      - name: Test AArch64 NEON structured loads and stores
-        if: startsWith(matrix.target, 'aarch64')
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_neon_structured.sh
-
-      - name: Test C-variadic definitions and calls against C
-        if: matrix.target != 'aarch64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-          TARGET: ${{ matrix.target }}
-        run: tests/run_c_variadic.sh
-
-      - name: Test that large locals of disjoint scopes share stack
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: tests/run_stack_lifetimes.sh
-
-      - name: Test portable SIMD gathers, scatters, and pointer vectors
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: tests/run_simd_gather_scatter.sh
-
-      - name: Test portable SIMD transcendental functions
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: tests/run_simd_transcendental.sh
-
-      - name: Test SIMD byte multiplies, min/max selects, bsl and zero tests
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: tests/run_simd_select_mul_test.sh
-
-      - name: Test x86-64 high multiplies and unsigned averages on Linux x86-64
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          PLUGIN: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: tests/run_x86_mulhi_avg.sh
-
-      # XSH pins nightly-2026-11-09, which predates two rustc API changes in
-      # Forge's own pin (build.rs: forge_rustc_2026_11_09).
-      - name: Build and unit-test the nightly-2026-11-09 backend
-        env:
-          FORGE_TOOLCHAIN: "nightly-2026-11-09"
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin-1109/release/${{ matrix.plugin }}
-        run: |
-          rustup toolchain install nightly-2026-11-09 --profile minimal --component rustc-dev,llvm-tools,rust-src
-          cargo +nightly-2026-11-09 build --release --locked -p rustc_codegen_forge --target-dir target-plugin-1109
-          cargo +nightly-2026-11-09 test --locked -p rustc_codegen_forge --lib --target-dir target-plugin-1109
-
-      - name: Smoke test forge build --release on both nightlies
-        run: |
-          set -eu
-          cargo build --release --locked -p forge-tool --target-dir target-plugin
-          FORGE_HOME=$(mktemp -d)
-          export FORGE_HOME
-          export FORGE_STORE="$FORGE_HOME/store"
-          trap 'rm -rf "$FORGE_HOME"' EXIT
-          target-plugin/release/forge setup \
-            --backend "target-plugin/release/${{ matrix.plugin }}" \
-            --backend "target-plugin-1109/release/${{ matrix.plugin }}"
-          (cd "$FORGE_HOME" && PATH="$FORGE_HOME/bin:$PATH" "$FORGE_HOME/bin/forge" doctor)
-          (cd bench/realworld && "$FORGE_HOME/bin/forge" +"$FORGE_TOOLCHAIN" build --release --no-store --no-llvm-fallback)
-          bench/realworld/target/release/realworld >/dev/null
-          (cd bench/realworld && "$FORGE_HOME/bin/forge" +nightly-2026-11-09 build --release --no-store --no-llvm-fallback)
-          bench/realworld/target/release/realworld >/dev/null
-
-      # Not the build `cargo test` left: for one package, cargo resolves fewer
-      # features of cc, syn, object and five more dependencies than for the
-      # workspace, so they and what depends on them are compiled again (two
-      # minutes while the store is empty).
-      - name: Run LTO end-to-end tests with the release backend
-        env:
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: |
-          set -eu
-          cargo test --locked -p rustc_codegen_forge --lib -- lto::
-          sh tests/run_forge_lto_cli.sh "${FORGE_BACKEND}"
+      - name: Test the backend through the tests/run_*.sh scripts of checks.txt
+        if: ${{ !cancelled() }}
+        run: scripts/ci/plugin-scripts.sh "$CI_ARCH" "$CI_TARGET" "$PLUGIN"
 
       - name: Run the edit loop fingerprint and inline LLVM fallback tests with the release backend
+        if: ${{ !cancelled() }}
         env:
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: cargo test --locked -p forge-tool --test edit_loop_fingerprint --test inline_llvm_fallback
+          FORGE_BACKEND: ${{ github.workspace }}/target-plugin/release/librustc_codegen_forge.so
+        run: scripts/ci/check.sh edit-loop -- cargo test --locked -p forge-tool --test edit_loop_fingerprint --test inline_llvm_fallback
+      - uses: ./.github/actions/receipt
+        if: ${{ !cancelled() }}
 
-      - name: Run deferred rlib stub end-to-end tests on Linux
-        if: matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          set -eu
-          cargo build --release --locked -p forge-tool --target-dir target-plugin
-          sh tests/run_forge_lazy_libs.sh \
-            "${{ github.workspace }}/target-plugin/release/forge" \
-            "${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}"
+  backend-lto:
+    name: backend LTO (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    env:
+      CI_JOB: backend-lto
+      CI_TARGET: ${{ matrix.target }}
+      PLUGIN: ${{ github.workspace }}/target-plugin/release/librustc_codegen_forge.so
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-toolchain
+      - name: Build the release backend
+        run: cargo build --release --locked -p rustc_codegen_forge --target-dir target-plugin
+
+      # Not the build the unit job left: for one package, cargo resolves fewer features of
+      # cc, syn, object and five more dependencies than for the workspace, so they and what
+      # depends on them are compiled again.
+      - name: Run LTO end-to-end tests with the release backend
+        env:
+          FORGE_BACKEND: ${{ github.workspace }}/target-plugin/release/librustc_codegen_forge.so
+        run: 'scripts/ci/check.sh lto-lib -- cargo test --locked -p rustc_codegen_forge --lib -- lto::'
+
+      - name: Run the LTO command line tests with the release backend
+        if: ${{ !cancelled() }}
+        run: scripts/ci/check.sh lto-cli -- sh tests/run_forge_lto_cli.sh "$PLUGIN"
+      - uses: ./.github/actions/receipt
+        if: ${{ !cancelled() }}
+
+  # Builds the backend and the CLI the smoke job needs, and runs the deferred rlib stub
+  # tests with them.
+  backend-cli:
+    name: backend and CLI (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    env:
+      CI_JOB: backend-cli
+      CI_TARGET: ${{ matrix.target }}
+      PLUGIN: ${{ github.workspace }}/target-plugin/release/librustc_codegen_forge.so
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-toolchain
+      - name: Build the release backend
+        run: cargo build --release --locked -p rustc_codegen_forge --target-dir target-plugin
+      - name: Build the CLI
+        run: cargo build --release --locked -p forge-tool --target-dir target-plugin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-${{ matrix.target }}
+          path: |
+            target-plugin/release/forge
+            target-plugin/release/librustc_codegen_forge.so
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      - name: Run deferred rlib stub end-to-end tests
+        run: scripts/ci/check.sh lazy-libs -- sh tests/run_forge_lazy_libs.sh "$GITHUB_WORKSPACE/target-plugin/release/forge" "$PLUGIN"
+      - uses: ./.github/actions/receipt
+        if: ${{ !cancelled() }}
+
+  # XSH pins nightly-2026-11-09, which predates two rustc API changes in Forge's own pin
+  # (build.rs: forge_rustc_2026_11_09). Builds that backend for the smoke job, then tests
+  # the library against it.
+  backend-1109:
+    name: nightly-2026-11-09 backend (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    env:
+      CI_JOB: backend-1109
+      CI_TARGET: ${{ matrix.target }}
+      FORGE_TOOLCHAIN: nightly-2026-11-09
+      FORGE_BACKEND: ${{ github.workspace }}/target-plugin-1109/release/librustc_codegen_forge.so
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          channel: nightly-2026-11-09
+          components: rustc-dev,llvm-tools,rust-src
+      - name: Build the nightly-2026-11-09 backend
+        run: cargo +nightly-2026-11-09 build --release --locked -p rustc_codegen_forge --target-dir target-plugin-1109
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-1109-${{ matrix.target }}
+          path: target-plugin-1109/release/librustc_codegen_forge.so
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      - name: Unit-test the nightly-2026-11-09 backend
+        run: scripts/ci/check.sh backend-1109-unit -- cargo +nightly-2026-11-09 test --locked -p rustc_codegen_forge --lib --target-dir target-plugin-1109
+      - uses: ./.github/actions/receipt
+        if: ${{ !cancelled() }}
+
+  # forge build --release of a real workload on both nightlies, with no LLVM fallback, through
+  # the backends and the CLI the build jobs made.
+  smoke:
+    name: smoke test forge build (${{ matrix.target }})
+    needs: [backend-cli, backend-1109]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    env:
+      CI_JOB: smoke
+      CI_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-toolchain
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          channel: nightly-2026-11-09
+          components: rustc-dev,llvm-tools,rust-src
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-${{ matrix.target }}
+          path: target-plugin/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-1109-${{ matrix.target }}
+          path: target-plugin-1109/release
+      - name: Smoke test forge build --release on both nightlies
+        run: scripts/ci/check.sh smoke -- scripts/ci/smoke.sh librustc_codegen_forge.so
+      - uses: ./.github/actions/receipt
+        if: ${{ !cancelled() }}
 
   # A musl Linux host (Alpine): the plugin on that host's dynamically linked
   # rustc, a static forge, and a program built with no LLVM fallback.
@@ -373,20 +308,105 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build and use Forge in Alpine
-        # A copy owned by the container's root: `forge setup` refuses a
+        # A copy owned by the container's root: forge setup refuses a
         # plugin from a directory another user owns.
         run: docker run --rm -v "$PWD:/checkout:ro" alpine:3.24 sh -c 'cp -R /checkout /src && sh /src/scripts/ci/musl-host.sh'
+
+  # The release archives, built here for the commit being tested and promoted unchanged
+  # by buildlib-release.yml when this run is green on a push to main. They are not
+  # rebuilt there: scripts/release/buildlib.sh builds them in the pinned Alpine image,
+  # for the nightly of sources.lock.json, which neither the unit job nor the musl host
+  # uses, so nothing above built these bytes. Pull requests build them too, to catch a
+  # release break before the merge, and keep nothing.
+  archive:
+    name: release archive (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    env:
+      # alpine:3.24, pinned by digest so the musl builder cannot change under a tag.
+      ALPINE: alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+      TARGET: ${{ matrix.target }}
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The container's rustup home: the pinned nightly, keyed by what pins it. A hit only
+      # saves the download; buildlib.sh still checks the channel manifest against
+      # sources.lock.json and the rustc commit against setup/rustc.commit.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/rustup
+          key: rustup-alpine-${{ matrix.target }}-${{ hashFiles('sources.lock.json', 'scripts/release/buildlib.sh') }}-${{ env.ALPINE }}
+
+      - name: Build in Alpine
+        run: scripts/release/build-in-alpine.sh "$TARGET" dist "$ALPINE" "$RUNNER_TEMP/rustup"
+
+      - name: Verify the archive and its manifest
+        run: scripts/release/verify-archives.sh dist "$SHA" "$TARGET"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ github.event_name == 'push' }}
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
 
   scripts:
     name: script and workflow syntax
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - name: sh -n
-        run: sh -n scripts/ci/musl-host.sh && sh -n scripts/release/buildlib.sh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: shellcheck
-        run: shellcheck -s sh scripts/release/buildlib.sh
+        run: scripts/ci/shellcheck.sh
+      - name: Test the CI and release scripts against fixtures
+        run: scripts/ci/test-scripts.sh
       - name: YAML parses
         run: python3 -c 'import sys, yaml; [yaml.safe_load(open(p)) for p in sys.argv[1:]]' .github/workflows/*.yml .github/actions/*/action.yml
+
+  # The one result to require: it fails on a failed, cancelled or skipped job, and unless the
+  # receipts hold every check of checks.txt exactly once for each target. The archive jobs are
+  # not among its needs: a release build takes longer than the checks, so the result is ready
+  # when the checks are, and the run as a whole, which the release waits for, when the archives
+  # are. A failed archive job still fails the run, and so the release.
+  result:
+    name: CI result
+    needs: [unit, lint, backend-scripts, backend-lto, backend-cli, backend-1109, smoke, musl-host, scripts]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: scripts/ci/verify-needs.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() }}
+        with:
+          pattern: receipt-*
+          path: receipts
+          merge-multiple: true
+      - name: Every check ran exactly once on both targets
+        if: ${{ !cancelled() }}
+        run: scripts/ci/verify-receipts.sh scripts/ci/checks.txt receipts x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu

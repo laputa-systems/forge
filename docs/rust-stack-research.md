@@ -1,0 +1,320 @@
+# Rust development stack: independent frontend and build-system research
+
+Status: authorized research; not started. Owner direction: 2026-12-18.
+Campaign: `rust-stack-research`. Activation: explicit owner dispatch. Owner: Forge.
+This is separate from [forge-critical-path](roadmap.md), not a prerequisite for it.
+Read [charter.md](charter.md), [architecture.md](architecture.md), AGENTS.md and the
+[Fleet Creed](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md).
+No changes to consumer defaults, release pins, supported targets or publishing as
+part of research. The current Forge qualification campaign continues uninterrupted.
+
+## 1. Question and decision
+
+What is the best *whole* Rust development stack for a fleet we own, from locked source
+and dependency resolution through native execution? Forge already replaces LLVM in
+the Rust code-generation path. It still relies on Cargo, a pinned rustc frontend and
+middle-end, rustc's unstable internal interfaces, and its compilation-unit model.
+Do not assume that removing any particular dependency is itself a win.
+
+Optimize the actual agent/human edit -> diagnostics -> tests -> executable loop,
+clean reproducible builds, native binary performance and size, compiler correctness,
+maintainability, bootstrap/provenance and total system complexity. Decide independently:
+
+- **F**: retain rustc, extract/reuse upstream compiler components, or adopt a genuinely
+  independent semantic frontend. A faster parser is not a Rust compiler.
+- **B**: retain Cargo, bypass its orchestration with Buildlib, or use a minimal
+  Cargo-compatible resolver/driver. Preserve the ability to consume upstream crates
+  and checked-in manifests/locks without a bespoke package ecosystem.
+- **C**: retain Forge backend and kache/Buildlib ownership boundaries; prove whether
+  finer-than-crate reuse pays. Compare with integrated candidates as controls, not
+  as an instruction to replace Forge. A superior whole-stack alternative may be
+  recommended only with evidence of the cost of discarding existing qualification.
+
+A valid outcome is "keep rustc + Forge and replace nothing", or a small isolated
+improvement, or a deferred dependency on upstream progress. No production migration
+until separately authorized. Do not commission a seventh greenfield Rust compiler.
+
+## 2. Starting evidence and pinned donor set
+
+The following revisions were retrieved from default branches on 2026-12-18, not
+built or certified. Use immutable SHAs, not branch names. Record license, exact
+submodules, upstream toolchain, patch provenance, dependency lock, acquisition hashes,
+host/target, and build command before measuring. If a donor does not build at the
+listed revision, report it; a follow-up revision is a separate experiment, not a
+silent replacement. Inspect the actual workspace and module boundaries first.
+
+| Role | Repository and revision | Reason / limitation to test |
+|---|---|---|
+| Fleet reference | [Forge](https://github.com/laputa-systems/forge/tree/f71217ce201ebd0cd89977f4286cb8f5d1878b32) | Existing MIR lowering, SSA IR, optimizer, native backends, verifier and store. Start with the approved consumer nightly in sources.lock.json, not a new toolchain. |
+| A primary | [rust-analyzer](https://github.com/rust-lang/rust-analyzer/tree/5964147a21552c9ac2d67144e90ec8af8c068829) | Established incremental parsing/expansion/resolution/HIR/type/trait infrastructure; analysis is not a sound executable compiler. |
+| A bridge | [rustd](https://github.com/DioxusLabs/rustd/tree/ebcd234a02f769e380875b8b80e18164bba1b353) | Existing RA-to-native lowering, ABI/layout, incremental function caching, linking; prototype lacks borrow checker, uses rustc for dependencies/build scripts/macros. Use its own pinned RA submodule first; compare newer RA only after reproducing the bridge. |
+| B primary | [Blaze](https://github.com/indexable-inc/blaze/tree/feca61042d7938ffa6d17dc41ad7f8a78483b289) | Clean-slate frontend, ZIR/AIR/LIR, type/trait/borrow/consteval, own build graph. Inspect actual current implementation rather than v1 claims. |
+| C comparison | [Relax](https://github.com/makepad/relax/tree/044548143c2c52f8a9b96765ab65a630052bb6fc) | Independent frontend, RIR, JIT/AOT, own std path. Development-oriented; author warns against release use. Compare checked-first execution, not speculative runs. |
+| Reference | [mrustc](https://github.com/thepowersgang/mrustc/tree/a183c7b4726bbc1af1a853172ee52cf107b6af63) | Independent C++ compiler/bootstrap and minicargo; useful breadth reference, assumes valid ownership input. |
+| Reference | [gccrs](https://github.com/Rust-GCC/gccrs/tree/78eb2c53e8334e5cd8631d34c251d373188feeaa) | Long-running independent compiler, kernel/no_std work; GCC coupling, incomplete modern Rust. |
+| Reference | [gorustc](https://github.com/can1357/gorustc/tree/677e2ca0288f2c3e4f91a361a68379c50baa485d) | Port of rustc frontend/middle-end to Go; no borrow checker, limited platform/host compilation; informative but not a primary donor. |
+
+Additional specification/oracle pins: [Polonius](https://github.com/rust-lang/polonius/tree/bfd4c945b7713d0e66a3cde80475d9a4494740df),
+[a-mir-formality](https://github.com/rust-lang/a-mir-formality/tree/a99ab33be397afefffdec9c0a9eaeb8b8b344a3a),
+[MiniRust](https://github.com/minirust/minirust/tree/44fa04ec803065dded1d709fceb9d5a59de2b2ec),
+[rustc_public](https://github.com/rust-lang/rustc_public/tree/ecb8864e4c3e5290d59b1a62cf7ca655418ff209).
+These cover different layers, are not complete specifications, and do not confer
+soundness on a compiler that uses them. Pin Miri and the rustc UI suite to the exact
+reference toolchain/source when the campaign starts.
+
+Read [Jyn's article](https://jyn.dev/rust-needs-to-decentralize) as a discovery seed.
+Lust and rustc-php are watchlist-only unless new evidence changes their capabilities.
+Do a bounded follow-up scan of GitHub (including forks, issues, PRs, actual commits),
+HN/Show HN, Lobsters, Rust Internals, compiler team reports and papers. Record only
+new candidates or changes that could alter the decision; no open-ended research loop.
+For build orchestration inspect current Buildlib and kache contracts plus Cargo's
+resolver/unit graph, Blaze manifest/build components, minicargo, Mitts, rules_rs
+and cargo-buckal. Pin the specific build-system donor revisions selected in the
+first acquisition commit; their suitability has not yet been established.
+No mandatory adoption of a whole alternative build framework.
+
+Blaze-specific caution: its current docs/harness.md records removal of rustc/Cargo
+differential comparison on 2026-10-30; docs/results.md and README warm-edit numbers
+describe earlier architectures. Its no-rustc policy is a stated goal/constraint,
+not proof of full self-hosting or compatibility. Check actual source, logs and
+tests, not declared ambition. Its optional language extensions, own std, CLI,
+networking, database and unrelated infrastructure are not fleet requirements.
+
+## 3. Architecture and seams
+
+Inspect current `crates/rustc_codegen_forge` (MIR lowering, type/layout queries,
+monomorphization, intrinsics, LTO/link integration), `forge-ir`, `forge-opt`,
+`forge-codegen`, `forge-aarch64`, `forge-x86_64`, `forge-object`,
+`forge-interp`, `forge` facade and `forge-tool` before editing.
+Use the existing public Forge IR builder/verifier and compile facade directly.
+Do not introduce another general-purpose IR or trait abstraction in advance.
+The plugin consumes more than MIR: layouts, ABI, instance identity, type/trait
+answers, constants, static allocation/relocations, target features, panic/unwind,
+drop glue and linkage. Rustc MIR is unstable and not a portable contract.
+
+Coordinator owns the smallest typed handoff actually needed by both donors:
+target data layout; normalized monomorphic function with stable local identities;
+calling convention, symbol/visibility and external declarations; initialized data,
+relocations, alignment; explicitly lowered control flow, cleanup/drop semantics;
+intrinsic semantics; errors/refusals; source provenance. Prefer direct construction
+of Forge IR, with fixture-level serialization only where useful to reproduce a
+failure. Verify before optimization and after transformations. Capture representative
+inputs from the existing rustc adapter as a reference, not a runtime dependency of
+an independent path. Keep rustc-bound types out of any new independent adapter.
+Do not change the production plugin's ABI or existing call sites to satisfy a
+speculative interface. Only extract genuinely common pieces after two concrete
+consumers show the need.
+
+Build orchestration is a separate axis: source acquisition and pins through
+Buildlib; dependency resolution/feature unification and exact unit DAG; per-unit
+target/host settings; hermetic execution of build scripts and proc macros; native
+link and artifacts; typed diagnostic/test results. Keep kache as shared cache
+owner according to its existing contract; do not implement another distributed CAS,
+scheduler, build DSL or daemon unless measured unmet requirements justify it.
+Content-addressed keys must include complete semantic inputs, toolchain/target,
+features, environment and generated outputs, not just a file hash. Treat proc
+macros/build scripts as executable inputs with explicit trust and isolation;
+never run an unreviewed donor installer or arbitrary dependency code on the host.
+Use isolated disposable research environments, pinned sources, no secrets.
+
+## 4. Execution plan: independent work, early integration
+
+Use existing orchestration/worktrees; one writer per module. Keep prototypes outside
+the production workspace or in a clearly isolated experimental workspace so its
+dependencies do not inflate the release. No new release target, automated macOS
+CI gate, service, management layer or bespoke merge queue. Small tested merges
+inside the research branch; coordinator owns shared fixture schema, baseline
+lock, integration and decision record. The owner chooses when to activate.
+
+### R0 — freeze the experiment, one coordinator
+
+- Pin Forge and all consumer source snapshots (XSH, Play, kache, crabc, Asterinas,
+  Buildlib) and lockfiles, compiler/source/sysroot versions, targets, allocator,
+  libc, linker and profiles. Record Rust version skew; use each donor's supported
+  Rust version for a reproducibility run and a common compatible fixture set for
+  comparisons. Never compare different semantic modes as though identical.
+- Inventory source dependencies and host/target build commands; map actual
+  rustc -> Forge adapter operations and dependencies. Capture reference LLVM and
+  Forge no-fallback outputs and timings (separate backend from frontend time).
+- Supply one tiny executable corpus, one cross-crate fixture, compile-fail cases,
+  expected stdout/exit/traces, reference object metadata and one shared runner
+  interface. Start with synthetic data so no lane waits on large builds.
+- Review donor licenses and third-party provenance; record what is reusable and
+  incompatible before vendoring. Build only in disposable environments.
+- Deliver: immutable input manifest, reproducible commands and initial reference
+  results; identify which evidence is missing due to hardware or toolchain skew.
+
+### R1 — parallel lanes, start as soon as their fixture/interface is ready
+
+| Lane | Owner boundary | Concrete deliverable |
+|---|---|---|
+| A: RA/rustd | isolated RA adapter | Reproduce rustd at pinned submodule, identify RA APIs and rustd lowering that can be retained; replace Cranelift/LLVM emission for a small executable with verified Forge IR. Map every remaining rustc-dependent operation; estimate missing semantics and dependency closure. |
+| B: Blaze | isolated Blaze adapter | Reproduce current CLI build/check/test and self-host status as available; trace ZIR -> typed/mono -> LIR boundaries and choose earliest practical typed handoff. Lower the same executable to Forge without importing unrelated runtime/tooling. Test ownership rejection and actual std support, not declarations. |
+| C: build graph | isolated driver experiment | Derive exact unit graph with Cargo as oracle; preserve manifest/lock semantics and host/target split. Replay a locked real workload using Forge and Buildlib without Cargo in the build executor; distinguish resolver reuse from full replacement. Compare Mitts/Blaze/minicargo only on demonstrated useful seams. |
+| D: verification | shared corpus/runner, sole writer | Build differential positive/negative suite, compile/link/run and object checks, expected rejection taxonomy; test existing Forge baseline immediately. Qualify A/B artifacts as they arrive; maintain minimized regressions and corpus denominators. |
+| E: measurement and donor survey | benchmark runner and evidence | Reproduce donor-reported measurements where possible; capture clean/warm/branch/worktree runs and frontend vs codegen/caching breakdown; inspect Relax/mrustc/gccrs/gorustc and identify specific transferable algorithms, licensing and costs. |
+
+A and B run independently. C does not wait for a new frontend; D and E do not wait
+for adapters to start testing baselines. Coordinator reviews the first vertical
+slice from either donor as soon as it works. Reassign available workers to the
+measured bottleneck or missing verification; do not serialize all lanes on R0
+beyond the inputs actually needed.
+
+### R2 — progressively harder vertical slices
+
+1. Source -> independently typed scalar function/branches -> Forge IR -> ELF
+   -> native run, with an intentional invalid program rejected. No rustc
+   process in the experimental compile path; reference execution is separate.
+2. Generics/traits, layouts, multi-module and cross-crate references, structs/enums,
+   slices, calls and statics; real native binary and symbol/relocation evidence.
+3. Ownership, reborrows, lifetimes, moves, closures, drop order, match ergonomics,
+   const evaluation, unwind/abort, intrinsics/inline asm where supported. Add
+   proc macro/build-script fixture with verified host artifact provenance.
+4. Compile pinned upstream `core` and `alloc` (without prebuilt rustc artifacts
+   for independence claims); then selected std functionality and a real small
+   fleet crate. Separate "can link existing sysroot" from "can build own sysroot".
+5. Attempt representative consumers: Forge's pure IR/optimizer crates and crabc
+   (no_std/ABI), kache and XSH (dependency graph, CLI, tests), Play (SIMD/runtime),
+   finally Asterinas freestanding builtins/kernel if earlier gates justify it.
+   Do not require full kernel support merely to decide whether a donor is worth
+   continuing. Build/native tests use existing consumer workflows and real fixtures.
+6. Optional integrated prototype: independently selected frontend and build executor,
+   with existing Forge and kache/Buildlib. Integrate only after individual benefit
+   and correctness evidence. If neither donor passes minimum feasibility, stop
+   rather than forcing an adapter.
+
+At each slice publish actual commands, source/patch hashes, results, coverage gaps,
+unsupported constructs, code retained/removed and a clear go/no-go. Do not implement
+all semantic features before checking the viability of the first end-to-end slice.
+
+## 5. Correctness and semantic acceptance
+
+Rust safety checks are mandatory, not an optional parallel job. Experimental
+compiler refuses unsupported constructs, never silently delegates to rustc/Cargo
+or executes a program known to fail checking. External reference runs are named,
+separate and not counted as successful independent builds. Distinguish (1) rustc
+checking but alternative codegen, (2) alternative frontend plus rustc-built
+dependencies, (3) complete independent compiler and sysroot; (4) independent
+build executor with Cargo resolver vs no Cargo. A missing feature is not a pass.
+
+Use rustc as operational compatibility oracle, upstream UI run-pass/run-fail and
+compile-fail tests at pinned revision, real crate tests, minimized regressions,
+property/differential generated valid programs, Miri on applicable defined
+programs, and relevant formal/spec examples. Use separate positive and negative
+denominators: attempted / passed / refused / wrong accept / wrong reject /
+miscompiled / crash / skipped with reason. Compare observable results, drop
+traces, constants, type layout, ABI/symbols/relocations, panic/exit behavior and
+diagnostic class/span where relevant, not exact diagnostic prose or identical
+machine code to LLVM. Avoid testing undefined behavior as a golden output.
+Independently exercise lifetime variance, HRTBs, trait/associated-type normalization,
+two-phase borrows, reborrows, move/partial initialization, mutable aliasing, async
+and generators, unsafe obligations, macro hygiene and cfg/edition resolution.
+Unsupported categories are explicitly quarantined. Add counterexamples to each
+newly discovered class; do not delete failing reference tests or edit expected
+results to accommodate donors.
+
+Check host/target ABI separately (C and Rust calling conventions, aggregates,
+alignment, layout, unwinding, atomics, SIMD, stack and TLS, runtime builtins).
+For freestanding work retain existing opt-in and archive member provenance gates.
+Check dependency/feature resolver versions, workspace inheritance, lock identity,
+target predicates, features, build script output, proc macro expansions, generated
+files, link order and exact artifact ownership. Record dynamic execution trace
+or equivalent trustworthy process/artifact audit; distinguish no LLVM from no rustc.
+Repeat fresh builds twice, verify deterministic bytes under identical inputs
+where required and explain any nondeterminism. Cache tests must mutate each
+semantic key input and show misses/reuse as expected; independently check
+cold outputs so a cache hit cannot hide a codegen or semantics failure.
+
+**Feasibility gate:** at least one independent source-to-native vertical slice,
+cross-crate fixture, no accidental fallback, zero observed wrong accepts or
+miscompiles on the claimed supported fixture subset, and complete evidence of
+remaining gaps. A donor without safe-code rejection can still be a reference or
+explicit rustc-checked edit-loop experiment, never an independent candidate
+qualified for production. **Promotion is not part of this campaign**: a subsequent
+proposal must define a full consumer-specific conformance envelope, security and
+soundness review, native test coverage, deterministic publish/rollback, and no
+unresolved correctness defects within that envelope.
+
+## 6. Performance and complexity protocol
+
+Primary native Linux x86-64 and aarch64, with fleet musl inputs; crabc comparison
+only after holding compiler fixed. Apple Silicon macOS is a local optional
+comparison, not CI gating. Cross/emulation can unblock functional exploration
+but cannot substitute for native performance/qualification. Preserve current
+platform floor; do not restore dropped platforms. Use dedicated idle hardware,
+fixed core count, CPU governor/power profile, comparable memory, compiler options,
+target CPU/features, linker, debug info, optimization and panic mode. Match
+semantics including borrow checks and tests. Run paired/interleaved >=5 repetitions
+for steady-state benchmarks (more for noisy data), report median and spread,
+individual samples and absolute wall/CPU/RSS/storage; note cold-cache definition,
+warm state, machine details and confidence. Separate setup/download from build.
+Do not compare lazy first frame to full optimized binary build; report both
+time-to-useful-result and completion, and JIT latency vs steady-state execution.
+
+Compare four controls where supported: Cargo+rustc+LLVM, Cargo+rustc+Forge
+(no fallback), Cargo-free executor+rustc+Forge, donor frontend+Forge; integrated
+donor native mode as an additional independent reference. Keep each comparison
+single-variable where possible. Record frontend parsing/expansion/type/borrow/
+mono time, codegen/optimization, link, scheduling, test execution, cache read/write
+and process startup. Disable incremental/store and wrappers for cold proof; warm
+and cross-worktree experiments explicitly enable identical documented mechanisms.
+
+Scenarios: clean checkout, no-op build, edit leaf body, shared dependency body,
+signature/trait change, macro/build-script or manifest/feature change, invalid
+edit -> useful diagnostic -> fix, test selection vs full test run (prove equivalent
+coverage), many worktrees (1/4/12), cache cold/warm/remote reuse, concurrent agents,
+fresh process vs persistent state, and repeated deterministic artifacts.
+Use actual pinned fleet workloads plus a bounded synthetic DAG to isolate causes.
+Collect resulting executable size, native runtime/throughput on existing Forge/XSH/
+Play workloads, peak compiler memory, total CPU, disk/remote transfer and rebuild
+granularity. Do not count a skipped check or optimization as speedup.
+
+Provisional decision thresholds (research hypotheses, not promotion gates):
+seek >=2x median end-to-end checked edit-to-test improvement or >=25% cold build
+improvement on at least two real representative workloads; retain a path below
+these only if it demonstrates substantial removal of dependencies/maintenance or
+a strategic capability with measured costs. For comparable optimized code target
+<=3% runtime regression and <=5% binary size growth versus rustc+Forge; explain
+exceptions separately rather than averaging away tail regressions. Report p95
+where sample size supports it. Track LOC/dependency closure by retained semantic
+component (generated/vendor separately), patch delta, build/bootstrap footprint,
+public/internal unstable APIs, time to fix representative frontend bug, upstream
+churn and upgrade burden, and code/system mechanisms deleted. Do not use source
+line count alone as quality.
+
+## 7. Decision package and stop conditions
+
+Coordinator commits one concise evidence-backed decision record and links to
+machine-readable raw results, commands, minimized repros and prototype branches.
+For each combination rank correctness/coverage and reproducibility first (hard
+gates, not compensable by speed), then developer latency, cold work, native
+quality, maintainability, dependency/operational reduction, and migration risk.
+Use explicit evidence tags: measured / reproduced / source-inspected /
+author-reported / unverified / unsupported. State confidence and blockers.
+Recommend one direction, its strongest alternative, conditions that reverse
+the decision, and a bounded next campaign with cost/ownership/dependencies.
+Don't manufacture a numerical aggregate that hides hard correctness failures.
+
+Stop early on incompatible license/provenance, inseparable unrelated stack,
+inability to emit the vertical slice after a bounded diagnostic attempt, repeated
+wrong accepts with no credible semantic plan, or cost exceeding measured benefit.
+Keep useful isolated regressions/research notes and discard failed prototypes.
+Record why each eliminated donor lost; if the evidence is inconclusive, retain
+rustc+Forge and name the upstream milestone that would reopen research. No
+permanent fork, dependency expansion, consumer repin, build-system migration or
+release until owner approves the recommendation. The goal is fewer mechanisms
+and a better Rust development stack, not independence at any cost.
+
+## 8. Completion checklist
+
+- [ ] R0 pins, reference harness, trust and licenses recorded.
+- [ ] RA/rustd and Blaze independently reproduced or explicitly blocked; both
+      attempted against the shared native vertical slice.
+- [ ] Buildlib-based Cargo-executor experiment and exact graph comparison complete.
+- [ ] Relax and established independent compilers evaluated as targeted donors;
+      no unsubstantiated compatibility claims.
+- [ ] Semantic test matrix and no-fallback evidence with complete denominators.
+- [ ] Fair native performance, cache and complexity evidence, including failed
+      experiments and hardware limitations.
+- [ ] Decision record with retain/replace/defer recommendations for each axis,
+      migration costs, exit strategy and next owner-approved steps.
