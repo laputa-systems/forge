@@ -1,0 +1,26 @@
+{
+  "toolchain": {
+    "gnu_compiler_driver": {
+      "banner": "cc (Debian 14.2.0-19) 14.2.0",
+      "sha256": "a23ecab8ff08f09ad8c80602c2c5df7f49e09c25905cb8975902e101bf72635f"
+    },
+    "gnu_ld": {
+      "banner": "GNU ld (GNU Binutils for Debian) 2.44",
+      "sha256": "d2766988b6a1b1d1518cdc09242e726d1f24e151e16410ada3092b11ffd9081b"
+    },
+    "toolchain_lld": {
+      "banner": "LLD 23.1.5 (/checkout/src/llvm-project/llvm 0a5579eb649d3634a9c30ac873300cc2944fa070) (compatible with GNU linkers)",
+      "sha256": "1c2de259287f5339e7587a72f0fde10cf4ec582e6e10c2fff7dafd81f652da8e"
+    }
+  },
+  "trace": {
+    "cargo_default": {
+      "cc_console_lines": 1,
+      "rust_lld_console_lines": 0
+    },
+    "direct_lld": {
+      "cc_console_lines": 0,
+      "rust_lld_console_lines": 1
+    }
+  }
+}

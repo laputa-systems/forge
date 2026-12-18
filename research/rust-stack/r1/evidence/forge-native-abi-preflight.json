@@ -1,0 +1,34 @@
+{
+  "installed_compiler": {
+    "host": "x86_64-unknown-linux-gnu",
+    "commit": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "has_x86_64_linux_musl_target_std": true,
+    "available_musl_host_loader": false
+  },
+  "authorized_forge_tag": "release-f69f189183dca49437143aad9144c8ffb0cbc62e",
+  "observed_release_targets": [
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl"
+  ],
+  "verified_release_manifest_sha256": "bcb3eeffc9ed119d5f6de11343c133520c813215c5a983f0d23af626b1e02032",
+  "manifest": {
+    "archive_sha256": "05e4883e14258e27369301c6d77571dd8151109537d965df30a7d0639ad432be",
+    "files": {
+      "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "LICENSE-MIT": "0236a3573902bf6d139705b07c72ac4ef5e74c99f8155c637c0ed86433933520",
+      "README.md": "1851e84e2719e04a75b258e269355694510b280d55cd61978b8bbe73d57ec10e",
+      "bin/forge": "42e0e42090adaba0f68b1c971f64a7f4dd1b580c427400e2d5aae846a41ab7e2",
+      "lib/librustc_codegen_forge.so": "71afc2dd638ae491c1cc6aaa6ef9d354d644f49ec2e9fed304f94fbd4c41ddfa"
+    },
+    "product": "forge",
+    "rustc_commit": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema_version": 1,
+    "source_revision": "f69f189183dca49437143aad9144c8ffb0cbc62e",
+    "sources_lock_sha256": "dd7b114faf443ae4e419c93e1d30d404e7430df0e0a377d40b247e32356534ac",
+    "target": "x86_64-unknown-linux-musl",
+    "toolchain": "nightly-2026-11-09",
+    "version": "0.2.0.nightly20261109"
+  },
+  "status": "NOT RUN, no ABI-compatible native host/backend already available; no production image or library downloaded for this qualification"
+}
