@@ -38,7 +38,7 @@ target/release/forge setup --backend target-plugin/release/librustc_codegen_forg
 forge doctor
 ```
 
-Proc-macros and build scripts stay on LLVM on a musl host (`--host-macros` is for macOS and Linux glibc hosts).
+On a musl host, `--host-macros` and `--no-host-macros` change nothing: LLVM compiles proc-macros, and the host side's libraries of a cross or `panic = "abort"` build. In an unwinding build for this machine (cargo's default, and tests), Forge compiles every unit but proc-macros, build scripts included. See [Which backend compiles a unit](docs/cli.md#which-backend-compiles-a-unit).
 
 ## Quick start
 

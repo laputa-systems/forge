@@ -4369,9 +4369,24 @@ pub(crate) fn codegen_llvm_intrinsic_call<'tcx>(
             }
             finish_dest(fx, d);
         }
+        // NEON FADDP sums adjacent pairs at each level. IR VReduce is a left fold.
+        "faddv" => {
+            let x = op(fx, 0);
+            let l = lanes(fx, x.layout().ty);
+            let px = mem(fx, x);
+            assert!(l.count.is_power_of_two());
+            let mut sums: smallvec::SmallVec<[Value; 8]> = (0..l.count).map(|i| read_lane(fx, px, &l, i)).collect();
+            while sums.len() > 1 {
+                for i in 0..sums.len() / 2 {
+                    sums[i] = fx.bcx.binary(BinaryOp::Fadd, sums[2 * i], sums[2 * i + 1]);
+                }
+                sums.truncate(sums.len() / 2);
+            }
+            ret.write_cvalue(fx, CValue::by_val(sums[0], ret.layout()));
+        }
         // Across-lane reductions to a scalar (result may be wider, e.g. i32 for u8 lanes).
         "umaxv" | "smaxv" | "uminv" | "sminv" | "uaddv" | "saddv" | "fmaxv" | "fminv" | "fmaxnmv" | "fminnmv"
-        | "faddv" | "uaddlv" | "saddlv" => {
+        | "uaddlv" | "saddlv" => {
             let x = op(fx, 0);
             let l = lanes(fx, x.layout().ty);
             let px = mem(fx, x);
@@ -10279,6 +10294,12 @@ mod x86_avx512_tier_tests {
             ("avx512.mask.vcvtps2ph.256", X86Tier::Exact),
             ("avx512.mask.rndscale.ss", X86Tier::Exact),
             ("avx512.mask.rndscale.sd", X86Tier::Exact),
+            ("avx512.fpclass.ps.128", X86Tier::Exact),
+            ("avx512.fpclass.pd.512", X86Tier::Exact),
+            ("avx512.mask.fpclass.sd", X86Tier::Fatal),
+            ("avx512.mask.range.pd.128", X86Tier::Exact),
+            ("avx512.mask.range.ps.512", X86Tier::Exact),
+            ("avx512.mask.range.ss", X86Tier::Fatal),
             ("avx512.vpdpbusd.512", X86Tier::Exact),
             ("avx2.vpdpbusd.256", X86Tier::Exact),
             ("vgf2p8affineqb.512", X86Tier::Exact),
@@ -10297,14 +10318,14 @@ mod x86_avx512_tier_tests {
     }
 
     const TIER1: usize = 183;
-    const TIER2: usize = 175;
-    const TIER3: usize = 403;
+    const TIER2: usize = 187;
+    const TIER3: usize = 391;
     /// Names of the features that stay masked, the 8 AVX-VNNI forms that
     /// `avx512vnni.rs` declares (for AVX512-VNNI too) included.
     const MASKED: usize = 257;
     /// Names exposed with the extensions: GFNI (9), VAES (8) and AVX-VNNI (8).
     const EXT: usize = 25;
-    const FATAL: usize = 200;
+    const FATAL: usize = 188;
 
     /// The fixture matches the `core::arch` sources of the toolchain it
     /// names. Skipped when that toolchain or its `rust-src` is absent.

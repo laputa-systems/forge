@@ -3,11 +3,11 @@
 //!
 //! For each compilation it
 //!
-//! 1. picks the backend: Forge for target code (`-C panic=abort`, not a
-//!    proc-macro), LLVM for what runs inside the compiler or needs unwinding
-//!    (on macOS and glibc Linux hosts, unless `--no-host-macros` or
-//!    `FORGE_HOST_MACROS=0`, Forge for proc-macros and the host libraries
-//!    too: see "Host code" below);
+//! 1. picks the backend: Forge for target code (not a proc-macro, panicking
+//!    as the build's target code does), LLVM for the host code of a cross or
+//!    `panic = "abort"` build (on macOS and glibc Linux hosts, unless
+//!    `--no-host-macros` or `FORGE_HOST_MACROS=0`, Forge for its proc-macros
+//!    and libraries; build scripts stay LLVM's): see "Host code" below;
 //! 2. computes a key from everything that determines the output;
 //! 3. on a hit, clones the outputs from the store into `--out-dir` and
 //!    replays rustc's messages; on a miss, runs rustc and stores the result.
@@ -101,6 +101,18 @@
 //!
 //! A panic or an error of the proc-macro is its own behavior, and what
 //! rustc says of it goes to the user as it is.
+//!
+//! What the option governs, per unit ([`Invocation::uses_forge`]; each cell
+//! is checked by `tests/run_forge_unit_backends.sh`): in a build for this
+//! machine that unwinds (cargo's default, tests, `--unwind`), every unit but a
+//! proc-macro is target code, the host side's libraries and the build scripts
+//! among them, so Forge compiles them whatever the option says; only the
+//! proc-macros follow it. In a cross build or a `panic = "abort"` build the host
+//! side is told apart (`-C panic=abort` and `--target` are on the target's
+//! units only): its proc-macros and libraries follow the option, and build
+//! scripts are LLVM's. Where the front-end cannot make host code Forge's (not
+//! macOS Arm64 or glibc Linux Arm64/x86-64) the option never reaches the
+//! wrapper (`__FORGE_HOST_MACROS` is unset), so LLVM compiles all of it.
 //!
 //! Target code the backend itself fails on is still compiled with LLVM
 //! within the same call ([`retries_inline`]), unless the failure is one a

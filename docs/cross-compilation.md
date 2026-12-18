@@ -18,7 +18,7 @@ rustup target add --toolchain nightly-2026-11-13 <triple>
 | `aarch64-unknown-linux-gnu` | Native on Linux. From a Mac, a Linux linker (see below) |
 | `x86_64-unknown-linux-gnu` | Native on Linux. From a Mac, a Linux linker (see below) |
 
-During cross-compilation, build scripts and proc-macros (and their dependencies) are compiled for the host, because they run inside the compiler: build scripts with LLVM, proc-macros and their dependencies with Forge on macOS and Linux glibc hosts (with LLVM elsewhere, or with `--no-host-macros`).
+During cross-compilation, build scripts and proc-macros (and their dependencies) are compiled for the host, because they run while cargo builds: build scripts with LLVM, proc-macros and their dependencies with Forge on macOS and Linux glibc hosts (with LLVM elsewhere, or with `--no-host-macros`). See [Which backend compiles a unit](cli.md#which-backend-compiles-a-unit).
 
 ## Static Linux binaries (musl)
 

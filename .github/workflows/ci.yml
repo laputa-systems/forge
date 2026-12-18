@@ -219,6 +219,13 @@ jobs:
       - name: Run the damaged whole-program module end-to-end test
         if: ${{ !cancelled() }}
         run: scripts/ci/check.sh lto-sidecar -- sh tests/run_forge_lto_sidecar.sh "$GITHUB_WORKSPACE/target-plugin/release/forge" "$PLUGIN"
+      - name: Run the unit backend routing end-to-end test
+        if: ${{ !cancelled() }}
+        env:
+          FORGE_REQUIRE_CROSS: "1"
+        run: |
+          rustup target add --toolchain "$FORGE_TOOLCHAIN" aarch64-unknown-linux-musl x86_64-unknown-linux-musl
+          scripts/ci/check.sh unit-backends -- sh tests/run_forge_unit_backends.sh "$GITHUB_WORKSPACE/target-plugin/release/forge" "$PLUGIN"
       - uses: ./.github/actions/receipt
         if: ${{ !cancelled() }}
 
