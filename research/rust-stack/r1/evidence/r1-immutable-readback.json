@@ -1,0 +1,195 @@
+{
+  "immutable_source_commit": "fab4f2e823899aebaeb8f8fe73dd3b9a29738030",
+  "direct_medians": {
+    "engine": {
+      "backing_git_blob": "ea9f6083567e732d377e785c7d88e632a8ed5659",
+      "n": 10,
+      "wall_medians_s": [
+        62.337282723,
+        16.694159454500003
+      ],
+      "paired_median_ratio": 0.2646016474085583,
+      "ratio_range": [
+        0.2335876030170027,
+        0.32097825399654056
+      ],
+      "treatment_wins": 10,
+      "first_arm_order": {
+        "nonincremental": 5,
+        "incremental": 5
+      },
+      "identities_match": true
+    },
+    "xshcheck": {
+      "backing_git_blob": "8ca64f7e0d03bb37f07b56eb698c335d3b301e52",
+      "n": 10,
+      "wall_medians_s": [
+        49.665451344,
+        10.9435800335
+      ],
+      "paired_median_ratio": 0.21838768290531535,
+      "ratio_range": [
+        0.20093696603163114,
+        0.2854093850945206
+      ],
+      "treatment_wins": 10,
+      "first_arm_order": {
+        "nonincremental": 5,
+        "incremental": 5
+      },
+      "identities_match": true
+    },
+    "frontend": {
+      "backing_git_blob": "b14b38b99c259b8aa4fe8eeb47e3529c394103a5",
+      "n": 10,
+      "wall_medians_s": [
+        10.252395966,
+        10.7062442585
+      ],
+      "paired_median_ratio": 1.02471122352725,
+      "ratio_range": [
+        0.9610804291872596,
+        1.1534672004955209
+      ],
+      "treatment_wins": 2,
+      "first_arm_order": {
+        "front_1": 5,
+        "front_2": 5
+      },
+      "identities_match": true
+    },
+    "codec-signature": {
+      "backing_git_blob": "dbd05db3281e9ddc416bafac4d18a333b5557e7a",
+      "n": 10,
+      "wall_medians_s": [
+        1.5258818465,
+        1.0178497819999999
+      ],
+      "paired_median_ratio": 0.6816210444965631,
+      "ratio_range": [
+        0.5831262860781962,
+        0.8057864773243322
+      ],
+      "treatment_wins": 10,
+      "first_arm_order": {
+        "nonincremental": 5,
+        "incremental": 5
+      },
+      "identities_match": true
+    },
+    "codec-manifest": {
+      "backing_git_blob": "dbd05db3281e9ddc416bafac4d18a333b5557e7a",
+      "n": 10,
+      "wall_medians_s": [
+        1.5432540795,
+        1.9695025055
+      ],
+      "paired_median_ratio": 1.3134355851665038,
+      "ratio_range": [
+        1.2562588986631051,
+        1.454601784437178
+      ],
+      "treatment_wins": 0,
+      "first_arm_order": {
+        "nonincremental": 5,
+        "incremental": 5
+      },
+      "identities_match": true
+    },
+    "linker": {
+      "backing_git_blob": "85e6df21b3bba7072d5de70e43a192884941ee6e",
+      "n": 10,
+      "wall_medians_s": [
+        0.8253547205,
+        0.6590750355
+      ],
+      "paired_median_ratio": 0.8217541487420659,
+      "ratio_range": [
+        0.5868340399461741,
+        1.1253567193032459
+      ],
+      "treatment_wins": 8,
+      "first_arm_order": {
+        "cargo_default": 5,
+        "direct_lld": 5
+      },
+      "identities_match": true
+    },
+    "adaptive": {
+      "backing_git_blob": "00dfc91b87f1682aaffcd38771c61ddae0ed7130",
+      "n": 10,
+      "wall_medians_s": [
+        0.9799593360000001,
+        0.9854220645
+      ],
+      "paired_median_ratio": 1.0757504571094614,
+      "ratio_range": [
+        0.7894358674919078,
+        2.1879257211131486
+      ],
+      "treatment_wins": 4,
+      "first_arm_order": {
+        "plain": 5,
+        "kache": 5
+      },
+      "identities_match": true
+    }
+  },
+  "wide_and_scope": {
+    "readback_commit": "fab4f2e823899aebaeb8f8fe73dd3b9a29738030",
+    "blobs": {
+      "kache-12ready-v4-a.jsonl": "335baf4a5741b09f2fb64e907cf2f54822c57026",
+      "kache-12ready-v4-b.jsonl": "259876a4049f381b31184bca885030eb787cd590",
+      "kache-cache-burst-v4-a.jsonl": "26d5f5ae2f214c1647e7bf8a572a330cf917af03",
+      "kache-cache-burst-v4-b.jsonl": "7848c356a6b551c445d5056c91d3519f4ed3f0ba",
+      "kache-cache-burst-events.json": "f8e02b736e03063ca29e8efebc309d5d3ca0c1c2",
+      "kache-paired-v4.jsonl": "b9ac0f88d61a28e366b73a2cc26470a046e826f9",
+      "xsh-codec-paired-v4.jsonl": "9c9c3be670350eba5cdbfb4046b37b92d84b2852",
+      "kache-generated-cache-parity.json": "85e02816cb400166632fd8460fa98492e6ef9aaf",
+      "mitts-vendored-native-parity.json": "16f1292ebaf8d79f034d4882e97b0d14d3e0ed0c",
+      "forge-native-abi-preflight.json": "c85c8ab23ba4196ff9933cdee06c09d4704f3d84"
+    },
+    "wide": {
+      "pairs": 10,
+      "order": {
+        "nonincremental": 5,
+        "incremental": 5
+      },
+      "first_last_worker_makespan_medians_s": [
+        6.3359516055,
+        3.2616612744999998
+      ],
+      "all_arm_worker_test_identities_match": true,
+      "wins": 10
+    },
+    "burst": {
+      "pairs": 10,
+      "order": {
+        "plain": 5,
+        "cache": 5
+      },
+      "first_last_worker_makespan_medians_s": [
+        53.795967207000004,
+        1.6876418279999998
+      ],
+      "all_arm_worker_test_identities_match": true,
+      "wins": 10
+    },
+    "original_pairs": {
+      "kache-paired-v4.jsonl": {
+        "paired_records": 72,
+        "expected_compile_refusals": 20,
+        "successful_test_invocations_across_arms": 1116
+      },
+      "xsh-codec-paired-v4.jsonl": {
+        "paired_records": 62,
+        "expected_compile_refusals": 20,
+        "successful_test_invocations_across_arms": 1214
+      }
+    },
+    "generated_two_misses_and_oracle_match": true,
+    "vendored_native_parity_and_drift_checks": true,
+    "forge_incompatible_host_not_run": true
+  },
+  "method": "Re-read immutable Git blob content via repository connector and independently recompute pair medians, order, identity and cache/donor/ABI gates. Full reproducibility remains bounded to named scopes."
+}

@@ -1,0 +1,66 @@
+{
+  "selected": {
+    "Mitts": {
+      "repo": "alex09x/mitts",
+      "ref": "bdb2ceedd468a777ce9c4fd14345abf8dd91fe8b",
+      "path": "Cargo.toml",
+      "blob": "b6387619692ec7a00128fb33b6f1a145121a52c9",
+      "lines": [
+        [
+          6,
+          "license = \"MIT OR Apache-2.0\""
+        ]
+      ]
+    },
+    "rustd": {
+      "repo": "DioxusLabs/rustd",
+      "ref": "ebcd234a02f769e380875b8b80e18164bba1b353",
+      "path": "Cargo.toml",
+      "blob": "cb84988bffe7874e41f7a55b8add7b8269a9e8e0",
+      "lines": [
+        [
+          11,
+          "license = \"MIT OR Apache-2.0\""
+        ]
+      ],
+      "rust_analyzer_gitlink": "3648d25a45f8fdb7688173d155baa6c1056a8ffb"
+    },
+    "relax": {
+      "repo": "makepad/relax",
+      "ref": "044548143c2c52f8a9b96765ab65a630052bb6fc",
+      "path": "LICENSE",
+      "blob": "1cc47fe44c56258be1e76c4a4fd6f4ef71b70691",
+      "lines": [
+        [
+          1,
+          "MIT License"
+        ],
+        [
+          3,
+          "Copyright (c) 2026 makepad"
+        ]
+      ]
+    },
+    "blaze": {
+      "repo": "indexable-inc/blaze",
+      "ref": "feca61042d7938ffa6d17dc41ad7f8a78483b289",
+      "license_files": {
+        "LICENSE-APACHE": "1b5ec8b78e237b5c3b3d812a7c0a6589d0f7161d",
+        "LICENSE-MIT": "640d4c7985efa27af9d4fd1d0603b7cfbb5cc475"
+      }
+    },
+    "cargo-reapi": {
+      "repo": "TamedTornado/cargo-reapi",
+      "ref": "3ef047ab33e66feaf7b3af885a40432ade2f9f60",
+      "path": "Cargo.toml",
+      "blob": "9487d8fdce7dfae97134617f7715d75b3fed91e9",
+      "lines": [
+        [
+          6,
+          "license = \"MIT OR Apache-2.0\""
+        ]
+      ]
+    }
+  },
+  "scope": "Repository license headers/attachments and rustd RA gitlink recorded for provenance; no third-party implementation was imported or host installer executed."
+}

@@ -1,0 +1,143 @@
+{
+  "comparison_cutoff": "retain immutable benchmarks and explicitly distinguish newer untested commits",
+  "repositories": {
+    "forge": {
+      "repo": "laputa-systems/forge",
+      "branch": "main",
+      "experimental_pin": "d5cc747a68ac88413723d4ff9d7495d27cf82b52",
+      "observed_head": "43fe95c3f37dbb6406488e06179668a1274fa699",
+      "ahead": 9,
+      "behind": 0,
+      "changed_paths": [
+        ".github/actions/receipt/action.yml",
+        ".github/actions/setup-toolchain/action.yml",
+        ".github/workflows/buildlib-release.yml",
+        ".github/workflows/ci.yml",
+        "AGENTS.md",
+        "docs/roadmap.md",
+        "scripts/ci/aarch64-label-compare.sh",
+        "scripts/ci/check.sh",
+        "scripts/ci/checks.txt",
+        "scripts/ci/plugin-scripts.sh",
+        "scripts/ci/setup-toolchain.sh",
+        "scripts/ci/shellcheck.sh",
+        "scripts/ci/smoke.sh",
+        "scripts/ci/test-scripts.sh",
+        "scripts/ci/verify-needs.sh",
+        "scripts/ci/verify-receipts.sh",
+        "scripts/release/build-in-alpine.sh",
+        "scripts/release/ci-run.sh",
+        "scripts/release/publish-linux.sh",
+        "scripts/release/sha256sums.sh",
+        "scripts/release/verify-archives.sh"
+      ]
+    },
+    "stuff": {
+      "repo": "laputa-systems/stuff",
+      "branch": "main",
+      "experimental_pin": "97f98a9ce53812a211804827784a5f596f06ff88",
+      "observed_head": "9c6e92c46141945ab6c325a262e1cc0351621037",
+      "ahead": 1,
+      "behind": 0,
+      "changed_paths": [
+        "docs/roadmap.md"
+      ]
+    },
+    "buildlib": {
+      "repo": "laputa-systems/buildlib",
+      "branch": "main",
+      "experimental_pin": "7f25666945e7d7f83dc94fe9d17e696d99e994ba",
+      "observed_head": "7f25666945e7d7f83dc94fe9d17e696d99e994ba"
+    },
+    "kache": {
+      "repo": "joshuarli/kache",
+      "branch": "main",
+      "experimental_pin": "9fdff05299498b03ac3aa608e1f20c5d23a52cb0",
+      "observed_head": "4cfa0d78ce8550296951a572b5acc30dd62c84de",
+      "ahead": 9,
+      "behind": 0,
+      "changed_paths": [
+        "TODO.md",
+        "crates/kache-client/src/execution.rs",
+        "crates/kache-client/src/fallback.rs",
+        "crates/kache-client/src/frontend.rs",
+        "crates/kache-client/src/lib.rs",
+        "crates/kache-ipc/src/deadline_io.rs",
+        "crates/kache-ipc/src/execution.rs",
+        "crates/kache-ipc/src/execution/unix.rs",
+        "crates/kache-ipc/src/lib.rs",
+        "crates/kache-ipc/src/stall.rs",
+        "crates/kache-ipc/tests/full_accept_queue.rs",
+        "docs/how-it-works/architecture.mdx",
+        "src/cache_key.rs",
+        "src/cache_key/tests.rs",
+        "src/daemon_lifecycle.rs",
+        "src/daemon_publish.rs",
+        "src/invocation/execution.rs",
+        "src/main.rs",
+        "src/wrapper.rs",
+        "tests/stalled_daemon_test.rs"
+      ]
+    },
+    "xsh": {
+      "repo": "laputa-systems/xsh",
+      "branch": "master",
+      "experimental_pin": "72e987fc3f01e9fdc62b629a0389040da5b5db96",
+      "observed_head": "e7654e504ba971904f5350aaaf48ad744c37c2fe",
+      "ahead": 7,
+      "behind": 0,
+      "changed_paths": [
+        "TODO.md",
+        "bench/codemode/harness_xsh/boundary.xsh",
+        "bench/codemode/harness_xsh/model.xsh",
+        "bench/codemode/harness_xsh/pytext.xsh",
+        "bench/codemode/harness_xsh/tests/test-judge.xsh",
+        "crates/xshi/src/interactive/app.rs",
+        "crates/xshi/tests/terminal_storm/mod.rs",
+        "crates/xsht/tests/cli.rs",
+        "tests/helpers/main.rs",
+        "tests/runtime/process.rs",
+        "tests/xsh/stdlib/tty_prims.xsh",
+        "tests/xsh/test-selection-cli.xsh"
+      ]
+    }
+  },
+  "donor_recheck": {
+    "Mitts": [
+      [
+        "v0.5.30",
+        "2026-12-16T14:44:29Z"
+      ],
+      [
+        "v0.5.29",
+        "2026-12-16T12:44:16Z"
+      ],
+      [
+        "v0.5.28",
+        "2026-12-16T09:38:19Z"
+      ]
+    ],
+    "Mitts main": [
+      "3ec1ecce7459d087f6b8ad89dd8ff09390f95b28",
+      "Merge pull request #324 from alex09x/fix/test-binary-duplicates-323",
+      null
+    ],
+    "rustd": [
+      "ebcd234a02f769e380875b8b80e18164bba1b353",
+      "Crate sweep fixes: typetag/inventory constructors, --tests builds, no LLVM tail calls (#10)",
+      null
+    ],
+    "Blaze": [
+      "feca61042d7938ffa6d17dc41ad7f8a78483b289",
+      "feat(cas): linear durability state machine and inverted reachability index (H603) (#4496)",
+      null
+    ],
+    "Relax": [
+      null,
+      null,
+      "Moved Permanently"
+    ]
+  },
+  "short_note": "No dependency or consumer pin changed. New Kache daemon/IPC/cache-key fixes need their own exact rollout checks.",
+  "observed_window_utc": "2026-12-18 11:50–11:54"
+}

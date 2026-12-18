@@ -1,12 +1,16 @@
 # Rust development stack: independent frontend and build-system research
 
-Status: calibrated feasibility pass in progress; no production changes authorized. Owner direction: 2026-12-18.
-See the [R1 measured decision and architecture](research/rust-stack-r1.md) and
-the [R0 feasibility notebook](research/rust-stack-preliminary-verdict.md).
-Retain rustc and Cargo in production. Bounded locked real action replay and
-local cross-worktree cache reuse work; neither the independent frontend nor
-the production executor replacement gate is met. Exact shipping Forge/musl
-qualification remains a separate gate.
+Status: R1 preliminary feasibility complete on its measured scopes; no production rollout authorized. Owner direction: 2026-12-18.
+See the [measured decision, evidence and phase-2 handoff](research/rust-stack-r1.md)
+and [historical R0 notebook](research/rust-stack-preliminary-verdict.md).
+Retain mandatory rustc and Cargo's resolver/executor. Use private incremental
+reuse for retained worktrees and verified immutable Kache reuse for ephemeral
+targets only where qualified. The replay and supported vendored alternatives
+show bounded executor feasibility, not a reason to replace Cargo. The
+independent frontend and production executor-replacement gates were **not
+met**; the production static-musl Forge differential remains **not run**.
+Do not activate the conditional A/B frontend lanes or change a pin based on
+this decision. Apply the independent phase-2 gates from the measured handoff.
 Campaign: `rust-stack-research`. Activation: owner-dispatched preliminary research, 2026-12-18. Owner: Forge.
 This is separate from [forge-critical-path](roadmap.md), not a prerequisite for it.
 Read [charter.md](charter.md), [architecture.md](architecture.md), AGENTS.md and the

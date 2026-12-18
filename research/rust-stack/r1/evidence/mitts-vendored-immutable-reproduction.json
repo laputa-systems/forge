@@ -1,0 +1,22 @@
+{
+  "pinned_branch_state": {
+    "pin": "fab4f2e823899aebaeb8f8fe73dd3b9a29738030",
+    "vendor_blob": "74afbe523f01b59226c62b646a9518db1b42cc2f",
+    "matrix_blob": "74f46584f841bcf2eb2164022cd3d86c36e8dd04"
+  },
+  "verified_blob_bytes": true,
+  "verified_worktree_restored": true,
+  "cargo_case_count": 14,
+  "donor_case_count": 14,
+  "both_native_roles_static": true,
+  "native_parity": true,
+  "checksum_drift_refused_before_compiling_by_both": true,
+  "stage": {
+    "allocated_bytes": 164392960,
+    "exit": 0,
+    "missing_archives": [],
+    "registry_manifest_count": 153,
+    "wall_s": 1.176874273
+  },
+  "diagnostic_timing_not_benchmark": true
+}
