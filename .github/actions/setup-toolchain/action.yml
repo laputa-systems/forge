@@ -19,6 +19,7 @@ runs:
       shell: sh
       env:
         CHANNEL: ${{ inputs.channel }}
+        COMPONENTS: ${{ inputs.components }}
       run: scripts/ci/setup-toolchain.sh resolve
 
     # The toolchain is cached by the exact inputs of the install; a hit only saves the
@@ -28,7 +29,7 @@ runs:
         path: |
           ~/.rustup/toolchains/${{ steps.channel.outputs.channel }}-*
           ~/.rustup/update-hashes/${{ steps.channel.outputs.channel }}-*
-        key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ steps.channel.outputs.channel }}-${{ replace(inputs.components, ',', '+') }}
+        key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ steps.channel.outputs.key }}
 
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

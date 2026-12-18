@@ -3,8 +3,9 @@
 # so a cache can restore the toolchain directory between them.
 #
 # Usage: scripts/ci/setup-toolchain.sh resolve | install
-#   resolve  reads CHANNEL (empty: the channel of rust-toolchain.toml) and writes
-#            channel= and pinned= (true when CHANNEL was empty) to $GITHUB_OUTPUT
+#   resolve  reads CHANNEL (empty: the channel of rust-toolchain.toml) and COMPONENTS and
+#            writes channel=, pinned= (true when CHANNEL was empty) and key=, a cache key
+#            of the two, to $GITHUB_OUTPUT
 #   install  reads CHANNEL (resolved), COMPONENTS and PINNED; installs the toolchain,
 #            and exports FORGE_TOOLCHAIN to the later steps when PINNED is true
 #
@@ -29,7 +30,10 @@ case "$1" in
             echo "setup-toolchain.sh: rust-toolchain.toml names no channel" >&2
             exit 1
         fi
-        printf 'channel=%s\npinned=%s\n' "$channel" "$pinned" >>"$GITHUB_OUTPUT"
+        : "${COMPONENTS:?COMPONENTS is not set}"
+        # A cache key cannot hold commas.
+        components=$(printf '%s' "$COMPONENTS" | tr , +)
+        printf 'channel=%s\npinned=%s\nkey=%s-%s\n' "$channel" "$pinned" "$channel" "$components" >>"$GITHUB_OUTPUT"
         ;;
     install)
         : "${CHANNEL:?CHANNEL is not set}"
