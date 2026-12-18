@@ -117,7 +117,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::explain;
+use crate::{artifact_provider, explain, private_tmp};
 use crate::hash::{self, Hasher};
 use crate::store::{self, Manifest, Method, Output, Store};
 
@@ -1623,7 +1623,7 @@ pub(super) const APPLE_TOOL_ENV: &[&str] = &[
 const FRONT_END_ONLY_ENV: &[&str] = &[
     "FORGE_RELOCATE_WORKSPACE", "FORGE_HOST_MACROS", "FORGE_NO_LLD", "FORGE_NO_LLVM_FALLBACK", "FORGE_EXPLAIN_MISSES", "FORGE_OFFLINE",
     "FORGE_WATCH_POLL", "FORGE_DOCKER", "FORGE_REPO", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL",
-    "__FORGE_FRESH_PROFILE",
+    "__FORGE_FRESH_PROFILE", "FORGE_ARTIFACT_PROVIDER",
 ];
 
 /// The environment variables that go into the key: what cargo sets for the
@@ -6142,6 +6142,10 @@ impl Unit<'_> {
         self.store.write_manifest(&key, &k2, &m).map_err(io)?;
         self.record_key(&key, &k2, &m);
         drop(_lock);
+        if let Some(provider) = artifact_provider::active() {
+            let backend = if self.uses_forge { self.ctx.backend_id.as_str() } else { artifact_provider::LLVM_BACKEND };
+            provider.put(self.store, backend, &self.ctx.host, &key, &m);
+        }
         self.upload_s3(&key, &k2, &m);
         Ok((method, shared))
     }
@@ -7331,7 +7335,19 @@ fn run_unit(
         }
         (k1, complete)
     };
-    let store = Store::new(&ctx.store_root);
+    // FKC-01: with an artifact provider no unit lives in the local store; the
+    // wrapper works on a private scratch store that only stages one unit.
+    let provider = artifact_provider::active();
+    let scratch = provider.map(|_| private_tmp::PrivateDir::new("fkc-store"));
+    if let Some(Err(e)) = &scratch {
+        eprintln!("forge: warning: artifact provider: no scratch store ({e}); compiling normally");
+        why_not = why_not.or(Some("artifact provider scratch store unavailable"));
+    }
+    let store = match &scratch {
+        Some(Ok(dir)) => Store::new(dir.path()),
+        _ => Store::new(&ctx.store_root),
+    };
+    let provider = provider.filter(|_| matches!(scratch, Some(Ok(_))));
     // The backend keys whole-program objects and local library outputs on
     // their IR. Rustc still generates metadata specific to each checkout.
     let local_library = inv.crate_types.iter().any(|ty| matches!(*ty, "lib" | "rlib"))
@@ -7402,6 +7418,18 @@ fn run_unit(
             let rkey = rendered_key(&unit.k1, inv);
             try_key(&rkey)
         };
+        if let Some(provider) = provider {
+            let backend = if uses_forge { ctx.backend_id.as_str() } else { artifact_provider::LLVM_BACKEND };
+            let rkey = rendered_key(&unit.k1, inv);
+            for key in [unit.k1.as_str(), rkey.as_str()] {
+                match provider.fetch(&store, backend, key, inv.crate_name) {
+                    artifact_provider::Fetch::Staged if try_restore(&mut hashes) => return 0,
+                    artifact_provider::Fetch::Failed => break,
+                    _ => {}
+                }
+            }
+            return unit.compile_with_outcome(compiler_cmd, rargs, &extra, why_not, &hashes).0;
+        }
         // Fast path: check local L1 store first with zero lock or network overhead.
         if try_restore(&mut hashes) {
             return 0;
