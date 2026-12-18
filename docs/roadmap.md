@@ -31,6 +31,16 @@ Updated 2026-12-16.
 
   Decision: establish a new census baseline with today's backend. Keep the old census as
   historical evidence only, and never edit expected hashes to fit new output.
+- CI and release timing (2026-12-18, [#40](https://github.com/laputa-systems/forge/pull/40)): the
+  checks run as parallel jobs and `CI result` was green 7.4 minutes after the trigger on a warm
+  rerun (11.2 minutes with 60 to 250 seconds of runner queue, which an account-wide hosted slot
+  limit adds and the layout cannot remove). The Linux release archives are built in CI, in jobs
+  off `CI result`, and promoted by the release after verification, so a green commit is a published
+  Linux release about a minute after its archives finish: 11 to 12 minutes from the push, against
+  57 minutes. The optimized x86-64 musl build, 8.3 to 10.7 minutes on hosted runners, is the floor;
+  building the plugin and the CLI side by side did not shorten it (9m00 against 8m52 in turn).
+  Docs-only changes run no CI and release nothing. Every check is listed once in
+  `scripts/ci/checks.txt`; a check that is missing, repeated or failed fails `CI result`.
 - Slice 3, part A: in progress on xsh `feat/forge-linux-dist`. This is Linux
   `XSH_CODEGEN=forge` selection for dist.
 - Slice 3, Crabc fixtures: owned by the XSH gate-fixtures lane. It fixes the unquoted

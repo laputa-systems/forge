@@ -42,10 +42,12 @@ Changes that touch only `docs/**` or Markdown files run no CI, so they release n
 change to code does. Dispatching a release for a head commit of that kind fails the gate for want of a
 CI run.
 
-CI's `CI result` job is the one to require: it fails on any failed, cancelled or skipped job, and unless
-the receipts of both Linux targets hold every check of `scripts/ci/checks.txt` exactly once. A new
-check goes into that file and runs through `scripts/ci/check.sh`. `scripts/ci/test-scripts.sh` tests
-those scripts and the release promotion offline.
+CI's `CI result` job is the one to require: it fails on any failed, cancelled or skipped job of the
+checks, and unless the receipts of both Linux targets hold every check of `scripts/ci/checks.txt`
+exactly once. A new check goes into that file and runs through `scripts/ci/check.sh`. The `archive`
+jobs are not among its needs, so the result is ready when the checks are; the run, which the release
+waits for, completes when the archives do, and a failed archive job fails the run and so the release.
+`scripts/ci/test-scripts.sh` tests these scripts and the release promotion offline.
 
 Active work and its status are in the [roadmap](docs/roadmap.md).
 
