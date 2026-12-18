@@ -24,6 +24,9 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
+  # Test builds keep file and line tables, not full debug info: the same tests run, and
+  # a panic or backtrace still names its line. Release builds are not affected.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 # The checks that used to run one after another in one test job per target are separate
 # jobs that start together. scripts/ci/checks.txt lists every check; each job runs its
@@ -48,7 +51,6 @@ jobs:
     env:
       CI_JOB: unit
       CI_TARGET: ${{ matrix.target }}
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -218,9 +220,9 @@ jobs:
         if: ${{ !cancelled() }}
 
   # XSH pins nightly-2026-11-09, which predates two rustc API changes in Forge's own pin
-  # (build.rs: forge_rustc_2026_11_09). This job builds that backend for the smoke job;
-  # backend-1109-unit builds it again to test the library against it.
-  backend-1109-build:
+  # (build.rs: forge_rustc_2026_11_09). Builds that backend for the smoke job, then tests
+  # the library against it.
+  backend-1109:
     name: nightly-2026-11-09 backend (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -232,6 +234,11 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+    env:
+      CI_JOB: backend-1109
+      CI_TARGET: ${{ matrix.target }}
+      FORGE_TOOLCHAIN: nightly-2026-11-09
+      FORGE_BACKEND: ${{ github.workspace }}/target-plugin-1109/release/librustc_codegen_forge.so
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -249,34 +256,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           overwrite: true
-
-  backend-1109-unit:
-    name: nightly-2026-11-09 unit tests (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-    env:
-      CI_JOB: backend-1109-unit
-      CI_TARGET: ${{ matrix.target }}
-      FORGE_TOOLCHAIN: nightly-2026-11-09
-      FORGE_BACKEND: ${{ github.workspace }}/target-plugin-1109/release/librustc_codegen_forge.so
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          channel: nightly-2026-11-09
-          components: rustc-dev,llvm-tools,rust-src
-      - name: Build the nightly-2026-11-09 backend
-        run: cargo +nightly-2026-11-09 build --release --locked -p rustc_codegen_forge --target-dir target-plugin-1109
       - name: Unit-test the nightly-2026-11-09 backend
         run: scripts/ci/check.sh backend-1109-unit -- cargo +nightly-2026-11-09 test --locked -p rustc_codegen_forge --lib --target-dir target-plugin-1109
       - uses: ./.github/actions/receipt
@@ -286,7 +265,7 @@ jobs:
   # the backends and the CLI the build jobs made.
   smoke:
     name: smoke test forge build (${{ matrix.target }})
-    needs: [backend-cli, backend-1109-build]
+    needs: [backend-cli, backend-1109]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -410,7 +389,7 @@ jobs:
   # are. A failed archive job still fails the run, and so the release.
   result:
     name: CI result
-    needs: [unit, lint, backend-scripts, backend-lto, backend-cli, backend-1109-build, backend-1109-unit, smoke, musl-host, scripts]
+    needs: [unit, lint, backend-scripts, backend-lto, backend-cli, backend-1109, smoke, musl-host, scripts]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
