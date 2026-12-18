@@ -1,0 +1,212 @@
+{
+  "different-path-B-stats": {
+    "hit_elapsed_ms": 493,
+    "hit_rate_pct": 66.66666666666666,
+    "lifetime.hit_compile_time_ms": 31124,
+    "lifetime.hits": 56,
+    "local_hits": 56,
+    "miss_elapsed_ms": 16164,
+    "misses": 28,
+    "passthroughs": 14,
+    "store_failures": 0,
+    "weighted_hit_rate_pct": 66.66666666666666
+  },
+  "different-path-body-B-stats": {
+    "hit_elapsed_ms": 720,
+    "hit_rate_pct": 74.10714285714286,
+    "lifetime.hit_compile_time_ms": 45100,
+    "lifetime.hits": 83,
+    "local_hits": 83,
+    "miss_elapsed_ms": 17972,
+    "misses": 29,
+    "passthroughs": 18,
+    "store_failures": 0,
+    "weighted_hit_rate_pct": 72.49987943479029
+  },
+  "native-artifacts": {
+    "different-path-B": {
+      "cargo_artifacts_rebuilt": 24,
+      "compiler_wrapper": true,
+      "elf_bytes": 2667352,
+      "elf_sha256": "9b47390755c37bf480da0ed0553eff2642683c7bcdb2682d015c7cc14949a3fa",
+      "numeric_counter_diff_from_previous": {
+        "hit_elapsed_ms": 394,
+        "hit_rate_pct": 16.666666666666657,
+        "lifetime.hit_compile_time_ms": 15562,
+        "lifetime.hits": 28,
+        "local_hits": 28,
+        "passthroughs": 4,
+        "weighted_hit_rate_pct": 16.666666666666657
+      },
+      "state": "base",
+      "static": true,
+      "tests": [
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "r1_protocol_edit_oracle"
+      ],
+      "worktree": "B"
+    },
+    "different-path-body-B": {
+      "cargo_artifacts_rebuilt": 24,
+      "compiler_wrapper": true,
+      "elf_bytes": 2667352,
+      "elf_sha256": "c642f835ad77d7aff78f916839c371652398ed25538d7f863721bf544b32bb23",
+      "numeric_counter_diff_from_previous": {
+        "hit_elapsed_ms": 227,
+        "hit_rate_pct": 7.440476190476204,
+        "lifetime.hit_compile_time_ms": 13976,
+        "lifetime.hits": 27,
+        "local_hits": 27,
+        "miss_elapsed_ms": 1808,
+        "misses": 1,
+        "passthroughs": 4,
+        "weighted_hit_rate_pct": 5.83321276812363
+      },
+      "state": "body",
+      "static": true,
+      "tests": [
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "r1_protocol_edit_oracle"
+      ],
+      "worktree": "B"
+    },
+    "oracle-base": {
+      "cargo_artifacts_rebuilt": 24,
+      "compiler_wrapper": false,
+      "elf_bytes": 2667352,
+      "elf_sha256": "9275f3d5a7bf7d3e6c5fa65894f1298da581ceed0f0f2672bc9c681a4af8e5ed",
+      "state": "base",
+      "static": true,
+      "tests": [
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "r1_protocol_edit_oracle"
+      ],
+      "worktree": "B"
+    },
+    "oracle-body": {
+      "cargo_artifacts_rebuilt": 24,
+      "compiler_wrapper": false,
+      "elf_bytes": 2667352,
+      "elf_sha256": "386079519669ac478620257e7ebfa46da560786cec22da035d14d2c5013b7ea3",
+      "state": "body",
+      "static": true,
+      "tests": [
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "r1_protocol_edit_oracle"
+      ],
+      "worktree": "B"
+    },
+    "same-path-A": {
+      "cargo_artifacts_rebuilt": 24,
+      "compiler_wrapper": true,
+      "elf_bytes": 2667352,
+      "elf_sha256": "9b47390755c37bf480da0ed0553eff2642683c7bcdb2682d015c7cc14949a3fa",
+      "numeric_counter_diff_from_previous": {
+        "hit_elapsed_ms": 99,
+        "hit_rate_pct": 50,
+        "lifetime.hit_compile_time_ms": 15562,
+        "lifetime.hits": 28,
+        "local_hits": 28,
+        "passthroughs": 4,
+        "weighted_hit_rate_pct": 50
+      },
+      "state": "base",
+      "static": true,
+      "tests": [
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "r1_protocol_edit_oracle"
+      ],
+      "worktree": "A"
+    },
+    "seed-A": {
+      "cargo_artifacts_rebuilt": 24,
+      "compiler_wrapper": true,
+      "elf_bytes": 2667352,
+      "elf_sha256": "9b47390755c37bf480da0ed0553eff2642683c7bcdb2682d015c7cc14949a3fa",
+      "numeric_counter_diff_from_previous": {
+        "miss_elapsed_ms": 16164,
+        "misses": 28,
+        "passthroughs": 6
+      },
+      "state": "base",
+      "static": true,
+      "tests": [
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "r1_protocol_edit_oracle"
+      ],
+      "worktree": "A"
+    }
+  },
+  "release": {
+    "archive_cli_sha256": "072fab042d6ad25865d7110939fb4ba34e68cb037bdd73db770230348987f6ca",
+    "archive_engine_sha256": "55624859d2210a371dfea8c75987a1f783f20f51e0e8948d533ae21c4961681d",
+    "reported_version": "kache 2.0.0-rc.2",
+    "tag": "release-8a8422d559a4fa2ddbcd73ac3dff31961c235b4b"
+  },
+  "same-path-A-stats": {
+    "hit_elapsed_ms": 99,
+    "hit_rate_pct": 50,
+    "lifetime.hit_compile_time_ms": 15562,
+    "lifetime.hits": 28,
+    "local_hits": 28,
+    "miss_elapsed_ms": 16164,
+    "misses": 28,
+    "passthroughs": 10,
+    "store_failures": 0,
+    "weighted_hit_rate_pct": 50
+  },
+  "seed-A-stats": {
+    "hit_elapsed_ms": 0,
+    "hit_rate_pct": 0,
+    "lifetime.hit_compile_time_ms": 0,
+    "lifetime.hits": 0,
+    "local_hits": 0,
+    "miss_elapsed_ms": 16164,
+    "misses": 28,
+    "passthroughs": 6,
+    "store_failures": 0,
+    "weighted_hit_rate_pct": 0
+  }
+}
