@@ -1,20 +1,49 @@
 name: Set up the pinned nightly
-description: Installs the toolchain pinned in rust-toolchain.toml with the components Forge needs.
+description: >-
+  Installs a nightly with the components Forge needs and restores the cargo registry.
+  The toolchain directory is cached by its exact channel, components and runner
+  architecture. Without a channel it installs the one pinned in rust-toolchain.toml
+  and exports it as FORGE_TOOLCHAIN.
+inputs:
+  channel:
+    description: A dated nightly to install instead of the one in rust-toolchain.toml
+    default: ""
+  components:
+    description: Comma-separated rustup components
+    default: rustc-dev,llvm-tools,rust-src,clippy
 runs:
   using: composite
   steps:
-    - name: Install the rust-toolchain.toml nightly
-      shell: bash
-      run: |
-        set -euo pipefail
-        channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
-        test -n "$channel"
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.cargo/bin:$PATH"
-        fi
-        rustup toolchain install "$channel" --profile minimal \
-          --component rustc-dev,llvm-tools,rust-src,clippy
-        echo "FORGE_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
-        rustc +"$channel" -vV
+    - name: Resolve the channel
+      id: channel
+      shell: sh
+      env:
+        CHANNEL: ${{ inputs.channel }}
+        COMPONENTS: ${{ inputs.components }}
+      run: scripts/ci/setup-toolchain.sh resolve
+
+    # The toolchain is cached by the exact inputs of the install; a hit only saves the
+    # download, and rustup still checks the manifest, so it never stands in for a build.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.rustup/toolchains/${{ steps.channel.outputs.channel }}-*
+          ~/.rustup/update-hashes/${{ steps.channel.outputs.channel }}-*
+        key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ steps.channel.outputs.key }}
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: cargo-registry-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: cargo-registry-${{ runner.arch }}-
+
+    - name: Install the toolchain
+      shell: sh
+      env:
+        CHANNEL: ${{ steps.channel.outputs.channel }}
+        PINNED: ${{ steps.channel.outputs.pinned }}
+        COMPONENTS: ${{ inputs.components }}
+      run: scripts/ci/setup-toolchain.sh install
