@@ -1,0 +1,276 @@
+{
+  "prefetched_sources_cold": {
+    "n": 1,
+    "aba": 0,
+    "wallMs": {
+      "nonincremental": 13311.155,
+      "incremental": 13585.324
+    },
+    "ratio": [
+      1.0206,
+      1.0206,
+      1.0206
+    ],
+    "incFaster": 0,
+    "matchingCargoRebuildCounts": 1,
+    "tests": [
+      14
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "block_buffer+borrowed_decoder+build-script-build+build-script-build+build-script-build+build-script-build+bzip2+cc+cfg_if+const_oid+cpufeatures+crypto_common+digest+find_msvc_tools+flate2+gzip_profile+hybrid_array+jobserver+libbz2_rs_sys+libc+libc+liblzma+liblzma_sys+lzma_rust2+pkg_config+sha2+shlex+typenum+xsh_codec+xsh_codec+zlib_rs+zstd+zstd_safe+zstd_sys"
+      ],
+      "incremental": [
+        "block_buffer+borrowed_decoder+build-script-build+build-script-build+build-script-build+build-script-build+bzip2+cc+cfg_if+const_oid+cpufeatures+crypto_common+digest+find_msvc_tools+flate2+gzip_profile+hybrid_array+jobserver+libbz2_rs_sys+libc+libc+liblzma+liblzma_sys+lzma_rust2+pkg_config+sha2+shlex+typenum+xsh_codec+xsh_codec+zlib_rs+zstd+zstd_safe+zstd_sys"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 25.224,
+      "incremental": 25.444
+    },
+    "groupMiB": {
+      "nonincremental": 399.082,
+      "incremental": 393.512
+    }
+  },
+  "feature_first_activation": {
+    "n": 1,
+    "aba": 1,
+    "wallMs": {
+      "nonincremental": 920.745,
+      "incremental": 1129.976
+    },
+    "ratio": [
+      1.2272,
+      1.2272,
+      1.2272
+    ],
+    "incFaster": 0,
+    "matchingCargoRebuildCounts": 1,
+    "tests": [
+      3
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "adler2+borrowed_decoder+build-script-build+crc32fast+flate2+gzip_profile+miniz_oxide+simd_adler32+xsh_codec+xsh_codec"
+      ],
+      "incremental": [
+        "adler2+borrowed_decoder+build-script-build+crc32fast+flate2+gzip_profile+miniz_oxide+simd_adler32+xsh_codec+xsh_codec"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 1.56,
+      "incremental": 1.784
+    },
+    "groupMiB": {
+      "nonincremental": 283.18,
+      "incremental": 311
+    }
+  },
+  "feature": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 373.062,
+      "incremental": 184.775
+    },
+    "ratio": [
+      0.4257,
+      0.5201,
+      1.0496
+    ],
+    "incFaster": 9,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      3
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "",
+        "borrowed_decoder+gzip_profile+xsh_codec+xsh_codec"
+      ],
+      "incremental": [
+        "",
+        "borrowed_decoder+gzip_profile+xsh_codec+xsh_codec"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 0.644,
+      "incremental": 0.324
+    },
+    "groupMiB": {
+      "nonincremental": 243.627,
+      "incremental": 174.584
+    }
+  },
+  "body": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 1356.559,
+      "incremental": 689.285
+    },
+    "ratio": [
+      0.4411,
+      0.508,
+      0.6288
+    ],
+    "incFaster": 10,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      14
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "borrowed_decoder+gzip_profile+xsh_codec+xsh_codec"
+      ],
+      "incremental": [
+        "borrowed_decoder+gzip_profile+xsh_codec+xsh_codec"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 2.267,
+      "incremental": 1.005
+    },
+    "groupMiB": {
+      "nonincremental": 387.826,
+      "incremental": 313.637
+    }
+  },
+  "repair": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 1440.42,
+      "incremental": 695.812
+    },
+    "ratio": [
+      0.4167,
+      0.4536,
+      0.5454
+    ],
+    "incFaster": 10,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      14
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "borrowed_decoder+gzip_profile+xsh_codec+xsh_codec"
+      ],
+      "incremental": [
+        "borrowed_decoder+gzip_profile+xsh_codec+xsh_codec"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 2.468,
+      "incremental": 1.038
+    },
+    "groupMiB": {
+      "nonincremental": 386.896,
+      "incremental": 336.482
+    }
+  },
+  "no_op": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 309.534,
+      "incremental": 313.825
+    },
+    "ratio": [
+      0.9317,
+      1.0213,
+      1.1308
+    ],
+    "incFaster": 4,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      14
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        ""
+      ],
+      "incremental": [
+        ""
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 0.291,
+      "incremental": 0.294
+    },
+    "groupMiB": {
+      "nonincremental": 53.266,
+      "incremental": 53.414
+    }
+  },
+  "interface": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 1679.189,
+      "incremental": 785.796
+    },
+    "ratio": [
+      0.4505,
+      0.4795,
+      0.5724
+    ],
+    "incFaster": 10,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      14
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        "borrowed_decoder+gzip_profile+xsh_codec+xsh_codec"
+      ],
+      "incremental": [
+        "borrowed_decoder+gzip_profile+xsh_codec+xsh_codec"
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 2.766,
+      "incremental": 1.121
+    },
+    "groupMiB": {
+      "nonincremental": 384.572,
+      "incremental": 339.678
+    }
+  },
+  "invalid": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 175.466,
+      "incremental": 88.632
+    },
+    "ratio": [
+      0.3627,
+      0.4913,
+      0.7226
+    ],
+    "incFaster": 10,
+    "matchingCargoRebuildCounts": 10,
+    "tests": [
+      0
+    ],
+    "rebuilds": {
+      "nonincremental": [
+        ""
+      ],
+      "incremental": [
+        ""
+      ]
+    },
+    "pssaCPU": {
+      "nonincremental": 0.297,
+      "incremental": 0.141
+    },
+    "groupMiB": {
+      "nonincremental": 248.961,
+      "incremental": 183.852
+    }
+  }
+}
