@@ -1,0 +1,37 @@
+block	variant	makespan_s	load_start	store_kb_end	verify_rc	verify_lines	status_line	failed_agents
+0	W	22.32	61.26	121964	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+0	C	67.20	58.04	122020	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+0	P	70.58	59.64	0	NA	NA	NA	0
+1	C	55.91	89.22	122024	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+1	P	84.34	82.05	0	NA	NA	NA	0
+1	W	28.35	81.79	122036	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+2	P	64.80	81.66	0	NA	NA	NA	0
+2	W	21.67	74.73	122028	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+2	C	46.37	75.15	121984	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+3	P	61.05	80.71	0	NA	NA	NA	0
+3	C	50.47	84.74	121968	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+3	W	18.50	67.27	122012	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+4	W	19.50	61.21	121980	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+4	P	57.85	57.95	0	NA	NA	NA	0
+4	C	42.76	53.94	121976	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+5	C	46.97	67.87	121976	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+5	W	17.79	71.27	122076	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+5	P	46.32	63.95	0	NA	NA	NA	0
+10	N	45.84	37.87	132304	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+10	C	45.62	43.62	121988	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+11	N	43.58	46.65	130036	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+11	C	37.82	46.61	121988	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+12	N	41.13	40.30	130032	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+12	C	46.08	46.62	121980	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+6	W	21.95	69.46	121960	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+6	C	53.16	65.03	121992	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+6	P	89.53	76.52	0	NA	NA	NA	0
+7	C	48.13	113.22	121968	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+7	P	125.67	102.24	0	NA	NA	NA	0
+7	W	26.51	86.46	122036	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+8	P	49.74	80.45	0	NA	NA	NA	0
+8	W	17.35	67.97	121980	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+8	C	45.87	60.13	121972	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+9	P	68.72	68.43	0	NA	NA	NA	0
+9	C	52.36	83.56	121988	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0
+9	W	22.23	77.95	121964	rc=0	2	compiled units   30 (176.6 kB of manifests) 	0

@@ -1,0 +1,7 @@
+level	units_before	units_after	final_before	final_after	nonfinal_before	nonfinal_after	incr_before	incr_after	blobs_before	blobs_after	total_kb_before	total_kb_after
+none	40	40	9	9	31	31	18	18	367	367	221156	221212
+s80	40	37	9	6	31	31	18	15	367	357	221092	169984
+s50	40	33	9	2	31	31	18	11	367	349	221092	105636
+s30	40	30	9	0	31	30	18	8	367	235	221092	66304
+s15	40	20	9	0	31	20	18	2	367	196	221092	32604
+old2d	40	25	9	1	31	24	18	3	367	311	221092	63364

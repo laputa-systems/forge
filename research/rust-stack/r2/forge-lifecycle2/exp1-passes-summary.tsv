@@ -1,0 +1,12 @@
+LLVM_passes	0.382	10	0.297	10	0.394	10
+MIR_checking	0.303	10	2.009	10	0.288	10
+codegen_crate	0.500	10	0.607	10	0.502	10
+codegen_to_LLVM_IR	0.300	10	0.149	10	0.271	10
+coherence_checking	0.089	10	0.259	10	0.082	10
+expand_crate	0.657	10	0.643	10	0.633	10
+find_cgu_reuse	0.001	10	-	0	0.001	10
+incr_comp_persist_result_cache	0.054	10	0.046	10	0.058	10
+link	0.248	10	0.250	10	0.243	10
+pass	FP_med	FP_n	FS_med	FS_n	FSI_med	FSI_n
+total	2.761	10	5.794	10	2.716	10
+type_check_crate	0.335	10	1.613	10	0.301	10

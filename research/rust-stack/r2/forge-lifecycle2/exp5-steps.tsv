@@ -1,0 +1,216 @@
+tag	rep	arm	rev	step	rc	wall_s	user_s	sys_s	maxrss_kb	load1	tests_ok	tests_failed	test_sig	first_error	first_span	test_launched	units_hit	units_compiled	units_added	extra
+x5-a1-1	1	FP	base	setup	0	0.33	0.26	0.17	6304	57.69	0	0	4294967295			no	-	-	-	-
+x5-a1-1	1	FP	base	first	0	63.41	45.75	13.63	477728	57.69	8	0	2017558733			yes	-	-	-	-
+x5-a1-1	1	FP	base	teardown	0	0	0	0	0	53.94	0	0	4294967295			no	-	-	-	target_kb=63452 store_kb=0
+x5-a2-1	1	FW	base	setup	0	0.37	0.29	0.25	22856	53.94	0	0	4294967295			no	-	-	-	-
+x5-a2-1	1	FW	base	first	0	10.03	6.96	2.34	316112	53.94	8	0	2017558733			yes	-	-	-	-
+x5-a2-1	1	FW	base	teardown	0	0	0	0	0	56.19	0	0	4294967295			no	-	-	-	target_kb=63436 store_kb=0
+x5-b1-1	1	FS	base	setup	0	0.32	0.23	0.19	6668	56.19	0	0	4294967295			no	-	-	-	-
+x5-b1-1	1	FS	base	first	0	61.83	45.98	14.13	473124	56.19	8	0	2017558733			yes	0	25	25	-
+x5-b1-1	1	FS	base	teardown	0	0	0	0	0	71.20	0	0	4294967295			no	-	-	-	target_kb=38568 store_kb=37644
+x5-b2-1	1	FSW	base	setup	0	0.42	0.26	0.29	22888	71.20	0	0	4294967295			no	-	-	-	-
+x5-b2-1	1	FSW	base	first	0	8.57	5.79	2.01	308744	71.20	8	0	2017558733			yes	0	3	2	-
+x5-b2-1	1	FSW	base	teardown	0	0	0	0	0	70.94	0	0	4294967295			no	-	-	-	target_kb=38196 store_kb=1812
+x5-c1-1	1	FS	base	storecopy	0	0.02	0.00	0.02	836	70.94	0	0	4294967295			no	-	-	-	-
+x5-c1-1	1	FS	base	setup	0	0.30	0.24	0.20	6608	70.94	0	0	4294967295			no	-	-	-	-
+x5-c1-1	1	FS	base	first	0	1.49	0.40	0.68	50600	70.94	8	0	2017558733			yes	25	0	0	-
+x5-c1-1	1	FS	base	teardown	0	0	0	0	0	70.94	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-c2-1	1	FSW	base	storecopy	0	0.02	0.00	0.01	836	70.94	0	0	4294967295			no	-	-	-	-
+x5-c2-1	1	FSW	base	setup	0	0.41	0.29	0.27	23168	70.94	0	0	4294967295			no	-	-	-	-
+x5-c2-1	1	FSW	base	first	0	7.37	5.48	2.09	309268	70.94	8	0	2017558733			yes	0	3	2	-
+x5-c2-1	1	FSW	base	teardown	0	0	0	0	0	68.04	0	0	4294967295			no	-	-	-	target_kb=38236 store_kb=37724
+x5-d1-1	1	FS	base	storecopy	0	0.02	0.00	0.02	844	68.04	0	0	4294967295			no	-	-	-	-
+x5-d1-1	1	FS	base	setup	0	0.21	0.23	0.18	6604	68.04	0	0	4294967295			no	-	-	-	-
+x5-d1-1	1	FS	base	first	0	0.84	0.39	0.64	50584	68.04	8	0	2017558733			yes	25	0	0	-
+x5-d1-1	1	FS	base	teardown	0	0	0	0	0	68.04	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-e1-1	1	FS	base	storecopy	0	0.02	0.00	0.02	868	68.04	0	0	4294967295			no	-	-	-	-
+x5-e1-1	1	FS	base	setup	0	0.41	0.24	0.19	11196	68.04	0	0	4294967295			no	-	-	-	-
+x5-e1-1	1	FS	base	first	0	1.05	0.41	0.61	50576	68.04	8	0	2017558733			yes	25	0	0	-
+x5-e1-1	1	FS	base	teardown	0	0	0	0	0	68.04	0	0	4294967295			no	-	-	-	target_kb=38588 store_kb=37692
+x5-e2-1	1	FW	base	setup	1	0.42	0.25	0.19	11360	68.04	0	0	4294967295			no	-	-	-	-
+x5-f1-1	1	FW	base	setup	0	0.39	0.29	0.24	22924	65.07	0	0	4294967295			no	-	-	-	-
+x5-f1-1	1	FW	base	first	0	8.98	6.94	2.19	315620	65.07	8	0	2017558733			yes	-	-	-	-
+x5-f1-1	1	FW	base	teardown	0	0	0	0	0	63.95	0	0	4294967295			no	-	-	-	target_kb=63484 store_kb=0
+x5-a2-2	2	FW	base	setup	0	0.33	0.29	0.23	22868	63.95	0	0	4294967295			no	-	-	-	-
+x5-a2-2	2	FW	base	first	0	10.05	6.96	2.28	316096	61.55	8	0	2017558733			yes	-	-	-	-
+x5-a2-2	2	FW	base	teardown	0	0	0	0	0	60.72	0	0	4294967295			no	-	-	-	target_kb=63488 store_kb=0
+x5-b1-2	2	FS	base	setup	0	0.47	0.25	0.20	6668	60.72	0	0	4294967295			no	-	-	-	-
+x5-b1-2	2	FS	base	first	0	54.40	43.17	13.03	472804	60.72	8	0	2017558733			yes	0	25	25	-
+x5-b1-2	2	FS	base	teardown	0	0	0	0	0	48.00	0	0	4294967295			no	-	-	-	target_kb=38592 store_kb=37656
+x5-b2-2	2	FSW	base	setup	0	0.32	0.27	0.23	23032	48.00	0	0	4294967295			no	-	-	-	-
+x5-b2-2	2	FSW	base	first	0	6.49	5.18	1.83	308200	48.00	8	0	2017558733			yes	0	3	2	-
+x5-b2-2	2	FSW	base	teardown	0	0	0	0	0	46.24	0	0	4294967295			no	-	-	-	target_kb=38196 store_kb=1812
+x5-c1-2	2	FS	base	storecopy	0	0.02	0.00	0.02	852	46.24	0	0	4294967295			no	-	-	-	-
+x5-c1-2	2	FS	base	setup	0	0.18	0.23	0.15	6668	46.24	0	0	4294967295			no	-	-	-	-
+x5-c1-2	2	FS	base	first	0	0.73	0.39	0.57	50268	46.24	8	0	2017558733			yes	25	0	0	-
+x5-c1-2	2	FS	base	teardown	0	0	0	0	0	46.24	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-c2-2	2	FSW	base	storecopy	0	0.02	0.00	0.02	860	46.24	0	0	4294967295			no	-	-	-	-
+x5-c2-2	2	FSW	base	setup	0	0.28	0.28	0.22	22808	46.24	0	0	4294967295			no	-	-	-	-
+x5-c2-2	2	FSW	base	first	0	6.22	5.11	1.68	310596	46.24	8	0	2017558733			yes	0	3	2	-
+x5-c2-2	2	FSW	base	teardown	0	0	0	0	0	42.74	0	0	4294967295			no	-	-	-	target_kb=38200 store_kb=37680
+x5-d1-2	2	FS	base	storecopy	0	0.02	0.00	0.02	836	42.74	0	0	4294967295			no	-	-	-	-
+x5-d1-2	2	FS	base	setup	0	0.17	0.21	0.17	6668	42.74	0	0	4294967295			no	-	-	-	-
+x5-d1-2	2	FS	base	first	0	0.67	0.38	0.54	50596	42.74	8	0	2017558733			yes	25	0	0	-
+x5-d1-2	2	FS	base	teardown	0	0	0	0	0	42.74	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-e1-2	2	FS	base	storecopy	0	0.02	0.00	0.02	852	42.74	0	0	4294967295			no	-	-	-	-
+x5-e1-2	2	FS	base	setup	0	0.35	0.24	0.16	11432	42.74	0	0	4294967295			no	-	-	-	-
+x5-e1-2	2	FS	base	first	0	0.74	0.38	0.57	50268	42.74	8	0	2017558733			yes	25	0	0	-
+x5-e1-2	2	FS	base	teardown	0	0	0	0	0	42.74	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-e2-2	2	FW	base	setup	1	0.36	0.22	0.16	11260	42.74	0	0	4294967295			no	-	-	-	-
+x5-f1-2	2	FW	base	setup	0	0.30	0.25	0.24	22904	42.74	0	0	4294967295			no	-	-	-	-
+x5-f1-2	2	FW	base	first	0	8.22	6.61	2.05	315340	42.74	8	0	2017558733			yes	-	-	-	-
+x5-f1-2	2	FW	base	teardown	0	0	0	0	0	40.71	0	0	4294967295			no	-	-	-	target_kb=63444 store_kb=0
+x5-a1-2	2	FP	base	setup	0	0.23	0.26	0.17	6304	40.71	0	0	4294967295			no	-	-	-	-
+x5-a1-2	2	FP	base	first	0	51.17	44.85	13.57	475864	40.71	8	0	2017558733			yes	-	-	-	-
+x5-a1-2	2	FP	base	teardown	0	0	0	0	0	42.05	0	0	4294967295			no	-	-	-	target_kb=63456 store_kb=0
+x5-b1-3	3	FS	base	setup	0	0.46	0.24	0.20	6688	42.05	0	0	4294967295			no	-	-	-	-
+x5-b1-3	3	FS	base	first	0	53.53	45.16	13.42	475108	42.05	8	0	2017558733			yes	0	25	25	-
+x5-b1-3	3	FS	base	teardown	0	0	0	0	0	46.84	0	0	4294967295			no	-	-	-	target_kb=38568 store_kb=37644
+x5-b2-3	3	FSW	base	setup	0	0.51	0.28	0.27	22824	46.84	0	0	4294967295			no	-	-	-	-
+x5-b2-3	3	FSW	base	first	0	8.09	5.78	2.06	312852	46.84	8	0	2017558733			yes	0	3	2	-
+x5-b2-3	3	FSW	base	teardown	0	0	0	0	0	46.65	0	0	4294967295			no	-	-	-	target_kb=38196 store_kb=1812
+x5-c1-3	3	FS	base	storecopy	0	0.02	0.00	0.02	812	46.65	0	0	4294967295			no	-	-	-	-
+x5-c1-3	3	FS	base	setup	0	0.27	0.24	0.19	6628	46.65	0	0	4294967295			no	-	-	-	-
+x5-c1-3	3	FS	base	first	0	0.99	0.43	0.64	50588	46.65	8	0	2017558733			yes	25	0	0	-
+x5-c1-3	3	FS	base	teardown	0	0	0	0	0	46.65	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-c2-3	3	FSW	base	storecopy	0	0.02	0.00	0.02	828	46.65	0	0	4294967295			no	-	-	-	-
+x5-c2-3	3	FSW	base	setup	0	0.51	0.28	0.26	23176	46.65	0	0	4294967295			no	-	-	-	-
+x5-c2-3	3	FSW	base	first	0	9.34	6.10	2.09	308116	46.65	8	0	2017558733			yes	0	3	2	-
+x5-c2-3	3	FSW	base	teardown	0	0	0	0	0	46.63	0	0	4294967295			no	-	-	-	target_kb=38200 store_kb=37680
+x5-d1-3	3	FS	base	storecopy	0	0.02	0.00	0.02	876	46.63	0	0	4294967295			no	-	-	-	-
+x5-d1-3	3	FS	base	setup	0	0.31	0.24	0.18	6304	46.63	0	0	4294967295			no	-	-	-	-
+x5-d1-3	3	FS	base	first	0	2.19	0.38	0.73	50596	46.63	8	0	2017558733			yes	25	0	0	-
+x5-d1-3	3	FS	base	teardown	0	0	0	0	0	46.18	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-e1-3	3	FS	base	storecopy	0	0.02	0.00	0.02	852	46.18	0	0	4294967295			no	-	-	-	-
+x5-e1-3	3	FS	base	setup	0	0.46	0.26	0.17	11352	46.18	0	0	4294967295			no	-	-	-	-
+x5-e1-3	3	FS	base	first	0	1.04	0.41	0.64	50368	46.18	8	0	2017558733			yes	25	0	0	-
+x5-e1-3	3	FS	base	teardown	0	0	0	0	0	46.18	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-e2-3	3	FW	base	setup	1	0.49	0.26	0.18	11352	46.18	0	0	4294967295			no	-	-	-	-
+x5-f1-3	3	FW	base	setup	0	0.52	0.28	0.25	22996	46.18	0	0	4294967295			no	-	-	-	-
+x5-f1-3	3	FW	base	first	0	9.46	6.67	2.26	313556	46.80	8	0	2017558733			yes	-	-	-	-
+x5-f1-3	3	FW	base	teardown	0	0	0	0	0	47.31	0	0	4294967295			no	-	-	-	target_kb=63436 store_kb=0
+x5-a1-3	3	FP	base	setup	0	0.29	0.23	0.19	6628	47.31	0	0	4294967295			no	-	-	-	-
+x5-a1-3	3	FP	base	first	0	49.53	43.89	13.42	470972	47.31	8	0	2017558733			yes	-	-	-	-
+x5-a1-3	3	FP	base	teardown	0	0	0	0	0	41.54	0	0	4294967295			no	-	-	-	target_kb=63456 store_kb=0
+x5-a2-3	3	FW	base	setup	0	0.40	0.27	0.24	23056	41.54	0	0	4294967295			no	-	-	-	-
+x5-a2-3	3	FW	base	first	0	8.51	6.66	2.14	316076	41.54	8	0	2017558733			yes	-	-	-	-
+x5-a2-3	3	FW	base	teardown	0	0	0	0	0	40.30	0	0	4294967295			no	-	-	-	target_kb=63436 store_kb=0
+x5-b2-4	4	FSW	base	setup	0	0.42	0.28	0.26	23184	40.30	0	0	4294967295			no	-	-	-	-
+x5-b2-4	4	FSW	base	first	0	8.19	6.01	1.99	311028	40.43	8	0	2017558733			yes	0	3	2	-
+x5-b2-4	4	FSW	base	teardown	0	0	0	0	0	40.48	0	0	4294967295			no	-	-	-	target_kb=38196 store_kb=1812
+x5-c1-4	4	FS	base	storecopy	0	0.02	0.00	0.02	860	40.48	0	0	4294967295			no	-	-	-	-
+x5-c1-4	4	FS	base	setup	0	0.34	0.22	0.18	6688	40.48	0	0	4294967295			no	-	-	-	-
+x5-c1-4	4	FS	base	first	0	1.24	0.38	0.74	50588	40.48	8	0	2017558733			yes	25	0	0	-
+x5-c1-4	4	FS	base	teardown	0	0	0	0	0	40.60	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-c2-4	4	FSW	base	storecopy	0	0.03	0.00	0.02	864	40.60	0	0	4294967295			no	-	-	-	-
+x5-c2-4	4	FSW	base	setup	0	0.43	0.28	0.25	22848	40.60	0	0	4294967295			no	-	-	-	-
+x5-c2-4	4	FSW	base	first	0	7.77	5.76	1.96	309072	40.60	8	0	2017558733			yes	0	3	2	-
+x5-c2-4	4	FSW	base	teardown	0	0	0	0	0	40.15	0	0	4294967295			no	-	-	-	target_kb=38200 store_kb=37680
+x5-d1-4	4	FS	base	storecopy	0	0.03	0.00	0.02	868	40.15	0	0	4294967295			no	-	-	-	-
+x5-d1-4	4	FS	base	setup	0	0.27	0.24	0.18	6624	40.15	0	0	4294967295			no	-	-	-	-
+x5-d1-4	4	FS	base	first	0	2.13	0.43	0.69	50360	40.15	8	0	2017558733			yes	25	0	0	-
+x5-d1-4	4	FS	base	teardown	0	0	0	0	0	41.42	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-e1-4	4	FS	base	storecopy	0	0.03	0.00	0.02	828	41.42	0	0	4294967295			no	-	-	-	-
+x5-e1-4	4	FS	base	setup	0	0.47	0.26	0.19	11352	41.42	0	0	4294967295			no	-	-	-	-
+x5-e1-4	4	FS	base	first	0	1.39	0.40	0.68	50352	41.42	8	0	2017558733			yes	25	0	0	-
+x5-e1-4	4	FS	base	teardown	0	0	0	0	0	41.42	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-e2-4	4	FW	base	setup	1	0.50	0.24	0.22	11016	41.42	0	0	4294967295			no	-	-	-	-
+x5-f1-4	4	FW	base	setup	0	0.41	0.28	0.25	22996	41.42	0	0	4294967295			no	-	-	-	-
+x5-f1-4	4	FW	base	first	0	9.30	6.50	2.21	313400	43.63	8	0	2017558733			yes	-	-	-	-
+x5-f1-4	4	FW	base	teardown	0	0	0	0	0	45.02	0	0	4294967295			no	-	-	-	target_kb=63436 store_kb=0
+x5-a1-4	4	FP	base	setup	0	0.32	0.21	0.17	6688	46.62	0	0	4294967295			no	-	-	-	-
+x5-a1-4	4	FP	base	first	0	64.51	45.91	13.88	473496	46.62	8	0	2017558733			yes	-	-	-	-
+x5-a1-4	4	FP	base	teardown	0	0	0	0	0	68.11	0	0	4294967295			no	-	-	-	target_kb=63464 store_kb=0
+x5-a2-4	4	FW	base	setup	0	0.60	0.30	0.29	22924	67.78	0	0	4294967295			no	-	-	-	-
+x5-a2-4	4	FW	base	first	0	10.37	7.49	2.45	316428	67.78	8	0	2017558733			yes	-	-	-	-
+x5-a2-4	4	FW	base	teardown	0	0	0	0	0	66.72	0	0	4294967295			no	-	-	-	target_kb=63436 store_kb=0
+x5-b1-4	4	FS	base	setup	0	0.28	0.25	0.18	6688	66.72	0	0	4294967295			no	-	-	-	-
+x5-b1-4	4	FS	base	first	0	51.96	44.74	13.87	471168	66.72	8	0	2017558733			yes	0	25	25	-
+x5-b1-4	4	FS	base	teardown	0	0	0	0	0	54.60	0	0	4294967295			no	-	-	-	target_kb=38572 store_kb=37648
+x5-c1-5	5	FS	base	storecopy	0	0.02	0.00	0.02	860	54.60	0	0	4294967295			no	-	-	-	-
+x5-c1-5	5	FS	base	setup	0	0.22	0.23	0.17	6624	54.60	0	0	4294967295			no	-	-	-	-
+x5-c1-5	5	FS	base	first	0	0.93	0.40	0.63	50596	54.60	8	0	2017558733			yes	25	0	0	-
+x5-c1-5	5	FS	base	teardown	0	0	0	0	0	52.79	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-c2-5	5	FSW	base	storecopy	0	0.02	0.00	0.02	856	52.79	0	0	4294967295			no	-	-	-	-
+x5-c2-5	5	FSW	base	setup	0	0.36	0.27	0.26	22796	52.79	0	0	4294967295			no	-	-	-	-
+x5-c2-5	5	FSW	base	first	0	7.56	5.69	2.03	307984	52.79	8	0	2017558733			yes	0	3	2	-
+x5-c2-5	5	FSW	base	teardown	0	0	0	0	0	54.73	0	0	4294967295			no	-	-	-	target_kb=38196 store_kb=37676
+x5-d1-5	5	FS	base	storecopy	0	0.02	0.00	0.02	844	54.73	0	0	4294967295			no	-	-	-	-
+x5-d1-5	5	FS	base	setup	0	0.27	0.22	0.20	6688	54.73	0	0	4294967295			no	-	-	-	-
+x5-d1-5	5	FS	base	first	0	1.00	0.42	0.67	50556	54.73	8	0	2017558733			yes	25	0	0	-
+x5-d1-5	5	FS	base	teardown	0	0	0	0	0	53.39	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-e1-5	5	FS	base	storecopy	0	0.02	0.00	0.02	860	53.39	0	0	4294967295			no	-	-	-	-
+x5-e1-5	5	FS	base	setup	0	0.44	0.25	0.18	11308	53.39	0	0	4294967295			no	-	-	-	-
+x5-e1-5	5	FS	base	first	0	1.05	0.37	0.67	50572	53.39	8	0	2017558733			yes	25	0	0	-
+x5-e1-5	5	FS	base	teardown	0	0	0	0	0	53.39	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-e2-5	5	FW	base	setup	1	0.47	0.26	0.19	11096	53.39	0	0	4294967295			no	-	-	-	-
+x5-f1-5	5	FW	base	setup	0	0.35	0.27	0.24	23128	53.39	0	0	4294967295			no	-	-	-	-
+x5-f1-5	5	FW	base	first	0	9.78	7.17	2.34	313196	53.39	8	0	2017558733			yes	-	-	-	-
+x5-f1-5	5	FW	base	teardown	0	0	0	0	0	51.51	0	0	4294967295			no	-	-	-	target_kb=63444 store_kb=0
+x5-a1-5	5	FP	base	setup	0	0.38	0.24	0.20	6688	51.51	0	0	4294967295			no	-	-	-	-
+x5-a1-5	5	FP	base	first	0	50.91	44.65	13.45	472840	51.51	8	0	2017558733			yes	-	-	-	-
+x5-a1-5	5	FP	base	teardown	0	0	0	0	0	46.04	0	0	4294967295			no	-	-	-	target_kb=63452 store_kb=0
+x5-a2-5	5	FW	base	setup	0	0.35	0.29	0.24	23216	46.04	0	0	4294967295			no	-	-	-	-
+x5-a2-5	5	FW	base	first	0	10.19	6.94	2.32	316116	46.44	8	0	2017558733			yes	-	-	-	-
+x5-a2-5	5	FW	base	teardown	0	0	0	0	0	47.44	0	0	4294967295			no	-	-	-	target_kb=63436 store_kb=0
+x5-b1-5	5	FS	base	setup	0	0.26	0.23	0.19	6628	47.44	0	0	4294967295			no	-	-	-	-
+x5-b1-5	5	FS	base	first	0	57.00	45.50	13.78	473684	47.44	8	0	2017558733			yes	0	25	25	-
+x5-b1-5	5	FS	base	teardown	0	0	0	0	0	51.46	0	0	4294967295			no	-	-	-	target_kb=38580 store_kb=37648
+x5-b2-5	5	FSW	base	setup	0	0.43	0.26	0.28	22364	51.46	0	0	4294967295			no	-	-	-	-
+x5-b2-5	5	FSW	base	first	0	9.78	6.07	2.21	308472	51.46	8	0	2017558733			yes	0	3	2	-
+x5-b2-5	5	FSW	base	teardown	0	0	0	0	0	54.46	0	0	4294967295			no	-	-	-	target_kb=38196 store_kb=1812
+x5-c3-1	1	FSW	base	storecopy	0	0.02	0.00	0.02	856	69.46	0	0	4294967295			no	-	-	-	-
+x5-c3-1	1	FSW	base	setup	0	0.53	0.30	0.29	22856	69.46	0	0	4294967295			no	-	-	-	-
+x5-c3-1	1	FSW	base	first	0	0.72	0.17	0.25	37604	69.46	8	0	2017558733			yes	3	0	0	-
+x5-c3-1	1	FSW	base	teardown	0	0	0	0	0	69.46	0	0	4294967295			no	-	-	-	target_kb=38560 store_kb=37640
+x5-c1x-1	1	FS	base	storecopy	0	0.02	0.00	0.02	844	69.46	0	0	4294967295			no	-	-	-	-
+x5-c1x-1	1	FS	base	setup	0	0.28	0.24	0.19	6688	69.46	0	0	4294967295			no	-	-	-	-
+x5-c1x-1	1	FS	base	first	0	2.10	0.44	0.69	50368	69.46	8	0	2017558733			yes	25	0	0	-
+x5-c1x-1	1	FS	base	teardown	0	0	0	0	0	67.34	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-b3-1	1	FSW	base	setup	0	0.46	0.30	0.24	22852	67.34	0	0	4294967295			no	-	-	-	-
+x5-b3-1	1	FSW	base	first	0	8.02	5.87	2.02	309252	67.34	8	0	2017558733			yes	0	3	3	-
+x5-b3-1	1	FSW	base	teardown	0	0	0	0	0	66.16	0	0	4294967295			no	-	-	-	target_kb=38560 store_kb=4200
+x5-c1x-2	2	FS	base	storecopy	0	0.03	0.00	0.02	856	66.16	0	0	4294967295			no	-	-	-	-
+x5-c1x-2	2	FS	base	setup	0	0.33	0.23	0.20	6624	66.16	0	0	4294967295			no	-	-	-	-
+x5-c1x-2	2	FS	base	first	0	1.73	0.38	0.70	48384	66.16	8	0	2017558733			yes	25	0	0	-
+x5-c1x-2	2	FS	base	teardown	0	0	0	0	0	66.16	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-b3-2	2	FSW	base	setup	0	0.46	0.28	0.26	22848	66.16	0	0	4294967295			no	-	-	-	-
+x5-b3-2	2	FSW	base	first	0	7.80	5.89	2.03	308576	66.16	8	0	2017558733			yes	0	3	3	-
+x5-b3-2	2	FSW	base	teardown	0	0	0	0	0	65.42	0	0	4294967295			no	-	-	-	target_kb=38560 store_kb=4200
+x5-c3-2	2	FSW	base	storecopy	0	0.02	0.00	0.02	876	65.42	0	0	4294967295			no	-	-	-	-
+x5-c3-2	2	FSW	base	setup	0	0.52	0.29	0.26	22820	65.42	0	0	4294967295			no	-	-	-	-
+x5-c3-2	2	FSW	base	first	0	0.46	0.17	0.26	37832	65.42	8	0	2017558733			yes	3	0	0	-
+x5-c3-2	2	FSW	base	teardown	0	0	0	0	0	65.42	0	0	4294967295			no	-	-	-	target_kb=38560 store_kb=37640
+x5-b3-3	3	FSW	base	setup	0	0.40	0.31	0.26	22924	65.42	0	0	4294967295			no	-	-	-	-
+x5-b3-3	3	FSW	base	first	0	9.19	6.05	2.13	309388	65.42	8	0	2017558733			yes	0	3	3	-
+x5-b3-3	3	FSW	base	teardown	0	0	0	0	0	67.35	0	0	4294967295			no	-	-	-	target_kb=38560 store_kb=4200
+x5-c3-3	3	FSW	base	storecopy	0	0.05	0.00	0.02	876	67.35	0	0	4294967295			no	-	-	-	-
+x5-c3-3	3	FSW	base	setup	0	0.51	0.29	0.25	22972	67.35	0	0	4294967295			no	-	-	-	-
+x5-c3-3	3	FSW	base	first	0	0.72	0.17	0.26	37924	67.35	8	0	2017558733			yes	3	0	0	-
+x5-c3-3	3	FSW	base	teardown	0	0	0	0	0	67.35	0	0	4294967295			no	-	-	-	target_kb=38560 store_kb=37640
+x5-c1x-3	3	FS	base	storecopy	0	0.03	0.00	0.02	844	67.35	0	0	4294967295			no	-	-	-	-
+x5-c1x-3	3	FS	base	setup	0	0.30	0.24	0.20	6624	69.01	0	0	4294967295			no	-	-	-	-
+x5-c1x-3	3	FS	base	first	0	1.99	0.44	0.75	50364	69.01	8	0	2017558733			yes	25	0	0	-
+x5-c1x-3	3	FS	base	teardown	0	0	0	0	0	69.01	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-c3-4	4	FSW	base	storecopy	0	0.03	0.00	0.02	820	69.01	0	0	4294967295			no	-	-	-	-
+x5-c3-4	4	FSW	base	setup	0	0.45	0.30	0.25	22764	69.01	0	0	4294967295			no	-	-	-	-
+x5-c3-4	4	FSW	base	first	0	0.47	0.19	0.25	37444	69.01	8	0	2017558733			yes	3	0	0	-
+x5-c3-4	4	FSW	base	teardown	0	0	0	0	0	69.01	0	0	4294967295			no	-	-	-	target_kb=38560 store_kb=37640
+x5-c1x-4	4	FS	base	storecopy	0	0.04	0.00	0.02	908	69.01	0	0	4294967295			no	-	-	-	-
+x5-c1x-4	4	FS	base	setup	0	0.31	0.25	0.17	6624	69.01	0	0	4294967295			no	-	-	-	-
+x5-c1x-4	4	FS	base	first	0	1.96	0.42	0.74	50564	69.01	8	0	2017558733			yes	25	0	0	-
+x5-c1x-4	4	FS	base	teardown	0	0	0	0	0	70.21	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-b3-4	4	FSW	base	setup	0	0.59	0.29	0.27	22824	70.21	0	0	4294967295			no	-	-	-	-
+x5-b3-4	4	FSW	base	first	0	11.86	6.18	2.29	308088	70.21	8	0	2017558733			yes	0	3	3	-
+x5-b3-4	4	FSW	base	teardown	0	0	0	0	0	72.21	0	0	4294967295			no	-	-	-	target_kb=38560 store_kb=4200
+x5-c1x-5	5	FS	base	storecopy	0	0.02	0.00	0.02	844	72.21	0	0	4294967295			no	-	-	-	-
+x5-c1x-5	5	FS	base	setup	0	0.28	0.23	0.20	6628	73.16	0	0	4294967295			no	-	-	-	-
+x5-c1x-5	5	FS	base	first	0	3.56	0.43	0.71	50360	73.16	8	0	2017558733			yes	25	0	0	-
+x5-c1x-5	5	FS	base	teardown	0	0	0	0	0	73.16	0	0	4294967295			no	-	-	-	target_kb=38564 store_kb=37640
+x5-b3-5	5	FSW	base	setup	0	0.62	0.31	0.26	22828	73.16	0	0	4294967295			no	-	-	-	-
+x5-b3-5	5	FSW	base	first	0	13.17	5.80	2.10	309076	74.35	8	0	2017558733			yes	0	3	3	-
+x5-b3-5	5	FSW	base	teardown	0	0	0	0	0	76.52	0	0	4294967295			no	-	-	-	target_kb=38560 store_kb=4200
+x5-c3-5	5	FSW	base	storecopy	0	0.02	0.00	0.02	852	76.52	0	0	4294967295			no	-	-	-	-
+x5-c3-5	5	FSW	base	setup	0	0.44	0.30	0.25	22908	76.52	0	0	4294967295			no	-	-	-	-
+x5-c3-5	5	FSW	base	first	0	0.52	0.17	0.27	38280	76.52	8	0	2017558733			yes	3	0	0	-
+x5-c3-5	5	FSW	base	teardown	0	0	0	0	0	76.52	0	0	4294967295			no	-	-	-	target_kb=38560 store_kb=37640

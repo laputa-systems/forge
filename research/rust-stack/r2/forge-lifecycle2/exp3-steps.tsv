@@ -1,0 +1,1153 @@
+tag	rep	arm	rev	step	rc	wall_s	user_s	sys_s	maxrss_kb	load1	tests_ok	tests_failed	test_sig	first_error	first_span	test_launched	units_hit	units_compiled	units_added	extra
+c-0-W-e2c	0	FSI	e2c	setup	0	0.48	0.25	0.17	6652	61.26	0	0	4294967295			no	-	-	-	-
+c-0-W-e1	0	FSI	e1	setup	0	0.51	0.24	0.18	6140	61.26	0	0	4294967295			no	-	-	-	-
+c-0-W-e2f	0	FSI	e2f	setup	0	0.58	0.24	0.18	6300	61.26	0	0	4294967295			no	-	-	-	-
+c-0-W-base	0	FSI	base	setup	0	0.61	0.25	0.17	6652	61.26	0	0	4294967295			no	-	-	-	-
+c-0-W-base	0	FSI	base	first	0	1.05	0.41	0.31	104868	61.26	8	0	2017558733			yes	25	0	0	-
+c-0-W-base	0	FSI	base	edit1	0	3.03	2.38	0.39	294160	61.26	8	0	2017558733			yes	0	1	0	-
+c-0-W-base	0	FSI	base	edit2	0	2.03	1.45	0.32	263832	60.44	8	0	2017558733			yes	0	1	0	-
+c-0-W-e1	0	FSI	e1	first	0	7.91	5.37	0.89	314384	61.26	8	0	2017558733			yes	24	1	1	-
+c-0-W-e2c	0	FSI	e2c	first	0	8.95	6.22	1.06	314300	61.26	8	0	2017558733			yes	23	2	2	-
+c-0-W-base	0	FSI	base	edit3	0	2.59	1.52	0.36	263504	60.44	8	0	2017558733			yes	0	1	0	-
+c-0-W-e2f	0	FSI	e2f	first	0	10.25	6.30	1.03	314316	61.26	8	0	2017558733			yes	23	2	2	-
+c-0-W-e1	0	FSI	e1	edit1	0	2.90	1.56	0.33	263116	60.44	8	0	2017558733			yes	0	1	0	-
+c-0-W-base	0	FSI	base	bad	101	1.76	1.19	0.23	244628	59.76	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-W-e2c	0	FSI	e2c	edit1	0	3.75	2.55	0.43	294220	59.76	8	0	2017558733			yes	0	1	0	-
+c-0-W-e1	0	FSI	e1	edit2	0	1.91	1.45	0.31	263800	59.76	8	0	2017558733			yes	0	1	0	-
+c-0-W-base	0	FSI	base	fix	0	2.07	1.43	0.32	243504	59.76	8	0	2017558733			yes	0	1	0	-
+c-0-W-base	0	FSI	base	teardown	0	0	0	0	0	59.76	0	0	4294967295			no	-	-	-	target_kb=66188 store_kb=121964
+c-0-W-e2f	0	FSI	e2f	edit1	0	3.37	2.40	0.41	293252	59.76	8	0	2017558733			yes	0	1	0	-
+c-0-W-e2c	0	FSI	e2c	edit2	0	2.07	1.44	0.33	265916	59.76	8	0	2017558733			yes	0	1	0	-
+c-0-W-e1	0	FSI	e1	edit3	0	2.04	1.43	0.32	263792	59.76	8	0	2017558733			yes	0	1	0	-
+c-0-W-e2f	0	FSI	e2f	edit2	0	1.94	1.44	0.32	263220	58.74	8	0	2017558733			yes	0	1	0	-
+c-0-W-e1	0	FSI	e1	bad	101	1.97	1.16	0.20	244856	58.74	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-W-e2c	0	FSI	e2c	edit3	0	2.11	1.51	0.31	263880	58.74	8	0	2017558733			yes	0	1	0	-
+c-0-W-e2f	0	FSI	e2f	edit3	0	2.21	1.44	0.32	265640	58.74	8	0	2017558733			yes	0	1	0	-
+c-0-W-e2c	0	FSI	e2c	bad	101	1.65	1.12	0.21	244976	58.74	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-W-e1	0	FSI	e1	fix	0	1.99	1.42	0.30	243252	58.74	8	0	2017558733			yes	0	1	0	-
+c-0-W-e1	0	FSI	e1	teardown	0	0	0	0	0	58.04	0	0	4294967295			no	-	-	-	target_kb=66076 store_kb=121964
+c-0-W-e2f	0	FSI	e2f	bad	101	1.39	1.12	0.23	244956	58.74	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-W-e2c	0	FSI	e2c	fix	0	1.82	1.34	0.30	243320	58.04	8	0	2017558733			yes	0	1	0	-
+c-0-W-e2c	0	FSI	e2c	teardown	0	0	0	0	0	58.04	0	0	4294967295			no	-	-	-	target_kb=69516 store_kb=121964
+c-0-W-e2f	0	FSI	e2f	fix	0	1.72	1.33	0.33	243464	58.04	8	0	2017558733			yes	0	1	0	-
+c-0-W-e2f	0	FSI	e2f	teardown	0	0	0	0	0	58.04	0	0	4294967295			no	-	-	-	target_kb=70360 store_kb=121964
+c-0-C-e1	0	FSI	e1	setup	0	0.41	0.23	0.19	6592	58.04	0	0	4294967295			no	-	-	-	-
+c-0-C-base	0	FSI	base	setup	0	0.52	0.25	0.19	6304	58.04	0	0	4294967295			no	-	-	-	-
+c-0-C-e2f	0	FSI	e2f	setup	0	0.52	0.24	0.20	6596	58.04	0	0	4294967295			no	-	-	-	-
+c-0-C-e2c	0	FSI	e2c	setup	0	0.53	0.24	0.18	6656	58.04	0	0	4294967295			no	-	-	-	-
+c-0-C-e1	0	FSI	e1	first	0	37.31	33.99	3.69	473260	58.04	8	0	2017558733			yes	10	15	15	-
+c-0-C-e1	0	FSI	e1	edit1	0	2.65	1.57	0.34	263588	60.28	8	0	2017558733			yes	0	1	0	-
+c-0-C-e2c	0	FSI	e2c	first	0	40.19	12.08	1.71	315500	58.04	8	0	2017558733			yes	19	6	6	-
+c-0-C-e2f	0	FSI	e2f	first	0	40.55	11.11	1.57	314292	58.04	8	0	2017558733			yes	18	7	7	-
+c-0-C-e1	0	FSI	e1	edit2	0	2.81	1.52	0.36	265384	60.28	8	0	2017558733			yes	0	1	0	-
+c-0-C-e2c	0	FSI	e2c	edit1	0	4.10	2.50	0.44	296208	60.28	8	0	2017558733			yes	0	1	0	-
+c-0-C-e2f	0	FSI	e2f	edit1	0	4.46	2.58	0.45	293884	60.28	8	0	2017558733			yes	0	1	0	-
+c-0-C-e1	0	FSI	e1	edit3	0	3.27	1.52	0.32	265420	60.50	8	0	2017558733			yes	0	1	0	-
+c-0-C-e2c	0	FSI	e2c	edit2	0	2.73	1.51	0.34	263092	60.50	8	0	2017558733			yes	0	1	0	-
+c-0-C-e2f	0	FSI	e2f	edit2	0	2.78	1.57	0.34	264372	60.50	8	0	2017558733			yes	0	1	0	-
+c-0-C-e1	0	FSI	e1	bad	101	2.40	1.26	0.22	244736	60.38	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-C-base	0	FSI	base	first	0	50.39	6.16	0.97	313344	58.04	8	0	2017558733			yes	23	2	2	-
+c-0-C-e2f	0	FSI	e2f	edit3	0	3.07	1.55	0.35	264364	60.38	8	0	2017558733			yes	0	1	0	-
+c-0-C-e2c	0	FSI	e2c	edit3	0	3.85	1.69	0.36	265468	60.38	8	0	2017558733			yes	0	1	0	-
+c-0-C-e1	0	FSI	e1	fix	0	3.66	1.50	0.35	245196	60.38	8	0	2017558733			yes	0	1	0	-
+c-0-C-e1	0	FSI	e1	teardown	0	0	0	0	0	60.27	0	0	4294967295			no	-	-	-	target_kb=70236 store_kb=121988
+c-0-C-e2c	0	FSI	e2c	bad	101	2.36	1.21	0.27	244760	60.27	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-C-e2f	0	FSI	e2f	bad	101	2.68	1.27	0.23	244884	60.27	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-C-e2c	0	FSI	e2c	fix	0	2.39	1.41	0.35	243376	60.27	8	0	2017558733			yes	0	1	0	-
+c-0-C-base	0	FSI	base	edit1	0	5.96	2.72	0.47	293216	60.38	8	0	2017558733			yes	0	1	0	-
+c-0-C-e2c	0	FSI	e2c	teardown	0	0	0	0	0	60.49	0	0	4294967295			no	-	-	-	target_kb=69540 store_kb=122012
+c-0-C-e2f	0	FSI	e2f	fix	0	2.74	1.47	0.30	243164	60.27	8	0	2017558733			yes	0	1	0	-
+c-0-C-e2f	0	FSI	e2f	teardown	0	0	0	0	0	60.49	0	0	4294967295			no	-	-	-	target_kb=73692 store_kb=122012
+c-0-C-base	0	FSI	base	edit2	0	2.65	1.55	0.35	264292	60.49	8	0	2017558733			yes	0	1	0	-
+c-0-C-base	0	FSI	base	edit3	0	2.20	1.57	0.33	263912	60.49	8	0	2017558733			yes	0	1	0	-
+c-0-C-base	0	FSI	base	bad	101	2.03	1.23	0.23	244340	60.05	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-C-base	0	FSI	base	fix	0	2.42	1.49	0.35	243240	60.05	8	0	2017558733			yes	0	1	0	-
+c-0-C-base	0	FSI	base	teardown	0	0	0	0	0	59.64	0	0	4294967295			no	-	-	-	target_kb=66212 store_kb=122020
+c-0-P-e1	0	FP	e1	setup	0	0.85	0.25	0.19	6112	59.64	0	0	4294967295			no	-	-	-	-
+c-0-P-e2c	0	FP	e2c	setup	0	0.88	0.25	0.20	6048	59.64	0	0	4294967295			no	-	-	-	-
+c-0-P-base	0	FP	base	setup	0	0.88	0.26	0.17	6656	59.64	0	0	4294967295			no	-	-	-	-
+c-0-P-e2f	0	FP	e2f	setup	0	1.01	0.26	0.19	6560	59.64	0	0	4294967295			no	-	-	-	-
+c-0-P-base	0	FP	base	first	0	49.03	46.04	5.16	471092	59.64	8	0	2017558733			yes	-	-	-	-
+c-0-P-e2f	0	FP	e2f	first	0	50.67	45.55	4.93	472552	59.64	8	0	2017558733			yes	-	-	-	-
+c-0-P-e1	0	FP	e1	first	0	52.36	45.94	4.97	471468	59.64	8	0	2017558733			yes	-	-	-	-
+c-0-P-base	0	FP	base	edit1	0	4.07	2.69	0.39	295676	84.00	8	0	2017558733			yes	-	-	-	-
+c-0-P-e2f	0	FP	e2f	edit1	0	3.47	2.54	0.42	294588	84.00	8	0	2017558733			yes	-	-	-	-
+c-0-P-e1	0	FP	e1	edit1	0	2.04	1.51	0.32	264004	84.00	8	0	2017558733			yes	-	-	-	-
+c-0-P-base	0	FP	base	edit2	0	1.96	1.44	0.35	266132	84.00	8	0	2017558733			yes	-	-	-	-
+c-0-P-e1	0	FP	e1	edit2	0	2.12	1.57	0.32	263828	85.85	8	0	2017558733			yes	-	-	-	-
+c-0-P-e2f	0	FP	e2f	edit2	0	2.59	1.56	0.31	266012	85.85	8	0	2017558733			yes	-	-	-	-
+c-0-P-e2c	0	FP	e2c	first	0	57.35	45.44	4.99	471864	59.64	8	0	2017558733			yes	-	-	-	-
+c-0-P-base	0	FP	base	edit3	0	3.09	1.53	0.33	265376	85.85	8	0	2017558733			yes	-	-	-	-
+c-0-P-e1	0	FP	e1	edit3	0	2.11	1.42	0.36	265852	85.85	8	0	2017558733			yes	-	-	-	-
+c-0-P-e2f	0	FP	e2f	edit3	0	2.04	1.46	0.32	265988	85.85	8	0	2017558733			yes	-	-	-	-
+c-0-P-base	0	FP	base	bad	101	1.63	1.20	0.25	246772	86.90	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-P-e2c	0	FP	e2c	edit1	0	3.54	2.37	0.40	294528	85.85	8	0	2017558733			yes	-	-	-	-
+c-0-P-e1	0	FP	e1	bad	101	2.57	1.28	0.25	246956	86.90	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-P-e2f	0	FP	e2f	bad	101	2.29	1.18	0.24	246968	86.90	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-P-base	0	FP	base	fix	0	3.09	1.49	0.32	244772	86.90	8	0	2017558733			yes	-	-	-	-
+c-0-P-e2f	0	FP	e2f	fix	0	2.00	1.40	0.31	245012	86.90	8	0	2017558733			yes	-	-	-	-
+c-0-P-e2c	0	FP	e2c	edit2	0	2.53	1.60	0.39	264288	86.90	8	0	2017558733			yes	-	-	-	-
+c-0-P-e1	0	FP	e1	fix	0	2.04	1.41	0.30	245188	86.90	8	0	2017558733			yes	-	-	-	-
+c-0-P-base	0	FP	base	teardown	0	0	0	0	0	88.11	0	0	4294967295			no	-	-	-	target_kb=73288 store_kb=0
+c-0-P-e2f	0	FP	e2f	teardown	0	0	0	0	0	88.11	0	0	4294967295			no	-	-	-	target_kb=73296 store_kb=0
+c-0-P-e1	0	FP	e1	teardown	0	0	0	0	0	88.11	0	0	4294967295			no	-	-	-	target_kb=73172 store_kb=0
+c-0-P-e2c	0	FP	e2c	edit3	0	1.90	1.50	0.32	264588	88.11	8	0	2017558733			yes	-	-	-	-
+c-0-P-e2c	0	FP	e2c	bad	101	1.44	1.17	0.22	244964	88.11	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-0-P-e2c	0	FP	e2c	fix	0	1.92	1.46	0.35	244924	88.11	8	0	2017558733			yes	-	-	-	-
+c-0-P-e2c	0	FP	e2c	teardown	0	0	0	0	0	89.22	0	0	4294967295			no	-	-	-	target_kb=73300 store_kb=0
+c-1-C-e2c	1	FSI	e2c	setup	0	0.73	0.24	0.21	6668	89.22	0	0	4294967295			no	-	-	-	-
+c-1-C-e1	1	FSI	e1	setup	0	0.89	0.25	0.20	6668	89.22	0	0	4294967295			no	-	-	-	-
+c-1-C-base	1	FSI	base	setup	0	0.92	0.25	0.22	6668	89.22	0	0	4294967295			no	-	-	-	-
+c-1-C-e2f	1	FSI	e2f	setup	0	0.94	0.27	0.21	6668	89.22	0	0	4294967295			no	-	-	-	-
+c-1-C-base	1	FSI	base	first	0	33.94	12.21	1.75	312488	89.22	8	0	2017558733			yes	18	7	7	-
+c-1-C-e2f	1	FSI	e2f	first	0	34.11	9.46	1.40	314172	89.22	8	0	2017558733			yes	21	4	4	-
+c-1-C-e2c	1	FSI	e2c	first	0	35.11	22.12	2.88	375488	89.22	8	0	2017558733			yes	12	13	13	-
+c-1-C-base	1	FSI	base	edit1	0	4.12	2.52	0.42	296156	89.48	8	0	2017558733			yes	0	1	0	-
+c-1-C-e2f	1	FSI	e2f	edit1	0	4.27	2.46	0.42	295684	89.48	8	0	2017558733			yes	0	1	0	-
+c-1-C-e2c	1	FSI	e2c	edit1	0	3.58	2.53	0.44	295992	89.48	8	0	2017558733			yes	0	1	0	-
+c-1-C-base	1	FSI	base	edit2	0	2.69	1.52	0.32	263244	88.80	8	0	2017558733			yes	0	1	0	-
+c-1-C-e2f	1	FSI	e2f	edit2	0	2.61	1.56	0.35	263576	88.80	8	0	2017558733			yes	0	1	0	-
+c-1-C-e2c	1	FSI	e2c	edit2	0	2.60	1.53	0.35	264080	88.80	8	0	2017558733			yes	0	1	0	-
+c-1-C-e1	1	FSI	e1	first	0	42.61	20.41	2.23	480072	89.22	8	0	2017558733			yes	19	6	6	-
+c-1-C-base	1	FSI	base	edit3	0	2.13	1.46	0.31	265676	88.80	8	0	2017558733			yes	0	1	0	-
+c-1-C-e2c	1	FSI	e2c	edit3	0	2.11	1.45	0.31	265104	88.80	8	0	2017558733			yes	0	1	0	-
+c-1-C-e2f	1	FSI	e2f	edit3	0	2.29	1.53	0.37	263780	88.80	8	0	2017558733			yes	0	1	0	-
+c-1-C-base	1	FSI	base	bad	101	1.45	1.09	0.20	244848	85.05	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-C-e1	1	FSI	e1	edit1	0	2.16	1.41	0.33	265292	88.80	8	0	2017558733			yes	0	1	0	-
+c-1-C-e2c	1	FSI	e2c	bad	101	1.72	1.14	0.21	246784	85.05	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-C-e2f	1	FSI	e2f	bad	101	1.78	1.12	0.21	246404	85.05	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-C-base	1	FSI	base	fix	0	2.81	1.34	0.33	243108	85.05	8	0	2017558733			yes	0	1	0	-
+c-1-C-base	1	FSI	base	teardown	0	0	0	0	0	82.40	0	0	4294967295			no	-	-	-	target_kb=73692 store_kb=122020
+c-1-C-e1	1	FSI	e1	edit2	0	3.17	1.51	0.32	265356	85.05	8	0	2017558733			yes	0	1	0	-
+c-1-C-e2f	1	FSI	e2f	fix	0	2.67	1.40	0.30	245644	85.05	8	0	2017558733			yes	0	1	0	-
+c-1-C-e2f	1	FSI	e2f	teardown	0	0	0	0	0	82.40	0	0	4294967295			no	-	-	-	target_kb=70384 store_kb=122020
+c-1-C-e2c	1	FSI	e2c	fix	0	3.71	1.45	0.34	244552	85.05	8	0	2017558733			yes	0	1	0	-
+c-1-C-e2c	1	FSI	e2c	teardown	0	0	0	0	0	82.40	0	0	4294967295			no	-	-	-	target_kb=69548 store_kb=122024
+c-1-C-e1	1	FSI	e1	edit3	0	2.31	1.54	0.33	263524	82.40	8	0	2017558733			yes	0	1	0	-
+c-1-C-e1	1	FSI	e1	bad	101	1.55	1.21	0.23	244572	82.40	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-C-e1	1	FSI	e1	fix	0	2.20	1.47	0.33	245112	82.40	8	0	2017558733			yes	0	1	0	-
+c-1-C-e1	1	FSI	e1	teardown	0	0	0	0	0	82.05	0	0	4294967295			no	-	-	-	target_kb=66096 store_kb=122024
+c-1-P-e2c	1	FP	e2c	setup	0	0.74	0.25	0.21	6304	82.05	0	0	4294967295			no	-	-	-	-
+c-1-P-e1	1	FP	e1	setup	0	0.89	0.26	0.20	6304	82.05	0	0	4294967295			no	-	-	-	-
+c-1-P-base	1	FP	base	setup	0	1.12	0.25	0.20	6304	82.05	0	0	4294967295			no	-	-	-	-
+c-1-P-e2f	1	FP	e2f	setup	0	1.29	0.26	0.21	6304	82.05	0	0	4294967295			no	-	-	-	-
+c-1-P-e2c	1	FP	e2c	first	0	64.57	46.22	4.86	476176	82.05	8	0	2017558733			yes	-	-	-	-
+c-1-P-base	1	FP	base	first	0	65.15	46.95	5.08	474912	82.05	8	0	2017558733			yes	-	-	-	-
+c-1-P-e1	1	FP	e1	first	0	65.59	47.75	4.97	473580	82.05	8	0	2017558733			yes	-	-	-	-
+c-1-P-e2f	1	FP	e2f	first	0	65.40	46.90	5.01	471508	82.05	8	0	2017558733			yes	-	-	-	-
+c-1-P-e1	1	FP	e1	edit1	0	2.70	1.56	0.36	263408	83.48	8	0	2017558733			yes	-	-	-	-
+c-1-P-e2f	1	FP	e2f	edit1	0	3.33	2.43	0.40	293912	83.48	8	0	2017558733			yes	-	-	-	-
+c-1-P-e2c	1	FP	e2c	edit1	0	5.36	2.59	0.42	295696	83.48	8	0	2017558733			yes	-	-	-	-
+c-1-P-base	1	FP	base	edit1	0	5.21	2.64	0.43	295664	83.48	8	0	2017558733			yes	-	-	-	-
+c-1-P-e1	1	FP	e1	edit2	0	2.46	1.49	0.32	265680	83.04	8	0	2017558733			yes	-	-	-	-
+c-1-P-e2f	1	FP	e2f	edit2	0	4.36	1.70	0.37	266064	83.04	8	0	2017558733			yes	-	-	-	-
+c-1-P-e2c	1	FP	e2c	edit2	0	4.54	1.67	0.35	267944	83.04	8	0	2017558733			yes	-	-	-	-
+c-1-P-base	1	FP	base	edit2	0	4.20	1.68	0.38	266100	83.04	8	0	2017558733			yes	-	-	-	-
+c-1-P-e1	1	FP	e1	edit3	0	5.46	1.69	0.36	264684	83.04	8	0	2017558733			yes	-	-	-	-
+c-1-P-e2f	1	FP	e2f	edit3	0	2.97	1.51	0.31	266088	82.16	8	0	2017558733			yes	-	-	-	-
+c-1-P-base	1	FP	base	edit3	0	2.42	1.50	0.32	266040	82.16	8	0	2017558733			yes	-	-	-	-
+c-1-P-e2c	1	FP	e2c	edit3	0	3.04	1.66	0.37	265420	82.16	8	0	2017558733			yes	-	-	-	-
+c-1-P-e2f	1	FP	e2f	bad	101	1.86	1.24	0.25	244872	82.47	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-P-e1	1	FP	e1	bad	101	2.58	1.30	0.22	244752	82.47	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-P-e2c	1	FP	e2c	bad	101	2.53	1.24	0.22	246576	82.47	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-P-base	1	FP	base	bad	101	3.31	1.32	0.21	245004	82.47	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-P-e2f	1	FP	e2f	fix	0	2.38	1.46	0.33	245296	82.47	8	0	2017558733			yes	-	-	-	-
+c-1-P-e2f	1	FP	e2f	teardown	0	0	0	0	0	82.47	0	0	4294967295			no	-	-	-	target_kb=73292 store_kb=0
+c-1-P-e1	1	FP	e1	fix	0	2.97	1.50	0.31	244860	82.47	8	0	2017558733			yes	-	-	-	-
+c-1-P-e1	1	FP	e1	teardown	0	0	0	0	0	81.79	0	0	4294967295			no	-	-	-	target_kb=73180 store_kb=0
+c-1-P-e2c	1	FP	e2c	fix	0	2.25	1.41	0.31	245028	82.47	8	0	2017558733			yes	-	-	-	-
+c-1-P-e2c	1	FP	e2c	teardown	0	0	0	0	0	81.79	0	0	4294967295			no	-	-	-	target_kb=73300 store_kb=0
+c-1-P-base	1	FP	base	fix	0	2.05	1.47	0.29	245108	82.47	8	0	2017558733			yes	-	-	-	-
+c-1-P-base	1	FP	base	teardown	0	0	0	0	0	81.79	0	0	4294967295			no	-	-	-	target_kb=73284 store_kb=0
+c-1-W-e2f	1	FSI	e2f	setup	0	0.62	0.25	0.19	6304	81.79	0	0	4294967295			no	-	-	-	-
+c-1-W-base	1	FSI	base	setup	0	0.71	0.24	0.21	6668	81.79	0	0	4294967295			no	-	-	-	-
+c-1-W-e2c	1	FSI	e2c	setup	0	0.67	0.24	0.19	6304	81.79	0	0	4294967295			no	-	-	-	-
+c-1-W-e1	1	FSI	e1	setup	0	0.78	0.25	0.21	6668	81.79	0	0	4294967295			no	-	-	-	-
+c-1-W-base	1	FSI	base	first	0	1.04	0.33	0.24	50376	81.79	8	0	2017558733			yes	25	0	0	-
+c-1-W-base	1	FSI	base	edit1	0	4.08	2.66	0.45	296780	81.79	8	0	2017558733			yes	0	1	0	-
+c-1-W-base	1	FSI	base	edit2	0	2.05	1.51	0.37	266088	81.32	8	0	2017558733			yes	0	1	0	-
+c-1-W-e1	1	FSI	e1	first	0	10.44	6.03	0.84	318068	81.79	8	0	2017558733			yes	24	1	1	-
+c-1-W-base	1	FSI	base	edit3	0	3.26	1.61	0.36	266184	81.54	8	0	2017558733			yes	0	1	0	-
+c-1-W-e2f	1	FSI	e2f	first	0	12.06	7.03	0.97	314716	81.79	8	0	2017558733			yes	23	2	2	-
+c-1-W-base	1	FSI	base	bad	101	1.79	1.23	0.23	246240	81.54	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-W-e1	1	FSI	e1	edit1	0	2.87	1.50	0.31	266200	81.54	8	0	2017558733			yes	0	1	0	-
+c-1-W-e2c	1	FSI	e2c	first	0	13.53	6.75	1.00	315108	81.79	8	0	2017558733			yes	23	2	2	-
+c-1-W-base	1	FSI	base	fix	0	2.25	1.38	0.32	245788	81.17	8	0	2017558733			yes	0	1	0	-
+c-1-W-base	1	FSI	base	teardown	0	0	0	0	0	81.17	0	0	4294967295			no	-	-	-	target_kb=66216 store_kb=122020
+c-1-W-e2f	1	FSI	e2f	edit1	0	3.31	2.56	0.41	295972	81.54	8	0	2017558733			yes	0	1	0	-
+c-1-W-e1	1	FSI	e1	edit2	0	3.08	1.52	0.36	264888	81.17	8	0	2017558733			yes	0	1	0	-
+c-1-W-e2f	1	FSI	e2f	edit2	0	2.57	1.56	0.35	266060	81.17	8	0	2017558733			yes	0	1	0	-
+c-1-W-e2c	1	FSI	e2c	edit1	0	4.66	2.70	0.42	295912	81.17	8	0	2017558733			yes	0	1	0	-
+c-1-W-e1	1	FSI	e1	edit3	0	2.42	1.54	0.33	263604	81.17	8	0	2017558733			yes	0	1	0	-
+c-1-W-e2f	1	FSI	e2f	edit3	0	2.67	1.55	0.35	266028	81.00	8	0	2017558733			yes	0	1	0	-
+c-1-W-e1	1	FSI	e1	bad	101	1.60	1.14	0.20	244788	81.00	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-W-e2c	1	FSI	e2c	edit2	0	3.40	1.58	0.36	265896	81.00	8	0	2017558733			yes	0	1	0	-
+c-1-W-e2f	1	FSI	e2f	bad	101	1.90	1.20	0.22	244684	81.00	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-W-e1	1	FSI	e1	fix	0	2.40	1.47	0.30	245224	81.00	8	0	2017558733			yes	0	1	0	-
+c-1-W-e1	1	FSI	e1	teardown	0	0	0	0	0	80.76	0	0	4294967295			no	-	-	-	target_kb=66108 store_kb=122020
+c-1-W-e2c	1	FSI	e2c	edit3	0	1.94	1.46	0.34	263668	81.00	8	0	2017558733			yes	0	1	0	-
+c-1-W-e2f	1	FSI	e2f	fix	0	2.01	1.44	0.32	243396	80.76	8	0	2017558733			yes	0	1	0	-
+c-1-W-e2f	1	FSI	e2f	teardown	0	0	0	0	0	80.76	0	0	4294967295			no	-	-	-	target_kb=70380 store_kb=122020
+c-1-W-e2c	1	FSI	e2c	bad	101	1.46	1.17	0.20	246912	80.76	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-1-W-e2c	1	FSI	e2c	fix	0	1.78	1.41	0.29	245588	80.76	8	0	2017558733			yes	0	1	0	-
+c-1-W-e2c	1	FSI	e2c	teardown	0	0	0	0	0	80.76	0	0	4294967295			no	-	-	-	target_kb=69536 store_kb=122036
+c-2-P-e2f	2	FP	e2f	setup	0	0.64	0.25	0.20	6604	81.66	0	0	4294967295			no	-	-	-	-
+c-2-P-e2c	2	FP	e2c	setup	0	0.69	0.25	0.19	6540	81.66	0	0	4294967295			no	-	-	-	-
+c-2-P-base	2	FP	base	setup	0	0.69	0.25	0.18	6668	81.66	0	0	4294967295			no	-	-	-	-
+c-2-P-e1	2	FP	e1	setup	0	0.69	0.24	0.20	6304	81.66	0	0	4294967295			no	-	-	-	-
+c-2-P-base	2	FP	base	first	0	45.75	44.34	4.73	473920	81.66	8	0	2017558733			yes	-	-	-	-
+c-2-P-e2f	2	FP	e2f	first	0	45.96	43.48	4.56	475076	81.66	8	0	2017558733			yes	-	-	-	-
+c-2-P-e2c	2	FP	e2c	first	0	47.19	44.09	4.69	471024	81.66	8	0	2017558733			yes	-	-	-	-
+c-2-P-base	2	FP	base	edit1	0	4.48	2.55	0.42	295544	72.43	8	0	2017558733			yes	-	-	-	-
+c-2-P-e2f	2	FP	e2f	edit1	0	4.90	2.57	0.44	296212	72.43	8	0	2017558733			yes	-	-	-	-
+c-2-P-e2c	2	FP	e2c	edit1	0	4.69	2.68	0.39	295468	72.43	8	0	2017558733			yes	-	-	-	-
+c-2-P-base	2	FP	base	edit2	0	3.50	1.63	0.33	265848	73.52	8	0	2017558733			yes	-	-	-	-
+c-2-P-e1	2	FP	e1	first	0	53.97	44.29	4.69	472436	81.66	8	0	2017558733			yes	-	-	-	-
+c-2-P-e2f	2	FP	e2f	edit2	0	3.07	1.56	0.31	266404	73.52	8	0	2017558733			yes	-	-	-	-
+c-2-P-e2c	2	FP	e2c	edit2	0	2.48	1.58	0.31	266256	73.52	8	0	2017558733			yes	-	-	-	-
+c-2-P-base	2	FP	base	edit3	0	2.11	1.50	0.30	265220	74.20	8	0	2017558733			yes	-	-	-	-
+c-2-P-e1	2	FP	e1	edit1	0	2.20	1.43	0.32	265988	74.20	8	0	2017558733			yes	-	-	-	-
+c-2-P-e2f	2	FP	e2f	edit3	0	2.23	1.53	0.32	265740	74.20	8	0	2017558733			yes	-	-	-	-
+c-2-P-e2c	2	FP	e2c	edit3	0	2.25	1.52	0.29	266236	74.20	8	0	2017558733			yes	-	-	-	-
+c-2-P-base	2	FP	base	bad	101	1.71	1.16	0.21	246904	74.20	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-P-e1	2	FP	e1	edit2	0	2.14	1.45	0.31	265512	74.20	8	0	2017558733			yes	-	-	-	-
+c-2-P-e2f	2	FP	e2f	bad	101	2.17	1.12	0.18	247004	74.20	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-P-e2c	2	FP	e2c	bad	101	1.78	1.10	0.22	244476	74.20	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-P-base	2	FP	base	fix	0	2.03	1.36	0.31	244948	74.20	8	0	2017558733			yes	-	-	-	-
+c-2-P-base	2	FP	base	teardown	0	0	0	0	0	74.10	0	0	4294967295			no	-	-	-	target_kb=73284 store_kb=0
+c-2-P-e2c	2	FP	e2c	fix	0	1.65	1.32	0.28	243640	74.20	8	0	2017558733			yes	-	-	-	-
+c-2-P-e2f	2	FP	e2f	fix	0	1.87	1.32	0.30	245464	74.20	8	0	2017558733			yes	-	-	-	-
+c-2-P-e1	2	FP	e1	edit3	0	2.02	1.43	0.28	265892	74.20	8	0	2017558733			yes	-	-	-	-
+c-2-P-e2c	2	FP	e2c	teardown	0	0	0	0	0	74.10	0	0	4294967295			no	-	-	-	target_kb=73300 store_kb=0
+c-2-P-e2f	2	FP	e2f	teardown	0	0	0	0	0	74.10	0	0	4294967295			no	-	-	-	target_kb=73312 store_kb=0
+c-2-P-e1	2	FP	e1	bad	101	1.34	1.11	0.20	247008	74.10	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-P-e1	2	FP	e1	fix	0	1.66	1.32	0.30	245436	74.10	8	0	2017558733			yes	-	-	-	-
+c-2-P-e1	2	FP	e1	teardown	0	0	0	0	0	74.10	0	0	4294967295			no	-	-	-	target_kb=73160 store_kb=0
+c-2-W-base	2	FSI	base	setup	0	0.54	0.24	0.18	6608	74.73	0	0	4294967295			no	-	-	-	-
+c-2-W-e2c	2	FSI	e2c	setup	0	0.55	0.24	0.19	6304	74.73	0	0	4294967295			no	-	-	-	-
+c-2-W-e1	2	FSI	e1	setup	0	0.58	0.23	0.21	6668	74.73	0	0	4294967295			no	-	-	-	-
+c-2-W-e2f	2	FSI	e2f	setup	0	0.59	0.25	0.18	6668	74.73	0	0	4294967295			no	-	-	-	-
+c-2-W-base	2	FSI	base	first	0	1.22	0.31	0.27	48176	74.73	8	0	2017558733			yes	25	0	0	-
+c-2-W-base	2	FSI	base	edit1	0	4.12	2.54	0.42	294748	74.73	8	0	2017558733			yes	0	1	0	-
+c-2-W-base	2	FSI	base	edit2	0	1.99	1.48	0.32	264044	75.40	8	0	2017558733			yes	0	1	0	-
+c-2-W-e1	2	FSI	e1	first	0	8.41	5.69	0.79	314504	74.73	8	0	2017558733			yes	24	1	1	-
+c-2-W-e2c	2	FSI	e2c	first	0	9.01	6.14	0.93	316536	74.73	8	0	2017558733			yes	23	2	2	-
+c-2-W-e2f	2	FSI	e2f	first	0	9.14	6.18	0.90	315596	74.73	8	0	2017558733			yes	23	2	2	-
+c-2-W-base	2	FSI	base	edit3	0	2.33	1.51	0.34	266000	75.40	8	0	2017558733			yes	0	1	0	-
+c-2-W-e1	2	FSI	e1	edit1	0	2.25	1.47	0.31	265608	75.40	8	0	2017558733			yes	0	1	0	-
+c-2-W-base	2	FSI	base	bad	101	1.70	1.18	0.21	246768	75.60	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-W-e2c	2	FSI	e2c	edit1	0	3.35	2.46	0.38	294348	75.40	8	0	2017558733			yes	0	1	0	-
+c-2-W-e1	2	FSI	e1	edit2	0	1.85	1.41	0.34	263240	75.60	8	0	2017558733			yes	0	1	0	-
+c-2-W-e2f	2	FSI	e2f	edit1	0	3.69	2.40	0.42	296080	75.60	8	0	2017558733			yes	0	1	0	-
+c-2-W-base	2	FSI	base	fix	0	1.94	1.41	0.32	245404	75.60	8	0	2017558733			yes	0	1	0	-
+c-2-W-base	2	FSI	base	teardown	0	0	0	0	0	75.60	0	0	4294967295			no	-	-	-	target_kb=66228 store_kb=122028
+c-2-W-e2c	2	FSI	e2c	edit2	0	2.04	1.47	0.34	265676	75.60	8	0	2017558733			yes	0	1	0	-
+c-2-W-e1	2	FSI	e1	edit3	0	2.07	1.42	0.34	265124	75.60	8	0	2017558733			yes	0	1	0	-
+c-2-W-e2f	2	FSI	e2f	edit2	0	1.90	1.44	0.33	263832	75.60	8	0	2017558733			yes	0	1	0	-
+c-2-W-e1	2	FSI	e1	bad	101	1.47	1.15	0.22	244832	75.08	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-W-e2c	2	FSI	e2c	edit3	0	2.08	1.52	0.33	266004	75.08	8	0	2017558733			yes	0	1	0	-
+c-2-W-e2f	2	FSI	e2f	edit3	0	2.11	1.59	0.37	263580	75.08	8	0	2017558733			yes	0	1	0	-
+c-2-W-e1	2	FSI	e1	fix	0	1.91	1.40	0.32	244972	75.08	8	0	2017558733			yes	0	1	0	-
+c-2-W-e2c	2	FSI	e2c	bad	101	1.45	1.12	0.21	246896	75.08	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-W-e1	2	FSI	e1	teardown	0	0	0	0	0	75.08	0	0	4294967295			no	-	-	-	target_kb=66100 store_kb=122028
+c-2-W-e2f	2	FSI	e2f	bad	101	1.64	1.21	0.21	246808	75.08	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-W-e2c	2	FSI	e2c	fix	0	1.90	1.42	0.33	245320	75.08	8	0	2017558733			yes	0	1	0	-
+c-2-W-e2c	2	FSI	e2c	teardown	0	0	0	0	0	75.15	0	0	4294967295			no	-	-	-	target_kb=69552 store_kb=122028
+c-2-W-e2f	2	FSI	e2f	fix	0	1.80	1.42	0.31	245044	75.08	8	0	2017558733			yes	0	1	0	-
+c-2-W-e2f	2	FSI	e2f	teardown	0	0	0	0	0	75.15	0	0	4294967295			no	-	-	-	target_kb=70376 store_kb=122028
+c-2-C-e2f	2	FSI	e2f	setup	0	0.51	0.24	0.19	6304	75.15	0	0	4294967295			no	-	-	-	-
+c-2-C-e1	2	FSI	e1	setup	0	0.57	0.25	0.17	6304	75.15	0	0	4294967295			no	-	-	-	-
+c-2-C-e2c	2	FSI	e2c	setup	0	0.62	0.24	0.18	6304	75.15	0	0	4294967295			no	-	-	-	-
+c-2-C-base	2	FSI	base	setup	0	0.63	0.25	0.19	6304	75.15	0	0	4294967295			no	-	-	-	-
+c-2-C-e2f	2	FSI	e2f	first	0	28.35	6.18	1.01	316616	75.15	8	0	2017558733			yes	21	4	4	-
+c-2-C-base	2	FSI	base	first	0	28.35	23.62	2.70	377468	75.15	8	0	2017558733			yes	15	10	10	-
+c-2-C-e2c	2	FSI	e2c	first	0	28.55	24.80	2.70	476708	75.15	8	0	2017558733			yes	14	11	11	-
+c-2-C-e2f	2	FSI	e2f	edit1	0	3.38	2.45	0.42	296800	80.01	8	0	2017558733			yes	0	1	0	-
+c-2-C-base	2	FSI	base	edit1	0	3.75	2.52	0.43	294008	80.01	8	0	2017558733			yes	0	1	0	-
+c-2-C-e2c	2	FSI	e2c	edit1	0	4.46	2.48	0.38	294124	80.01	8	0	2017558733			yes	0	1	0	-
+c-2-C-e2f	2	FSI	e2f	edit2	0	2.68	1.48	0.33	265736	80.01	8	0	2017558733			yes	0	1	0	-
+c-2-C-base	2	FSI	base	edit2	0	2.67	1.47	0.33	265548	81.05	8	0	2017558733			yes	0	1	0	-
+c-2-C-e2c	2	FSI	e2c	edit2	0	1.95	1.38	0.30	264044	81.05	8	0	2017558733			yes	0	1	0	-
+c-2-C-e1	2	FSI	e1	first	0	36.10	6.78	1.06	314420	75.15	8	0	2017558733			yes	20	5	5	-
+c-2-C-e2f	2	FSI	e2f	edit3	0	2.02	1.46	0.30	266088	81.05	8	0	2017558733			yes	0	1	0	-
+c-2-C-e2c	2	FSI	e2c	edit3	0	1.93	1.39	0.32	265916	81.05	8	0	2017558733			yes	0	1	0	-
+c-2-C-base	2	FSI	base	edit3	0	2.08	1.36	0.32	266068	81.05	8	0	2017558733			yes	0	1	0	-
+c-2-C-e1	2	FSI	e1	edit1	0	1.97	1.40	0.32	267724	81.05	8	0	2017558733			yes	0	1	0	-
+c-2-C-e2f	2	FSI	e2f	bad	101	1.40	1.09	0.19	246808	81.05	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-C-base	2	FSI	base	bad	101	1.50	1.08	0.22	246920	81.20	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-C-e2c	2	FSI	e2c	bad	101	1.58	1.19	0.21	246724	81.20	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-C-e2f	2	FSI	e2f	fix	0	2.00	1.35	0.32	245448	81.20	8	0	2017558733			yes	0	1	0	-
+c-2-C-e2f	2	FSI	e2f	teardown	0	0	0	0	0	81.20	0	0	4294967295			no	-	-	-	target_kb=70360 store_kb=121984
+c-2-C-e1	2	FSI	e1	edit2	0	2.26	1.49	0.30	264516	81.20	8	0	2017558733			yes	0	1	0	-
+c-2-C-base	2	FSI	base	fix	0	1.90	1.36	0.31	244736	81.20	8	0	2017558733			yes	0	1	0	-
+c-2-C-e2c	2	FSI	e2c	fix	0	1.85	1.39	0.31	245368	81.20	8	0	2017558733			yes	0	1	0	-
+c-2-C-base	2	FSI	base	teardown	0	0	0	0	0	81.20	0	0	4294967295			no	-	-	-	target_kb=73668 store_kb=121984
+c-2-C-e2c	2	FSI	e2c	teardown	0	0	0	0	0	81.20	0	0	4294967295			no	-	-	-	target_kb=69524 store_kb=121984
+c-2-C-e1	2	FSI	e1	edit3	0	1.75	1.42	0.31	265744	81.20	8	0	2017558733			yes	0	1	0	-
+c-2-C-e1	2	FSI	e1	bad	101	1.42	1.17	0.22	246784	80.71	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-2-C-e1	2	FSI	e1	fix	0	1.64	1.30	0.29	243712	80.71	8	0	2017558733			yes	0	1	0	-
+c-2-C-e1	2	FSI	e1	teardown	0	0	0	0	0	80.71	0	0	4294967295			no	-	-	-	target_kb=66080 store_kb=121984
+c-3-P-e2c	3	FP	e2c	setup	0	0.40	0.23	0.19	6304	80.71	0	0	4294967295			no	-	-	-	-
+c-3-P-base	3	FP	base	setup	0	0.43	0.23	0.19	6604	80.71	0	0	4294967295			no	-	-	-	-
+c-3-P-e2f	3	FP	e2f	setup	0	0.49	0.24	0.17	6668	80.71	0	0	4294967295			no	-	-	-	-
+c-3-P-e1	3	FP	e1	setup	0	0.50	0.23	0.18	6304	80.71	0	0	4294967295			no	-	-	-	-
+c-3-P-e2c	3	FP	e2c	first	0	39.15	42.14	4.51	471924	80.71	8	0	2017558733			yes	-	-	-	-
+c-3-P-e1	3	FP	e1	first	0	42.86	42.44	4.62	472220	80.71	8	0	2017558733			yes	-	-	-	-
+c-3-P-e2c	3	FP	e2c	edit1	0	4.08	2.56	0.41	296236	83.00	8	0	2017558733			yes	-	-	-	-
+c-3-P-e1	3	FP	e1	edit1	0	2.27	1.56	0.34	263720	83.16	8	0	2017558733			yes	-	-	-	-
+c-3-P-e2c	3	FP	e2c	edit2	0	2.16	1.57	0.33	266492	83.16	8	0	2017558733			yes	-	-	-	-
+c-3-P-base	3	FP	base	first	0	46.20	43.43	4.67	470088	80.71	8	0	2017558733			yes	-	-	-	-
+c-3-P-e1	3	FP	e1	edit2	0	2.01	1.50	0.33	263796	83.16	8	0	2017558733			yes	-	-	-	-
+c-3-P-e2c	3	FP	e2c	edit3	0	1.96	1.45	0.30	264296	83.16	8	0	2017558733			yes	-	-	-	-
+c-3-P-e2f	3	FP	e2f	first	0	48.97	44.14	4.66	474904	80.71	8	0	2017558733			yes	-	-	-	-
+c-3-P-e2c	3	FP	e2c	bad	101	1.84	1.12	0.23	246984	85.23	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-P-e1	3	FP	e1	edit3	0	2.83	1.57	0.34	263660	85.23	8	0	2017558733			yes	-	-	-	-
+c-3-P-base	3	FP	base	edit1	0	4.48	2.58	0.44	296088	85.23	8	0	2017558733			yes	-	-	-	-
+c-3-P-e1	3	FP	e1	bad	101	1.50	1.18	0.21	244848	85.23	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-P-e2c	3	FP	e2c	fix	0	2.83	1.47	0.34	243480	85.23	8	0	2017558733			yes	-	-	-	-
+c-3-P-e2c	3	FP	e2c	teardown	0	0	0	0	0	84.89	0	0	4294967295			no	-	-	-	target_kb=73268 store_kb=0
+c-3-P-e2f	3	FP	e2f	edit1	0	3.70	2.52	0.42	296132	85.23	8	0	2017558733			yes	-	-	-	-
+c-3-P-base	3	FP	base	edit2	0	2.44	1.51	0.36	265968	85.23	8	0	2017558733			yes	-	-	-	-
+c-3-P-e1	3	FP	e1	fix	0	2.05	1.41	0.31	245180	84.89	8	0	2017558733			yes	-	-	-	-
+c-3-P-e1	3	FP	e1	teardown	0	0	0	0	0	84.89	0	0	4294967295			no	-	-	-	target_kb=73140 store_kb=0
+c-3-P-e2f	3	FP	e2f	edit2	0	2.01	1.57	0.33	265688	84.89	8	0	2017558733			yes	-	-	-	-
+c-3-P-base	3	FP	base	edit3	0	2.30	1.53	0.32	265728	84.89	8	0	2017558733			yes	-	-	-	-
+c-3-P-e2f	3	FP	e2f	edit3	0	1.93	1.48	0.29	266452	84.89	8	0	2017558733			yes	-	-	-	-
+c-3-P-base	3	FP	base	bad	101	1.50	1.19	0.21	246936	84.89	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-P-e2f	3	FP	e2f	bad	101	1.49	1.22	0.20	247036	84.74	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-P-base	3	FP	base	fix	0	1.78	1.35	0.30	245408	84.74	8	0	2017558733			yes	-	-	-	-
+c-3-P-base	3	FP	base	teardown	0	0	0	0	0	84.74	0	0	4294967295			no	-	-	-	target_kb=73256 store_kb=0
+c-3-P-e2f	3	FP	e2f	fix	0	1.69	1.36	0.28	243512	84.74	8	0	2017558733			yes	-	-	-	-
+c-3-P-e2f	3	FP	e2f	teardown	0	0	0	0	0	84.74	0	0	4294967295			no	-	-	-	target_kb=73272 store_kb=0
+c-3-C-base	3	FSI	base	setup	0	0.52	0.25	0.20	6608	84.74	0	0	4294967295			no	-	-	-	-
+c-3-C-e2c	3	FSI	e2c	setup	0	0.56	0.24	0.20	6668	84.74	0	0	4294967295			no	-	-	-	-
+c-3-C-e1	3	FSI	e1	setup	0	0.67	0.25	0.19	6412	84.74	0	0	4294967295			no	-	-	-	-
+c-3-C-e2f	3	FSI	e2f	setup	0	0.66	0.25	0.19	6668	84.74	0	0	4294967295			no	-	-	-	-
+c-3-C-e1	3	FSI	e1	first	0	32.15	14.28	1.81	316088	85.56	8	0	2017558733			yes	17	8	8	-
+c-3-C-e2f	3	FSI	e2f	first	0	32.76	7.43	1.09	315712	85.56	8	0	2017558733			yes	20	5	5	-
+c-3-C-e2c	3	FSI	e2c	first	0	33.76	6.33	0.95	316144	85.56	8	0	2017558733			yes	22	3	3	-
+c-3-C-e1	3	FSI	e1	edit1	0	1.82	1.41	0.33	267116	76.39	8	0	2017558733			yes	0	1	0	-
+c-3-C-e1	3	FSI	e1	edit2	0	2.01	1.44	0.30	265636	76.39	8	0	2017558733			yes	0	1	0	-
+c-3-C-e2f	3	FSI	e2f	edit1	0	3.79	2.42	0.43	295940	76.39	8	0	2017558733			yes	0	1	0	-
+c-3-C-e2c	3	FSI	e2c	edit1	0	3.25	2.29	0.38	296488	76.39	8	0	2017558733			yes	0	1	0	-
+c-3-C-e1	3	FSI	e1	edit3	0	2.07	1.54	0.35	266036	75.23	8	0	2017558733			yes	0	1	0	-
+c-3-C-e2f	3	FSI	e2f	edit2	0	1.98	1.47	0.33	266000	75.23	8	0	2017558733			yes	0	1	0	-
+c-3-C-base	3	FSI	base	first	0	39.28	32.00	3.52	475932	85.56	8	0	2017558733			yes	11	14	14	-
+c-3-C-e2c	3	FSI	e2c	edit2	0	2.48	1.53	0.34	265928	75.23	8	0	2017558733			yes	0	1	0	-
+c-3-C-e1	3	FSI	e1	bad	101	1.74	1.15	0.27	244792	75.23	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-C-e2f	3	FSI	e2f	edit3	0	2.00	1.48	0.31	266352	75.23	8	0	2017558733			yes	0	1	0	-
+c-3-C-e2c	3	FSI	e2c	edit3	0	2.24	1.51	0.35	265896	73.13	8	0	2017558733			yes	0	1	0	-
+c-3-C-e2f	3	FSI	e2f	bad	101	1.43	1.14	0.21	246908	73.13	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-C-e1	3	FSI	e1	fix	0	2.15	1.44	0.32	245168	73.13	8	0	2017558733			yes	0	1	0	-
+c-3-C-base	3	FSI	base	edit1	0	3.41	2.43	0.43	296544	75.23	8	0	2017558733			yes	0	1	0	-
+c-3-C-e1	3	FSI	e1	teardown	0	0	0	0	0	73.13	0	0	4294967295			no	-	-	-	target_kb=70240 store_kb=121968
+c-3-C-e2c	3	FSI	e2c	bad	101	1.34	1.08	0.19	244800	73.13	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-C-e2f	3	FSI	e2f	fix	0	1.88	1.40	0.32	243224	73.13	8	0	2017558733			yes	0	1	0	-
+c-3-C-e2f	3	FSI	e2f	teardown	0	0	0	0	0	73.13	0	0	4294967295			no	-	-	-	target_kb=70360 store_kb=121968
+c-3-C-base	3	FSI	base	edit2	0	1.84	1.42	0.30	265952	73.13	8	0	2017558733			yes	0	1	0	-
+c-3-C-e2c	3	FSI	e2c	fix	0	1.69	1.36	0.30	245504	73.13	8	0	2017558733			yes	0	1	0	-
+c-3-C-e2c	3	FSI	e2c	teardown	0	0	0	0	0	70.08	0	0	4294967295			no	-	-	-	target_kb=69524 store_kb=121968
+c-3-C-base	3	FSI	base	edit3	0	1.86	1.46	0.32	266008	73.13	8	0	2017558733			yes	0	1	0	-
+c-3-C-base	3	FSI	base	bad	101	1.30	1.06	0.22	246772	70.08	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-C-base	3	FSI	base	fix	0	1.67	1.27	0.34	245404	70.08	8	0	2017558733			yes	0	1	0	-
+c-3-C-base	3	FSI	base	teardown	0	0	0	0	0	70.08	0	0	4294967295			no	-	-	-	target_kb=69516 store_kb=121968
+c-3-W-e2f	3	FSI	e2f	setup	0	0.38	0.25	0.18	6608	67.27	0	0	4294967295			no	-	-	-	-
+c-3-W-base	3	FSI	base	setup	0	0.38	0.24	0.19	6172	67.27	0	0	4294967295			no	-	-	-	-
+c-3-W-e1	3	FSI	e1	setup	0	0.40	0.23	0.18	6668	67.27	0	0	4294967295			no	-	-	-	-
+c-3-W-e2c	3	FSI	e2c	setup	0	0.39	0.25	0.17	6048	67.27	0	0	4294967295			no	-	-	-	-
+c-3-W-base	3	FSI	base	first	0	0.74	0.31	0.25	48376	67.27	8	0	2017558733			yes	25	0	0	-
+c-3-W-base	3	FSI	base	edit1	0	2.98	2.43	0.41	294324	67.27	8	0	2017558733			yes	0	1	0	-
+c-3-W-base	3	FSI	base	edit2	0	1.80	1.45	0.31	266016	67.27	8	0	2017558733			yes	0	1	0	-
+c-3-W-e1	3	FSI	e1	first	0	6.58	5.13	0.85	314892	67.27	8	0	2017558733			yes	24	1	1	-
+c-3-W-e2f	3	FSI	e2f	first	0	7.06	5.64	0.87	316732	67.27	8	0	2017558733			yes	23	2	2	-
+c-3-W-e2c	3	FSI	e2c	first	0	7.51	5.85	0.91	316276	67.27	8	0	2017558733			yes	23	2	2	-
+c-3-W-base	3	FSI	base	edit3	0	1.96	1.41	0.29	263596	64.60	8	0	2017558733			yes	0	1	0	-
+c-3-W-e1	3	FSI	e1	edit1	0	1.90	1.49	0.34	265736	64.60	8	0	2017558733			yes	0	1	0	-
+c-3-W-base	3	FSI	base	bad	101	1.37	1.14	0.18	245160	64.60	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-W-e2f	3	FSI	e2f	edit1	0	2.87	2.41	0.35	296040	64.60	8	0	2017558733			yes	0	1	0	-
+c-3-W-e2c	3	FSI	e2c	edit1	0	2.64	2.20	0.38	296032	64.60	8	0	2017558733			yes	0	1	0	-
+c-3-W-e1	3	FSI	e1	edit2	0	1.85	1.43	0.31	265468	64.60	8	0	2017558733			yes	0	1	0	-
+c-3-W-base	3	FSI	base	fix	0	1.81	1.35	0.36	242760	64.60	8	0	2017558733			yes	0	1	0	-
+c-3-W-base	3	FSI	base	teardown	0	0	0	0	0	62.71	0	0	4294967295			no	-	-	-	target_kb=66220 store_kb=122012
+c-3-W-e2f	3	FSI	e2f	edit2	0	1.87	1.46	0.32	265320	62.71	8	0	2017558733			yes	0	1	0	-
+c-3-W-e2c	3	FSI	e2c	edit2	0	1.79	1.41	0.32	266024	62.71	8	0	2017558733			yes	0	1	0	-
+c-3-W-e1	3	FSI	e1	edit3	0	1.73	1.40	0.31	265404	62.71	8	0	2017558733			yes	0	1	0	-
+c-3-W-e1	3	FSI	e1	bad	101	1.33	1.12	0.18	244852	62.71	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-W-e2f	3	FSI	e2f	edit3	0	1.84	1.47	0.32	265732	62.71	8	0	2017558733			yes	0	1	0	-
+c-3-W-e2c	3	FSI	e2c	edit3	0	1.84	1.41	0.32	266076	62.71	8	0	2017558733			yes	0	1	0	-
+c-3-W-e2f	3	FSI	e2f	bad	101	1.41	1.14	0.21	246744	62.71	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-W-e1	3	FSI	e1	fix	0	1.74	1.33	0.30	245388	62.71	8	0	2017558733			yes	0	1	0	-
+c-3-W-e1	3	FSI	e1	teardown	0	0	0	0	0	61.21	0	0	4294967295			no	-	-	-	target_kb=66116 store_kb=122012
+c-3-W-e2c	3	FSI	e2c	bad	101	1.60	1.16	0.23	246968	62.71	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-3-W-e2f	3	FSI	e2f	fix	0	2.09	1.46	0.31	245560	61.21	8	0	2017558733			yes	0	1	0	-
+c-3-W-e2f	3	FSI	e2f	teardown	0	0	0	0	0	61.21	0	0	4294967295			no	-	-	-	target_kb=70396 store_kb=122012
+c-3-W-e2c	3	FSI	e2c	fix	0	1.97	1.36	0.31	243172	61.21	8	0	2017558733			yes	0	1	0	-
+c-3-W-e2c	3	FSI	e2c	teardown	0	0	0	0	0	61.21	0	0	4294967295			no	-	-	-	target_kb=69560 store_kb=122012
+c-4-W-base	4	FSI	base	setup	0	0.30	0.24	0.19	6304	61.21	0	0	4294967295			no	-	-	-	-
+c-4-W-e1	4	FSI	e1	setup	0	0.38	0.25	0.17	6668	61.21	0	0	4294967295			no	-	-	-	-
+c-4-W-e2f	4	FSI	e2f	setup	0	0.40	0.26	0.17	6304	61.21	0	0	4294967295			no	-	-	-	-
+c-4-W-e2c	4	FSI	e2c	setup	0	0.48	0.23	0.19	6668	61.21	0	0	4294967295			no	-	-	-	-
+c-4-W-base	4	FSI	base	first	0	0.78	0.31	0.22	50368	61.21	8	0	2017558733			yes	25	0	0	-
+c-4-W-base	4	FSI	base	edit1	0	2.78	2.26	0.39	296448	59.92	8	0	2017558733			yes	0	1	0	-
+c-4-W-base	4	FSI	base	edit2	0	1.94	1.45	0.31	266188	59.92	8	0	2017558733			yes	0	1	0	-
+c-4-W-e1	4	FSI	e1	first	0	6.28	5.18	0.73	316316	61.21	8	0	2017558733			yes	24	1	1	-
+c-4-W-e2c	4	FSI	e2c	first	0	7.23	5.91	0.83	316052	61.21	8	0	2017558733			yes	23	2	2	-
+c-4-W-e2f	4	FSI	e2f	first	0	7.49	5.98	0.89	316648	61.21	8	0	2017558733			yes	23	2	2	-
+c-4-W-base	4	FSI	base	edit3	0	1.84	1.38	0.32	265720	58.88	8	0	2017558733			yes	0	1	0	-
+c-4-W-e1	4	FSI	e1	edit1	0	2.00	1.51	0.32	265724	58.88	8	0	2017558733			yes	0	1	0	-
+c-4-W-base	4	FSI	base	bad	101	1.47	1.14	0.22	244612	58.88	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-W-e2f	4	FSI	e2f	edit1	0	2.87	2.33	0.37	294000	58.88	8	0	2017558733			yes	0	1	0	-
+c-4-W-e1	4	FSI	e1	edit2	0	2.09	1.48	0.33	263628	58.88	8	0	2017558733			yes	0	1	0	-
+c-4-W-e2c	4	FSI	e2c	edit1	0	3.12	2.41	0.43	294072	58.88	8	0	2017558733			yes	0	1	0	-
+c-4-W-base	4	FSI	base	fix	0	1.75	1.35	0.31	243460	58.88	8	0	2017558733			yes	0	1	0	-
+c-4-W-base	4	FSI	base	teardown	0	0	0	0	0	57.69	0	0	4294967295			no	-	-	-	target_kb=66188 store_kb=121980
+c-4-W-e2f	4	FSI	e2f	edit2	0	1.83	1.41	0.32	264220	58.88	8	0	2017558733			yes	0	1	0	-
+c-4-W-e1	4	FSI	e1	edit3	0	1.83	1.38	0.32	263668	58.88	8	0	2017558733			yes	0	1	0	-
+c-4-W-e2c	4	FSI	e2c	edit2	0	1.86	1.35	0.33	266168	58.88	8	0	2017558733			yes	0	1	0	-
+c-4-W-e1	4	FSI	e1	bad	101	1.46	1.10	0.23	244824	57.69	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-W-e2f	4	FSI	e2f	edit3	0	1.92	1.43	0.32	263364	57.69	8	0	2017558733			yes	0	1	0	-
+c-4-W-e2c	4	FSI	e2c	edit3	0	2.02	1.43	0.30	265672	57.69	8	0	2017558733			yes	0	1	0	-
+c-4-W-e1	4	FSI	e1	fix	0	1.93	1.45	0.34	245148	57.69	8	0	2017558733			yes	0	1	0	-
+c-4-W-e1	4	FSI	e1	teardown	0	0	0	0	0	57.95	0	0	4294967295			no	-	-	-	target_kb=66076 store_kb=121980
+c-4-W-e2f	4	FSI	e2f	bad	101	1.80	1.18	0.24	244728	57.69	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-W-e2c	4	FSI	e2c	bad	101	1.85	1.26	0.24	244600	57.69	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-W-e2f	4	FSI	e2f	fix	0	2.08	1.46	0.33	245228	57.95	8	0	2017558733			yes	0	1	0	-
+c-4-W-e2f	4	FSI	e2f	teardown	0	0	0	0	0	57.95	0	0	4294967295			no	-	-	-	target_kb=70352 store_kb=121980
+c-4-W-e2c	4	FSI	e2c	fix	0	2.07	1.53	0.33	242872	57.95	8	0	2017558733			yes	0	1	0	-
+c-4-W-e2c	4	FSI	e2c	teardown	0	0	0	0	0	57.95	0	0	4294967295			no	-	-	-	target_kb=69516 store_kb=121980
+c-4-P-base	4	FP	base	setup	0	0.72	0.27	0.19	6304	57.95	0	0	4294967295			no	-	-	-	-
+c-4-P-e2f	4	FP	e2f	setup	0	0.75	0.24	0.21	6304	57.95	0	0	4294967295			no	-	-	-	-
+c-4-P-e2c	4	FP	e2c	setup	0	0.77	0.25	0.20	6300	57.95	0	0	4294967295			no	-	-	-	-
+c-4-P-e1	4	FP	e1	setup	0	0.81	0.26	0.20	6304	57.95	0	0	4294967295			no	-	-	-	-
+c-4-P-base	4	FP	base	first	0	40.89	43.89	4.77	473744	57.95	8	0	2017558733			yes	-	-	-	-
+c-4-P-e1	4	FP	e1	first	0	44.08	44.43	4.70	473188	57.95	8	0	2017558733			yes	-	-	-	-
+c-4-P-base	4	FP	base	edit1	0	3.25	2.53	0.42	296092	57.70	8	0	2017558733			yes	-	-	-	-
+c-4-P-e2f	4	FP	e2f	first	0	44.81	43.80	4.65	471376	57.95	8	0	2017558733			yes	-	-	-	-
+c-4-P-base	4	FP	base	edit2	0	1.96	1.48	0.33	263516	57.70	8	0	2017558733			yes	-	-	-	-
+c-4-P-e1	4	FP	e1	edit1	0	2.00	1.43	0.32	264080	57.70	8	0	2017558733			yes	-	-	-	-
+c-4-P-e2c	4	FP	e2c	first	0	46.73	43.29	4.56	476796	57.95	8	0	2017558733			yes	-	-	-	-
+c-4-P-e2f	4	FP	e2f	edit1	0	2.86	2.33	0.38	295880	57.70	8	0	2017558733			yes	-	-	-	-
+c-4-P-base	4	FP	base	edit3	0	2.15	1.42	0.30	265336	56.69	8	0	2017558733			yes	-	-	-	-
+c-4-P-e1	4	FP	e1	edit2	0	2.20	1.48	0.30	266592	56.69	8	0	2017558733			yes	-	-	-	-
+c-4-P-e2c	4	FP	e2c	edit1	0	2.83	2.31	0.37	296248	56.69	8	0	2017558733			yes	-	-	-	-
+c-4-P-e2f	4	FP	e2f	edit2	0	1.89	1.44	0.32	264204	56.69	8	0	2017558733			yes	-	-	-	-
+c-4-P-base	4	FP	base	bad	101	1.54	1.08	0.20	246744	56.69	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-P-e1	4	FP	e1	edit3	0	2.31	1.45	0.31	265800	56.69	8	0	2017558733			yes	-	-	-	-
+c-4-P-e2f	4	FP	e2f	edit3	0	2.04	1.51	0.34	266104	56.69	8	0	2017558733			yes	-	-	-	-
+c-4-P-e2c	4	FP	e2c	edit2	0	2.18	1.47	0.31	265788	56.69	8	0	2017558733			yes	-	-	-	-
+c-4-P-base	4	FP	base	fix	0	1.84	1.40	0.31	245228	56.69	8	0	2017558733			yes	-	-	-	-
+c-4-P-base	4	FP	base	teardown	0	0	0	0	0	55.59	0	0	4294967295			no	-	-	-	target_kb=73260 store_kb=0
+c-4-P-e1	4	FP	e1	bad	101	1.44	1.14	0.23	246520	55.59	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-P-e2f	4	FP	e2f	bad	101	1.37	1.12	0.21	247112	55.59	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-P-e2c	4	FP	e2c	edit3	0	1.75	1.40	0.31	266300	55.59	8	0	2017558733			yes	-	-	-	-
+c-4-P-e1	4	FP	e1	fix	0	1.71	1.34	0.33	245468	55.59	8	0	2017558733			yes	-	-	-	-
+c-4-P-e1	4	FP	e1	teardown	0	0	0	0	0	55.59	0	0	4294967295			no	-	-	-	target_kb=73160 store_kb=0
+c-4-P-e2f	4	FP	e2f	fix	0	1.69	1.38	0.29	243460	55.59	8	0	2017558733			yes	-	-	-	-
+c-4-P-e2c	4	FP	e2c	bad	101	1.30	1.08	0.18	247040	55.59	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-P-e2f	4	FP	e2f	teardown	0	0	0	0	0	55.59	0	0	4294967295			no	-	-	-	target_kb=73276 store_kb=0
+c-4-P-e2c	4	FP	e2c	fix	0	1.59	1.28	0.29	245800	55.59	8	0	2017558733			yes	-	-	-	-
+c-4-P-e2c	4	FP	e2c	teardown	0	0	0	0	0	53.94	0	0	4294967295			no	-	-	-	target_kb=73276 store_kb=0
+c-4-C-e1	4	FSI	e1	setup	0	0.26	0.23	0.19	6604	53.94	0	0	4294967295			no	-	-	-	-
+c-4-C-e2c	4	FSI	e2c	setup	0	0.37	0.24	0.18	6668	53.94	0	0	4294967295			no	-	-	-	-
+c-4-C-e2f	4	FSI	e2f	setup	0	0.36	0.25	0.17	6304	53.94	0	0	4294967295			no	-	-	-	-
+c-4-C-base	4	FSI	base	setup	0	0.43	0.24	0.17	6668	53.94	0	0	4294967295			no	-	-	-	-
+c-4-C-base	4	FSI	base	first	0	25.69	24.12	2.89	384652	53.94	8	0	2017558733			yes	11	14	14	-
+c-4-C-e2c	4	FSI	e2c	first	0	26.06	17.57	2.01	477408	53.94	8	0	2017558733			yes	18	7	7	-
+c-4-C-e2f	4	FSI	e2f	first	0	26.14	10.84	1.48	314668	53.94	8	0	2017558733			yes	19	6	6	-
+c-4-C-base	4	FSI	base	edit1	0	3.42	2.41	0.39	296192	62.77	8	0	2017558733			yes	0	1	0	-
+c-4-C-e2f	4	FSI	e2f	edit1	0	3.89	2.45	0.41	296540	62.77	8	0	2017558733			yes	0	1	0	-
+c-4-C-e2c	4	FSI	e2c	edit1	0	3.97	2.37	0.39	296020	62.77	8	0	2017558733			yes	0	1	0	-
+c-4-C-base	4	FSI	base	edit2	0	2.12	1.55	0.34	265768	64.63	8	0	2017558733			yes	0	1	0	-
+c-4-C-e1	4	FSI	e1	first	0	31.95	5.86	0.95	316328	53.94	8	0	2017558733			yes	22	3	3	-
+c-4-C-e2f	4	FSI	e2f	edit2	0	2.14	1.46	0.33	265856	64.63	8	0	2017558733			yes	0	1	0	-
+c-4-C-e2c	4	FSI	e2c	edit2	0	2.33	1.45	0.35	266088	64.63	8	0	2017558733			yes	0	1	0	-
+c-4-C-e1	4	FSI	e1	edit1	0	2.05	1.47	0.37	265704	64.63	8	0	2017558733			yes	0	1	0	-
+c-4-C-base	4	FSI	base	edit3	0	2.78	1.49	0.32	265464	64.63	8	0	2017558733			yes	0	1	0	-
+c-4-C-e2f	4	FSI	e2f	edit3	0	2.38	1.53	0.35	263292	64.63	8	0	2017558733			yes	0	1	0	-
+c-4-C-e2c	4	FSI	e2c	edit3	0	2.41	1.59	0.33	264088	64.63	8	0	2017558733			yes	0	1	0	-
+c-4-C-e1	4	FSI	e1	edit2	0	2.11	1.58	0.34	265568	66.90	8	0	2017558733			yes	0	1	0	-
+c-4-C-base	4	FSI	base	bad	101	1.70	1.23	0.22	244280	66.90	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-C-e2f	4	FSI	e2f	bad	101	1.60	1.14	0.21	244936	66.90	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-C-e2c	4	FSI	e2c	bad	101	1.69	1.24	0.24	244568	66.90	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-C-base	4	FSI	base	fix	0	2.25	1.37	0.29	245016	66.90	8	0	2017558733			yes	0	1	0	-
+c-4-C-e1	4	FSI	e1	edit3	0	2.39	1.55	0.35	265628	66.90	8	0	2017558733			yes	0	1	0	-
+c-4-C-e2c	4	FSI	e2c	fix	0	1.89	1.31	0.31	245452	66.90	8	0	2017558733			yes	0	1	0	-
+c-4-C-base	4	FSI	base	teardown	0	0	0	0	0	67.87	0	0	4294967295			no	-	-	-	target_kb=73660 store_kb=121972
+c-4-C-e2f	4	FSI	e2f	fix	0	2.24	1.50	0.29	245636	66.90	8	0	2017558733			yes	0	1	0	-
+c-4-C-e2f	4	FSI	e2f	teardown	0	0	0	0	0	67.87	0	0	4294967295			no	-	-	-	target_kb=70352 store_kb=121972
+c-4-C-e2c	4	FSI	e2c	teardown	0	0	0	0	0	67.87	0	0	4294967295			no	-	-	-	target_kb=69516 store_kb=121972
+c-4-C-e1	4	FSI	e1	bad	101	1.44	1.08	0.24	246872	67.87	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-4-C-e1	4	FSI	e1	fix	0	1.70	1.32	0.31	243448	67.87	8	0	2017558733			yes	0	1	0	-
+c-4-C-e1	4	FSI	e1	teardown	0	0	0	0	0	67.87	0	0	4294967295			no	-	-	-	target_kb=66080 store_kb=121976
+c-5-C-e2f	5	FSI	e2f	setup	0	0.48	0.24	0.19	6304	67.87	0	0	4294967295			no	-	-	-	-
+c-5-C-base	5	FSI	base	setup	0	0.57	0.25	0.21	6412	67.87	0	0	4294967295			no	-	-	-	-
+c-5-C-e2c	5	FSI	e2c	setup	0	0.57	0.24	0.18	6668	67.87	0	0	4294967295			no	-	-	-	-
+c-5-C-e1	5	FSI	e1	setup	0	0.61	0.26	0.20	6604	67.87	0	0	4294967295			no	-	-	-	-
+c-5-C-base	5	FSI	base	first	0	30.09	26.54	3.01	474492	69.40	8	0	2017558733			yes	11	14	14	-
+c-5-C-e2c	5	FSI	e2c	first	0	30.56	6.15	0.96	314432	69.40	8	0	2017558733			yes	23	2	2	-
+c-5-C-e2f	5	FSI	e2f	first	0	30.86	22.51	2.69	373740	67.87	8	0	2017558733			yes	13	12	12	-
+c-5-C-base	5	FSI	base	edit1	0	3.16	2.37	0.42	296104	71.20	8	0	2017558733			yes	0	1	0	-
+c-5-C-e2f	5	FSI	e2f	edit1	0	2.98	2.37	0.40	293712	71.20	8	0	2017558733			yes	0	1	0	-
+c-5-C-e2c	5	FSI	e2c	edit1	0	3.21	2.41	0.43	296316	71.20	8	0	2017558733			yes	0	1	0	-
+c-5-C-base	5	FSI	base	edit2	0	2.08	1.48	0.32	265248	71.20	8	0	2017558733			yes	0	1	0	-
+c-5-C-e2c	5	FSI	e2c	edit2	0	2.05	1.46	0.33	264020	71.20	8	0	2017558733			yes	0	1	0	-
+c-5-C-e1	5	FSI	e1	first	0	36.19	5.45	0.94	316332	69.40	8	0	2017558733			yes	23	2	2	-
+c-5-C-e2f	5	FSI	e2f	edit2	0	2.22	1.45	0.32	265948	71.20	8	0	2017558733			yes	0	1	0	-
+c-5-C-base	5	FSI	base	edit3	0	2.00	1.47	0.33	265604	71.02	8	0	2017558733			yes	0	1	0	-
+c-5-C-e2c	5	FSI	e2c	edit3	0	2.24	1.49	0.34	265692	71.02	8	0	2017558733			yes	0	1	0	-
+c-5-C-e1	5	FSI	e1	edit1	0	2.24	1.50	0.31	263564	71.02	8	0	2017558733			yes	0	1	0	-
+c-5-C-e2f	5	FSI	e2f	edit3	0	2.28	1.44	0.33	263580	71.02	8	0	2017558733			yes	0	1	0	-
+c-5-C-base	5	FSI	base	bad	101	1.83	1.20	0.22	246936	71.02	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-C-e2c	5	FSI	e2c	bad	101	1.81	1.16	0.21	246568	71.02	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-C-e2f	5	FSI	e2f	bad	101	1.72	1.10	0.24	246044	71.02	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-C-e1	5	FSI	e1	edit2	0	2.13	1.44	0.33	262428	71.02	8	0	2017558733			yes	0	1	0	-
+c-5-C-base	5	FSI	base	fix	0	1.94	1.31	0.34	245308	71.02	8	0	2017558733			yes	0	1	0	-
+c-5-C-base	5	FSI	base	teardown	0	0	0	0	0	70.94	0	0	4294967295			no	-	-	-	target_kb=73664 store_kb=121968
+c-5-C-e2f	5	FSI	e2f	fix	0	1.79	1.30	0.31	245424	70.94	8	0	2017558733			yes	0	1	0	-
+c-5-C-e2c	5	FSI	e2c	fix	0	2.07	1.41	0.31	242944	70.94	8	0	2017558733			yes	0	1	0	-
+c-5-C-e2f	5	FSI	e2f	teardown	0	0	0	0	0	70.94	0	0	4294967295			no	-	-	-	target_kb=70356 store_kb=121968
+c-5-C-e1	5	FSI	e1	edit3	0	1.89	1.46	0.34	265612	70.94	8	0	2017558733			yes	0	1	0	-
+c-5-C-e2c	5	FSI	e2c	teardown	0	0	0	0	0	70.94	0	0	4294967295			no	-	-	-	target_kb=69524 store_kb=121968
+c-5-C-e1	5	FSI	e1	bad	101	1.39	1.14	0.20	246944	70.94	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-C-e1	5	FSI	e1	fix	0	1.74	1.43	0.30	243400	70.94	8	0	2017558733			yes	0	1	0	-
+c-5-C-e1	5	FSI	e1	teardown	0	0	0	0	0	71.27	0	0	4294967295			no	-	-	-	target_kb=66092 store_kb=121976
+c-5-W-base	5	FSI	base	setup	0	0.30	0.25	0.17	6304	71.27	0	0	4294967295			no	-	-	-	-
+c-5-W-e2c	5	FSI	e2c	setup	0	0.35	0.25	0.19	6304	71.27	0	0	4294967295			no	-	-	-	-
+c-5-W-e2f	5	FSI	e2f	setup	0	0.35	0.25	0.17	6476	71.27	0	0	4294967295			no	-	-	-	-
+c-5-W-e1	5	FSI	e1	setup	0	0.41	0.25	0.17	6668	71.27	0	0	4294967295			no	-	-	-	-
+c-5-W-base	5	FSI	base	first	0	0.42	0.30	0.24	50372	71.27	8	0	2017558733			yes	25	0	0	-
+c-5-W-base	5	FSI	base	edit1	0	2.64	2.22	0.40	296492	71.27	8	0	2017558733			yes	0	1	0	-
+c-5-W-base	5	FSI	base	edit2	0	1.46	1.16	0.29	266040	68.04	8	0	2017558733			yes	0	1	0	-
+c-5-W-e1	5	FSI	e1	first	0	5.67	4.96	0.75	314424	71.27	8	0	2017558733			yes	24	1	1	-
+c-5-W-e2f	5	FSI	e2f	first	0	6.36	5.45	0.80	314608	71.27	8	0	2017558733			yes	23	2	2	-
+c-5-W-e2c	5	FSI	e2c	first	0	6.54	5.61	0.85	316284	71.27	8	0	2017558733			yes	23	2	2	-
+c-5-W-base	5	FSI	base	edit3	0	1.91	1.56	0.33	266400	68.04	8	0	2017558733			yes	0	1	0	-
+c-5-W-e1	5	FSI	e1	edit1	0	1.76	1.36	0.30	265492	68.04	8	0	2017558733			yes	0	1	0	-
+c-5-W-base	5	FSI	base	bad	101	1.39	1.01	0.20	246692	68.04	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-W-e2f	5	FSI	e2f	edit1	0	2.96	2.29	0.37	294188	68.04	8	0	2017558733			yes	0	1	0	-
+c-5-W-e1	5	FSI	e1	edit2	0	1.91	1.43	0.29	265572	68.04	8	0	2017558733			yes	0	1	0	-
+c-5-W-e2c	5	FSI	e2c	edit1	0	2.99	2.32	0.37	293100	68.04	8	0	2017558733			yes	0	1	0	-
+c-5-W-base	5	FSI	base	fix	0	1.74	1.34	0.30	245160	65.07	8	0	2017558733			yes	0	1	0	-
+c-5-W-base	5	FSI	base	teardown	0	0	0	0	0	65.07	0	0	4294967295			no	-	-	-	target_kb=66240 store_kb=122076
+c-5-W-e1	5	FSI	e1	edit3	0	1.69	1.31	0.28	263456	65.07	8	0	2017558733			yes	0	1	0	-
+c-5-W-e2f	5	FSI	e2f	edit2	0	1.79	1.33	0.27	266084	65.07	8	0	2017558733			yes	0	1	0	-
+c-5-W-e2c	5	FSI	e2c	edit2	0	1.68	1.36	0.31	265808	65.07	8	0	2017558733			yes	0	1	0	-
+c-5-W-e1	5	FSI	e1	bad	101	1.59	1.03	0.22	244500	65.07	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-W-e2f	5	FSI	e2f	edit3	0	2.16	1.36	0.29	265064	65.07	8	0	2017558733			yes	0	1	0	-
+c-5-W-e2c	5	FSI	e2c	edit3	0	2.21	1.45	0.31	265948	65.07	8	0	2017558733			yes	0	1	0	-
+c-5-W-e1	5	FSI	e1	fix	0	1.72	1.31	0.29	245392	65.07	8	0	2017558733			yes	0	1	0	-
+c-5-W-e1	5	FSI	e1	teardown	0	0	0	0	0	63.95	0	0	4294967295			no	-	-	-	target_kb=66124 store_kb=122076
+c-5-W-e2f	5	FSI	e2f	bad	101	1.66	1.08	0.21	244816	63.95	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-W-e2c	5	FSI	e2c	bad	101	1.72	1.10	0.22	246844	63.95	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-W-e2f	5	FSI	e2f	fix	0	1.88	1.26	0.29	245176	63.95	8	0	2017558733			yes	0	1	0	-
+c-5-W-e2c	5	FSI	e2c	fix	0	1.68	1.33	0.31	245360	63.95	8	0	2017558733			yes	0	1	0	-
+c-5-W-e2f	5	FSI	e2f	teardown	0	0	0	0	0	63.95	0	0	4294967295			no	-	-	-	target_kb=70404 store_kb=122076
+c-5-W-e2c	5	FSI	e2c	teardown	0	0	0	0	0	63.95	0	0	4294967295			no	-	-	-	target_kb=69560 store_kb=122076
+c-5-P-base	5	FP	base	setup	0	0.23	0.21	0.17	6604	63.95	0	0	4294967295			no	-	-	-	-
+c-5-P-e1	5	FP	e1	setup	0	0.30	0.24	0.18	6284	63.95	0	0	4294967295			no	-	-	-	-
+c-5-P-e2f	5	FP	e2f	setup	0	0.30	0.23	0.17	6668	63.95	0	0	4294967295			no	-	-	-	-
+c-5-P-e2c	5	FP	e2c	setup	0	0.33	0.22	0.18	6668	63.95	0	0	4294967295			no	-	-	-	-
+c-5-P-e1	5	FP	e1	first	0	30.49	39.91	4.24	471000	63.95	8	0	2017558733			yes	-	-	-	-
+c-5-P-e2c	5	FP	e2c	first	0	31.58	40.79	4.23	472044	63.95	8	0	2017558733			yes	-	-	-	-
+c-5-P-e2f	5	FP	e2f	first	0	32.00	41.46	4.27	471008	63.95	8	0	2017558733			yes	-	-	-	-
+c-5-P-e1	5	FP	e1	edit1	0	1.92	1.51	0.31	265664	58.12	8	0	2017558733			yes	-	-	-	-
+c-5-P-e1	5	FP	e1	edit2	0	2.03	1.55	0.35	265744	58.12	8	0	2017558733			yes	-	-	-	-
+c-5-P-e2c	5	FP	e2c	edit1	0	3.12	2.47	0.39	295900	58.12	8	0	2017558733			yes	-	-	-	-
+c-5-P-e2f	5	FP	e2f	edit1	0	3.05	2.43	0.36	295712	58.12	8	0	2017558733			yes	-	-	-	-
+c-5-P-base	5	FP	base	first	0	36.51	41.06	4.40	472972	63.95	8	0	2017558733			yes	-	-	-	-
+c-5-P-e1	5	FP	e1	edit3	0	1.90	1.46	0.31	266016	58.12	8	0	2017558733			yes	-	-	-	-
+c-5-P-e2c	5	FP	e2c	edit2	0	2.10	1.57	0.31	265588	58.12	8	0	2017558733			yes	-	-	-	-
+c-5-P-e2f	5	FP	e2f	edit2	0	1.88	1.45	0.32	266016	58.12	8	0	2017558733			yes	-	-	-	-
+c-5-P-e1	5	FP	e1	bad	101	1.36	1.11	0.19	246788	57.23	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-P-e2c	5	FP	e2c	edit3	0	1.70	1.34	0.30	264328	57.23	8	0	2017558733			yes	-	-	-	-
+c-5-P-e2f	5	FP	e2f	edit3	0	1.70	1.37	0.31	265644	57.23	8	0	2017558733			yes	-	-	-	-
+c-5-P-base	5	FP	base	edit1	0	2.65	2.23	0.38	295908	57.23	8	0	2017558733			yes	-	-	-	-
+c-5-P-e1	5	FP	e1	fix	0	1.67	1.34	0.30	245328	57.23	8	0	2017558733			yes	-	-	-	-
+c-5-P-e1	5	FP	e1	teardown	0	0	0	0	0	57.23	0	0	4294967295			no	-	-	-	target_kb=73184 store_kb=0
+c-5-P-e2c	5	FP	e2c	bad	101	1.29	1.07	0.19	244748	57.23	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-P-e2f	5	FP	e2f	bad	101	1.24	1.05	0.17	246920	57.23	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-P-base	5	FP	base	edit2	0	1.75	1.39	0.30	266244	57.23	8	0	2017558733			yes	-	-	-	-
+c-5-P-e2c	5	FP	e2c	fix	0	1.69	1.27	0.28	245416	57.23	8	0	2017558733			yes	-	-	-	-
+c-5-P-e2f	5	FP	e2f	fix	0	1.72	1.31	0.28	243316	57.23	8	0	2017558733			yes	-	-	-	-
+c-5-P-e2c	5	FP	e2c	teardown	0	0	0	0	0	54.97	0	0	4294967295			no	-	-	-	target_kb=73324 store_kb=0
+c-5-P-e2f	5	FP	e2f	teardown	0	0	0	0	0	54.97	0	0	4294967295			no	-	-	-	target_kb=73312 store_kb=0
+c-5-P-base	5	FP	base	edit3	0	1.75	1.40	0.30	265552	54.97	8	0	2017558733			yes	-	-	-	-
+c-5-P-base	5	FP	base	bad	101	1.31	1.05	0.21	246756	54.97	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-5-P-base	5	FP	base	fix	0	1.59	1.26	0.29	243220	54.97	8	0	2017558733			yes	-	-	-	-
+c-5-P-base	5	FP	base	teardown	0	0	0	0	0	53.05	0	0	4294967295			no	-	-	-	target_kb=73276 store_kb=0
+c-10-N-e2c	10	FSI	e2c	setup	0	0.40	0.24	0.17	6428	37.87	0	0	4294967295			no	-	-	-	-
+c-10-N-e1	10	FSI	e1	setup	0	0.39	0.26	0.17	6688	37.87	0	0	4294967295			no	-	-	-	-
+c-10-N-e2f	10	FSI	e2f	setup	0	0.48	0.23	0.19	6628	37.87	0	0	4294967295			no	-	-	-	-
+c-10-N-base	10	FSI	base	setup	0	0.56	0.22	0.20	6304	37.87	0	0	4294967295			no	-	-	-	-
+c-10-N-base	10	FSI	base	first	0	33.42	39.15	4.16	472136	37.87	8	0	2017558733			yes	5	20	20	-
+c-10-N-e1	10	FSI	e1	first	0	33.60	37.85	3.88	474052	37.87	8	0	2017558733			yes	6	19	19	-
+c-10-N-e2c	10	FSI	e2c	first	0	34.68	35.42	4.04	473420	37.87	8	0	2017558733			yes	7	18	18	-
+c-10-N-e2f	10	FSI	e2f	first	0	35.05	38.63	4.08	473676	37.87	8	0	2017558733			yes	9	16	16	-
+c-10-N-e1	10	FSI	e1	edit1	0	1.87	1.40	0.28	265252	43.32	8	0	2017558733			yes	0	1	0	-
+c-10-N-base	10	FSI	base	edit1	0	3.09	2.36	0.41	295788	43.32	8	0	2017558733			yes	0	1	0	-
+c-10-N-e1	10	FSI	e1	edit2	0	2.03	1.45	0.33	265412	43.32	8	0	2017558733			yes	0	1	0	-
+c-10-N-e2c	10	FSI	e2c	edit1	0	2.96	2.29	0.40	296140	43.32	8	0	2017558733			yes	0	1	0	-
+c-10-N-e2f	10	FSI	e2f	edit1	0	2.82	2.22	0.39	296416	43.32	8	0	2017558733			yes	0	1	0	-
+c-10-N-base	10	FSI	base	edit2	0	1.91	1.40	0.29	265116	43.32	8	0	2017558733			yes	0	1	0	-
+c-10-N-e1	10	FSI	e1	edit3	0	1.94	1.36	0.32	263252	43.85	8	0	2017558733			yes	0	1	0	-
+c-10-N-e2c	10	FSI	e2c	edit2	0	1.97	1.46	0.31	266080	43.85	8	0	2017558733			yes	0	1	0	-
+c-10-N-e2f	10	FSI	e2f	edit2	0	1.79	1.36	0.29	266272	43.85	8	0	2017558733			yes	0	1	0	-
+c-10-N-base	10	FSI	base	edit3	0	1.71	1.35	0.31	268060	43.85	8	0	2017558733			yes	0	1	0	-
+c-10-N-e1	10	FSI	e1	bad	101	1.46	1.15	0.22	246444	43.85	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-10-N-e2c	10	FSI	e2c	edit3	0	1.79	1.36	0.32	266196	43.85	8	0	2017558733			yes	0	1	0	-
+c-10-N-base	10	FSI	base	bad	101	1.39	1.13	0.21	244664	43.85	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-10-N-e2f	10	FSI	e2f	edit3	0	1.92	1.47	0.32	265804	43.85	8	0	2017558733			yes	0	1	0	-
+c-10-N-e1	10	FSI	e1	fix	0	1.86	1.35	0.30	245100	43.85	8	0	2017558733			yes	0	1	0	-
+c-10-N-e2c	10	FSI	e2c	bad	101	1.48	1.12	0.22	246572	43.85	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-10-N-e1	10	FSI	e1	teardown	0	0	0	0	0	43.62	0	0	4294967295			no	-	-	-	target_kb=69412 store_kb=132304
+c-10-N-e2f	10	FSI	e2f	bad	101	1.31	1.06	0.20	246784	43.85	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-10-N-base	10	FSI	base	fix	0	1.77	1.40	0.28	245092	43.85	8	0	2017558733			yes	0	1	0	-
+c-10-N-base	10	FSI	base	teardown	0	0	0	0	0	43.62	0	0	4294967295			no	-	-	-	target_kb=73672 store_kb=132304
+c-10-N-e2c	10	FSI	e2c	fix	0	1.58	1.28	0.28	245344	43.62	8	0	2017558733			yes	0	1	0	-
+c-10-N-e2c	10	FSI	e2c	teardown	0	0	0	0	0	43.62	0	0	4294967295			no	-	-	-	target_kb=73684 store_kb=132304
+c-10-N-e2f	10	FSI	e2f	fix	0	1.57	1.25	0.30	245212	43.62	8	0	2017558733			yes	0	1	0	-
+c-10-N-e2f	10	FSI	e2f	teardown	0	0	0	0	0	43.62	0	0	4294967295			no	-	-	-	target_kb=73680 store_kb=132304
+c-10-C-e1	10	FSI	e1	setup	0	0.35	0.24	0.17	6688	43.62	0	0	4294967295			no	-	-	-	-
+c-10-C-e2c	10	FSI	e2c	setup	0	0.36	0.24	0.19	6688	43.62	0	0	4294967295			no	-	-	-	-
+c-10-C-base	10	FSI	base	setup	0	0.43	0.23	0.19	6688	43.62	0	0	4294967295			no	-	-	-	-
+c-10-C-e2f	10	FSI	e2f	setup	0	0.49	0.23	0.19	6688	43.62	0	0	4294967295			no	-	-	-	-
+c-10-C-e1	10	FSI	e1	first	0	27.88	30.93	3.48	474936	43.62	8	0	2017558733			yes	12	13	13	-
+c-10-C-e2f	10	FSI	e2f	first	0	28.04	11.51	1.59	315800	43.62	8	0	2017558733			yes	18	7	7	-
+c-10-C-e2c	10	FSI	e2c	first	0	28.40	8.11	1.26	316340	43.62	8	0	2017558733			yes	19	6	6	-
+c-10-C-e1	10	FSI	e1	edit1	0	2.08	1.45	0.32	265880	45.61	8	0	2017558733			yes	0	1	0	-
+c-10-C-e2f	10	FSI	e2f	edit1	0	3.08	2.30	0.38	296340	45.61	8	0	2017558733			yes	0	1	0	-
+c-10-C-e2c	10	FSI	e2c	edit1	0	3.40	2.32	0.39	293816	45.61	8	0	2017558733			yes	0	1	0	-
+c-10-C-e1	10	FSI	e1	edit2	0	2.28	1.52	0.32	265552	45.61	8	0	2017558733			yes	0	1	0	-
+c-10-C-e2f	10	FSI	e2f	edit2	0	2.26	1.49	0.33	263496	45.61	8	0	2017558733			yes	0	1	0	-
+c-10-C-base	10	FSI	base	first	0	33.91	8.64	1.21	314496	43.62	8	0	2017558733			yes	21	4	4	-
+c-10-C-e2c	10	FSI	e2c	edit2	0	2.23	1.49	0.36	265864	46.84	8	0	2017558733			yes	0	1	0	-
+c-10-C-e1	10	FSI	e1	edit3	0	2.05	1.40	0.31	263792	46.84	8	0	2017558733			yes	0	1	0	-
+c-10-C-e2f	10	FSI	e2f	edit3	0	2.15	1.50	0.37	265424	46.84	8	0	2017558733			yes	0	1	0	-
+c-10-C-e1	10	FSI	e1	bad	101	1.65	1.11	0.20	246736	46.84	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-10-C-e2c	10	FSI	e2c	edit3	0	2.12	1.40	0.32	266032	46.84	8	0	2017558733			yes	0	1	0	-
+c-10-C-e2f	10	FSI	e2f	bad	101	1.69	1.14	0.20	246720	46.84	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-10-C-base	10	FSI	base	edit1	0	4.01	2.48	0.38	295420	46.84	8	0	2017558733			yes	0	1	0	-
+c-10-C-e2c	10	FSI	e2c	bad	101	1.73	1.20	0.22	244636	46.84	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-10-C-e1	10	FSI	e1	fix	0	2.01	1.36	0.29	245000	46.84	8	0	2017558733			yes	0	1	0	-
+c-10-C-e1	10	FSI	e1	teardown	0	0	0	0	0	47.49	0	0	4294967295			no	-	-	-	target_kb=70232 store_kb=121980
+c-10-C-e2f	10	FSI	e2f	fix	0	1.75	1.36	0.30	245472	47.49	8	0	2017558733			yes	0	1	0	-
+c-10-C-e2f	10	FSI	e2f	teardown	0	0	0	0	0	47.49	0	0	4294967295			no	-	-	-	target_kb=70352 store_kb=121980
+c-10-C-base	10	FSI	base	edit2	0	1.73	1.37	0.29	266020	47.49	8	0	2017558733			yes	0	1	0	-
+c-10-C-e2c	10	FSI	e2c	fix	0	1.77	1.38	0.31	245552	47.49	8	0	2017558733			yes	0	1	0	-
+c-10-C-e2c	10	FSI	e2c	teardown	0	0	0	0	0	47.49	0	0	4294967295			no	-	-	-	target_kb=69516 store_kb=121980
+c-10-C-base	10	FSI	base	edit3	0	1.81	1.47	0.32	265784	47.49	8	0	2017558733			yes	0	1	0	-
+c-10-C-base	10	FSI	base	bad	101	1.30	1.09	0.18	246956	46.65	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-10-C-base	10	FSI	base	fix	0	1.62	1.32	0.27	245596	46.65	8	0	2017558733			yes	0	1	0	-
+c-10-C-base	10	FSI	base	teardown	0	0	0	0	0	46.65	0	0	4294967295			no	-	-	-	target_kb=69516 store_kb=121988
+c-11-N-base	11	FSI	base	setup	0	0.45	0.24	0.17	6688	46.65	0	0	4294967295			no	-	-	-	-
+c-11-N-e1	11	FSI	e1	setup	0	0.54	0.25	0.20	6688	46.65	0	0	4294967295			no	-	-	-	-
+c-11-N-e2f	11	FSI	e2f	setup	0	0.56	0.23	0.21	6688	46.65	0	0	4294967295			no	-	-	-	-
+c-11-N-e2c	11	FSI	e2c	setup	0	0.65	0.26	0.19	6688	46.65	0	0	4294967295			no	-	-	-	-
+c-11-N-e1	11	FSI	e1	first	0	30.90	39.94	4.37	473964	46.65	8	0	2017558733			yes	2	23	23	-
+c-11-N-base	11	FSI	base	first	0	31.61	39.50	4.16	471980	46.65	8	0	2017558733			yes	6	19	19	-
+c-11-N-e2f	11	FSI	e2f	first	0	32.38	39.52	4.38	470604	46.65	8	0	2017558733			yes	6	19	19	-
+c-11-N-e2c	11	FSI	e2c	first	0	32.39	32.47	3.56	471184	46.65	8	0	2017558733			yes	9	16	16	-
+c-11-N-e1	11	FSI	e1	edit1	0	2.39	1.52	0.33	264488	48.49	8	0	2017558733			yes	0	1	0	-
+c-11-N-base	11	FSI	base	edit1	0	2.83	2.30	0.38	295652	48.49	8	0	2017558733			yes	0	1	0	-
+c-11-N-e1	11	FSI	e1	edit2	0	1.95	1.47	0.33	263292	48.49	8	0	2017558733			yes	0	1	0	-
+c-11-N-e2f	11	FSI	e2f	edit1	0	3.03	2.32	0.41	295152	48.49	8	0	2017558733			yes	0	1	0	-
+c-11-N-e2c	11	FSI	e2c	edit1	0	2.95	2.32	0.41	295520	48.49	8	0	2017558733			yes	0	1	0	-
+c-11-N-base	11	FSI	base	edit2	0	1.98	1.56	0.31	265928	48.49	8	0	2017558733			yes	0	1	0	-
+c-11-N-e1	11	FSI	e1	edit3	0	1.91	1.47	0.31	264076	48.49	8	0	2017558733			yes	0	1	0	-
+c-11-N-e2f	11	FSI	e2f	edit2	0	1.98	1.43	0.34	265788	48.49	8	0	2017558733			yes	0	1	0	-
+c-11-N-e2c	11	FSI	e2c	edit2	0	2.15	1.55	0.31	265152	48.49	8	0	2017558733			yes	0	1	0	-
+c-11-N-base	11	FSI	base	edit3	0	1.91	1.48	0.32	265492	47.97	8	0	2017558733			yes	0	1	0	-
+c-11-N-e1	11	FSI	e1	bad	101	1.41	1.12	0.22	244408	47.97	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-11-N-e2f	11	FSI	e2f	edit3	0	1.85	1.53	0.31	265740	47.97	8	0	2017558733			yes	0	1	0	-
+c-11-N-e2c	11	FSI	e2c	edit3	0	1.82	1.42	0.29	265644	47.97	8	0	2017558733			yes	0	1	0	-
+c-11-N-base	11	FSI	base	bad	101	1.36	1.10	0.22	244624	47.97	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-11-N-e1	11	FSI	e1	fix	0	1.68	1.35	0.30	245008	47.97	8	0	2017558733			yes	0	1	0	-
+c-11-N-e1	11	FSI	e1	teardown	0	0	0	0	0	47.97	0	0	4294967295			no	-	-	-	target_kb=70236 store_kb=130036
+c-11-N-e2f	11	FSI	e2f	bad	101	1.42	1.12	0.23	246320	47.97	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-11-N-e2c	11	FSI	e2c	bad	101	1.39	1.13	0.20	246392	47.97	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-11-N-base	11	FSI	base	fix	0	1.69	1.34	0.32	243656	47.97	8	0	2017558733			yes	0	1	0	-
+c-11-N-base	11	FSI	base	teardown	0	0	0	0	0	46.61	0	0	4294967295			no	-	-	-	target_kb=70352 store_kb=130036
+c-11-N-e2f	11	FSI	e2f	fix	0	1.58	1.27	0.30	245796	46.61	8	0	2017558733			yes	0	1	0	-
+c-11-N-e2c	11	FSI	e2c	fix	0	1.51	1.24	0.28	245004	46.61	8	0	2017558733			yes	0	1	0	-
+c-11-N-e2f	11	FSI	e2f	teardown	0	0	0	0	0	46.61	0	0	4294967295			no	-	-	-	target_kb=73680 store_kb=130036
+c-11-N-e2c	11	FSI	e2c	teardown	0	0	0	0	0	46.61	0	0	4294967295			no	-	-	-	target_kb=73672 store_kb=130036
+c-11-C-base	11	FSI	base	setup	0	0.34	0.24	0.17	6688	46.61	0	0	4294967295			no	-	-	-	-
+c-11-C-e1	11	FSI	e1	setup	0	0.35	0.22	0.18	6620	46.61	0	0	4294967295			no	-	-	-	-
+c-11-C-e2c	11	FSI	e2c	setup	0	0.37	0.23	0.18	6688	46.61	0	0	4294967295			no	-	-	-	-
+c-11-C-e2f	11	FSI	e2f	setup	0	0.38	0.24	0.17	6688	46.61	0	0	4294967295			no	-	-	-	-
+c-11-C-e1	11	FSI	e1	first	0	22.92	31.57	3.55	475076	46.61	8	0	2017558733			yes	8	17	17	-
+c-11-C-e2f	11	FSI	e2f	first	0	22.89	5.42	0.80	314148	46.61	8	0	2017558733			yes	23	2	2	-
+c-11-C-e2c	11	FSI	e2c	first	0	23.18	6.53	1.04	316540	46.61	8	0	2017558733			yes	20	5	5	-
+c-11-C-e1	11	FSI	e1	edit1	0	1.68	1.32	0.27	265900	41.72	8	0	2017558733			yes	0	1	0	-
+c-11-C-e2f	11	FSI	e2f	edit1	0	2.58	2.20	0.38	296016	41.72	8	0	2017558733			yes	0	1	0	-
+c-11-C-e2c	11	FSI	e2c	edit1	0	2.45	2.13	0.37	296112	41.72	8	0	2017558733			yes	0	1	0	-
+c-11-C-e1	11	FSI	e1	edit2	0	1.80	1.36	0.28	265328	41.72	8	0	2017558733			yes	0	1	0	-
+c-11-C-e2f	11	FSI	e2f	edit2	0	1.71	1.38	0.28	265596	41.72	8	0	2017558733			yes	0	1	0	-
+c-11-C-e2c	11	FSI	e2c	edit2	0	1.79	1.42	0.32	265904	41.72	8	0	2017558733			yes	0	1	0	-
+c-11-C-base	11	FSI	base	first	0	28.13	10.49	1.43	316372	46.61	8	0	2017558733			yes	19	6	6	-
+c-11-C-e1	11	FSI	e1	edit3	0	1.65	1.30	0.28	265560	41.72	8	0	2017558733			yes	0	1	0	-
+c-11-C-e2f	11	FSI	e2f	edit3	0	1.53	1.24	0.27	265304	41.50	8	0	2017558733			yes	0	1	0	-
+c-11-C-e2c	11	FSI	e2c	edit3	0	1.70	1.31	0.30	265228	41.50	8	0	2017558733			yes	0	1	0	-
+c-11-C-e1	11	FSI	e1	bad	101	1.21	0.99	0.19	246096	41.50	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-11-C-e2f	11	FSI	e2f	bad	101	1.25	1.02	0.20	246596	41.50	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-11-C-e2c	11	FSI	e2c	bad	101	1.30	1.05	0.20	246232	41.50	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-11-C-base	11	FSI	base	edit1	0	2.58	2.13	0.39	295972	41.50	8	0	2017558733			yes	0	1	0	-
+c-11-C-e1	11	FSI	e1	fix	0	1.87	1.33	0.29	244520	41.50	8	0	2017558733			yes	0	1	0	-
+c-11-C-e1	11	FSI	e1	teardown	0	0	0	0	0	41.50	0	0	4294967295			no	-	-	-	target_kb=66080 store_kb=121980
+c-11-C-e2f	11	FSI	e2f	fix	0	1.84	1.35	0.34	244692	41.50	8	0	2017558733			yes	0	1	0	-
+c-11-C-e2f	11	FSI	e2f	teardown	0	0	0	0	0	41.50	0	0	4294967295			no	-	-	-	target_kb=70352 store_kb=121980
+c-11-C-e2c	11	FSI	e2c	fix	0	1.70	1.31	0.28	244956	41.50	8	0	2017558733			yes	0	1	0	-
+c-11-C-e2c	11	FSI	e2c	teardown	0	0	0	0	0	41.54	0	0	4294967295			no	-	-	-	target_kb=73664 store_kb=121980
+c-11-C-base	11	FSI	base	edit2	0	1.80	1.37	0.33	266208	41.50	8	0	2017558733			yes	0	1	0	-
+c-11-C-base	11	FSI	base	edit3	0	1.63	1.32	0.28	265980	41.54	8	0	2017558733			yes	0	1	0	-
+c-11-C-base	11	FSI	base	bad	101	1.25	1.01	0.18	246876	41.54	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-11-C-base	11	FSI	base	fix	0	1.56	1.24	0.30	244980	41.54	8	0	2017558733			yes	0	1	0	-
+c-11-C-base	11	FSI	base	teardown	0	0	0	0	0	41.54	0	0	4294967295			no	-	-	-	target_kb=69512 store_kb=121984
+c-12-N-base	12	FSI	base	setup	0	0.26	0.23	0.17	6688	40.30	0	0	4294967295			no	-	-	-	-
+c-12-N-e2f	12	FSI	e2f	setup	0	0.28	0.23	0.16	6688	40.30	0	0	4294967295			no	-	-	-	-
+c-12-N-e1	12	FSI	e1	setup	0	0.29	0.24	0.16	6688	40.30	0	0	4294967295			no	-	-	-	-
+c-12-N-e2c	12	FSI	e2c	setup	0	0.31	0.22	0.19	6624	40.30	0	0	4294967295			no	-	-	-	-
+c-12-N-e1	12	FSI	e1	first	0	28.68	36.95	3.98	471488	40.30	8	0	2017558733			yes	6	19	19	-
+c-12-N-e2f	12	FSI	e2f	first	0	29.08	38.90	4.19	471040	40.30	8	0	2017558733			yes	6	19	19	-
+c-12-N-e2c	12	FSI	e2c	first	0	29.59	39.03	4.31	471924	40.30	8	0	2017558733			yes	4	21	21	-
+c-12-N-base	12	FSI	base	first	0	30.03	30.58	3.31	475164	40.30	8	0	2017558733			yes	12	13	13	-
+c-12-N-e1	12	FSI	e1	edit1	0	1.95	1.47	0.32	263952	41.42	8	0	2017558733			yes	0	1	0	-
+c-12-N-e2f	12	FSI	e2f	edit1	0	2.85	2.30	0.41	293848	41.42	8	0	2017558733			yes	0	1	0	-
+c-12-N-e2c	12	FSI	e2c	edit1	0	2.99	2.35	0.41	293716	43.63	8	0	2017558733			yes	0	1	0	-
+c-12-N-e1	12	FSI	e1	edit2	0	2.09	1.43	0.34	265360	43.63	8	0	2017558733			yes	0	1	0	-
+c-12-N-base	12	FSI	base	edit1	0	2.79	2.27	0.35	294356	43.63	8	0	2017558733			yes	0	1	0	-
+c-12-N-e2f	12	FSI	e2f	edit2	0	1.87	1.44	0.31	264052	43.63	8	0	2017558733			yes	0	1	0	-
+c-12-N-e2c	12	FSI	e2c	edit2	0	1.92	1.45	0.26	263924	43.63	8	0	2017558733			yes	0	1	0	-
+c-12-N-e1	12	FSI	e1	edit3	0	2.05	1.43	0.34	263100	43.63	8	0	2017558733			yes	0	1	0	-
+c-12-N-base	12	FSI	base	edit2	0	2.11	1.51	0.31	264212	43.63	8	0	2017558733			yes	0	1	0	-
+c-12-N-e2f	12	FSI	e2f	edit3	0	1.80	1.41	0.31	263836	43.63	8	0	2017558733			yes	0	1	0	-
+c-12-N-e1	12	FSI	e1	bad	101	1.45	1.17	0.22	244676	45.02	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-12-N-e2c	12	FSI	e2c	edit3	0	2.04	1.46	0.35	263760	45.02	8	0	2017558733			yes	0	1	0	-
+c-12-N-e2f	12	FSI	e2f	bad	101	1.32	1.08	0.19	244816	45.02	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-12-N-base	12	FSI	base	edit3	0	2.00	1.49	0.32	263656	45.02	8	0	2017558733			yes	0	1	0	-
+c-12-N-e1	12	FSI	e1	fix	0	1.79	1.32	0.33	245076	45.02	8	0	2017558733			yes	0	1	0	-
+c-12-N-e2c	12	FSI	e2c	bad	101	1.47	1.17	0.21	246824	45.02	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-12-N-e1	12	FSI	e1	teardown	0	0	0	0	0	45.02	0	0	4294967295			no	-	-	-	target_kb=70260 store_kb=130032
+c-12-N-base	12	FSI	base	bad	101	1.39	1.12	0.22	244748	45.02	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-12-N-e2f	12	FSI	e2f	fix	0	1.74	1.32	0.29	243060	45.02	8	0	2017558733			yes	0	1	0	-
+c-12-N-e2f	12	FSI	e2f	teardown	0	0	0	0	0	45.02	0	0	4294967295			no	-	-	-	target_kb=73700 store_kb=130032
+c-12-N-e2c	12	FSI	e2c	fix	0	1.77	1.39	0.32	243492	45.02	8	0	2017558733			yes	0	1	0	-
+c-12-N-e2c	12	FSI	e2c	teardown	0	0	0	0	0	46.62	0	0	4294967295			no	-	-	-	target_kb=73688 store_kb=130032
+c-12-N-base	12	FSI	base	fix	0	1.76	1.30	0.32	243088	45.02	8	0	2017558733			yes	0	1	0	-
+c-12-N-base	12	FSI	base	teardown	0	0	0	0	0	46.62	0	0	4294967295			no	-	-	-	target_kb=70364 store_kb=130032
+c-12-C-e2f	12	FSI	e2f	setup	0	0.39	0.24	0.18	6688	46.62	0	0	4294967295			no	-	-	-	-
+c-12-C-base	12	FSI	base	setup	0	0.48	0.25	0.18	6628	46.62	0	0	4294967295			no	-	-	-	-
+c-12-C-e2c	12	FSI	e2c	setup	0	0.53	0.25	0.19	6304	46.62	0	0	4294967295			no	-	-	-	-
+c-12-C-e1	12	FSI	e1	setup	0	0.56	0.24	0.19	6432	46.62	0	0	4294967295			no	-	-	-	-
+c-12-C-e2f	12	FSI	e2f	first	0	25.33	24.37	3.10	378008	46.62	8	0	2017558733			yes	9	16	16	-
+c-12-C-e2c	12	FSI	e2c	first	0	25.56	6.01	0.95	316544	46.62	8	0	2017558733			yes	22	3	3	-
+c-12-C-e1	12	FSI	e1	first	0	25.92	23.04	2.71	477108	46.62	8	0	2017558733			yes	15	10	10	-
+c-12-C-e1	12	FSI	e1	edit1	0	1.91	1.39	0.31	263292	51.20	8	0	2017558733			yes	0	1	0	-
+c-12-C-e2f	12	FSI	e2f	edit1	0	3.05	2.39	0.43	294148	51.20	8	0	2017558733			yes	0	1	0	-
+c-12-C-e2c	12	FSI	e2c	edit1	0	3.97	2.46	0.44	295640	51.20	8	0	2017558733			yes	0	1	0	-
+c-12-C-e1	12	FSI	e1	edit2	0	2.31	1.59	0.37	263396	54.39	8	0	2017558733			yes	0	1	0	-
+c-12-C-e2f	12	FSI	e2f	edit2	0	2.62	1.49	0.35	263672	54.39	8	0	2017558733			yes	0	1	0	-
+c-12-C-e2c	12	FSI	e2c	edit2	0	1.95	1.47	0.33	264332	54.39	8	0	2017558733			yes	0	1	0	-
+c-12-C-e1	12	FSI	e1	edit3	0	2.58	1.54	0.35	263616	54.39	8	0	2017558733			yes	0	1	0	-
+c-12-C-e2f	12	FSI	e2f	edit3	0	2.36	1.54	0.36	266416	54.39	8	0	2017558733			yes	0	1	0	-
+c-12-C-base	12	FSI	base	first	0	33.75	5.99	0.83	316772	46.62	8	0	2017558733			yes	24	1	1	-
+c-12-C-e2c	12	FSI	e2c	edit3	0	2.41	1.44	0.34	265960	54.39	8	0	2017558733			yes	0	1	0	-
+c-12-C-e1	12	FSI	e1	bad	101	2.11	1.17	0.25	244244	56.76	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-12-C-e2f	12	FSI	e2f	bad	101	1.72	1.10	0.24	246880	56.76	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-12-C-e2c	12	FSI	e2c	bad	101	1.31	1.07	0.21	244864	56.76	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-12-C-e1	12	FSI	e1	fix	0	1.78	1.40	0.31	243152	56.76	8	0	2017558733			yes	0	1	0	-
+c-12-C-e2f	12	FSI	e2f	fix	0	1.74	1.33	0.29	243516	56.76	8	0	2017558733			yes	0	1	0	-
+c-12-C-e1	12	FSI	e1	teardown	0	0	0	0	0	56.76	0	0	4294967295			no	-	-	-	target_kb=73544 store_kb=121976
+c-12-C-e2f	12	FSI	e2f	teardown	0	0	0	0	0	56.76	0	0	4294967295			no	-	-	-	target_kb=70356 store_kb=121976
+c-12-C-base	12	FSI	base	edit1	0	3.87	2.39	0.40	295824	56.76	8	0	2017558733			yes	0	1	0	-
+c-12-C-e2c	12	FSI	e2c	fix	0	1.90	1.32	0.32	243560	56.76	8	0	2017558733			yes	0	1	0	-
+c-12-C-e2c	12	FSI	e2c	teardown	0	0	0	0	0	60.30	0	0	4294967295			no	-	-	-	target_kb=69516 store_kb=121976
+c-12-C-base	12	FSI	base	edit2	0	1.89	1.39	0.36	264012	56.76	8	0	2017558733			yes	0	1	0	-
+c-12-C-base	12	FSI	base	edit3	0	1.90	1.49	0.34	263852	60.30	8	0	2017558733			yes	0	1	0	-
+c-12-C-base	12	FSI	base	bad	101	1.47	1.21	0.20	244668	60.30	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-12-C-base	12	FSI	base	fix	0	1.84	1.42	0.33	245504	62.76	8	0	2017558733			yes	0	1	0	-
+c-12-C-base	12	FSI	base	teardown	0	0	0	0	0	62.76	0	0	4294967295			no	-	-	-	target_kb=66196 store_kb=121980
+c-6-W-e2c	6	FSI	e2c	setup	0	0.44	0.25	0.21	6560	69.46	0	0	4294967295			no	-	-	-	-
+c-6-W-e2f	6	FSI	e2f	setup	0	0.52	0.24	0.19	6688	69.46	0	0	4294967295			no	-	-	-	-
+c-6-W-base	6	FSI	base	setup	0	0.55	0.25	0.18	6304	69.46	0	0	4294967295			no	-	-	-	-
+c-6-W-e1	6	FSI	e1	setup	0	0.60	0.25	0.19	6304	69.46	0	0	4294967295			no	-	-	-	-
+c-6-W-base	6	FSI	base	first	0	1.06	0.34	0.24	48364	69.46	8	0	2017558733			yes	25	0	0	-
+c-6-W-base	6	FSI	base	edit1	0	3.72	2.48	0.41	294068	69.46	8	0	2017558733			yes	0	1	0	-
+c-6-W-base	6	FSI	base	edit2	0	2.05	1.46	0.32	263992	67.34	8	0	2017558733			yes	0	1	0	-
+c-6-W-e1	6	FSI	e1	first	0	8.04	5.48	0.84	313700	69.46	8	0	2017558733			yes	24	1	1	-
+c-6-W-e2c	6	FSI	e2c	first	0	8.42	6.15	0.96	314004	69.46	8	0	2017558733			yes	23	2	2	-
+c-6-W-base	6	FSI	base	edit3	0	2.60	1.59	0.38	264060	66.35	8	0	2017558733			yes	0	1	0	-
+c-6-W-e2f	6	FSI	e2f	first	0	9.80	6.22	0.93	313776	69.46	8	0	2017558733			yes	23	2	2	-
+c-6-W-e1	6	FSI	e1	edit1	0	2.38	1.46	0.33	263208	66.35	8	0	2017558733			yes	0	1	0	-
+c-6-W-base	6	FSI	base	bad	101	2.41	1.21	0.24	244552	66.35	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-W-e1	6	FSI	e1	edit2	0	2.25	1.40	0.31	263132	66.35	8	0	2017558733			yes	0	1	0	-
+c-6-W-e2f	6	FSI	e2f	edit1	0	3.17	2.33	0.40	293988	66.35	8	0	2017558733			yes	0	1	0	-
+c-6-W-e2c	6	FSI	e2c	edit1	0	4.66	2.56	0.41	293696	66.35	8	0	2017558733			yes	0	1	0	-
+c-6-W-base	6	FSI	base	fix	0	2.17	1.38	0.31	243264	66.16	8	0	2017558733			yes	0	1	0	-
+c-6-W-base	6	FSI	base	teardown	0	0	0	0	0	66.16	0	0	4294967295			no	-	-	-	target_kb=66188 store_kb=121960
+c-6-W-e1	6	FSI	e1	edit3	0	2.00	1.43	0.32	263268	66.16	8	0	2017558733			yes	0	1	0	-
+c-6-W-e2c	6	FSI	e2c	edit2	0	2.15	1.45	0.32	264048	66.16	8	0	2017558733			yes	0	1	0	-
+c-6-W-e2f	6	FSI	e2f	edit2	0	2.35	1.52	0.34	264036	66.16	8	0	2017558733			yes	0	1	0	-
+c-6-W-e1	6	FSI	e1	bad	101	1.39	1.10	0.22	244776	66.16	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-W-e2c	6	FSI	e2c	edit3	0	1.97	1.43	0.31	263908	66.16	8	0	2017558733			yes	0	1	0	-
+c-6-W-e2f	6	FSI	e2f	edit3	0	1.97	1.46	0.33	263568	66.16	8	0	2017558733			yes	0	1	0	-
+c-6-W-e1	6	FSI	e1	fix	0	2.14	1.45	0.31	243012	66.16	8	0	2017558733			yes	0	1	0	-
+c-6-W-e1	6	FSI	e1	teardown	0	0	0	0	0	65.03	0	0	4294967295			no	-	-	-	target_kb=66076 store_kb=121960
+c-6-W-e2c	6	FSI	e2c	bad	101	1.37	1.08	0.21	244636	65.03	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-W-e2f	6	FSI	e2f	bad	101	1.64	1.12	0.22	244564	65.03	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-W-e2c	6	FSI	e2c	fix	0	1.91	1.41	0.37	242892	65.03	8	0	2017558733			yes	0	1	0	-
+c-6-W-e2c	6	FSI	e2c	teardown	0	0	0	0	0	65.03	0	0	4294967295			no	-	-	-	target_kb=69516 store_kb=121960
+c-6-W-e2f	6	FSI	e2f	fix	0	1.73	1.33	0.32	245308	65.03	8	0	2017558733			yes	0	1	0	-
+c-6-W-e2f	6	FSI	e2f	teardown	0	0	0	0	0	65.03	0	0	4294967295			no	-	-	-	target_kb=70352 store_kb=121960
+c-6-C-e1	6	FSI	e1	setup	0	0.49	0.24	0.19	6628	65.03	0	0	4294967295			no	-	-	-	-
+c-6-C-e2c	6	FSI	e2c	setup	0	0.51	0.23	0.21	6628	65.03	0	0	4294967295			no	-	-	-	-
+c-6-C-e2f	6	FSI	e2f	setup	0	0.54	0.25	0.18	6296	65.03	0	0	4294967295			no	-	-	-	-
+c-6-C-base	6	FSI	base	setup	0	0.55	0.23	0.20	6628	65.03	0	0	4294967295			no	-	-	-	-
+c-6-C-e2c	6	FSI	e2c	first	0	33.41	5.78	0.98	314572	65.03	8	0	2017558733			yes	22	3	3	-
+c-6-C-e1	6	FSI	e1	first	0	33.57	36.09	3.87	470532	65.03	8	0	2017558733			yes	10	15	15	-
+c-6-C-e2f	6	FSI	e2f	first	0	33.51	8.40	1.34	314424	65.03	8	0	2017558733			yes	19	6	6	-
+c-6-C-e1	6	FSI	e1	edit1	0	2.04	1.47	0.31	264384	72.21	8	0	2017558733			yes	0	1	0	-
+c-6-C-e2f	6	FSI	e2f	edit1	0	3.12	2.31	0.40	294132	72.21	8	0	2017558733			yes	0	1	0	-
+c-6-C-e2c	6	FSI	e2c	edit1	0	3.35	2.52	0.43	293800	72.21	8	0	2017558733			yes	0	1	0	-
+c-6-C-e1	6	FSI	e1	edit2	0	2.24	1.48	0.32	263680	73.16	8	0	2017558733			yes	0	1	0	-
+c-6-C-e2f	6	FSI	e2f	edit2	0	2.29	1.58	0.38	264040	73.16	8	0	2017558733			yes	0	1	0	-
+c-6-C-e2c	6	FSI	e2c	edit2	0	2.16	1.51	0.37	263540	73.16	8	0	2017558733			yes	0	1	0	-
+c-6-C-e1	6	FSI	e1	edit3	0	2.69	1.54	0.37	263608	73.16	8	0	2017558733			yes	0	1	0	-
+c-6-C-base	6	FSI	base	first	0	41.47	10.02	1.38	313972	65.03	8	0	2017558733			yes	19	6	6	-
+c-6-C-e2f	6	FSI	e2f	edit3	0	2.31	1.56	0.34	264124	73.16	8	0	2017558733			yes	0	1	0	-
+c-6-C-e1	6	FSI	e1	bad	101	1.41	1.15	0.19	244720	74.35	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-C-e2c	6	FSI	e2c	edit3	0	3.74	1.63	0.36	263692	73.16	8	0	2017558733			yes	0	1	0	-
+c-6-C-e2f	6	FSI	e2f	bad	101	1.79	1.22	0.24	244804	74.35	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-C-e2c	6	FSI	e2c	bad	101	1.54	1.10	0.21	244588	74.35	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-C-base	6	FSI	base	edit1	0	3.24	2.50	0.41	294372	74.35	8	0	2017558733			yes	0	1	0	-
+c-6-C-e1	6	FSI	e1	fix	0	2.94	1.42	0.35	243216	74.35	8	0	2017558733			yes	0	1	0	-
+c-6-C-e2f	6	FSI	e2f	fix	0	2.01	1.46	0.32	243348	74.35	8	0	2017558733			yes	0	1	0	-
+c-6-C-e1	6	FSI	e1	teardown	0	0	0	0	0	75.52	0	0	4294967295			no	-	-	-	target_kb=70232 store_kb=121984
+c-6-C-e2f	6	FSI	e2f	teardown	0	0	0	0	0	75.52	0	0	4294967295			no	-	-	-	target_kb=70356 store_kb=121984
+c-6-C-e2c	6	FSI	e2c	fix	0	1.78	1.41	0.32	243304	74.35	8	0	2017558733			yes	0	1	0	-
+c-6-C-e2c	6	FSI	e2c	teardown	0	0	0	0	0	75.52	0	0	4294967295			no	-	-	-	target_kb=69516 store_kb=121984
+c-6-C-base	6	FSI	base	edit2	0	1.86	1.44	0.34	263844	74.35	8	0	2017558733			yes	0	1	0	-
+c-6-C-base	6	FSI	base	edit3	0	1.91	1.50	0.36	265384	75.52	8	0	2017558733			yes	0	1	0	-
+c-6-C-base	6	FSI	base	bad	101	1.52	1.22	0.24	246628	75.52	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-C-base	6	FSI	base	fix	0	1.87	1.43	0.35	243504	76.52	8	0	2017558733			yes	0	1	0	-
+c-6-C-base	6	FSI	base	teardown	0	0	0	0	0	76.52	0	0	4294967295			no	-	-	-	target_kb=69536 store_kb=121992
+c-6-P-base	6	FP	base	setup	0	0.61	0.26	0.17	6684	76.52	0	0	4294967295			no	-	-	-	-
+c-6-P-e2f	6	FP	e2f	setup	0	0.62	0.25	0.19	6624	76.52	0	0	4294967295			no	-	-	-	-
+c-6-P-e2c	6	FP	e2c	setup	0	0.66	0.25	0.21	6688	76.52	0	0	4294967295			no	-	-	-	-
+c-6-P-e1	6	FP	e1	setup	0	0.74	0.25	0.19	6688	76.52	0	0	4294967295			no	-	-	-	-
+c-6-P-base	6	FP	base	first	0	60.27	45.81	4.79	470412	76.52	8	0	2017558733			yes	-	-	-	-
+c-6-P-e2f	6	FP	e2f	first	0	62.20	45.74	4.85	469760	76.52	8	0	2017558733			yes	-	-	-	-
+c-6-P-base	6	FP	base	edit1	0	3.41	2.59	0.43	294008	104.79	8	0	2017558733			yes	-	-	-	-
+c-6-P-e1	6	FP	e1	first	0	65.94	47.43	5.00	470948	76.52	8	0	2017558733			yes	-	-	-	-
+c-6-P-e2f	6	FP	e2f	edit1	0	3.94	2.64	0.44	294144	105.29	8	0	2017558733			yes	-	-	-	-
+c-6-P-base	6	FP	base	edit2	0	2.54	1.48	0.33	263976	105.29	8	0	2017558733			yes	-	-	-	-
+c-6-P-base	6	FP	base	edit3	0	2.32	1.48	0.34	263948	107.83	8	0	2017558733			yes	-	-	-	-
+c-6-P-e2f	6	FP	e2f	edit2	0	3.42	1.59	0.34	263660	105.29	8	0	2017558733			yes	-	-	-	-
+c-6-P-e1	6	FP	e1	edit1	0	3.95	1.65	0.35	264068	105.29	8	0	2017558733			yes	-	-	-	-
+c-6-P-base	6	FP	base	bad	101	3.12	1.31	0.22	246348	107.83	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-P-e1	6	FP	e1	edit2	0	2.92	1.61	0.33	263628	107.83	8	0	2017558733			yes	-	-	-	-
+c-6-P-e2f	6	FP	e2f	edit3	0	4.83	1.70	0.36	263748	107.83	8	0	2017558733			yes	-	-	-	-
+c-6-P-e1	6	FP	e1	edit3	0	2.10	1.62	0.34	263992	110.00	8	0	2017558733			yes	-	-	-	-
+c-6-P-base	6	FP	base	fix	0	3.38	1.60	0.34	243236	110.00	8	0	2017558733			yes	-	-	-	-
+c-6-P-base	6	FP	base	teardown	0	0	0	0	0	110.00	0	0	4294967295			no	-	-	-	target_kb=73292 store_kb=0
+c-6-P-e2f	6	FP	e2f	bad	101	2.04	1.30	0.23	244380	110.00	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-P-e2c	6	FP	e2c	first	0	77.06	47.17	4.96	471592	76.52	8	0	2017558733			yes	-	-	-	-
+c-6-P-e1	6	FP	e1	bad	101	1.62	1.14	0.22	244800	110.00	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-P-e2f	6	FP	e2f	fix	0	1.97	1.42	0.29	243316	111.68	8	0	2017558733			yes	-	-	-	-
+c-6-P-e2f	6	FP	e2f	teardown	0	0	0	0	0	111.68	0	0	4294967295			no	-	-	-	target_kb=73304 store_kb=0
+c-6-P-e1	6	FP	e1	fix	0	1.90	1.41	0.33	243256	111.68	8	0	2017558733			yes	-	-	-	-
+c-6-P-e1	6	FP	e1	teardown	0	0	0	0	0	111.68	0	0	4294967295			no	-	-	-	target_kb=73180 store_kb=0
+c-6-P-e2c	6	FP	e2c	edit1	0	3.89	2.51	0.42	293532	111.68	8	0	2017558733			yes	-	-	-	-
+c-6-P-e2c	6	FP	e2c	edit2	0	1.91	1.54	0.32	264152	111.68	8	0	2017558733			yes	-	-	-	-
+c-6-P-e2c	6	FP	e2c	edit3	0	1.85	1.46	0.36	264188	113.15	8	0	2017558733			yes	-	-	-	-
+c-6-P-e2c	6	FP	e2c	bad	101	1.29	1.05	0.22	244980	113.15	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-6-P-e2c	6	FP	e2c	fix	0	1.89	1.48	0.33	243572	113.22	8	0	2017558733			yes	-	-	-	-
+c-6-P-e2c	6	FP	e2c	teardown	0	0	0	0	0	113.22	0	0	4294967295			no	-	-	-	target_kb=73300 store_kb=0
+c-7-C-base	7	FSI	base	setup	0	0.77	0.23	0.20	6296	113.22	0	0	4294967295			no	-	-	-	-
+c-7-C-e1	7	FSI	e1	setup	0	0.76	0.24	0.19	6304	113.22	0	0	4294967295			no	-	-	-	-
+c-7-C-e2c	7	FSI	e2c	setup	0	0.88	0.24	0.20	6240	113.22	0	0	4294967295			no	-	-	-	-
+c-7-C-e2f	7	FSI	e2f	setup	0	0.93	0.25	0.20	6368	113.22	0	0	4294967295			no	-	-	-	-
+c-7-C-e2f	7	FSI	e2f	first	0	29.51	9.48	1.37	316028	113.22	8	0	2017558733			yes	19	6	6	-
+c-7-C-e2c	7	FSI	e2c	first	0	29.66	5.80	0.95	314672	113.22	8	0	2017558733			yes	23	2	2	-
+c-7-C-base	7	FSI	base	first	0	29.91	27.13	3.46	372360	113.22	8	0	2017558733			yes	8	17	17	-
+c-7-C-e2f	7	FSI	e2f	edit1	0	2.85	2.25	0.40	296196	106.06	8	0	2017558733			yes	0	1	0	-
+c-7-C-base	7	FSI	base	edit1	0	3.25	2.30	0.39	294628	106.06	8	0	2017558733			yes	0	1	0	-
+c-7-C-e2c	7	FSI	e2c	edit1	0	3.94	2.48	0.42	296140	106.06	8	0	2017558733			yes	0	1	0	-
+c-7-C-e2f	7	FSI	e2f	edit2	0	2.37	1.45	0.33	263588	105.42	8	0	2017558733			yes	0	1	0	-
+c-7-C-base	7	FSI	base	edit2	0	2.53	1.41	0.34	266224	105.42	8	0	2017558733			yes	0	1	0	-
+c-7-C-e2c	7	FSI	e2c	edit2	0	2.33	1.45	0.30	263688	105.42	8	0	2017558733			yes	0	1	0	-
+c-7-C-e1	7	FSI	e1	first	0	37.19	17.22	1.95	475260	113.22	8	0	2017558733			yes	20	5	5	-
+c-7-C-e2f	7	FSI	e2f	edit3	0	2.27	1.45	0.32	265128	105.42	8	0	2017558733			yes	0	1	0	-
+c-7-C-e2c	7	FSI	e2c	edit3	0	1.89	1.44	0.34	263760	105.42	8	0	2017558733			yes	0	1	0	-
+c-7-C-base	7	FSI	base	edit3	0	3.05	1.53	0.33	263404	105.42	8	0	2017558733			yes	0	1	0	-
+c-7-C-e2f	7	FSI	e2f	bad	101	1.65	1.27	0.25	244544	105.54	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-C-e1	7	FSI	e1	edit1	0	2.09	1.39	0.35	263832	105.54	8	0	2017558733			yes	0	1	0	-
+c-7-C-e2c	7	FSI	e2c	bad	101	2.33	1.17	0.21	246716	105.54	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-C-base	7	FSI	base	bad	101	1.58	1.15	0.25	244684	105.54	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-C-e1	7	FSI	e1	edit2	0	2.12	1.56	0.33	263348	105.54	8	0	2017558733			yes	0	1	0	-
+c-7-C-e2f	7	FSI	e2f	fix	0	2.62	1.41	0.33	242936	105.54	8	0	2017558733			yes	0	1	0	-
+c-7-C-e2f	7	FSI	e2f	teardown	0	0	0	0	0	104.70	0	0	4294967295			no	-	-	-	target_kb=70360 store_kb=121964
+c-7-C-e2c	7	FSI	e2c	fix	0	2.00	1.36	0.28	245364	105.54	8	0	2017558733			yes	0	1	0	-
+c-7-C-e2c	7	FSI	e2c	teardown	0	0	0	0	0	104.70	0	0	4294967295			no	-	-	-	target_kb=69528 store_kb=121964
+c-7-C-base	7	FSI	base	fix	0	2.06	1.48	0.33	243156	105.54	8	0	2017558733			yes	0	1	0	-
+c-7-C-base	7	FSI	base	teardown	0	0	0	0	0	104.70	0	0	4294967295			no	-	-	-	target_kb=73664 store_kb=121964
+c-7-C-e1	7	FSI	e1	edit3	0	2.05	1.56	0.34	265716	105.54	8	0	2017558733			yes	0	1	0	-
+c-7-C-e1	7	FSI	e1	bad	101	1.35	1.09	0.22	244720	104.70	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-C-e1	7	FSI	e1	fix	0	1.63	1.29	0.32	245296	104.70	8	0	2017558733			yes	0	1	0	-
+c-7-C-e1	7	FSI	e1	teardown	0	0	0	0	0	102.24	0	0	4294967295			no	-	-	-	target_kb=66084 store_kb=121968
+c-7-P-base	7	FP	base	setup	0	0.76	0.24	0.19	6688	102.24	0	0	4294967295			no	-	-	-	-
+c-7-P-e1	7	FP	e1	setup	0	0.81	0.25	0.19	6436	102.24	0	0	4294967295			no	-	-	-	-
+c-7-P-e2f	7	FP	e2f	setup	0	0.83	0.26	0.17	6484	102.24	0	0	4294967295			no	-	-	-	-
+c-7-P-e2c	7	FP	e2c	setup	0	0.83	0.25	0.16	6688	102.24	0	0	4294967295			no	-	-	-	-
+c-7-P-e2f	7	FP	e2f	first	0	57.18	45.61	5.00	473292	102.24	8	0	2017558733			yes	-	-	-	-
+c-7-P-e1	7	FP	e1	first	0	60.73	46.80	5.11	473844	102.24	8	0	2017558733			yes	-	-	-	-
+c-7-P-e2f	7	FP	e2f	edit1	0	8.66	2.43	0.42	294244	99.32	8	0	2017558733			yes	-	-	-	-
+c-7-P-base	7	FP	base	first	0	66.52	46.06	5.12	471908	102.24	8	0	2017558733			yes	-	-	-	-
+c-7-P-e1	7	FP	e1	edit1	0	8.47	1.57	0.37	263380	99.30	8	0	2017558733			yes	-	-	-	-
+c-7-P-e2c	7	FP	e2c	first	0	71.01	45.82	5.04	475592	102.24	8	0	2017558733			yes	-	-	-	-
+c-7-P-e2f	7	FP	e2f	edit2	0	5.89	1.52	0.33	263820	99.11	8	0	2017558733			yes	-	-	-	-
+c-7-P-base	7	FP	base	edit1	0	8.22	2.52	0.42	293160	99.11	8	0	2017558733			yes	-	-	-	-
+c-7-P-e2f	7	FP	e2f	edit3	0	4.00	1.43	0.34	263724	96.86	8	0	2017558733			yes	-	-	-	-
+c-7-P-e1	7	FP	e1	edit2	0	6.99	1.48	0.33	263288	96.86	8	0	2017558733			yes	-	-	-	-
+c-7-P-e2f	7	FP	e2f	bad	101	2.75	1.12	0.18	246864	94.07	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-P-e2c	7	FP	e2c	edit1	0	8.74	2.48	0.42	295764	96.86	8	0	2017558733			yes	-	-	-	-
+c-7-P-base	7	FP	base	edit2	0	5.48	1.47	0.32	265516	94.07	8	0	2017558733			yes	-	-	-	-
+c-7-P-e2c	7	FP	e2c	edit2	0	5.29	1.39	0.32	265852	91.82	8	0	2017558733			yes	-	-	-	-
+c-7-P-e1	7	FP	e1	edit3	0	9.02	1.49	0.33	265864	94.07	8	0	2017558733			yes	-	-	-	-
+c-7-P-base	7	FP	base	edit3	0	6.16	1.51	0.35	263884	91.82	8	0	2017558733			yes	-	-	-	-
+c-7-P-e2f	7	FP	e2f	fix	0	9.45	1.40	0.32	244976	91.82	8	0	2017558733			yes	-	-	-	-
+c-7-P-e2f	7	FP	e2f	teardown	0	0	0	0	0	86.82	0	0	4294967295			no	-	-	-	target_kb=73328 store_kb=0
+c-7-P-e2c	7	FP	e2c	edit3	0	12.36	1.48	0.34	263612	88.63	8	0	2017558733			yes	-	-	-	-
+c-7-P-base	7	FP	base	bad	101	32.64	1.16	0.21	246812	88.63	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-P-e2c	7	FP	e2c	bad	101	23.62	1.08	0.20	246520	84.91	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-P-e1	7	FP	e1	bad	101	34.82	1.11	0.20	246184	88.63	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-P-base	7	FP	base	fix	0	3.03	1.36	0.30	243084	87.28	8	0	2017558733			yes	-	-	-	-
+c-7-P-base	7	FP	base	teardown	0	0	0	0	0	87.28	0	0	4294967295			no	-	-	-	target_kb=73304 store_kb=0
+c-7-P-e2c	7	FP	e2c	fix	0	1.89	1.34	0.30	243252	87.28	8	0	2017558733			yes	-	-	-	-
+c-7-P-e2c	7	FP	e2c	teardown	0	0	0	0	0	87.28	0	0	4294967295			no	-	-	-	target_kb=73312 store_kb=0
+c-7-P-e1	7	FP	e1	fix	0	2.66	1.50	0.31	242880	87.28	8	0	2017558733			yes	-	-	-	-
+c-7-P-e1	7	FP	e1	teardown	0	0	0	0	0	86.46	0	0	4294967295			no	-	-	-	target_kb=73200 store_kb=0
+c-7-W-base	7	FSI	base	setup	0	0.46	0.26	0.17	6112	86.46	0	0	4294967295			no	-	-	-	-
+c-7-W-e1	7	FSI	e1	setup	0	0.60	0.24	0.21	6304	86.46	0	0	4294967295			no	-	-	-	-
+c-7-W-e2f	7	FSI	e2f	setup	0	0.67	0.25	0.20	6692	86.46	0	0	4294967295			no	-	-	-	-
+c-7-W-e2c	7	FSI	e2c	setup	0	0.71	0.25	0.19	6696	86.46	0	0	4294967295			no	-	-	-	-
+c-7-W-base	7	FSI	base	first	0	0.50	0.32	0.24	50600	86.46	8	0	2017558733			yes	25	0	0	-
+c-7-W-base	7	FSI	base	edit1	0	7.10	2.49	0.45	294140	86.46	8	0	2017558733			yes	0	1	0	-
+c-7-W-base	7	FSI	base	edit2	0	2.69	1.58	0.35	263892	85.22	8	0	2017558733			yes	0	1	0	-
+c-7-W-e2c	7	FSI	e2c	first	0	11.68	6.12	1.02	316520	86.46	8	0	2017558733			yes	23	2	2	-
+c-7-W-e2f	7	FSI	e2f	first	0	12.27	6.28	0.91	313988	86.46	8	0	2017558733			yes	23	2	2	-
+c-7-W-base	7	FSI	base	edit3	0	3.01	1.56	0.36	265340	84.08	8	0	2017558733			yes	0	1	0	-
+c-7-W-e1	7	FSI	e1	first	0	13.58	5.63	0.89	313980	86.46	8	0	2017558733			yes	24	1	1	-
+c-7-W-e2c	7	FSI	e2c	edit1	0	3.22	2.42	0.42	295180	84.08	8	0	2017558733			yes	0	1	0	-
+c-7-W-base	7	FSI	base	bad	101	1.64	1.18	0.21	244768	82.07	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-W-e1	7	FSI	e1	edit1	0	2.51	1.54	0.33	263668	82.07	8	0	2017558733			yes	0	1	0	-
+c-7-W-e2f	7	FSI	e2f	edit1	0	3.79	2.42	0.43	295904	84.08	8	0	2017558733			yes	0	1	0	-
+c-7-W-e2c	7	FSI	e2c	edit2	0	2.05	1.48	0.31	263968	82.07	8	0	2017558733			yes	0	1	0	-
+c-7-W-base	7	FSI	base	fix	0	2.49	1.41	0.32	245452	82.07	8	0	2017558733			yes	0	1	0	-
+c-7-W-base	7	FSI	base	teardown	0	0	0	0	0	82.07	0	0	4294967295			no	-	-	-	target_kb=66244 store_kb=122036
+c-7-W-e2f	7	FSI	e2f	edit2	0	2.48	1.48	0.33	265256	82.07	8	0	2017558733			yes	0	1	0	-
+c-7-W-e1	7	FSI	e1	edit2	0	2.67	1.59	0.33	265368	82.07	8	0	2017558733			yes	0	1	0	-
+c-7-W-e2c	7	FSI	e2c	edit3	0	3.07	1.55	0.35	265588	82.07	8	0	2017558733			yes	0	1	0	-
+c-7-W-e2f	7	FSI	e2f	edit3	0	2.13	1.54	0.32	265704	80.22	8	0	2017558733			yes	0	1	0	-
+c-7-W-e1	7	FSI	e1	edit3	0	2.31	1.48	0.32	265756	80.22	8	0	2017558733			yes	0	1	0	-
+c-7-W-e2c	7	FSI	e2c	bad	101	1.54	1.11	0.22	244096	80.22	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-W-e2f	7	FSI	e2f	bad	101	1.62	1.15	0.20	246792	80.22	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-W-e1	7	FSI	e1	bad	101	2.09	1.27	0.22	246828	80.22	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-7-W-e2c	7	FSI	e2c	fix	0	2.37	1.47	0.31	245120	80.22	8	0	2017558733			yes	0	1	0	-
+c-7-W-e2c	7	FSI	e2c	teardown	0	0	0	0	0	80.45	0	0	4294967295			no	-	-	-	target_kb=69584 store_kb=122036
+c-7-W-e2f	7	FSI	e2f	fix	0	2.07	1.39	0.31	243088	80.22	8	0	2017558733			yes	0	1	0	-
+c-7-W-e2f	7	FSI	e2f	teardown	0	0	0	0	0	80.45	0	0	4294967295			no	-	-	-	target_kb=70408 store_kb=122036
+c-7-W-e1	7	FSI	e1	fix	0	1.91	1.44	0.34	245316	80.45	8	0	2017558733			yes	0	1	0	-
+c-7-W-e1	7	FSI	e1	teardown	0	0	0	0	0	80.45	0	0	4294967295			no	-	-	-	target_kb=66136 store_kb=122036
+c-8-P-e1	8	FP	e1	setup	0	0.73	0.26	0.19	6304	80.45	0	0	4294967295			no	-	-	-	-
+c-8-P-base	8	FP	base	setup	0	0.97	0.25	0.21	6304	80.45	0	0	4294967295			no	-	-	-	-
+c-8-P-e2c	8	FP	e2c	setup	0	0.97	0.24	0.21	6544	80.45	0	0	4294967295			no	-	-	-	-
+c-8-P-e2f	8	FP	e2f	setup	0	0.95	0.25	0.20	6304	80.45	0	0	4294967295			no	-	-	-	-
+c-8-P-e2f	8	FP	e2f	first	0	34.45	40.65	4.36	473312	80.45	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2c	8	FP	e2c	first	0	34.89	41.41	4.64	471568	80.45	8	0	2017558733			yes	-	-	-	-
+c-8-P-e1	8	FP	e1	first	0	37.88	42.69	4.57	470696	80.45	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2f	8	FP	e2f	edit1	0	3.46	2.51	0.39	294184	71.19	8	0	2017558733			yes	-	-	-	-
+c-8-P-base	8	FP	base	first	0	38.13	41.82	4.54	473588	80.45	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2c	8	FP	e2c	edit1	0	3.56	2.49	0.44	295368	71.19	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2f	8	FP	e2f	edit2	0	1.71	1.41	0.28	263968	70.85	8	0	2017558733			yes	-	-	-	-
+c-8-P-e1	8	FP	e1	edit1	0	2.11	1.48	0.33	265524	70.85	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2c	8	FP	e2c	edit2	0	2.09	1.50	0.35	264548	70.85	8	0	2017558733			yes	-	-	-	-
+c-8-P-base	8	FP	base	edit1	0	3.13	2.40	0.42	296092	70.85	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2f	8	FP	e2f	edit3	0	1.88	1.41	0.30	265628	70.85	8	0	2017558733			yes	-	-	-	-
+c-8-P-e1	8	FP	e1	edit2	0	1.88	1.44	0.31	263712	70.85	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2c	8	FP	e2c	edit3	0	1.82	1.42	0.30	265960	70.85	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2f	8	FP	e2f	bad	101	1.30	1.07	0.19	244832	71.11	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-P-base	8	FP	base	edit2	0	1.85	1.48	0.34	266020	71.11	8	0	2017558733			yes	-	-	-	-
+c-8-P-e1	8	FP	e1	edit3	0	1.75	1.41	0.31	263728	71.11	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2c	8	FP	e2c	bad	101	1.33	1.08	0.21	244428	71.11	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-P-e2f	8	FP	e2f	fix	0	1.69	1.29	0.31	245004	71.11	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2f	8	FP	e2f	teardown	0	0	0	0	0	71.11	0	0	4294967295			no	-	-	-	target_kb=73276 store_kb=0
+c-8-P-e1	8	FP	e1	bad	101	1.52	1.15	0.25	246800	71.11	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-P-base	8	FP	base	edit3	0	1.97	1.47	0.31	265664	71.11	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2c	8	FP	e2c	fix	0	1.66	1.29	0.29	245144	71.11	8	0	2017558733			yes	-	-	-	-
+c-8-P-e2c	8	FP	e2c	teardown	0	0	0	0	0	71.11	0	0	4294967295			no	-	-	-	target_kb=73276 store_kb=0
+c-8-P-base	8	FP	base	bad	101	1.34	1.06	0.20	246636	71.11	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-P-e1	8	FP	e1	fix	0	1.74	1.32	0.28	244764	71.11	8	0	2017558733			yes	-	-	-	-
+c-8-P-e1	8	FP	e1	teardown	0	0	0	0	0	67.97	0	0	4294967295			no	-	-	-	target_kb=73152 store_kb=0
+c-8-P-base	8	FP	base	fix	0	1.75	1.40	0.31	242828	67.97	8	0	2017558733			yes	-	-	-	-
+c-8-P-base	8	FP	base	teardown	0	0	0	0	0	67.97	0	0	4294967295			no	-	-	-	target_kb=73268 store_kb=0
+c-8-W-e1	8	FSI	e1	setup	0	0.36	0.25	0.17	6696	67.97	0	0	4294967295			no	-	-	-	-
+c-8-W-base	8	FSI	base	setup	0	0.41	0.22	0.19	6564	67.97	0	0	4294967295			no	-	-	-	-
+c-8-W-e2c	8	FSI	e2c	setup	0	0.43	0.23	0.18	6696	67.97	0	0	4294967295			no	-	-	-	-
+c-8-W-e2f	8	FSI	e2f	setup	0	0.43	0.23	0.18	6544	67.97	0	0	4294967295			no	-	-	-	-
+c-8-W-base	8	FSI	base	first	0	0.59	0.29	0.23	50360	67.97	8	0	2017558733			yes	25	0	0	-
+c-8-W-base	8	FSI	base	edit1	0	2.80	2.36	0.37	295768	67.97	8	0	2017558733			yes	0	1	0	-
+c-8-W-base	8	FSI	base	edit2	0	1.86	1.46	0.34	263824	66.93	8	0	2017558733			yes	0	1	0	-
+c-8-W-e1	8	FSI	e1	first	0	6.03	5.09	0.74	314280	67.97	8	0	2017558733			yes	24	1	1	-
+c-8-W-e2c	8	FSI	e2c	first	0	6.84	5.70	0.81	316100	67.97	8	0	2017558733			yes	23	2	2	-
+c-8-W-e2f	8	FSI	e2f	first	0	7.30	6.07	0.89	316636	67.97	8	0	2017558733			yes	23	2	2	-
+c-8-W-base	8	FSI	base	edit3	0	2.02	1.56	0.32	265944	66.93	8	0	2017558733			yes	0	1	0	-
+c-8-W-e1	8	FSI	e1	edit1	0	1.80	1.44	0.28	263880	66.93	8	0	2017558733			yes	0	1	0	-
+c-8-W-base	8	FSI	base	bad	101	1.46	1.16	0.24	246832	64.62	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-W-e1	8	FSI	e1	edit2	0	1.68	1.33	0.29	265420	64.62	8	0	2017558733			yes	0	1	0	-
+c-8-W-e2c	8	FSI	e2c	edit1	0	2.89	2.43	0.41	295864	64.62	8	0	2017558733			yes	0	1	0	-
+c-8-W-e2f	8	FSI	e2f	edit1	0	2.67	2.25	0.35	293856	64.62	8	0	2017558733			yes	0	1	0	-
+c-8-W-base	8	FSI	base	fix	0	1.77	1.36	0.30	244888	64.62	8	0	2017558733			yes	0	1	0	-
+c-8-W-base	8	FSI	base	teardown	0	0	0	0	0	64.62	0	0	4294967295			no	-	-	-	target_kb=66188 store_kb=121980
+c-8-W-e1	8	FSI	e1	edit3	0	1.74	1.38	0.30	263060	64.62	8	0	2017558733			yes	0	1	0	-
+c-8-W-e2c	8	FSI	e2c	edit2	0	1.82	1.47	0.30	265860	64.62	8	0	2017558733			yes	0	1	0	-
+c-8-W-e2f	8	FSI	e2f	edit2	0	1.78	1.38	0.30	266792	64.62	8	0	2017558733			yes	0	1	0	-
+c-8-W-e1	8	FSI	e1	bad	101	1.32	1.06	0.21	246652	64.62	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-W-e2c	8	FSI	e2c	edit3	0	1.85	1.37	0.31	263468	64.62	8	0	2017558733			yes	0	1	0	-
+c-8-W-e2f	8	FSI	e2f	edit3	0	1.81	1.43	0.31	263640	62.41	8	0	2017558733			yes	0	1	0	-
+c-8-W-e1	8	FSI	e1	fix	0	1.66	1.28	0.28	244792	62.41	8	0	2017558733			yes	0	1	0	-
+c-8-W-e1	8	FSI	e1	teardown	0	0	0	0	0	62.41	0	0	4294967295			no	-	-	-	target_kb=66076 store_kb=121980
+c-8-W-e2c	8	FSI	e2c	bad	101	1.25	1.02	0.19	246624	62.41	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-W-e2f	8	FSI	e2f	bad	101	1.25	1.01	0.21	246672	62.41	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-W-e2c	8	FSI	e2c	fix	0	1.58	1.25	0.30	245496	62.41	8	0	2017558733			yes	0	1	0	-
+c-8-W-e2c	8	FSI	e2c	teardown	0	0	0	0	0	62.41	0	0	4294967295			no	-	-	-	target_kb=69524 store_kb=121980
+c-8-W-e2f	8	FSI	e2f	fix	0	1.55	1.24	0.28	245388	62.41	8	0	2017558733			yes	0	1	0	-
+c-8-W-e2f	8	FSI	e2f	teardown	0	0	0	0	0	62.41	0	0	4294967295			no	-	-	-	target_kb=70352 store_kb=121980
+c-8-C-base	8	FSI	base	setup	0	0.32	0.22	0.19	6544	60.13	0	0	4294967295			no	-	-	-	-
+c-8-C-e1	8	FSI	e1	setup	0	0.35	0.23	0.20	6696	60.13	0	0	4294967295			no	-	-	-	-
+c-8-C-e2c	8	FSI	e2c	setup	0	0.36	0.25	0.18	6696	60.13	0	0	4294967295			no	-	-	-	-
+c-8-C-e2f	8	FSI	e2f	setup	0	0.41	0.25	0.16	6696	60.13	0	0	4294967295			no	-	-	-	-
+c-8-C-e2f	8	FSI	e2f	first	0	25.78	7.73	1.21	316872	60.13	8	0	2017558733			yes	22	3	3	-
+c-8-C-e2c	8	FSI	e2c	first	0	26.33	23.14	2.82	372188	60.13	8	0	2017558733			yes	12	13	13	-
+c-8-C-e1	8	FSI	e1	first	0	26.77	11.39	1.58	316580	60.13	8	0	2017558733			yes	18	7	7	-
+c-8-C-e2c	8	FSI	e2c	edit1	0	3.53	2.39	0.40	296236	61.74	8	0	2017558733			yes	0	1	0	-
+c-8-C-e1	8	FSI	e1	edit1	0	4.09	1.66	0.35	266016	61.74	8	0	2017558733			yes	0	1	0	-
+c-8-C-e2f	8	FSI	e2f	edit1	0	5.98	2.65	0.48	296240	61.74	8	0	2017558733			yes	0	1	0	-
+c-8-C-e2c	8	FSI	e2c	edit2	0	3.04	1.57	0.35	265424	64.56	8	0	2017558733			yes	0	1	0	-
+c-8-C-base	8	FSI	base	first	0	34.16	18.64	2.15	475184	60.13	8	0	2017558733			yes	18	7	7	-
+c-8-C-e1	8	FSI	e1	edit2	0	3.06	1.59	0.33	263208	64.56	8	0	2017558733			yes	0	1	0	-
+c-8-C-e2f	8	FSI	e2f	edit2	0	2.12	1.52	0.33	263780	64.56	8	0	2017558733			yes	0	1	0	-
+c-8-C-e2c	8	FSI	e2c	edit3	0	2.20	1.46	0.36	263124	64.56	8	0	2017558733			yes	0	1	0	-
+c-8-C-e2f	8	FSI	e2f	edit3	0	2.04	1.47	0.32	263104	64.56	8	0	2017558733			yes	0	1	0	-
+c-8-C-e2c	8	FSI	e2c	bad	101	1.56	1.15	0.23	246416	67.40	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-C-e1	8	FSI	e1	edit3	0	2.95	1.57	0.35	265300	64.56	8	0	2017558733			yes	0	1	0	-
+c-8-C-base	8	FSI	base	edit1	0	3.37	2.45	0.44	296476	64.56	8	0	2017558733			yes	0	1	0	-
+c-8-C-e2f	8	FSI	e2f	bad	101	1.83	1.18	0.22	246376	67.40	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-C-e2c	8	FSI	e2c	fix	0	1.92	1.40	0.28	245364	67.40	8	0	2017558733			yes	0	1	0	-
+c-8-C-e1	8	FSI	e1	bad	101	1.88	1.16	0.24	245956	67.40	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-C-e2c	8	FSI	e2c	teardown	0	0	0	0	0	67.40	0	0	4294967295			no	-	-	-	target_kb=69532 store_kb=121964
+c-8-C-base	8	FSI	base	edit2	0	2.27	1.51	0.32	265764	67.40	8	0	2017558733			yes	0	1	0	-
+c-8-C-e2f	8	FSI	e2f	fix	0	2.21	1.37	0.30	245360	67.40	8	0	2017558733			yes	0	1	0	-
+c-8-C-e2f	8	FSI	e2f	teardown	0	0	0	0	0	68.81	0	0	4294967295			no	-	-	-	target_kb=70364 store_kb=121964
+c-8-C-e1	8	FSI	e1	fix	0	1.78	1.37	0.32	245216	67.40	8	0	2017558733			yes	0	1	0	-
+c-8-C-e1	8	FSI	e1	teardown	0	0	0	0	0	68.81	0	0	4294967295			no	-	-	-	target_kb=73564 store_kb=121964
+c-8-C-base	8	FSI	base	edit3	0	1.85	1.45	0.30	266028	68.81	8	0	2017558733			yes	0	1	0	-
+c-8-C-base	8	FSI	base	bad	101	1.52	1.19	0.26	246684	68.81	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-8-C-base	8	FSI	base	fix	0	1.62	1.32	0.27	245640	68.81	8	0	2017558733			yes	0	1	0	-
+c-8-C-base	8	FSI	base	teardown	0	0	0	0	0	68.43	0	0	4294967295			no	-	-	-	target_kb=66208 store_kb=121972
+c-9-P-e1	9	FP	e1	setup	0	0.59	0.25	0.20	6544	68.43	0	0	4294967295			no	-	-	-	-
+c-9-P-e2f	9	FP	e2f	setup	0	0.76	0.26	0.19	6548	68.43	0	0	4294967295			no	-	-	-	-
+c-9-P-e2c	9	FP	e2c	setup	0	0.76	0.24	0.21	6304	68.43	0	0	4294967295			no	-	-	-	-
+c-9-P-base	9	FP	base	setup	0	0.85	0.24	0.23	6544	68.43	0	0	4294967295			no	-	-	-	-
+c-9-P-e2c	9	FP	e2c	first	0	47.02	43.06	4.53	472736	68.43	8	0	2017558733			yes	-	-	-	-
+c-9-P-e2f	9	FP	e2f	first	0	47.93	43.99	4.78	472600	68.43	8	0	2017558733			yes	-	-	-	-
+c-9-P-base	9	FP	base	first	0	48.82	44.33	4.75	475960	68.43	8	0	2017558733			yes	-	-	-	-
+c-9-P-e2c	9	FP	e2c	edit1	0	4.00	2.55	0.44	296244	81.88	8	0	2017558733			yes	-	-	-	-
+c-9-P-e2f	9	FP	e2f	edit1	0	4.88	2.47	0.39	296780	83.01	8	0	2017558733			yes	-	-	-	-
+c-9-P-base	9	FP	base	edit1	0	4.16	2.49	0.41	295892	83.01	8	0	2017558733			yes	-	-	-	-
+c-9-P-e2c	9	FP	e2c	edit2	0	2.44	1.55	0.34	266128	83.01	8	0	2017558733			yes	-	-	-	-
+c-9-P-base	9	FP	base	edit2	0	2.06	1.52	0.33	266140	83.33	8	0	2017558733			yes	-	-	-	-
+c-9-P-e2f	9	FP	e2f	edit2	0	2.57	1.46	0.33	265708	83.33	8	0	2017558733			yes	-	-	-	-
+c-9-P-e1	9	FP	e1	first	0	56.34	44.71	4.74	474612	68.43	8	0	2017558733			yes	-	-	-	-
+c-9-P-e2c	9	FP	e2c	edit3	0	3.20	1.56	0.32	265680	83.33	8	0	2017558733			yes	-	-	-	-
+c-9-P-base	9	FP	base	edit3	0	2.67	1.55	0.34	263740	83.33	8	0	2017558733			yes	-	-	-	-
+c-9-P-e2f	9	FP	e2f	edit3	0	3.10	1.53	0.31	265876	83.33	8	0	2017558733			yes	-	-	-	-
+c-9-P-e2c	9	FP	e2c	bad	101	2.38	1.16	0.22	246404	83.33	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-P-e1	9	FP	e1	edit1	0	3.34	1.49	0.32	265092	83.33	8	0	2017558733			yes	-	-	-	-
+c-9-P-base	9	FP	base	bad	101	1.79	1.25	0.23	246968	82.91	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-P-e2c	9	FP	e2c	fix	0	1.77	1.36	0.31	245512	82.91	8	0	2017558733			yes	-	-	-	-
+c-9-P-e2f	9	FP	e2f	bad	101	2.45	1.19	0.21	246588	82.91	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-P-e2c	9	FP	e2c	teardown	0	0	0	0	0	82.91	0	0	4294967295			no	-	-	-	target_kb=73312 store_kb=0
+c-9-P-base	9	FP	base	fix	0	2.04	1.35	0.30	243244	82.91	8	0	2017558733			yes	-	-	-	-
+c-9-P-e1	9	FP	e1	edit2	0	2.58	1.48	0.32	263700	82.91	8	0	2017558733			yes	-	-	-	-
+c-9-P-base	9	FP	base	teardown	0	0	0	0	0	82.91	0	0	4294967295			no	-	-	-	target_kb=73304 store_kb=0
+c-9-P-e2f	9	FP	e2f	fix	0	1.76	1.33	0.29	245400	82.91	8	0	2017558733			yes	-	-	-	-
+c-9-P-e2f	9	FP	e2f	teardown	0	0	0	0	0	83.56	0	0	4294967295			no	-	-	-	target_kb=73320 store_kb=0
+c-9-P-e1	9	FP	e1	edit3	0	1.95	1.47	0.31	266004	82.91	8	0	2017558733			yes	-	-	-	-
+c-9-P-e1	9	FP	e1	bad	101	1.41	1.13	0.20	244392	83.56	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-P-e1	9	FP	e1	fix	0	1.60	1.27	0.28	245436	83.56	8	0	2017558733			yes	-	-	-	-
+c-9-P-e1	9	FP	e1	teardown	0	0	0	0	0	83.56	0	0	4294967295			no	-	-	-	target_kb=73188 store_kb=0
+c-9-C-e1	9	FSI	e1	setup	0	0.77	0.26	0.19	6304	83.56	0	0	4294967295			no	-	-	-	-
+c-9-C-e2f	9	FSI	e2f	setup	0	0.78	0.25	0.19	6304	83.56	0	0	4294967295			no	-	-	-	-
+c-9-C-e2c	9	FSI	e2c	setup	0	0.78	0.25	0.18	6548	83.56	0	0	4294967295			no	-	-	-	-
+c-9-C-base	9	FSI	base	setup	0	0.82	0.25	0.19	6304	83.56	0	0	4294967295			no	-	-	-	-
+c-9-C-e2c	9	FSI	e2c	first	0	32.25	36.71	4.28	474248	84.31	8	0	2017558733			yes	7	18	18	-
+c-9-C-e2f	9	FSI	e2f	first	0	34.06	7.29	1.15	314312	84.31	8	0	2017558733			yes	21	4	4	-
+c-9-C-base	9	FSI	base	first	0	34.37	9.63	1.42	314024	84.31	8	0	2017558733			yes	19	6	6	-
+c-9-C-e2c	9	FSI	e2c	edit1	0	4.64	2.55	0.46	296668	81.56	8	0	2017558733			yes	0	1	0	-
+c-9-C-base	9	FSI	base	edit1	0	3.52	2.44	0.41	293988	81.60	8	0	2017558733			yes	0	1	0	-
+c-9-C-e2f	9	FSI	e2f	edit1	0	4.59	2.49	0.43	294096	81.60	8	0	2017558733			yes	0	1	0	-
+c-9-C-e2c	9	FSI	e2c	edit2	0	2.19	1.42	0.31	263736	81.60	8	0	2017558733			yes	0	1	0	-
+c-9-C-e1	9	FSI	e1	first	0	41.06	6.19	1.02	314188	84.31	8	0	2017558733			yes	23	2	2	-
+c-9-C-base	9	FSI	base	edit2	0	3.02	1.62	0.40	264044	81.60	8	0	2017558733			yes	0	1	0	-
+c-9-C-e2f	9	FSI	e2f	edit2	0	2.30	1.52	0.35	266044	81.60	8	0	2017558733			yes	0	1	0	-
+c-9-C-e2c	9	FSI	e2c	edit3	0	2.81	1.76	0.35	263896	81.39	8	0	2017558733			yes	0	1	0	-
+c-9-C-base	9	FSI	base	edit3	0	1.81	1.38	0.33	264040	81.39	8	0	2017558733			yes	0	1	0	-
+c-9-C-e1	9	FSI	e1	edit1	0	2.25	1.45	0.31	263640	81.39	8	0	2017558733			yes	0	1	0	-
+c-9-C-e2f	9	FSI	e2f	edit3	0	2.32	1.46	0.35	263160	81.39	8	0	2017558733			yes	0	1	0	-
+c-9-C-base	9	FSI	base	bad	101	1.36	1.08	0.20	246808	81.39	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-C-e2f	9	FSI	e2f	bad	101	1.31	1.08	0.21	244792	81.39	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-C-e2c	9	FSI	e2c	bad	101	3.20	1.33	0.26	244592	81.39	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-C-e1	9	FSI	e1	edit2	0	2.18	1.51	0.37	263612	81.39	8	0	2017558733			yes	0	1	0	-
+c-9-C-e2c	9	FSI	e2c	fix	0	1.98	1.45	0.34	245440	79.52	8	0	2017558733			yes	0	1	0	-
+c-9-C-base	9	FSI	base	fix	0	2.88	1.38	0.31	244892	79.52	8	0	2017558733			yes	0	1	0	-
+c-9-C-e2f	9	FSI	e2f	fix	0	2.53	1.42	0.32	245052	79.52	8	0	2017558733			yes	0	1	0	-
+c-9-C-e2c	9	FSI	e2c	teardown	0	0	0	0	0	79.52	0	0	4294967295			no	-	-	-	target_kb=69540 store_kb=121988
+c-9-C-base	9	FSI	base	teardown	0	0	0	0	0	79.52	0	0	4294967295			no	-	-	-	target_kb=66216 store_kb=121988
+c-9-C-e2f	9	FSI	e2f	teardown	0	0	0	0	0	79.52	0	0	4294967295			no	-	-	-	target_kb=73692 store_kb=121988
+c-9-C-e1	9	FSI	e1	edit3	0	2.29	1.49	0.33	267768	79.52	8	0	2017558733			yes	0	1	0	-
+c-9-C-e1	9	FSI	e1	bad	101	1.31	1.07	0.20	246900	79.52	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-C-e1	9	FSI	e1	fix	0	1.70	1.35	0.31	243256	77.95	8	0	2017558733			yes	0	1	0	-
+c-9-C-e1	9	FSI	e1	teardown	0	0	0	0	0	77.95	0	0	4294967295			no	-	-	-	target_kb=70248 store_kb=121988
+c-9-W-e2c	9	FSI	e2c	setup	0	0.58	0.25	0.20	6696	77.95	0	0	4294967295			no	-	-	-	-
+c-9-W-base	9	FSI	base	setup	0	0.60	0.25	0.19	6696	77.95	0	0	4294967295			no	-	-	-	-
+c-9-W-e2f	9	FSI	e2f	setup	0	0.73	0.24	0.19	6304	77.95	0	0	4294967295			no	-	-	-	-
+c-9-W-e1	9	FSI	e1	setup	0	0.75	0.26	0.19	6696	77.95	0	0	4294967295			no	-	-	-	-
+c-9-W-base	9	FSI	base	first	0	0.90	0.32	0.24	50592	77.95	8	0	2017558733			yes	25	0	0	-
+c-9-W-base	9	FSI	base	edit1	0	3.64	2.51	0.43	294260	77.95	8	0	2017558733			yes	0	1	0	-
+c-9-W-base	9	FSI	base	edit2	0	1.91	1.48	0.31	264244	77.56	8	0	2017558733			yes	0	1	0	-
+c-9-W-e2c	9	FSI	e2c	first	0	7.84	5.99	0.88	316420	77.95	8	0	2017558733			yes	23	2	2	-
+c-9-W-base	9	FSI	base	edit3	0	2.37	1.52	0.36	266020	76.55	8	0	2017558733			yes	0	1	0	-
+c-9-W-e1	9	FSI	e1	first	0	9.59	5.81	0.86	314716	77.95	8	0	2017558733			yes	24	1	1	-
+c-9-W-e2f	9	FSI	e2f	first	0	10.45	6.44	0.94	314468	77.95	8	0	2017558733			yes	23	2	2	-
+c-9-W-base	9	FSI	base	bad	101	1.66	1.15	0.23	246724	76.55	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-W-e2c	9	FSI	e2c	edit1	0	3.46	2.58	0.44	296704	76.55	8	0	2017558733			yes	0	1	0	-
+c-9-W-e1	9	FSI	e1	edit1	0	2.36	1.49	0.37	265860	76.55	8	0	2017558733			yes	0	1	0	-
+c-9-W-base	9	FSI	base	fix	0	1.96	1.38	0.31	245396	76.55	8	0	2017558733			yes	0	1	0	-
+c-9-W-base	9	FSI	base	teardown	0	0	0	0	0	77.47	0	0	4294967295			no	-	-	-	target_kb=66188 store_kb=121964
+c-9-W-e2c	9	FSI	e2c	edit2	0	1.90	1.45	0.32	266348	76.55	8	0	2017558733			yes	0	1	0	-
+c-9-W-e2f	9	FSI	e2f	edit1	0	3.45	2.61	0.41	293920	76.55	8	0	2017558733			yes	0	1	0	-
+c-9-W-e1	9	FSI	e1	edit2	0	2.11	1.46	0.31	263108	77.47	8	0	2017558733			yes	0	1	0	-
+c-9-W-e2c	9	FSI	e2c	edit3	0	1.78	1.42	0.30	265944	77.47	8	0	2017558733			yes	0	1	0	-
+c-9-W-e2f	9	FSI	e2f	edit2	0	1.90	1.40	0.29	266008	77.47	8	0	2017558733			yes	0	1	0	-
+c-9-W-e1	9	FSI	e1	edit3	0	1.85	1.45	0.34	265748	77.47	8	0	2017558733			yes	0	1	0	-
+c-9-W-e2c	9	FSI	e2c	bad	101	1.38	1.13	0.20	244684	77.47	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-W-e1	9	FSI	e1	bad	101	1.32	1.06	0.21	244692	77.47	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-W-e2f	9	FSI	e2f	edit3	0	1.78	1.41	0.32	263824	77.47	8	0	2017558733			yes	0	1	0	-
+c-9-W-e2c	9	FSI	e2c	fix	0	2.00	1.36	0.34	245572	77.47	8	0	2017558733			yes	0	1	0	-
+c-9-W-e2c	9	FSI	e2c	teardown	0	0	0	0	0	76.39	0	0	4294967295			no	-	-	-	target_kb=69516 store_kb=121964
+c-9-W-e2f	9	FSI	e2f	bad	101	1.44	1.14	0.21	244672	76.39	0	0	4294967295	error[E0382]	crates/kache-protocol/src/lib.rs:377:5	no	-	-	-	-
+c-9-W-e1	9	FSI	e1	fix	0	1.81	1.42	0.30	244964	76.39	8	0	2017558733			yes	0	1	0	-
+c-9-W-e1	9	FSI	e1	teardown	0	0	0	0	0	76.39	0	0	4294967295			no	-	-	-	target_kb=66076 store_kb=121964
+c-9-W-e2f	9	FSI	e2f	fix	0	1.73	1.36	0.29	245652	76.39	8	0	2017558733			yes	0	1	0	-
+c-9-W-e2f	9	FSI	e2f	teardown	0	0	0	0	0	76.39	0	0	4294967295			no	-	-	-	target_kb=70352 store_kb=121964
