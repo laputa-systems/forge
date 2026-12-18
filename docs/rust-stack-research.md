@@ -31,7 +31,13 @@ maintainability, bootstrap/provenance and total system complexity. Decide indepe
   recommended only with evidence of the cost of discarding existing qualification.
 
 A valid outcome is "keep rustc + Forge and replace nothing", or a small isolated
-improvement, or a deferred dependency on upstream progress. No production migration
+improvement, or a deferred dependency on upstream progress.
+
+Measure before choosing an axis. The frontend axis (F) only pays if frontend work
+(expansion, resolution, type and borrow checking) dominates the measured edit loop
+after rustc's own knobs are tuned. If codegen, linking, orchestration or tests
+dominate instead, F stays a reference study and the campaign's effort goes to B
+and C. R0's time attribution decides this before any adapter lane starts. No production migration
 until separately authorized. Do not commission a seventh greenfield Rust compiler.
 
 ## 2. Starting evidence and pinned donor set
@@ -141,6 +147,23 @@ lock, integration and decision record. The owner chooses when to activate.
   interface. Start with synthetic data so no lane waits on large builds.
 - Review donor licenses and third-party provenance; record what is reusable and
   incompatible before vendoring. Build only in disposable environments.
+- Measure a tuned-upstream control before any donor work: the pinned rustc with
+  the settings the fleet could adopt today (parallel frontend `-Zthreads`,
+  `-Zshare-generics`, incremental, pipelined `cargo check`, the fleet linker,
+  split debuginfo, and test selection where coverage is proved equivalent). Every
+  threshold in section 6 is measured against this control, not against defaults.
+  A gain any of these knobs already delivers is not credited to a new stack.
+- Attribute the checked edit -> test loop on XSH and kache (leaf edit, shared
+  dependency edit, signature change; 1 and 12 worktrees; kache warm and cold) to
+  process startup, resolution and scheduling, frontend phases (`-Zself-profile`
+  or `-Ztime-passes`), codegen, link and test execution. Publish the table with
+  the R0 manifest.
+- **Axis gate.** Start lanes A and B only if frontend phases are at least 40% of
+  the median checked edit loop under the tuned control on at least one of those
+  workloads; otherwise they become the bounded source-inspection survey in lane
+  E. Start lane C only if orchestration, scheduling or cache misses are at least
+  20%. The coordinator records the decision and the numbers; the owner can
+  override it.
 - Deliver: immutable input manifest, reproducible commands and initial reference
   results; identify which evidence is missing due to hardware or toolchain skew.
 
@@ -153,6 +176,14 @@ lock, integration and decision record. The owner chooses when to activate.
 | C: build graph | isolated driver experiment | Derive exact unit graph with Cargo as oracle; preserve manifest/lock semantics and host/target split. Replay a locked real workload using Forge and Buildlib without Cargo in the build executor; distinguish resolver reuse from full replacement. Compare Mitts/Blaze/minicargo only on demonstrated useful seams. |
 | D: verification | shared corpus/runner, sole writer | Build differential positive/negative suite, compile/link/run and object checks, expected rejection taxonomy; test existing Forge baseline immediately. Qualify A/B artifacts as they arrive; maintain minimized regressions and corpus denominators. |
 | E: measurement and donor survey | benchmark runner and evidence | Reproduce donor-reported measurements where possible; capture clean/warm/branch/worktree runs and frontend vs codegen/caching breakdown; inspect Relax/mrustc/gccrs/gorustc and identify specific transferable algorithms, licensing and costs. |
+
+Run in two phases. Phase 1 is R0, D's baseline harness, E's measurements and the
+lanes the axis gate admits. Phase 2 continues an admitted lane past R2 slice 2
+only on the feasibility gate in section 5. Each lane has a fixed budget set at
+activation (worker sessions and calendar days); a lane that exhausts it without
+the slice it was budgeted for stops and reports, and does not get a second budget
+without the owner. Fleet CI speed (Stuff STUF-225) and forge-critical-path keep
+priority for hosts, runners and review.
 
 A and B run independently. C does not wait for a new frontend; D and E do not wait
 for adapters to start testing baselines. Coordinator reviews the first vertical
@@ -251,9 +282,12 @@ warm state, machine details and confidence. Separate setup/download from build.
 Do not compare lazy first frame to full optimized binary build; report both
 time-to-useful-result and completion, and JIT latency vs steady-state execution.
 
-Compare four controls where supported: Cargo+rustc+LLVM, Cargo+rustc+Forge
-(no fallback), Cargo-free executor+rustc+Forge, donor frontend+Forge; integrated
-donor native mode as an additional independent reference. Keep each comparison
+Compare five controls where supported: Cargo+rustc+LLVM with tuned upstream
+settings (R0), Cargo+rustc+LLVM defaults, Cargo+rustc+Forge (no fallback),
+Cargo-free executor+rustc+Forge, donor frontend+Forge; integrated donor native
+mode as an additional independent reference. The Forge controls exist only for
+workloads forge-critical-path already builds without fallback; elsewhere, report
+the control as unavailable rather than substituting LLVM. Keep each comparison
 single-variable where possible. Record frontend parsing/expansion/type/borrow/
 mono time, codegen/optimization, link, scheduling, test execution, cache read/write
 and process startup. Disable incremental/store and wrappers for cold proof; warm
@@ -300,7 +334,9 @@ inability to emit the vertical slice after a bounded diagnostic attempt, repeate
 wrong accepts with no credible semantic plan, or cost exceeding measured benefit.
 Keep useful isolated regressions/research notes and discard failed prototypes.
 Record why each eliminated donor lost; if the evidence is inconclusive, retain
-rustc+Forge and name the upstream milestone that would reopen research. No
+rustc+Forge and name the upstream milestone that would reopen research (for
+example a stable parallel frontend by default, a stable `rustc_public` covering
+what the Forge adapter reads, or a donor reaching safe-code rejection on `core`). No
 permanent fork, dependency expansion, consumer repin, build-system migration or
 release until owner approves the recommendation. The goal is fewer mechanisms
 and a better Rust development stack, not independence at any cost.
@@ -308,6 +344,7 @@ and a better Rust development stack, not independence at any cost.
 ## 8. Completion checklist
 
 - [ ] R0 pins, reference harness, trust and licenses recorded.
+- [ ] Tuned-upstream control and edit-loop time attribution published; axis gate decided.
 - [ ] RA/rustd and Blaze independently reproduced or explicitly blocked; both
       attempted against the shared native vertical slice.
 - [ ] Buildlib-based Cargo-executor experiment and exact graph comparison complete.
