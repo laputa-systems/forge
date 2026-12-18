@@ -1,0 +1,50 @@
+{
+  "2worktree_cold": {
+    "n": 1,
+    "aba": 1,
+    "wallMs": {
+      "nonincremental": 16263.778,
+      "incremental": 17312.939
+    },
+    "ratio": [
+      1.0645,
+      1.0645,
+      1.0645
+    ],
+    "incFaster": 0,
+    "pssaCPU": {
+      "nonincremental": 58.688,
+      "incremental": 61.748
+    },
+    "semanticallyMatched": 1,
+    "testCountPerWorker": 14,
+    "maxIndividualGroupMiBMedian": {
+      "nonincremental": 399.063,
+      "incremental": 409.699
+    }
+  },
+  "2worktree_body": {
+    "n": 10,
+    "aba": 5,
+    "wallMs": {
+      "nonincremental": 1778.669,
+      "incremental": 915.98
+    },
+    "ratio": [
+      0.4383,
+      0.52,
+      0.6609
+    ],
+    "incFaster": 10,
+    "pssaCPU": {
+      "nonincremental": 5.428,
+      "incremental": 2.259
+    },
+    "semanticallyMatched": 10,
+    "testCountPerWorker": 14,
+    "maxIndividualGroupMiBMedian": {
+      "nonincremental": 392.508,
+      "incremental": 342.602
+    }
+  }
+}
