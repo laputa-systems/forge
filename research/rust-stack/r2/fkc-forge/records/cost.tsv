@@ -1,0 +1,13 @@
+round	order	arm	wall_s	user_s	sys_s	maxrss_kb	daemon_cpu_ticks	hits	misses	tests	load1
+0	SP	S	0.33	0.30	0.21	50592	0	25	0	test_result:_ok._8_passed;_0_failed	36.14
+0	SP	P	0.55	0.43	0.39	50364	0	25	0	test_result:_ok._8_passed;_0_failed	36.14
+1	PS	P	0.75	0.44	0.46	50352	0	25	0	test_result:_ok._8_passed;_0_failed	36.14
+1	PS	S	0.51	0.33	0.26	50588	0	25	0	test_result:_ok._8_passed;_0_failed	36.14
+2	SP	S	0.51	0.34	0.25	48364	0	25	0	test_result:_ok._8_passed;_0_failed	36.14
+2	SP	P	1.01	0.50	0.53	48376	0	25	0	test_result:_ok._8_passed;_0_failed	36.14
+3	PS	P	0.63	0.43	0.43	50368	0	25	0	test_result:_ok._8_passed;_0_failed	36.14
+3	PS	S	0.35	0.29	0.24	48384	0	25	0	test_result:_ok._8_passed;_0_failed	36.14
+4	SP	S	0.37	0.30	0.23	48352	0	25	0	test_result:_ok._8_passed;_0_failed	35.49
+4	SP	P	0.60	0.43	0.46	50596	0	25	0	test_result:_ok._8_passed;_0_failed	35.49
+5	PS	P	0.56	0.39	0.46	50588	0	25	0	test_result:_ok._8_passed;_0_failed	35.49
+5	PS	S	0.33	0.29	0.22	50576	0	25	0	test_result:_ok._8_passed;_0_failed	35.49
