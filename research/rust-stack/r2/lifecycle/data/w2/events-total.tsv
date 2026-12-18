@@ -1,0 +1,19 @@
+cohort-j1-a4	S	edit	passthrough	adaptive active	595	595	283596	0	314718
+cohort-j1-a4	S	edit	passthrough	adaptive seed	240	240	625606	0	682767
+cohort-j1-a4	S	first	dup		10	10	24940	0	26587
+cohort-j1-a4	S	first	local_hit		2300	0	3668512	11892	270045
+cohort-j1-a4	S	first	miss		30	30	48223	0	77002
+cohort-j1-a4	S	first	passthrough	not-a-compile	360	0	0	0	29382
+cohort-j1-a4	S	seed	miss		710	685	400398	0	488734
+cohort-j1-a4	S	seed	passthrough	not-a-compile	30	0	0	0	1877
+noagent	passthrough				0	0	0	0	0
+single	K	edit	passthrough	adaptive active	180	180	64306	0	73313
+single	K	edit	passthrough	adaptive seed	40	40	75091	0	80785
+single	K	first	miss		1420	1370	824863	0	943711
+single	K	first	passthrough	not-a-compile	60	0	0	0	3689
+single	S	edit	passthrough	adaptive active	180	180	67224	0	76274
+single	S	edit	passthrough	adaptive seed	40	40	77289	0	82919
+single	S	first	local_hit		390	0	630268	1043	40837
+single	S	first	passthrough	not-a-compile	60	0	0	0	3646
+single	S	seed	miss		1420	1370	784951	0	902681
+single	S	seed	passthrough	not-a-compile	60	0	0	0	3538
