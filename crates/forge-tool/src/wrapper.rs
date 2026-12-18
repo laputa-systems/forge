@@ -1091,7 +1091,7 @@ impl Workspace {
     }
 
     fn contains_root(data: &[u8], root: &str) -> bool {
-        contains(data, root.as_bytes())
+        contains_path(data, root.as_bytes())
     }
 
     /// Does this output or text still hold the path of the checkout?
@@ -3051,6 +3051,69 @@ pub(crate) fn contains(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && memchr::memmem::find(hay, needle).is_some()
 }
 
+/// Can a path component go on with `byte`? (Bytes from 0x80 on may belong to
+/// a UTF-8 name.) Any other byte, NUL and escapes included, ends a path.
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+' | b'~' | b'@' | b'%') || byte >= 0x80
+}
+
+/// Can an absolute path start right after `before`? Not in the middle of a
+/// longer path (`/home/u` + `/work`, or `src` + `/work`). A `\n` escape or the
+/// end of a color (`\u001b[0m`) in JSON ends a path like any other byte, and
+/// so does an option the path is joined to (`-L/work/target`).
+fn path_starts_after(before: &[u8]) -> bool {
+    let Some((&last, rest)) = before.split_last() else { return true };
+    if !is_name_byte(last) {
+        return true;
+    }
+    let word = before.len() - before.iter().rev().take_while(|b| is_name_byte(**b)).count();
+    if before[word] == b'-' {
+        return true;
+    }
+    match last {
+        b'n' | b'r' | b't' => rest.ends_with(b"\\"),
+        b'm' => {
+            let digits = rest.len() - rest.iter().rev().take_while(|b| b.is_ascii_digit() || **b == b';').count();
+            rest[..digits].ends_with(br"\u001b[") || rest[..digits].ends_with(b"\x1b[")
+        }
+        _ => false,
+    }
+}
+
+/// Is a path complete before `after`? Not at `/work` of `/work_list.rs`,
+/// `/workflows` or `/work.rs`; a dot that nothing follows (the end of a
+/// sentence) does not continue the name.
+fn path_ends_before(after: &[u8]) -> bool {
+    match after {
+        [] => true,
+        [first, ..] if is_name_byte(*first) => false,
+        [b'.', next, ..] => !is_name_byte(*next),
+        _ => true,
+    }
+}
+
+/// Does `hay` hold the absolute path `root` itself or a path below it, not a
+/// path that merely starts or ends alike (`/work` in `indexed_run/work_list.rs`,
+/// `.github/workflows` or `/home/u/work`)? When in doubt it says yes: a leak
+/// that is missed is stored for other checkouts, one that is invented is
+/// only compiled again.
+pub(crate) fn contains_path(hay: &[u8], root: &[u8]) -> bool {
+    if root.is_empty() {
+        return false;
+    }
+    let finder = memchr::memmem::Finder::new(root);
+    let mut from = 0;
+    while let Some(found) = finder.find(&hay[from..]) {
+        let at = from + found;
+        if path_starts_after(&hay[..at]) && (root.ends_with(b"/") || path_ends_before(&hay[at + root.len()..])) {
+            return true;
+        }
+        // Occurrences can overlap (`/a/a` in `/a/a/a`).
+        from = at + 1;
+    }
+    false
+}
+
 struct OutputFile {
     rel: String,
     path: PathBuf,
@@ -4969,8 +5032,8 @@ fn collect_incremental_session_for_store(
     let mut files = Vec::with_capacity(raw_files.len());
     for (rel, path, _) in raw_files {
         let data = fs::read(&path).ok()?;
-        if contains(&data, fresh_needle)
-            || fresh_canon_needle.is_some_and(|n| contains(&data, n))
+        if contains_path(&data, fresh_needle)
+            || fresh_canon_needle.is_some_and(|n| contains_path(&data, n))
             || has_leak(&data)
         {
             return None;
@@ -5454,7 +5517,6 @@ impl Unit<'_> {
         #[cfg(not(target_os = "linux"))]
         let before = None;
         let clock = Instant::now();
-        let needle = memchr::memmem::Finder::new(self.paths.target_dir.as_bytes());
         #[derive(Clone, Copy)]
         enum Leak {
             Target,
@@ -5462,7 +5524,7 @@ impl Unit<'_> {
             WorkspaceCheckout,
         }
         let check_leaks = |data: &[u8]| -> Option<Leak> {
-            let embeds_target = !self.paths.target_dir.is_empty() && needle.find(data).is_some();
+            let embeds_target = contains_path(data, self.paths.target_dir.as_bytes());
             if embeds_target {
                 Some(Leak::Target)
             } else if let Some(leak) = self.paths.workspace.as_ref().and_then(|ws| ws.classify_leak(data)) {
@@ -11237,6 +11299,83 @@ mod tests {
             linked.classify_leak(b"both /var/repo and /private/var/repo"),
             Some(WorkspaceLeak::Hard)
         );
+    }
+
+    /// A checkout at `/work` must not refuse a unit for the names that begin
+    /// with it: `indexed_run/work_list.rs`, `.github/workflows`.
+    #[test]
+    fn workspace_leaks_are_whole_paths_not_substrings() {
+        let ws = |root: &str| Workspace { real: root.into(), spelled: root.into(), manifest_dir: format!("{root}/crates/a") };
+        let work = ws("/work");
+        for clean in [
+            &b"crates/xsh/src/indexed_run/work_list.rs"[..],
+            b".github/workflows/ci.yml",
+            b"/workflows/ci.yml",
+            b"/work_list.rs",
+            b"/work-tree/src/lib.rs",
+            b"/work.rs",
+            b"/worker",
+            b"/work\xc3\xa9/x",
+            b"src/work/mod.rs",
+            b"/home/runner/work/xsh/xsh/src/lib.rs",
+            b"\0src/work/mod.rs\0",
+            b"no path here",
+        ] {
+            assert_eq!(work.classify_leak(clean), None, "{}", String::from_utf8_lossy(clean));
+            assert!(!work.leaks_into(clean));
+        }
+        for leaked in [
+            &b"/work/src/lib.rs"[..],
+            b"/work",
+            b"at /work",
+            b"/work\0",
+            b"\0/work\0",
+            b"\0/work/crates/a\0rest",
+            b"x=/work/",
+            b"<\"/work\">",
+            b"see /work.",
+            b"in /work: failed",
+            b"/work\n",
+            b"a\\n/work/src/lib.rs",
+            b"\\u001b[0m/work/src/lib.rs",
+            b"//work/src",
+            b"-L/work/target/debug/deps",
+            b"cc -I/work/include -c x.c",
+            b"-Wl,-rpath,/work/lib",
+            // A name that is not the root's does not hide the root.
+            b"/work_list.rs /work/src/lib.rs",
+            b"/workflows /work",
+            b"src/work/mod.rs\0/work\0",
+        ] {
+            assert_eq!(work.classify_leak(leaked), Some(WorkspaceLeak::Checkout), "{}", String::from_utf8_lossy(leaked));
+        }
+        // The same for a root with more than one component and for both spellings.
+        let linked = Workspace { real: "/private/work".into(), spelled: "/work".into(), manifest_dir: "/work/crates/a".into() };
+        assert_eq!(linked.classify_leak(b"/private/work_list.rs /work_list.rs"), None);
+        assert_eq!(linked.classify_leak(b"/work_list.rs /private/work/x"), Some(WorkspaceLeak::Hard));
+        assert_eq!(linked.classify_leak(b"/private/work_list.rs /work/x"), Some(WorkspaceLeak::Checkout));
+        // A root that names a directory with its separator is whole already.
+        assert!(contains_path(b"x /work/y", b"/work/"));
+        assert!(!contains_path(b"x/work/y", b"/work/"));
+        assert!(contains_path(b"/a/a/a", b"/a/a"));
+        assert!(!contains_path(b"x/a/a_", b"/a/a"));
+        assert!(!contains_path(b"anything", b""));
+    }
+
+    #[test]
+    fn a_unit_whose_output_only_looks_like_the_checkout_is_stored() {
+        let a = Checkout::new("share-prefix");
+        let root = a.root.display();
+        let store = Store::new(&a.f.ctx.store_root);
+        let k1 = a.key_in(&a.cmd, &a.root);
+        // The root's name is the start of other names: a different path.
+        assert_eq!(a.compile(&format!("<{root}_list.rs {root}-2/x {root}.d>"), ""), "stored");
+        assert_eq!(store.manifests(&k1).count(), 1);
+        // The root itself, below it and at the end, is the checkout.
+        for leaked in [format!("<{root}/src/lib.rs>"), format!("<{root}>"), format!("<{root}_list.rs {root}/src>")] {
+            assert_eq!(a.compile(&leaked, ""), "output embeds the workspace path", "{leaked}");
+        }
+        assert_eq!(store.manifests(&k1).count(), 1);
     }
 
     #[test]
