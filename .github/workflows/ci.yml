@@ -403,7 +403,11 @@ jobs:
       - name: YAML parses
         run: python3 -c 'import sys, yaml; [yaml.safe_load(open(p)) for p in sys.argv[1:]]' .github/workflows/*.yml .github/actions/*/action.yml
 
-X
+  # The one result to require: it fails on a failed, cancelled or skipped job, and unless the
+  # receipts hold every check of checks.txt exactly once for each target. The archive jobs are
+  # not among its needs: a release build takes longer than the checks, so the result is ready
+  # when the checks are, and the run as a whole, which the release waits for, when the archives
+  # are. A failed archive job still fails the run, and so the release.
   result:
     name: CI result
     needs: [unit, lint, backend-scripts, backend-lto, backend-cli, backend-1109-build, backend-1109-unit, smoke, musl-host, scripts]
