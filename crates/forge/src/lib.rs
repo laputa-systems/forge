@@ -454,9 +454,10 @@ pub fn compile_module_deferred_with_marker(
 
 pub const DEFERRED_SYMBOL_PREFIX: &str = "__forge_deferred_native_code_";
 
-/// Read the archive index, including when its sidecar is missing.
+/// Symbols of the archive index of `rlib` (without the leading underscore
+/// Mach-O decorates them with) that `pick` maps to something, the first one.
 /// Reading individual archive ranges avoids loading object code or metadata.
-pub fn deferred_symbol(rlib: &std::path::Path, crate_marker: Option<&str>) -> Option<String> {
+fn archive_symbol<T>(rlib: &std::path::Path, mut pick: impl FnMut(&str) -> Option<T>) -> Option<T> {
     use object::read::{ReadCache, archive::ArchiveFile};
     let file = ReadCache::new(std::fs::File::open(rlib).ok()?);
     let archive = ArchiveFile::parse(&file).ok()?;
@@ -464,13 +465,40 @@ pub fn deferred_symbol(rlib: &std::path::Path, crate_marker: Option<&str>) -> Op
         let name = std::str::from_utf8(symbol.name()).ok()?;
         // Mach-O decorates the marker with a leading underscore. ELF records
         // its IR spelling directly in the archive index.
-        let name = [name, name.strip_prefix('_')?].into_iter().find(|s| s.starts_with(DEFERRED_SYMBOL_PREFIX))?;
+        pick(name).or_else(|| pick(name.strip_prefix('_')?))
+    })
+}
+
+/// Read the archive index, including when its sidecar is missing.
+pub fn deferred_symbol(rlib: &std::path::Path, crate_marker: Option<&str>) -> Option<String> {
+    archive_symbol(rlib, |name| {
+        name.starts_with(DEFERRED_SYMBOL_PREFIX).then_some(())?;
         let matches_crate = crate_marker.is_none_or(|marker| {
             name == marker || name.strip_prefix(marker).and_then(|s| s.strip_prefix('_'))
                 .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
         });
         matches_crate.then(|| name.to_owned())
     })
+}
+
+/// Prefix of the symbol that records the whole-program module (`.forge-lto`
+/// sidecar) a library was compiled with: `<prefix><length in hex>_<digest>`
+/// (see [`lto_module_symbol`]). A deferred library records its module in
+/// [`DEFERRED_SYMBOL_PREFIX`] instead.
+pub const LTO_MODULE_PREFIX: &str = "__forge_lto_module_";
+
+/// The symbol of the rlib's own record of its whole-program module, when it
+/// has one: it tells a library whose module must be there (and is damaged
+/// when it is not) from one that never had a module (compiled by LLVM, or
+/// with whole-program mode off). Read from the archive index, so it is there
+/// when the module is missing.
+pub fn lto_module_symbol(rlib: &std::path::Path) -> Option<String> {
+    archive_symbol(rlib, |name| name.starts_with(LTO_MODULE_PREFIX).then(|| name.to_owned()))
+}
+
+/// The object (to be a member of an rlib) that defines `symbol`, and nothing else.
+pub fn marker_object(triple: &str, symbol: &str) -> Result<Vec<u8>, Error> {
+    stub_object(&*lookup_isa(triple)?, symbol)
 }
 
 /// The object [`compile_module_deferred`] returns.

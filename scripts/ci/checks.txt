@@ -45,6 +45,7 @@ edit-loop	all	-
 lto-lib	all	-
 lto-cli	all	-
 lazy-libs	all	-
+lto-sidecar	all	-
 unit-backends	all	-
 backend-1109-unit	all	-
 smoke	all	-

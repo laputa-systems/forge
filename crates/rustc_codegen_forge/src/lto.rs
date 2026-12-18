@@ -60,7 +60,7 @@ use rustc_hir::def_id::LOCAL_CRATE;
 use rustc_middle::ty::TyCtxt;
 use crate::CrateType;
 
-use crate::backend::ir;
+use crate::backend::{ir, LTO_MODULE_PREFIX};
 
 const MAGIC: &str = "forge-lto 2";
 const MAGIC_BIN: &str = "forge-lto 3";
@@ -1002,6 +1002,113 @@ fn sidecar(rlib: &Path) -> PathBuf {
     rlib.with_extension("forge-lto")
 }
 
+// ---- the library's record of its module ----
+//
+// A library that writes a module (see the top of this file) also leaves a
+// member in its rlib that defines one symbol, `__forge_lto_module_<length in
+// hex>_<digest>`: the length and the BLAKE3 digest (first 16 bytes, hex) of
+// the module file as it wrote it. The member is never linked into a program
+// (nothing references its symbol) and is not part of the library's code.
+//
+// The record is what tells a module that must be there from one that never
+// was. cargo holds a library fresh whatever happened to the file next to its
+// rlib, so a module that is missing, cut short or changed would otherwise
+// leave the executable without the whole-program step and without a word
+// (the file is "a dependency without a module": a boundary). An rlib with no
+// record is a boundary on purpose: compiled by LLVM, or by Forge with the
+// mode off. A deferred library (see below) records its module in its stub's
+// symbol instead.
+
+/// What an rlib records of its module: the length and the digest of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ModuleRecord {
+    len: u64,
+    digest: [u8; 16],
+}
+
+/// How a module differs from what its library recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModuleDamage {
+    /// The file is gone.
+    Missing,
+    /// The file cannot be read.
+    Unreadable(std::io::ErrorKind),
+    /// The record is not one this plugin writes.
+    Unrecognized,
+    /// The file has another length (cut short, or longer).
+    Length { found: u64 },
+    /// The file has the recorded length and other bytes.
+    Digest,
+}
+
+impl ModuleRecord {
+    pub(crate) fn of(bytes: &[u8]) -> ModuleRecord {
+        let mut digest = [0; 16];
+        digest.copy_from_slice(&blake3::hash(bytes).as_bytes()[..16]);
+        ModuleRecord { len: bytes.len() as u64, digest }
+    }
+
+    pub(crate) fn symbol(&self) -> String {
+        use std::fmt::Write as _;
+        let mut s = format!("{LTO_MODULE_PREFIX}{:x}_", self.len);
+        for b in self.digest {
+            write!(s, "{b:02x}").unwrap();
+        }
+        s
+    }
+
+    fn parse(symbol: &str) -> Option<ModuleRecord> {
+        let (len, digest) = symbol.strip_prefix(LTO_MODULE_PREFIX)?.split_once('_')?;
+        if digest.len() != 32 || len.is_empty() || !len.bytes().chain(digest.bytes()).all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
+        let mut out = [0; 16];
+        for (byte, pair) in out.iter_mut().zip(digest.as_bytes().chunks(2)) {
+            *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        }
+        Some(ModuleRecord { len: u64::from_str_radix(len, 16).ok()?, digest: out })
+    }
+
+    /// Does `bytes`, the module file's, match the record?
+    fn check(&self, bytes: &[u8]) -> Result<(), ModuleDamage> {
+        match ModuleRecord::of(bytes) {
+            found if found == *self => Ok(()),
+            found if found.len != self.len => Err(ModuleDamage::Length { found: found.len }),
+            _ => Err(ModuleDamage::Digest),
+        }
+    }
+}
+
+/// Checks the module at `path` against `symbol`, the record in its rlib
+/// ([`crate::backend::lto_module_symbol`]).
+fn check_module(path: &Path, symbol: &str) -> Result<(), ModuleDamage> {
+    let record = ModuleRecord::parse(symbol).ok_or(ModuleDamage::Unrecognized)?;
+    match std::fs::read(path) {
+        Ok(bytes) => record.check(&bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ModuleDamage::Missing),
+        Err(e) => Err(ModuleDamage::Unreadable(e.kind())),
+    }
+}
+
+/// The error of an executable (or dylib) that would link without the module
+/// of a library whose rlib says it has one.
+fn damaged_module_message(krate: &str, rlib: &Path, module: &Path, damage: ModuleDamage) -> String {
+    let what = match damage {
+        ModuleDamage::Missing => "missing".to_string(),
+        ModuleDamage::Unreadable(kind) => format!("unreadable ({kind})"),
+        ModuleDamage::Unrecognized => "recorded by its library in a form this plugin does not understand".to_string(),
+        ModuleDamage::Length { found } => format!("{found} bytes, not the length its library recorded (cut short or changed)"),
+        ModuleDamage::Digest => "not the one its library recorded (changed)".to_string(),
+    };
+    format!(
+        "FORGE_LTO: the whole-program module of crate `{krate}` is {what}: {} (library {}). \
+         Linking without it would silently give up the whole-program step. \
+         Rebuild the crate (delete its rlib, or `cargo clean -p <package>`), or build with FORGE_LTO=0",
+        module.display(),
+        rlib.display(),
+    )
+}
+
 /// The role of this crate's (whole-crate) module.
 pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
     let types = tcx.crate_types();
@@ -1078,6 +1185,15 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
         let src = tcx.used_crate_source(cnum);
         let Some(rlib) = src.rlib.as_ref() else { continue };
         let ir = sidecar(rlib);
+        // A library whose rlib records a module must have exactly that
+        // module here, or the program would silently link without it. (One
+        // that records none is a boundary: see [`ModuleRecord`].)
+        if !rlib.starts_with(&sysroot_libs)
+            && let Some(symbol) = crate::backend::lto_module_symbol(rlib)
+            && let Err(damage) = check_module(&ir, &symbol)
+        {
+            tcx.dcx().fatal(damaged_module_message(tcx.crate_name(cnum).as_str(), rlib, &ir, damage));
+        }
         if ir.is_file() {
             if cli_requested(tcx.sess) {
                 match assembly_helper(rlib, &ir, allow_helpers) {
@@ -5655,6 +5771,192 @@ fn opaque_boundary_exports_protect_statics_and_distinguish_dylib() {
     assert_eq!(combined.dylib_export_count(), Some(2));
     assert_eq!(combined.opaque_pin_count(), 2);
     assert_eq!(combined.names(), ["api_a", "api_b", "opaque_pin"]);
+}
+
+/// The record an rlib keeps of its module: written as a symbol, read back
+/// exactly, and every way the module can differ from it is told apart.
+#[test]
+fn a_module_record_names_what_is_missing_cut_short_or_changed() {
+    let module = b"forge-lto 7 0 0 2\nthe bytes of a module".to_vec();
+    let record = ModuleRecord::of(&module);
+    let symbol = record.symbol();
+    assert!(symbol.starts_with(LTO_MODULE_PREFIX), "{symbol}");
+    assert_eq!(ModuleRecord::parse(&symbol), Some(record));
+    // (Only the symbols this plugin writes.)
+    for bad in ["", LTO_MODULE_PREFIX, "__forge_lto_module_5", "__forge_lto_module__00", "__forge_lto_module_zz_00112233445566778899aabbccddeeff", "__forge_lto_module_5_0011", "__forge_deferred_native_code_x"] {
+        assert_eq!(ModuleRecord::parse(bad), None, "{bad}");
+    }
+    assert_eq!(record.check(&module), Ok(()));
+    assert_eq!(record.check(&module[..module.len() / 2]), Err(ModuleDamage::Length { found: module.len() as u64 / 2 }));
+    assert_eq!(record.check(&[module.as_slice(), b"\n"].concat()), Err(ModuleDamage::Length { found: module.len() as u64 + 1 }));
+    let mut flipped = module.clone();
+    flipped[module.len() / 2] ^= 0x40;
+    assert_eq!(record.check(&flipped), Err(ModuleDamage::Digest));
+
+    let dir = std::env::temp_dir().join(format!("forge-module-record-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("liba.forge-lto");
+    assert_eq!(check_module(&path, &symbol), Err(ModuleDamage::Missing));
+    std::fs::write(&path, &module).unwrap();
+    assert_eq!(check_module(&path, &symbol), Ok(()));
+    assert_eq!(check_module(&path, "__forge_lto_module_x"), Err(ModuleDamage::Unrecognized));
+    std::fs::write(&path, &flipped).unwrap();
+    assert_eq!(check_module(&path, &symbol), Err(ModuleDamage::Digest));
+    // A directory where the file should be is not "missing".
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(matches!(check_module(&path, &symbol), Err(ModuleDamage::Unreadable(_))));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A library whose module is gone, cut short or changed in a target
+/// directory cargo holds fresh must fail the executable that links it, by
+/// crate and path, whatever the mode (`FORGE_LTO=1`, or `auto` as `forge`
+/// sets it): silently linking without the whole-program step is the one
+/// outcome that is wrong. What has no module on purpose still links: a
+/// library LLVM compiled, one Forge compiled with the mode off, and every
+/// library when the executable does not ask for the mode.
+#[test]
+fn a_damaged_library_module_fails_the_link_end_to_end() {
+    use std::process::Command;
+
+    let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let lib_name = format!("librustc_codegen_forge.{ext}");
+    let plugin = std::env::var_os("FORGE_BACKEND").map(PathBuf::from).or_else(|| {
+        let exe = std::env::current_exe().ok()?;
+        exe.ancestors().take(6).map(|d| d.join(&lib_name)).find(|p| p.is_file())
+    });
+    let Some(plugin) = plugin.filter(|p| p.is_file()) else {
+        eprintln!("skipped: {lib_name} not built yet");
+        return;
+    };
+
+    let dir = std::env::temp_dir().join(format!("forge-damaged-module-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in [
+        ("fx_lib.rs", "#[inline(never)] pub fn lib_mix(a: u64) -> u64 { a.wrapping_mul(0x9e3779b97f4a7c15) ^ 17 }\n"),
+        ("llvm_lib.rs", "#[inline(never)] pub fn llvm_mix(a: u64) -> u64 { a.rotate_left(7) ^ 3 }\n"),
+        ("off_lib.rs", "#[inline(never)] pub fn off_mix(a: u64) -> u64 { a.wrapping_add(11) }\n"),
+        (
+            "fx_exe.rs",
+            "fn main() { println!(\"{}\", fx_lib::lib_mix(llvm_lib::llvm_mix(off_lib::off_mix(5)))); }\n",
+        ),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let clean_cmd = || {
+        let mut cmd = Command::new(&rustc);
+        for (k, _) in std::env::vars_os() {
+            if k.to_str().is_none_or(|s| s.starts_with("FORGE_") || s.starts_with("__FORGE_")) {
+                cmd.env_remove(k);
+            }
+        }
+        cmd.args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "-L"]).arg(&dir);
+        cmd
+    };
+    let library = |name: &str, forge: bool, lto: Option<&str>| {
+        let rlib = dir.join(format!("lib{name}.rlib"));
+        let mut cmd = clean_cmd();
+        cmd.args(["--crate-type=rlib", &format!("--crate-name={name}")]).arg(dir.join(format!("{name}.rs"))).arg("-o").arg(&rlib);
+        if forge {
+            cmd.arg(format!("-Zcodegen-backend={}", plugin.display()));
+        }
+        if let Some(lto) = lto {
+            cmd.env("FORGE_LTO", lto);
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{name} failed:\n{}", String::from_utf8_lossy(&out.stderr));
+        rlib
+    };
+    let fx_lib = library("fx_lib", true, Some("1"));
+    library("llvm_lib", false, None);
+    library("off_lib", true, Some("0"));
+    let module = sidecar(&fx_lib);
+    assert!(module.is_file(), "fx_lib wrote no module");
+    assert!(crate::backend::lto_module_symbol(&fx_lib).is_some(), "fx_lib records no module");
+    assert!(!sidecar(&dir.join("libllvm_lib.rlib")).is_file() && crate::backend::lto_module_symbol(&dir.join("libllvm_lib.rlib")).is_none());
+    assert!(!sidecar(&dir.join("liboff_lib.rlib")).is_file() && crate::backend::lto_module_symbol(&dir.join("liboff_lib.rlib")).is_none());
+
+    // The executable: Forge compiles it, `lto` is the mode it asks for.
+    let link = |lto: Option<&str>| {
+        let mut cmd = clean_cmd();
+        cmd.arg(format!("-Zcodegen-backend={}", plugin.display()))
+            .arg("--crate-name=fx_exe")
+            .args(["--extern", &format!("fx_lib={}", fx_lib.display())])
+            .args(["--extern", &format!("llvm_lib={}", dir.join("libllvm_lib.rlib").display())])
+            .args(["--extern", &format!("off_lib={}", dir.join("liboff_lib.rlib").display())])
+            .arg(dir.join("fx_exe.rs"))
+            .arg("-o")
+            .arg(dir.join("fx_exe"))
+            .env("FORGE_TIME", "1")
+            .env_remove(forge_ir::time::LOG_ENV);
+        if let Some(lto) = lto {
+            cmd.env("FORGE_LTO", lto);
+        }
+        let _ = std::fs::remove_file(dir.join("fx_exe"));
+        let out = cmd.output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let expected = {
+        let (ok, err) = link(None);
+        assert!(ok, "the link without the mode failed:\n{err}");
+        let run = Command::new(dir.join("fx_exe")).output().unwrap();
+        assert!(run.status.success());
+        String::from_utf8_lossy(&run.stdout).into_owned()
+    };
+
+    // Intact: the module is used (two crates merge; LLVM's and the mode-off
+    // library stay boundaries, with no diagnostic of damage).
+    for mode in ["1", "auto"] {
+        let (ok, err) = link(Some(mode));
+        assert!(ok, "FORGE_LTO={mode}: the intact link failed:\n{err}");
+        assert!(err.contains("whole program of 2 crates"), "FORGE_LTO={mode}: no whole-program step:\n{err}");
+        assert!(!err.contains("whole-program module"), "FORGE_LTO={mode}: damage reported for an intact module:\n{err}");
+        let run = Command::new(dir.join("fx_exe")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "FORGE_LTO={mode}: wrong output");
+    }
+
+    let intact = std::fs::read(&module).unwrap();
+    let damages: [(&str, &str, Option<Vec<u8>>); 4] = [
+        ("missing", "is missing", None),
+        ("truncated", "not the length its library recorded", Some(intact[..intact.len() / 2].to_vec())),
+        ("extended", "not the length its library recorded", Some([intact.as_slice(), b"\n"].concat())),
+        ("corrupted", "not the one its library recorded", Some({
+            let mut bytes = intact.clone();
+            let at = bytes.len() * 3 / 4;
+            bytes[at] ^= 0xff;
+            bytes
+        })),
+    ];
+    for (label, says, bytes) in damages {
+        match &bytes {
+            None => std::fs::remove_file(&module).unwrap(),
+            Some(bytes) => std::fs::write(&module, bytes).unwrap(),
+        }
+        for mode in ["1", "auto"] {
+            let (ok, err) = link(Some(mode));
+            assert!(!ok, "{label}, FORGE_LTO={mode}: linked without the module:\n{err}");
+            assert!(!dir.join("fx_exe").exists(), "{label}, FORGE_LTO={mode}: left an executable");
+            for needle in ["FORGE_LTO: the whole-program module of crate `fx_lib`", says, &module.display().to_string()] {
+                assert!(err.contains(needle), "{label}, FORGE_LTO={mode}: expected `{needle}` in:\n{err}");
+            }
+        }
+        // Not asked for: nothing to give up, so nothing to report.
+        let (ok, err) = link(None);
+        assert!(ok, "{label}: the link without the mode failed:\n{err}");
+        let run = Command::new(dir.join("fx_exe")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{label}: wrong output without the mode");
+    }
+
+    // The module back: the link is whole again.
+    std::fs::write(&module, &intact).unwrap();
+    let (ok, err) = link(Some("auto"));
+    assert!(ok && err.contains("whole program of 2 crates"), "restored module not used:\n{err}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Real end-to-end 3-crate partial whole-program LTO test:

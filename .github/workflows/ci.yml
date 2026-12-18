@@ -216,6 +216,9 @@ jobs:
           overwrite: true
       - name: Run deferred rlib stub end-to-end tests
         run: scripts/ci/check.sh lazy-libs -- sh tests/run_forge_lazy_libs.sh "$GITHUB_WORKSPACE/target-plugin/release/forge" "$PLUGIN"
+      - name: Run the damaged whole-program module end-to-end test
+        if: ${{ !cancelled() }}
+        run: scripts/ci/check.sh lto-sidecar -- sh tests/run_forge_lto_sidecar.sh "$GITHUB_WORKSPACE/target-plugin/release/forge" "$PLUGIN"
       - name: Run the unit backend routing end-to-end test
         if: ${{ !cancelled() }}
         env:
