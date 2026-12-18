@@ -1,0 +1,133 @@
+{
+  "allowed_build_input_mode": "locked offline Cargo vendor directory only, no donor cache, no wrapper",
+  "base": {
+    "cargo": {
+      "actual_rustc_mentioned": true,
+      "artifacts": [
+        {
+          "bytes": 2642776,
+          "native_static": true,
+          "role": "kache_protocol",
+          "sha256": "295264fbc9c2d912324a22f9c8f141d52afc0f5f90d9770bb1d697193e74e841"
+        },
+        {
+          "bytes": 3056472,
+          "native_static": true,
+          "role": "compatibility",
+          "sha256": "91eac16bd13ae21be2a8cd93deaa662e2e694839740b73ceb3f12f159af976c2"
+        }
+      ],
+      "checksum_refusal": false,
+      "exit": 0,
+      "native_test_names": [
+        "complete_envelopes_keep_legacy_gc_shape",
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "hash_requests_preserve_fingerprints_and_accept_pre_inode_clients",
+        "legacy_compile_notifications_keep_their_defaults",
+        "legacy_health_and_configuration_remain_distinguishable",
+        "old_transfer_records_keep_their_schema_and_direction",
+        "only_build_requests_keep_the_machine_busy_and_only_some_declare_a_release"
+      ],
+      "network_event_lines": 0,
+      "public_error_classes_only": [],
+      "test_summaries": [
+        "test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+      ],
+      "wall_s_diagnostic_only": 22.379080138
+    },
+    "mitts": {
+      "actual_rustc_mentioned": true,
+      "artifacts": [
+        {
+          "binary_path_mentioned_in_native_log": true,
+          "bytes": 3048280,
+          "native_static": true,
+          "role": "compatibility",
+          "sha256": "5574b3cf02ad21c3d8adc00fd11f8bf68822e8f3556a6999706e6e8e43a127d3"
+        },
+        {
+          "binary_path_mentioned_in_native_log": true,
+          "bytes": 2646872,
+          "native_static": true,
+          "role": "kache_protocol",
+          "sha256": "f4584d73d696bd2f9bda9e7296ad764d1adc37e470cc0d37b9c84c0384c14b34"
+        }
+      ],
+      "checksum_refusal": false,
+      "exit": 0,
+      "native_test_names": [
+        "complete_envelopes_keep_legacy_gc_shape",
+        "execution::tests::descriptor_ticket_debug_keeps_the_endpoint_and_redacts_the_one_use_key",
+        "execution::tests::execution_diagnostics_reject_legacy_and_foreign_protocols",
+        "execution::tests::handoff_states_have_distinct_wire_messages",
+        "execution::tests::native_string_errors_explain_why_a_request_cannot_be_transferred",
+        "execution::tests::native_strings_round_trip_without_loss_and_reject_nuls",
+        "execution::tests::pipeline_trust_requires_both_peers_and_defaults_to_false",
+        "execution::tests::request_debug_does_not_include_compiler_arguments_or_environment",
+        "execution::unix::tests::control_frames_allow_eight_mebibytes",
+        "hash_requests_preserve_fingerprints_and_accept_pre_inode_clients",
+        "legacy_compile_notifications_keep_their_defaults",
+        "legacy_health_and_configuration_remain_distinguishable",
+        "old_transfer_records_keep_their_schema_and_direction",
+        "only_build_requests_keep_the_machine_busy_and_only_some_declare_a_release"
+      ],
+      "network_event_lines": 0,
+      "public_error_classes_only": [],
+      "test_summaries": [
+        "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+      ],
+      "wall_s_diagnostic_only": 21.024410292
+    }
+  },
+  "both_refuse_benign_checksum_drift": true,
+  "both_static_test_roles": true,
+  "drift": {
+    "cargo": {
+      "actual_rustc_mentioned": false,
+      "artifacts": [],
+      "checksum_refusal": true,
+      "exit": 101,
+      "native_test_names": [],
+      "network_event_lines": 0,
+      "public_error_classes_only": [],
+      "test_summaries": [],
+      "wall_s_diagnostic_only": 0.22091457
+    },
+    "mitts": {
+      "actual_rustc_mentioned": false,
+      "artifacts": [],
+      "checksum_refusal": true,
+      "exit": 1,
+      "native_test_names": [],
+      "network_event_lines": 0,
+      "public_error_classes_only": [],
+      "test_summaries": [],
+      "wall_s_diagnostic_only": 0.157385393
+    }
+  },
+  "lock_sha256": "363fefe24e580b9d8feb73068f5dbe1afaa31e12ddee2e98920d3ec963e5871b",
+  "native_parity": true,
+  "normalization_note": "Mitts executable role names checked against native command log and ELF, and wrapped checksum diagnostic normalized separately from the original parser. No commands were rerun for normalization.",
+  "pinned_rustc": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+  "private_config_sha256": "38e161da80e2a2f8e5f2f3eb277d80d13c989dd46f248f52f57f400244f78c86",
+  "scope": "same exact Cargo.lock; temporary checksummed local vendor source in both arms, no donor action cache, same explicit static musl target; immutable release Mitts uses exact pinned Rustc; mode is not baseline source-stack performance ranking",
+  "source_revision": "9fdff05299498b03ac3aa608e1f20c5d23a52cb0",
+  "target": "x86_64-unknown-linux-musl",
+  "vendor_initialized": true,
+  "vendor_stage": {
+    "allocated_bytes": 164392960,
+    "exit": 0,
+    "missing_archives": [],
+    "registry_manifest_count": 153,
+    "wall_s": 1.655931584
+  }
+}
