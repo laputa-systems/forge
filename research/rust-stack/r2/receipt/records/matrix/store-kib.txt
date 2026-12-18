@@ -1,0 +1,2 @@
+store a 42872 KiB; b 37216 KiB; c 37620 KiB
+store after a 42888 KiB; b 37220 KiB; c 37640 KiB

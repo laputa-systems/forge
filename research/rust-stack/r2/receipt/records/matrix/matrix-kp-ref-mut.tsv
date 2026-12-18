@@ -1,0 +1,179 @@
+ref-A1	rc	0
+ref-A1	wall_ms	39100
+ref-A1	units	hit=0 miss=0
+ref-A1	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+ref-A1	tests_sha	7678a163fa4c n=8
+ref-A2	rc	0
+ref-A2	wall_ms	37550
+ref-A2	units	hit=0 miss=0
+ref-A2	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+ref-A2	tests_sha	7678a163fa4c n=8
+fixed-path-nostore-repeat	bytes(ref-A1 vs ref-A2)	identical
+fixed-path-nostore-repeat	tests(ref-A1 vs ref-A2)	identical
+ref-B1	rc	0
+ref-B1	wall_ms	34540
+ref-B1	units	hit=0 miss=0
+ref-B1	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+ref-B1	tests_sha	7678a163fa4c n=8
+cross-source-path-nostore	bytes(ref-A1 vs ref-B1)	DIFFER n=4 : libkache_core.rlib,libkache_core.rmeta,libkache_format.rlib,libkache_format.rmeta,
+cross-source-path-nostore	tests(ref-A1 vs ref-B1)	identical
+ref-llvm	rc	0
+ref-llvm	wall_ms	44210
+ref-llvm	units	hit=0 miss=0
+ref-llvm	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+ref-llvm	tests_sha	7678a163fa4c n=8
+ref-llvm	note	tests compared against forge below
+forge-vs-llvm-tests-only	bytes(ref-A1 vs ref-llvm)	DIFFER n=42 : build_script_build,kache_protocol,libdeser.rlib,libdeser.rmeta,libdeser_core.rlib,libdeser_core.rmeta,
+forge-vs-llvm-tests-only	tests(ref-A1 vs ref-llvm)	identical
+seed-A	rc	0
+seed-A	wall_ms	35270
+seed-A	units	hit=0 miss=25
+seed-A	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+seed-A	tests_sha	7678a163fa4c n=8
+seed-A	store	units=25 blobs=43 bytes=37620KiB
+seed-vs-nostore	bytes(ref-A1 vs seed-A)	DIFFER n=4 : libkache_core.rlib,libkache_core.rmeta,libkache_format.rlib,libkache_format.rmeta,
+seed-vs-nostore	tests(ref-A1 vs seed-A)	identical
+restore-A	rc	0
+restore-A	wall_ms	570
+restore-A	units	hit=25 miss=0
+restore-A	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+restore-A	tests_sha	7678a163fa4c n=8
+restore-A-vs-seed	bytes(seed-A vs restore-A)	identical
+restore-A-vs-seed	tests(seed-A vs restore-A)	identical
+restore-B	rc	0
+restore-B	wall_ms	500
+restore-B	units	hit=25 miss=0
+restore-B	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+restore-B	tests_sha	7678a163fa4c n=8
+restore-B-vs-seed-A	bytes(seed-A vs restore-B)	identical
+restore-B-vs-seed-A	tests(seed-A vs restore-B)	identical
+restore-B-vs-nostore-B	bytes(ref-B1 vs restore-B)	DIFFER n=4 : libkache_core.rlib,libkache_core.rmeta,libkache_format.rlib,libkache_format.rmeta,
+restore-B-vs-nostore-B	tests(ref-B1 vs restore-B)	identical
+mut-body-edit	rc	0
+mut-body-edit	wall_ms	5430
+mut-body-edit	units	hit=24 miss=1
+mut-body-edit	result	test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+mut-body-edit	tests_sha	ca52963acf47 n=9
+oracle-body-edit	rc	0
+oracle-body-edit	wall_ms	37570
+oracle-body-edit	units	hit=0 miss=25
+oracle-body-edit	result	test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+oracle-body-edit	tests_sha	ca52963acf47 n=9
+verdict-body-edit	bytes(oracle-body-edit vs mut-body-edit)	identical
+verdict-body-edit	tests(oracle-body-edit vs mut-body-edit)	identical
+mut-body-edit	store_after	units=26 blobs=44
+mut-dep-feature	rc	101
+mut-dep-feature	wall_ms	80
+mut-dep-feature	units	hit=0 miss=0
+mut-dep-feature	result	
+mut-dep-feature	tests_sha	e3b0c44298fc n=0
+oracle-dep-feature	rc	101
+oracle-dep-feature	wall_ms	60
+oracle-dep-feature	units	hit=0 miss=0
+oracle-dep-feature	result	
+oracle-dep-feature	tests_sha	e3b0c44298fc n=0
+verdict-dep-feature	bytes(oracle-dep-feature vs mut-dep-feature)	identical
+verdict-dep-feature	tests(oracle-dep-feature vs mut-dep-feature)	identical
+mut-dep-feature	store_after	units=25 blobs=43
+backend-llvm	rc	0
+backend-llvm	wall_ms	37230
+backend-llvm	units	hit=1 miss=24
+backend-llvm	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+backend-llvm	tests_sha	7678a163fa4c n=8
+backend-llvm	store_after	units=49 blobs=85
+backend-forge-again	rc	0
+backend-forge-again	wall_ms	970
+backend-forge-again	units	hit=25 miss=0
+backend-forge-again	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+backend-forge-again	tests_sha	7678a163fa4c n=8
+backend-forge-again-vs-seed	bytes(seed-A vs backend-forge-again)	identical
+backend-forge-again-vs-seed	tests(seed-A vs backend-forge-again)	identical
+dmg-exe-flip	blob	 ( bytes) flip verify=0
+dmg-exe-flip	rc	0
+dmg-exe-flip	wall_ms	540
+dmg-exe-flip	units	hit=25 miss=0
+dmg-exe-flip	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+dmg-exe-flip	tests_sha	7678a163fa4c n=8
+verdict-dmg-exe-flip	bytes(seed-A vs dmg-exe-flip)	identical
+verdict-dmg-exe-flip	tests(seed-A vs dmg-exe-flip)	identical
+dmg-exe-flip	log_notes	
+dmg-exe-flip-verify	blob	 ( bytes) flip verify=1
+dmg-exe-flip-verify	rc	0
+dmg-exe-flip-verify	wall_ms	740
+dmg-exe-flip-verify	units	hit=25 miss=0
+dmg-exe-flip-verify	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+dmg-exe-flip-verify	tests_sha	7678a163fa4c n=8
+verdict-dmg-exe-flip-verify	bytes(seed-A vs dmg-exe-flip-verify)	identical
+verdict-dmg-exe-flip-verify	tests(seed-A vs dmg-exe-flip-verify)	identical
+dmg-exe-flip-verify	log_notes	
+dmg-dep-rlib-flip	blob	 ( bytes) flip verify=0
+dmg-dep-rlib-flip	rc	0
+dmg-dep-rlib-flip	wall_ms	570
+dmg-dep-rlib-flip	units	hit=25 miss=0
+dmg-dep-rlib-flip	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+dmg-dep-rlib-flip	tests_sha	7678a163fa4c n=8
+verdict-dmg-dep-rlib-flip	bytes(seed-A vs dmg-dep-rlib-flip)	identical
+verdict-dmg-dep-rlib-flip	tests(seed-A vs dmg-dep-rlib-flip)	identical
+dmg-dep-rlib-flip	log_notes	
+dmg-dep-rlib-delete	blob	 ( bytes) delete verify=0
+dmg-dep-rlib-delete	rc	0
+dmg-dep-rlib-delete	wall_ms	750
+dmg-dep-rlib-delete	units	hit=25 miss=0
+dmg-dep-rlib-delete	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+dmg-dep-rlib-delete	tests_sha	7678a163fa4c n=8
+verdict-dmg-dep-rlib-delete	bytes(seed-A vs dmg-dep-rlib-delete)	identical
+verdict-dmg-dep-rlib-delete	tests(seed-A vs dmg-dep-rlib-delete)	identical
+dmg-dep-rlib-delete	log_notes	
+dmg-rmeta-delete	blob	f59f5c469dfb (228893 bytes) delete verify=0
+dmg-rmeta-delete	rc	0
+dmg-rmeta-delete	wall_ms	1290
+dmg-rmeta-delete	units	hit=24 miss=1
+dmg-rmeta-delete	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+dmg-rmeta-delete	tests_sha	7678a163fa4c n=8
+verdict-dmg-rmeta-delete	bytes(seed-A vs dmg-rmeta-delete)	identical
+verdict-dmg-rmeta-delete	tests(seed-A vs dmg-rmeta-delete)	identical
+dmg-rmeta-delete	log_notes	
+fail	before	units=25 blobs=43
+fail	rc	101
+fail	wall_ms	4610
+fail	units	hit=24 miss=0
+fail	result	
+fail	tests_sha	e3b0c44298fc n=0
+fail	after	units=25 blobs=43
+fail	diag	error[E0308]
+kill-0.05	state	killed hits_logged=0 tmpfiles_in_target=0 store=units=25 blobs=43
+kill-0.05	rerun_rc	0
+kill-0.05	rerun_units	hit=13 miss=0
+kill-0.05	rerun_result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+verdict-kill-0.05	bytes(seed-A vs kill-0.05)	identical
+verdict-kill-0.05	tests(seed-A vs kill-0.05)	identical
+kill-0.15	state	killed hits_logged=25 tmpfiles_in_target=0 store=units=25 blobs=43
+kill-0.15	rerun_rc	0
+kill-0.15	rerun_units	hit=0 miss=0
+kill-0.15	rerun_result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+verdict-kill-0.15	bytes(seed-A vs kill-0.15)	identical
+verdict-kill-0.15	tests(seed-A vs kill-0.15)	identical
+kill-0.3	state	killed hits_logged=25 tmpfiles_in_target=0 store=units=25 blobs=43
+kill-0.3	rerun_rc	0
+kill-0.3	rerun_units	hit=0 miss=0
+kill-0.3	rerun_result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+verdict-kill-0.3	bytes(seed-A vs kill-0.3)	identical
+verdict-kill-0.3	tests(seed-A vs kill-0.3)	identical
+kill-0.5	state	killed hits_logged=25 tmpfiles_in_target=0 store=units=25 blobs=43
+kill-0.5	rerun_rc	0
+kill-0.5	rerun_units	hit=0 miss=0
+kill-0.5	rerun_result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+verdict-kill-0.5	bytes(seed-A vs kill-0.5)	identical
+verdict-kill-0.5	tests(seed-A vs kill-0.5)	identical
+kill-0.8	state	killed hits_logged=25 tmpfiles_in_target=0 store=units=25 blobs=43
+kill-0.8	rerun_rc	0
+kill-0.8	rerun_units	hit=0 miss=0
+kill-0.8	rerun_result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+verdict-kill-0.8	bytes(seed-A vs kill-0.8)	identical
+verdict-kill-0.8	tests(seed-A vs kill-0.8)	identical
+kill-1.2	state	finished-before-kill hits_logged=25 tmpfiles_in_target=0 store=units=25 blobs=43
+kill-1.2	rerun_rc	0
+kill-1.2	rerun_units	hit=0 miss=0
+kill-1.2	rerun_result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+verdict-kill-1.2	bytes(seed-A vs kill-1.2)	identical
+verdict-kill-1.2	tests(seed-A vs kill-1.2)	identical

@@ -1,0 +1,28 @@
+#!/bin/sh
+# Records what rustc itself reports. Two modes, selected by RCW_MODE:
+#   rustc   (FORGE_RUSTC=this): arguments are rustc's arguments.
+#   wrapper (RUSTC_WRAPPER=this): first argument is the rustc path.
+# RCW_RUSTC is the real rustc, RCW_LOG the append-only log. rustc's stderr (JSON
+# diagnostics and artifact notifications) is copied to the log, then passed on.
+set -u
+if [ "${RCW_MODE:-rustc}" = wrapper ]; then
+  real=$1
+  shift
+else
+  real=${RCW_RUSTC:?}
+fi
+case " $* " in
+  *" --json="*) ;;
+  *) exec "$real" "$@" ;;
+esac
+rcf=$(mktemp "${TMPDIR:-.}/rcw.XXXXXX")
+exec 9>&1
+{
+  printf 'ARGS pid=%s %s\n' "$$" "$*" >>"${RCW_LOG:?}"
+  "$real" "$@" 2>&1 1>&9 9>&-
+  echo $? >"$rcf"
+} | tee -a "$RCW_LOG" >&2
+rc=$(cat "$rcf")
+rm -f "$rcf"
+printf 'EXIT pid=%s rc=%s\n' "$$" "$rc" >>"$RCW_LOG"
+exit "$rc"

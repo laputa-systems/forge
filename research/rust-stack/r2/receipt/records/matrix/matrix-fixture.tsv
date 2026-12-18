@@ -1,0 +1,376 @@
+ref-A1	rc	0
+ref-A1	wall_ms	1030
+ref-A1	units	
+ref-A1	summary	
+ref-A1	warn	
+ref-A1	run	fx tag=default gen=7 features=base compute=7745749036603777171
+ref-A2	rc	0
+ref-A2	wall_ms	1120
+ref-A2	units	
+ref-A2	summary	
+ref-A2	warn	
+ref-A2	run	fx tag=default gen=7 features=base compute=7745749036603777171
+fixed-path-nostore-repeat	bytes(ref-A1 vs ref-A2)	identical
+ref-B1	rc	0
+ref-B1	wall_ms	1070
+ref-B1	units	
+ref-B1	summary	
+ref-B1	warn	
+ref-B1	run	fx tag=default gen=7 features=base compute=7745749036603777171
+cross-source-path-nostore	bytes(ref-A1 vs ref-B1)	DIFFER:libfx_lib.rlib,libfx_lib.rmeta,
+ref-llvm	rc	0
+ref-llvm	wall_ms	980
+ref-llvm	units	
+ref-llvm	summary	
+ref-llvm	warn	
+ref-llvm	run	fx tag=default gen=7 features=base compute=7745749036603777171
+seed-A	rc	0
+seed-A	wall_ms	1080
+seed-A	units	build_script_build:miss fx_lib:miss fx_bin:miss 
+seed-A	summary	0 units from the store, 3 compiled (3 added to the store)
+seed-A	warn	
+seed-A	run	fx tag=default gen=7 features=base compute=7745749036603777171
+seed-A	store	units=3 blobs=5
+seed-vs-nostore-ref	bytes(ref-A1 vs seed-A)	DIFFER:libfx_lib.rlib,libfx_lib.rmeta,
+restore-A	rc	0
+restore-A	wall_ms	180
+restore-A	units	build_script_build:hit fx_lib:hit fx_bin:hit 
+restore-A	summary	3 units from the store (1.2 MB hardlinked & copied; 0.9 s of rustc skipped), 0 compiled (0 added to the store)
+restore-A	warn	
+restore-A	run	fx tag=default gen=7 features=base compute=7745749036603777171
+restore-A-vs-nostore-ref	bytes(ref-A1 vs restore-A)	DIFFER:libfx_lib.rlib,libfx_lib.rmeta,
+restore-A-vs-seed	bytes(seed-A vs restore-A)	identical
+restore-B	rc	0
+restore-B	wall_ms	130
+restore-B	units	build_script_build:hit fx_lib:hit fx_bin:hit 
+restore-B	summary	3 units from the store (1.2 MB hardlinked & copied; 0.9 s of rustc skipped), 0 compiled (0 added to the store)
+restore-B	warn	
+restore-B	run	fx tag=default gen=7 features=base compute=7745749036603777171
+restore-B-vs-nostore-ref-B	bytes(ref-B1 vs restore-B)	DIFFER:libfx_lib.rlib,libfx_lib.rmeta,
+restore-B-vs-seed-A	bytes(seed-A vs restore-B)	identical
+restore-B-vs-restore-A	bytes(restore-A vs restore-B)	identical
+restore-A	exe_cmp	identical
+mut-control	rc	0
+mut-control	wall_ms	100
+mut-control	units	build_script_build:hit fx_lib:hit fx_bin:hit 
+mut-control	summary	3 units from the store (1.2 MB hardlinked & copied; 0.9 s of rustc skipped), 0 compiled (0 added to the store)
+mut-control	warn	
+mut-control	run	fx tag=default gen=7 features=base compute=7745749036603777171
+oracle-control	rc	0
+oracle-control	wall_ms	990
+oracle-control	units	build_script_build:miss fx_lib:miss fx_bin:miss 
+oracle-control	summary	0 units from the store, 3 compiled (3 added to the store)
+oracle-control	warn	
+oracle-control	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-control	bytes(oracle-control vs mut-control)	identical
+mut-control	store_after	units=3 blobs=5
+mut-src-body	rc	0
+mut-src-body	wall_ms	650
+mut-src-body	units	build_script_build:hit fx_lib:miss fx_bin:miss 
+mut-src-body	summary	
+mut-src-body	warn	
+mut-src-body	run	fx tag=default gen=7 features=base compute=10122376102712107955
+oracle-src-body	rc	0
+oracle-src-body	wall_ms	1530
+oracle-src-body	units	build_script_build:miss fx_lib:miss fx_bin:miss 
+oracle-src-body	summary	0 units from the store, 3 compiled (3 added to the store)
+oracle-src-body	warn	
+oracle-src-body	run	fx tag=default gen=7 features=base compute=10122376102712107955
+verdict-src-body	bytes(oracle-src-body vs mut-src-body)	identical
+mut-src-body	store_after	units=5 blobs=9
+mut-feature	rc	0
+mut-feature	wall_ms	1090
+mut-feature	units	build_script_build:miss fx_lib:miss fx_bin:miss 
+mut-feature	summary	0 units from the store, 3 compiled (3 added to the store)
+mut-feature	warn	
+mut-feature	run	fx tag=default gen=7 features=extra compute=7745749036603777132
+oracle-feature	rc	0
+oracle-feature	wall_ms	1100
+oracle-feature	units	build_script_build:miss fx_lib:miss fx_bin:miss 
+oracle-feature	summary	0 units from the store, 3 compiled (3 added to the store)
+oracle-feature	warn	
+oracle-feature	run	fx tag=default gen=7 features=extra compute=7745749036603777132
+verdict-feature	bytes(oracle-feature vs mut-feature)	identical
+mut-feature	store_after	units=6 blobs=10
+mut-build-env	rc	0
+mut-build-env	wall_ms	610
+mut-build-env	units	build_script_build:hit fx_lib:miss fx_bin:miss 
+mut-build-env	summary	
+mut-build-env	warn	
+mut-build-env	run	fx tag=zzz gen=7 features=base compute=7745749036603777171
+oracle-build-env	rc	0
+oracle-build-env	wall_ms	1050
+oracle-build-env	units	build_script_build:miss fx_lib:miss fx_bin:miss 
+oracle-build-env	summary	0 units from the store, 3 compiled (3 added to the store)
+oracle-build-env	warn	
+oracle-build-env	run	fx tag=zzz gen=7 features=base compute=7745749036603777171
+verdict-build-env	bytes(oracle-build-env vs mut-build-env)	identical
+mut-build-env	store_after	units=5 blobs=8
+mut-generated-input	rc	0
+mut-generated-input	wall_ms	740
+mut-generated-input	units	build_script_build:hit fx_lib:miss fx_bin:miss 
+mut-generated-input	summary	
+mut-generated-input	warn	
+mut-generated-input	run	fx tag=default gen=9 features=base compute=8180033812067518101
+oracle-generated-input	rc	0
+oracle-generated-input	wall_ms	1390
+oracle-generated-input	units	build_script_build:miss fx_lib:miss fx_bin:miss 
+oracle-generated-input	summary	0 units from the store, 3 compiled (3 added to the store)
+oracle-generated-input	warn	
+oracle-generated-input	run	fx tag=default gen=9 features=base compute=8180033812067518101
+verdict-generated-input	bytes(oracle-generated-input vs mut-generated-input)	identical
+mut-generated-input	store_after	units=5 blobs=9
+mut-bin-only	rc	0
+mut-bin-only	wall_ms	660
+mut-bin-only	units	build_script_build:hit fx_lib:hit fx_bin:miss 
+mut-bin-only	summary	2 units from the store (609.7 kB hardlinked & copied; 0.6 s of rustc skipped), 1 compiled (1 added to the store)
+mut-bin-only	warn	
+mut-bin-only	run	fx TAG=default gen=7 features=base compute=7745749036603777171
+oracle-bin-only	rc	0
+oracle-bin-only	wall_ms	1210
+oracle-bin-only	units	build_script_build:miss fx_lib:miss fx_bin:miss 
+oracle-bin-only	summary	0 units from the store, 3 compiled (3 added to the store)
+oracle-bin-only	warn	
+oracle-bin-only	run	fx TAG=default gen=7 features=base compute=7745749036603777171
+verdict-bin-only	bytes(oracle-bin-only vs mut-bin-only)	identical
+mut-bin-only	store_after	units=4 blobs=6
+backend-llvm	rc	0
+backend-llvm	wall_ms	1540
+backend-llvm	units	build_script_build:miss fx_lib:miss fx_bin:miss 
+backend-llvm	summary	0 units from the store, 3 compiled (3 added to the store)
+backend-llvm	warn	
+backend-llvm	run	fx tag=default gen=7 features=base compute=7745749036603777171
+backend-llvm	store_after	units=6 blobs=9
+backend-llvm-vs-nostore-llvm	bytes(ref-llvm vs backend-llvm)	DIFFER:libfx_lib.rlib,libfx_lib.rmeta,
+backend-forge-again	rc	0
+backend-forge-again	wall_ms	110
+backend-forge-again	units	build_script_build:hit fx_lib:hit fx_bin:hit 
+backend-forge-again	summary	3 units from the store (1.2 MB hardlinked & copied; 0.9 s of rustc skipped), 0 compiled (0 added to the store)
+backend-forge-again	warn	
+backend-forge-again	run	fx tag=default gen=7 features=base compute=7745749036603777171
+backend-forge-again-vs-seed	bytes(seed-A vs backend-forge-again)	identical
+backend-llvm-again	rc	0
+backend-llvm-again	wall_ms	100
+backend-llvm-again	units	build_script_build:hit fx_lib:hit fx_bin:hit 
+backend-llvm-again	summary	3 units from the store (1.2 MB hardlinked & copied; 1.4 s of rustc skipped), 0 compiled (0 added to the store)
+backend-llvm-again	warn	
+backend-llvm-again	run	fx tag=default gen=7 features=base compute=7745749036603777171
+backend-llvm-again-vs-llvm-seed	bytes(backend-llvm vs backend-llvm-again)	identical
+dmg-rlib-flip	blob	e8c39a0ee0d9 (2764 bytes) flip verify=0
+dmg-rlib-flip	rc	0
+dmg-rlib-flip	wall_ms	190
+dmg-rlib-flip	units	build_script_build:hit fx_lib:miss fx_bin:hit 
+dmg-rlib-flip	summary	2 units from the store (1.2 MB copied; 0.8 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-rlib-flip	warn	
+dmg-rlib-flip	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-rlib-flip	bytes(seed-A vs dmg-rlib-flip)	identical
+dmg-rlib-flip	exe_cmp	identical
+dmg-rlib-flip	log_notes	
+dmg-rlib-flip	store_after	units=3 blobs=5
+dmg-rlib-flip-verify	blob	e8c39a0ee0d9 (2764 bytes) flip verify=1
+dmg-rlib-flip-verify	rc	0
+dmg-rlib-flip-verify	wall_ms	190
+dmg-rlib-flip-verify	units	build_script_build:hit fx_lib:miss fx_bin:hit 
+dmg-rlib-flip-verify	summary	2 units from the store (1.2 MB copied; 0.8 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-rlib-flip-verify	warn	
+dmg-rlib-flip-verify	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-rlib-flip-verify	bytes(seed-A vs dmg-rlib-flip-verify)	identical
+dmg-rlib-flip-verify	exe_cmp	identical
+dmg-rlib-flip-verify	log_notes	quarantined at $SCRATCH/fstore-rlib-flip-verify/v2/qu|
+dmg-rlib-flip-verify	store_after	units=3 blobs=5
+dmg-bin-flip	blob	c70282755799 (565520 bytes) flip verify=0
+dmg-bin-flip	rc	0
+dmg-bin-flip	wall_ms	360
+dmg-bin-flip	units	build_script_build:hit fx_lib:hit fx_bin:miss 
+dmg-bin-flip	summary	2 units from the store (609.7 kB hardlinked & copied; 0.6 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-bin-flip	warn	
+dmg-bin-flip	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-bin-flip	bytes(seed-A vs dmg-bin-flip)	identical
+dmg-bin-flip	exe_cmp	identical
+dmg-bin-flip	log_notes	
+dmg-bin-flip	store_after	units=3 blobs=5
+dmg-bin-flip-verify	blob	c70282755799 (565520 bytes) flip verify=1
+dmg-bin-flip-verify	rc	0
+dmg-bin-flip-verify	wall_ms	380
+dmg-bin-flip-verify	units	build_script_build:hit fx_lib:hit fx_bin:miss 
+dmg-bin-flip-verify	summary	2 units from the store (609.7 kB hardlinked & copied; 0.6 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-bin-flip-verify	warn	
+dmg-bin-flip-verify	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-bin-flip-verify	bytes(seed-A vs dmg-bin-flip-verify)	identical
+dmg-bin-flip-verify	exe_cmp	identical
+dmg-bin-flip-verify	log_notes	quarantined at $SCRATCH/fstore-bin-flip-verify/v2/qua|
+dmg-bin-flip-verify	store_after	units=3 blobs=5
+dmg-lto-flip	blob	37c5da54b201 (246 bytes) flip verify=0
+dmg-lto-flip	rc	0
+dmg-lto-flip	wall_ms	210
+dmg-lto-flip	units	build_script_build:hit fx_lib:miss fx_bin:hit 
+dmg-lto-flip	summary	2 units from the store (1.2 MB copied; 0.8 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-lto-flip	warn	
+dmg-lto-flip	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-lto-flip	bytes(seed-A vs dmg-lto-flip)	identical
+dmg-lto-flip	exe_cmp	identical
+dmg-lto-flip	log_notes	
+dmg-lto-flip	store_after	units=3 blobs=5
+dmg-lto-flip-verify	blob	37c5da54b201 (246 bytes) flip verify=1
+dmg-lto-flip-verify	rc	0
+dmg-lto-flip-verify	wall_ms	200
+dmg-lto-flip-verify	units	build_script_build:hit fx_lib:miss fx_bin:hit 
+dmg-lto-flip-verify	summary	2 units from the store (1.2 MB copied; 0.8 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-lto-flip-verify	warn	
+dmg-lto-flip-verify	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-lto-flip-verify	bytes(seed-A vs dmg-lto-flip-verify)	identical
+dmg-lto-flip-verify	exe_cmp	identical
+dmg-lto-flip-verify	log_notes	quarantined at $SCRATCH/fstore-lto-flip-verify/v2/qua|
+dmg-lto-flip-verify	store_after	units=3 blobs=5
+dmg-lto-delete	blob	37c5da54b201 (246 bytes) delete verify=0
+dmg-lto-delete	rc	0
+dmg-lto-delete	wall_ms	210
+dmg-lto-delete	units	build_script_build:hit fx_lib:miss fx_bin:hit 
+dmg-lto-delete	summary	2 units from the store (1.2 MB copied; 0.8 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-lto-delete	warn	
+dmg-lto-delete	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-lto-delete	bytes(seed-A vs dmg-lto-delete)	identical
+dmg-lto-delete	exe_cmp	identical
+dmg-lto-delete	log_notes	
+dmg-lto-delete	store_after	units=3 blobs=5
+dmg-lto-truncate	blob	37c5da54b201 (246 bytes) truncate verify=0
+dmg-lto-truncate	rc	0
+dmg-lto-truncate	wall_ms	180
+dmg-lto-truncate	units	build_script_build:hit fx_lib:miss fx_bin:hit 
+dmg-lto-truncate	summary	2 units from the store (1.2 MB copied; 0.8 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-lto-truncate	warn	
+dmg-lto-truncate	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-lto-truncate	bytes(seed-A vs dmg-lto-truncate)	identical
+dmg-lto-truncate	exe_cmp	identical
+dmg-lto-truncate	log_notes	
+dmg-lto-truncate	store_after	units=3 blobs=5
+dmg-rlib-delete	blob	e8c39a0ee0d9 (2764 bytes) delete verify=0
+dmg-rlib-delete	rc	0
+dmg-rlib-delete	wall_ms	200
+dmg-rlib-delete	units	build_script_build:hit fx_lib:miss fx_bin:hit 
+dmg-rlib-delete	summary	2 units from the store (1.2 MB copied; 0.8 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-rlib-delete	warn	
+dmg-rlib-delete	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-rlib-delete	bytes(seed-A vs dmg-rlib-delete)	identical
+dmg-rlib-delete	exe_cmp	identical
+dmg-rlib-delete	log_notes	
+dmg-rlib-delete	store_after	units=3 blobs=5
+dmg-rmeta-delete	blob	184f5988782c (2865 bytes) delete verify=0
+dmg-rmeta-delete	rc	0
+dmg-rmeta-delete	wall_ms	200
+dmg-rmeta-delete	units	build_script_build:hit fx_lib:miss fx_bin:hit 
+dmg-rmeta-delete	summary	2 units from the store (1.2 MB copied; 0.8 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-rmeta-delete	warn	
+dmg-rmeta-delete	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-rmeta-delete	bytes(seed-A vs dmg-rmeta-delete)	identical
+dmg-rmeta-delete	exe_cmp	identical
+dmg-rmeta-delete	log_notes	
+dmg-rmeta-delete	store_after	units=3 blobs=5
+dmg-bin-delete	blob	c70282755799 (565520 bytes) delete verify=0
+dmg-bin-delete	rc	0
+dmg-bin-delete	wall_ms	500
+dmg-bin-delete	units	build_script_build:hit fx_lib:hit fx_bin:miss 
+dmg-bin-delete	summary	2 units from the store (609.7 kB hardlinked & copied; 0.6 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-bin-delete	warn	
+dmg-bin-delete	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-bin-delete	bytes(seed-A vs dmg-bin-delete)	identical
+dmg-bin-delete	exe_cmp	identical
+dmg-bin-delete	log_notes	
+dmg-bin-delete	store_after	units=3 blobs=5
+dmg-bin-truncate	blob	c70282755799 (565520 bytes) truncate verify=0
+dmg-bin-truncate	rc	0
+dmg-bin-truncate	wall_ms	420
+dmg-bin-truncate	units	build_script_build:hit fx_lib:hit fx_bin:miss 
+dmg-bin-truncate	summary	2 units from the store (609.7 kB hardlinked & copied; 0.6 s of rustc skipped), 1 compiled (1 added to the store)
+dmg-bin-truncate	warn	
+dmg-bin-truncate	run	fx tag=default gen=7 features=base compute=7745749036603777171
+verdict-dmg-bin-truncate	bytes(seed-A vs dmg-bin-truncate)	identical
+dmg-bin-truncate	exe_cmp	identical
+dmg-bin-truncate	log_notes	
+dmg-bin-truncate	store_after	units=3 blobs=5
+tsc-side-delete-prep	rc	0
+tsc-side-delete-prep	wall_ms	830
+tsc-side-delete-prep	units	
+tsc-side-delete-prep	summary	
+tsc-side-delete-prep	warn	
+tsc-side-delete-prep	run	fx tag=default gen=7 features=base compute=7745749036603777171
+tsc-side-delete	rc	0
+tsc-side-delete	wall_ms	600
+tsc-side-delete	units	
+tsc-side-delete	summary	
+tsc-side-delete	warn	
+tsc-side-delete	run	fx TAG=default gen=7 features=base compute=7745749036603777171
+tsc-side-delete	log_notes	
+tsc-side-delete	bin_size	565616
+tsc-side-delete-oracle	rc	0
+tsc-side-delete-oracle	wall_ms	1240
+tsc-side-delete-oracle	units	
+tsc-side-delete-oracle	summary	
+tsc-side-delete-oracle	warn	
+tsc-side-delete-oracle	run	fx TAG=default gen=7 features=base compute=7745749036603777171
+tsc-side-delete-oracle	bin_size	565520
+verdict-tsc-side-delete	bytes(tsc-side-delete-oracle vs tsc-side-delete)	DIFFER:fx-bin,libfx_lib.forge-lto,
+tsc-side-flip-prep	rc	0
+tsc-side-flip-prep	wall_ms	760
+tsc-side-flip-prep	units	
+tsc-side-flip-prep	summary	
+tsc-side-flip-prep	warn	
+tsc-side-flip-prep	run	fx tag=default gen=7 features=base compute=7745749036603777171
+tsc-side-flip	rc	0
+tsc-side-flip	wall_ms	450
+tsc-side-flip	units	
+tsc-side-flip	summary	
+tsc-side-flip	warn	
+tsc-side-flip	run	fx TAG=default gen=7 features=base compute=7745749036603777171
+tsc-side-flip	log_notes	
+tsc-side-flip	bin_size	565616
+tsc-side-flip-oracle	rc	0
+tsc-side-flip-oracle	wall_ms	970
+tsc-side-flip-oracle	units	
+tsc-side-flip-oracle	summary	
+tsc-side-flip-oracle	warn	
+tsc-side-flip-oracle	run	fx TAG=default gen=7 features=base compute=7745749036603777171
+tsc-side-flip-oracle	bin_size	565520
+verdict-tsc-side-flip	bytes(tsc-side-flip-oracle vs tsc-side-flip)	DIFFER:fx-bin,libfx_lib.forge-lto,
+tsc-side-truncate-prep	rc	0
+tsc-side-truncate-prep	wall_ms	920
+tsc-side-truncate-prep	units	
+tsc-side-truncate-prep	summary	
+tsc-side-truncate-prep	warn	
+tsc-side-truncate-prep	run	fx tag=default gen=7 features=base compute=7745749036603777171
+tsc-side-truncate	rc	0
+tsc-side-truncate	wall_ms	410
+tsc-side-truncate	units	
+tsc-side-truncate	summary	
+tsc-side-truncate	warn	
+tsc-side-truncate	run	fx TAG=default gen=7 features=base compute=7745749036603777171
+tsc-side-truncate	log_notes	
+tsc-side-truncate	bin_size	565616
+tsc-side-truncate-oracle	rc	0
+tsc-side-truncate-oracle	wall_ms	780
+tsc-side-truncate-oracle	units	
+tsc-side-truncate-oracle	summary	
+tsc-side-truncate-oracle	warn	
+tsc-side-truncate-oracle	run	fx TAG=default gen=7 features=base compute=7745749036603777171
+tsc-side-truncate-oracle	bin_size	565520
+verdict-tsc-side-truncate	bytes(tsc-side-truncate-oracle vs tsc-side-truncate)	DIFFER:fx-bin,libfx_lib.forge-lto,
+fail-lib	rc	101
+fail-lib	wall_ms	840
+fail-lib	units	build_script_build:miss 
+fail-lib	summary	0 units from the store, 1 compiled (1 added to the store)
+fail-lib	warn	
+fail-lib	store_after	units=1 blobs=1
+fail-lib-again	rc	101
+fail-lib-again	wall_ms	320
+fail-lib-again	units	build_script_build:hit 
+fail-lib-again	summary	
+fail-lib-again	warn	
+fail-lib-again	store_after	units=1 blobs=1
+fail-lib	diag	error[E0308]
+fail-bin	rc	101
+fail-bin	wall_ms	700
+fail-bin	units	build_script_build:miss fx_lib:miss 
+fail-bin	summary	0 units from the store, 2 compiled (2 added to the store)
+fail-bin	warn	
+fail-bin	store_after	units=2 blobs=4
+fail-bin	diag	error[E0308]
