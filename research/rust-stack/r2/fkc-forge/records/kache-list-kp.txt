@@ -1,0 +1,30 @@
+kache · entries
+
+  CRATE                TYPE   PROFILE                 SIZE   HITS   CREATED      ACCESSED     STORES
+  build_script_build   -      forge-receipt/1    506.1 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  build_script_build   -      forge-receipt/1    503.0 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  build_script_build   -      forge-receipt/1    538.4 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  build_script_build   -      forge-receipt/1    585.4 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  deser                -      forge-receipt/1     24.2 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  deser_core           -      forge-receipt/1      9.9 MiB      0   2026-12-18   2026-12-18   <kache-store>
+  deser_derive         -      forge-receipt/1      2.4 MiB      0   2026-12-18   2026-12-18   <kache-store>
+  deser_json           -      forge-receipt/1      2.5 MiB      0   2026-12-18   2026-12-18   <kache-store>
+  deser_value          -      forge-receipt/1      1.7 MiB      0   2026-12-18   2026-12-18   <kache-store>
+  equivalent           -      forge-receipt/1     12.3 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  hashbrown            -      forge-receipt/1    982.2 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  indexmap             -      forge-receipt/1   1006.9 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  itoa                 -      forge-receipt/1    132.6 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  kache_core           -      forge-receipt/1    549.0 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  kache_format         -      forge-receipt/1      1.1 MiB      0   2026-12-18   2026-12-18   <kache-store>
+  kache_protocol       -      forge-receipt/1      2.3 MiB      0   2026-12-18   2026-12-18   <kache-store>
+  libc                 -      forge-receipt/1      3.0 MiB      0   2026-12-18   2026-12-18   <kache-store>
+  proc_macro2          -      forge-receipt/1      1.2 MiB      0   2026-12-18   2026-12-18   <kache-store>
+  proc_macro2          -      forge-receipt/1      7.2 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  quote                -      forge-receipt/1    503.2 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  rustc_hash           -      forge-receipt/1     32.7 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  simdutf8             -      forge-receipt/1    268.8 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  syn                  -      forge-receipt/1      5.9 MiB      0   2026-12-18   2026-12-18   <kache-store>
+  unicode_ident        -      forge-receipt/1     61.7 KiB      0   2026-12-18   2026-12-18   <kache-store>
+  zmij                 -      forge-receipt/1    586.0 KiB      0   2026-12-18   2026-12-18   <kache-store>
+
+25 entries

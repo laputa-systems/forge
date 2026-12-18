@@ -1,0 +1,115 @@
+_	host	load=64.21 73.53 70.83 2026-12-18T21:06:05Z pkind=kache
+fx-oracle	rc	0
+fx-oracle	wall_ms	1190
+fx-oracle	hit_miss	hit=0 miss=0 warn=0
+fx-oracle	exe	e14a1aa8261ac74b 565520B
+fx-oracle	run	fx tag=default gen=7 features=base compute=7745749036603777171
+fx-oracle	fstore	0 files, units=0 blobs=0
+fx-seed	rc	0
+fx-seed	wall_ms	2090
+fx-seed	hit_miss	hit=0 miss=3 warn=0
+fx-seed	exe	e14a1aa8261ac74b 565520B
+fx-seed	run	fx tag=default gen=7 features=base compute=7745749036603777171
+fx-seed	fstore	0 files, units=0 blobs=0
+fx-seed	provider_entries	3
+fx-restore	rc	0
+fx-restore	wall_ms	420
+fx-restore	hit_miss	hit=3 miss=0 warn=0
+fx-restore	exe	e14a1aa8261ac74b 565520B
+fx-restore	run	fx tag=default gen=7 features=base compute=7745749036603777171
+fx-restore	fstore	0 files, units=0 blobs=0
+fx-restore	provider_entries	3
+fx-restore-vs-seed	exe_bytes	identical
+fx-seed-vs-oracle	exe_bytes	identical
+fx-restore-vs-oracle	exe_bytes	identical
+n-trust	rc	0
+n-trust	wall_ms	830
+n-trust	hit_miss	hit=0 miss=3 warn=6
+n-trust	exe	e14a1aa8261ac74b 565520B
+n-trust	run	fx tag=default gen=7 features=base compute=7745749036603777171
+n-trust	fstore	0 files, units=0 blobs=0
+n-trust	provider_entries	0
+o-trust	rc	0
+o-trust	wall_ms	710
+o-trust	hit_miss	hit=0 miss=0 warn=0
+o-trust	exe	e14a1aa8261ac74b 565520B
+o-trust	run	fx tag=default gen=7 features=base compute=7745749036603777171
+o-trust	fstore	0 files, units=0 blobs=0
+n-trust	verdict	exe equals oracle
+n-flip-seed	rc	0
+n-flip-seed	wall_ms	1360
+n-flip-seed	hit_miss	hit=0 miss=3 warn=0
+n-flip-seed	exe	e14a1aa8261ac74b 565520B
+n-flip-seed	run	fx tag=default gen=7 features=base compute=7745749036603777171
+n-flip-seed	fstore	0 files, units=0 blobs=0
+n-flip	tamper	flip blob 37c5da54b201944bd17c3f58196ee9c41a0deaa669c569ed91e85cfa50b9525f (246 B)
+n-flip	rc	0
+n-flip	wall_ms	550
+n-flip	hit_miss	hit=2 miss=1 warn=1
+n-flip	exe	e14a1aa8261ac74b 565520B
+n-flip	run	fx tag=default gen=7 features=base compute=7745749036603777171
+n-flip	fstore	0 files, units=0 blobs=0
+n-flip	verdict	exe equals oracle
+n-delete-seed	rc	0
+n-delete-seed	wall_ms	1340
+n-delete-seed	hit_miss	hit=0 miss=3 warn=0
+n-delete-seed	exe	e14a1aa8261ac74b 565520B
+n-delete-seed	run	fx tag=default gen=7 features=base compute=7745749036603777171
+n-delete-seed	fstore	0 files, units=0 blobs=0
+n-delete	tamper	delete blob 37c5da54b201944bd17c3f58196ee9c41a0deaa669c569ed91e85cfa50b9525f (gone B)
+n-delete	rc	0
+n-delete	wall_ms	550
+n-delete	hit_miss	hit=2 miss=1 warn=0
+n-delete	exe	e14a1aa8261ac74b 565520B
+n-delete	run	fx tag=default gen=7 features=base compute=7745749036603777171
+n-delete	fstore	0 files, units=0 blobs=0
+n-delete	verdict	exe equals oracle
+n-edit-seed	rc	0
+n-edit-seed	wall_ms	1930
+n-edit-seed	hit_miss	hit=0 miss=3 warn=0
+n-edit-seed	exe	e14a1aa8261ac74b 565520B
+n-edit-seed	run	fx tag=default gen=7 features=base compute=7745749036603777171
+n-edit-seed	fstore	0 files, units=0 blobs=0
+n-edit	rc	0
+n-edit	wall_ms	1390
+n-edit	hit_miss	hit=1 miss=2 warn=0
+n-edit	exe	5be210b3fc32fb25 565520B
+n-edit	run	fx tag=default gen=7 features=base compute=10122376102712107955
+n-edit	fstore	0 files, units=0 blobs=0
+o-edit	rc	0
+o-edit	wall_ms	910
+o-edit	hit_miss	hit=0 miss=0 warn=0
+o-edit	exe	5be210b3fc32fb25 565520B
+o-edit	run	fx tag=default gen=7 features=base compute=10122376102712107955
+o-edit	fstore	0 files, units=0 blobs=0
+n-edit	verdict	exe equals oracle
+n-llvm-seed	rc	0
+n-llvm-seed	wall_ms	1650
+n-llvm-seed	hit_miss	hit=0 miss=3 warn=0
+n-llvm-seed	exe	e14a1aa8261ac74b 565520B
+n-llvm-seed	run	fx tag=default gen=7 features=base compute=7745749036603777171
+n-llvm-seed	fstore	0 files, units=0 blobs=0
+n-llvm	entries_before	3
+n-llvm	rc	0
+n-llvm	wall_ms	1610
+n-llvm	hit_miss	hit=0 miss=3 warn=0
+n-llvm	exe	e0cfc0c84f31058c 566096B
+n-llvm	run	fx tag=default gen=7 features=base compute=7745749036603777171
+n-llvm	fstore	0 files, units=0 blobs=0
+n-llvm	entries_after	6
+o-llvm	rc	0
+o-llvm	wall_ms	780
+o-llvm	hit_miss	hit=0 miss=0 warn=0
+o-llvm	exe	e0cfc0c84f31058c 566096B
+o-llvm	run	fx tag=default gen=7 features=base compute=7745749036603777171
+o-llvm	fstore	0 files, units=0 blobs=0
+n-llvm	verdict	exe equals oracle
+n-fail	entries_before	0
+n-fail	rc	101
+n-fail	wall_ms	880
+n-fail	hit_miss	hit=0 miss=1 warn=0
+n-fail	exe	none
+n-fail	fstore	0 files, units=0 blobs=0
+n-fail	entries_after	1
+n-fail	crates_after	build_script_build 
+n-fail	diag	error[E0061]: this method takes 1 argument but 2 arguments were supplied

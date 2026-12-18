@@ -1,0 +1,33 @@
+_	host	load=62.95 72.43 70.56 2026-12-18T21:06:32Z pkind=kache
+kp-oracle	rc	0
+kp-oracle	wall_ms	24960
+kp-oracle	hit_miss	hit=0 miss=0 warn=0
+kp-oracle	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+kp-oracle	tests	7678a163fa4c n=8
+kp-oracle	fstore	0 files
+kp-seed	rc	0
+kp-seed	wall_ms	27670
+kp-seed	hit_miss	hit=0 miss=25 warn=0
+kp-seed	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+kp-seed	tests	7678a163fa4c n=8
+kp-seed	fstore	0 files
+kp-seed	provider_entries	25
+kp-restore	rc	0
+kp-restore	wall_ms	1000
+kp-restore	hit_miss	hit=25 miss=0 warn=0
+kp-restore	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+kp-restore	tests	7678a163fa4c n=8
+kp-restore	fstore	0 files
+kp-restore	provider_entries	25
+kp-restore-vs-seed	artifacts(kp-seed vs kp-restore)	identical n=42
+kp-restore-vs-seed	tests(kp-seed vs kp-restore)	identical
+kp-restore-vs-oracle	artifacts(kp-oracle vs kp-restore)	DIFFER n=4
+kp-restore-vs-oracle	tests(kp-oracle vs kp-restore)	identical
+_	host	load=46.92 65.93 68.45 2026-12-18T21:07:45Z pkind=kache
+kp-control-empty	rc	0
+kp-control-empty	wall_ms	25000
+kp-control-empty	hit_miss	hit=0 miss=25 warn=0
+kp-control-empty	result	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+kp-control-empty	tests	7678a163fa4c n=8
+kp-control-empty	fstore	0 files
+kp-control-empty	provider_entries	25
