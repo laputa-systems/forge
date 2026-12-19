@@ -1,0 +1,91 @@
+# Workload families, fixed before any pattern was mined (R0, 2026-12-19).
+# A whole source-level family is either "development" or "held-out".
+# Held-out sources, IR and disassembly must not be read to choose a rewrite,
+# recipe, threshold or cost parameter. Aggregate time, instruction count and
+# size of a held-out family may be recorded; a profile of one may not.
+# Moving a family from held-out to development needs a new commit that says so.
+schema = 1
+
+[[family]]
+name = "bytes-strings"
+split = "development"
+origin = "forge:bench/programs"
+members = ["strings", "push_bytes", "hashmap", "sort", "sieve"]
+
+[[family]]
+name = "numeric-loops"
+split = "development"
+origin = "forge:bench/programs"
+members = ["nbody", "spectral_norm", "matmul", "mandelbrot", "fannkuch"]
+
+[[family]]
+name = "allocation"
+split = "development"
+origin = "forge:bench/programs"
+members = ["binary_trees"]
+
+[[family]]
+name = "crypto-hash"
+split = "development"
+origin = "published crates named in forge:docs/benchmarks.md"
+members = ["chacha20", "sha2", "curve25519 64-bit field multiply"]
+
+[[family]]
+name = "xsh-evaluator"
+split = "development"
+origin = "xsh:bench/stdlib-port"
+members = ["json_lines_batch", "fmt_batch", "quote_batch", "cli_repeated_parse", "text_pad_batch", "checksum_batch", "mime_batch", "real_wc"]
+
+[[family]]
+name = "xsh-frontend"
+split = "development"
+origin = "xsh:src (parse and check of xsh:core and xsh:stdlib)"
+members = ["xsht check"]
+
+[[family]]
+name = "crabc-memory-allocator"
+split = "development"
+origin = "crabc:libc/src/c_abi/x86_64, crabc:crabc-mimalloc"
+members = ["memcpy", "memmove", "memset", "malloc/free/realloc", "syscall wrappers"]
+
+[[family]]
+name = "asterinas-page-bitmap"
+split = "development"
+origin = "asterinas:ostd/libs/id-alloc, asterinas:osdk/deps"
+members = ["id-alloc", "frame-allocator", "heap-allocator"]
+
+[[family]]
+name = "dispatch"
+split = "held-out"
+origin = "forge:bench/programs"
+members = ["threaded_interp", "dyn_dispatch", "fibonacci"]
+
+[[family]]
+name = "regex-json"
+split = "held-out"
+origin = "forge:bench/realworld"
+members = ["realworld"]
+
+[[family]]
+name = "syntax-tree"
+split = "held-out"
+origin = "forge:bench/compile/synbench"
+members = ["synbench"]
+
+[[family]]
+name = "xsh-text-records"
+split = "held-out"
+origin = "xsh:bench/stdlib-port"
+members = ["text_wrap_unicode", "ini_large_record", "json_path_ops", "linux_modules_full"]
+
+[[family]]
+name = "crabc-search-sort"
+split = "held-out"
+origin = "crabc:libc/src/c_abi/x86_64"
+members = ["memmem", "qsort"]
+
+[[family]]
+name = "asterinas-index-hash"
+split = "held-out"
+origin = "asterinas:kernel/libs"
+members = ["jhash", "xarray", "sparse-id-alloc"]
