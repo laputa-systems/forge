@@ -13,21 +13,13 @@ R1 kernel and harness changes in this checkout. The branch is `lane/meta-isa-r1`
 The pushed wip commit was kept; no pushed commit was amended. The R0 plugins and
 builds remain at `.work/plugin`, `.work/plugin-1109`, `.work/tool`, `.work/k`, `.work/x`.
 
-## Host state and what is untimed
+## Host state
 
-The host was busy through the untimed work: 1-minute load averages observed between
-4.1 and 32.5 (the coordinator reported a 16-job Laputa world build and VM proofs).
-At the final check (22:32 UTC) the marker
-`/home/josh/repos/laputa-systems/laputa/.work/wt/vm-adopt/.work/tmp/world.done` was
-absent and the 1-minute load was 6.87 (qemu-system-x86, buildkitd, claude). Per the
-coordinator's instruction, **no cycle measurements are reported**. The cycle table is
-pending below with the exact commands to fill it. Compile-cost wall times were also
-taken under that load and are not reported; only load-independent instruction counts
-are used here.
-
-Available evidence is untimed: compilation tests, differential and guard-page tests,
-SMT checks, static text/instruction shape, compile instruction counts, and two fresh
-byte-identical rebuilds.
+The static, solver, test and instruction-count results were taken while the host ran other work;
+they do not depend on load. The kernel cycles were taken later with nothing else started on the
+host: `perf-gate-ready` returned 0 before the runs but 75 (busy) after each suite, so treat them as
+**busy host: paired ratio**. Backend order alternates within every pair, and only differences
+outside the confidence interval and above 10% are claimed. Compile-cost wall times were not retaken.
 
 ## What was tried
 
@@ -213,45 +205,114 @@ about 9.4% above LLVM in XSH instructions and 25.8% above in static stack loads.
 Across 14 programs, R1 Forge / R0 Forge instruction counts range from
 `0.999633` to `1.000174` (max change +0.017%); R1/R0 ≈ 1.000 for every program. The
 R1/LLVM instruction ratios remain 0.318..0.811, matching the R0 picture. Compile-cost
-wall times are pending with the timing table below.
+wall times were not retaken on an idle host.
 
-## Pending timing table
+## Kernel cycles
 
-Not measured: valid cycle ratios for `kernels` and `kernels-v3` with the three backends,
-and valid compile-cost wall/phase times. The host did not satisfy the coordinator's
-condition (`world.done` exists and 1-minute load < 4). Do not fill these in from the
-loaded run. Exact commands on an idle host:
+Median paired cycle ratios of 15 interleaved pairs with bootstrap 95% intervals; below 1 the first
+named build is faster. Busy host: paired ratio.
+
+### x86-64
+
+| Kernel | R1/R0 Forge | R1 Forge/LLVM | R0 Forge/LLVM |
+|---|---:|---:|---:|
+| add256 | 0.502 [0.501, 0.504] | 1.165 [1.151, 1.185] | 2.320 [2.299, 2.339] |
+| add256_wide | 0.999 [0.995, 1.000] | 1.289 [1.278, 1.292] | 1.291 [1.282, 1.295] |
+| add256_hand | 1.000 [0.998, 1.001] | 0.936 [0.934, 0.941] | 0.936 [0.932, 0.940] |
+| mul256 | 0.999 [0.998, 1.000] | 1.047 [1.045, 1.049] | 1.048 [1.046, 1.050] |
+| mul256_hand | 1.000 [0.999, 1.000] | 1.050 [1.049, 1.051] | 1.050 [1.049, 1.051] |
+| field51 | 0.999 [0.980, 1.021] | 1.000 [0.979, 1.017] | 1.000 [0.982, 1.000] |
+| checksum | 0.266 [0.265, 0.266] | 0.585 [0.585, 0.588] | 2.205 [2.204, 2.207] |
+| checksum_hand | 0.979 [0.977, 0.981] | 1.013 [1.010, 1.015] | 1.034 [1.034, 1.035] |
+| escape_scan_32 | 0.922 [0.772, 1.436] | 0.951 [0.917, 1.251] | 1.055 [0.909, 1.218] |
+| escape_scan_32_hand | 1.000 [1.000, 1.002] | 1.105 [1.038, 1.106] | 1.105 [1.081, 1.106] |
+| escape_scan_1k | 1.001 [0.911, 1.217] | 1.091 [0.911, 1.131] | 1.007 [0.940, 1.121] |
+| escape_scan_1k_hand | 1.001 [0.997, 1.006] | 0.763 [0.762, 0.766] | 0.763 [0.760, 0.765] |
+| delimiter_scan_1k | 1.000 [1.000, 1.008] | 1.006 [1.004, 1.018] | 1.005 [1.004, 1.007] |
+| delimiter_scan_1k_hand | 1.020 [1.017, 1.044] | 1.198 [1.195, 1.227] | 1.174 [1.172, 1.184] |
+| newline_count | 1.000 [0.999, 1.000] | 0.750 [0.750, 0.751] | 0.750 [0.750, 0.751] |
+| decimal_parse | 1.001 [0.999, 1.003] | 1.091 [1.088, 1.095] | 1.089 [1.087, 1.092] |
+| varint_decode | 0.996 [0.989, 1.004] | 1.038 [1.034, 1.041] | 1.045 [1.035, 1.047] |
+| bitfield_repack | 1.001 [1.000, 1.002] | 1.361 [1.359, 1.362] | 1.360 [1.359, 1.361] |
+| first_zero | 1.000 [0.990, 1.030] | 1.018 [1.009, 1.079] | 1.018 [1.011, 1.052] |
+| id_alloc | 1.001 [1.000, 1.002] | 0.963 [0.962, 0.965] | 0.963 [0.961, 0.965] |
+| id_range | 1.001 [0.999, 1.004] | 1.040 [1.037, 1.042] | 1.041 [1.036, 1.043] |
+| record_copy | 0.980 [0.967, 1.000] | 1.078 [1.078, 1.079] | 1.100 [1.078, 1.116] |
+| short_copy | 0.160 [0.158, 0.161] | 0.063 [0.063, 0.064] | 0.394 [0.390, 0.405] |
+| short_copy_hand | 1.007 [0.991, 1.016] | 1.046 [1.034, 1.080] | 1.037 [1.024, 1.070] |
+| checked_gather | 0.994 [0.984, 1.000] | 1.102 [1.029, 1.127] | 1.125 [1.040, 1.145] |
+| boxed_churn | 1.008 [0.998, 1.014] | 1.007 [0.988, 1.024] | 0.999 [0.989, 1.011] |
+| chacha20 | 1.000 [1.000, 1.000] | 0.934 [0.934, 0.934] | 0.934 [0.934, 0.934] |
+| sha512 | 0.996 [0.993, 0.997] | 1.003 [1.002, 1.005] | 1.008 [1.006, 1.009] |
+| siphash | 1.001 [1.001, 1.002] | 1.000 [1.000, 1.001] | 0.999 [0.999, 0.999] |
+| checksum_unrolled | 0.377 [0.376, 0.381] | 0.489 [0.489, 0.494] | 1.298 [1.298, 1.299] |
+
+### x86-64-v3
+
+| Kernel | R1/R0 Forge | R1 Forge/LLVM | R0 Forge/LLVM |
+|---|---:|---:|---:|
+| add256 | 0.492 [0.491, 0.495] | 1.212 [1.207, 1.215] | 2.461 [2.448, 2.464] |
+| add256_wide | 1.001 [0.999, 1.003] | 0.777 [0.776, 0.779] | 0.776 [0.776, 0.780] |
+| add256_hand | 0.992 [0.990, 0.993] | 1.160 [1.151, 1.166] | 1.171 [1.164, 1.177] |
+| mul256 | 0.999 [0.998, 1.000] | 1.043 [1.041, 1.044] | 1.044 [1.042, 1.045] |
+| mul256_hand | 1.000 [0.999, 1.001] | 0.988 [0.986, 1.000] | 0.987 [0.984, 0.991] |
+| field51 | 1.000 [0.979, 1.004] | 0.963 [0.962, 0.984] | 0.976 [0.962, 0.984] |
+| checksum | 0.264 [0.264, 0.264] | 0.584 [0.583, 0.584] | 2.211 [2.209, 2.213] |
+| checksum_hand | 0.984 [0.983, 0.984] | 1.019 [1.018, 1.019] | 1.036 [1.036, 1.037] |
+| escape_scan_32 | 1.089 [1.045, 1.125] | 1.119 [1.011, 1.227] | 1.013 [0.939, 1.048] |
+| escape_scan_32_hand | 0.996 [0.978, 1.000] | 0.999 [0.993, 1.001] | 1.001 [0.999, 1.020] |
+| escape_scan_1k | 0.959 [0.779, 0.989] | 0.834 [0.815, 0.869] | 0.848 [0.826, 1.098] |
+| escape_scan_1k_hand | 1.000 [0.995, 1.000] | 0.993 [0.991, 0.997] | 0.994 [0.991, 0.996] |
+| delimiter_scan_1k | 1.001 [1.000, 1.002] | 1.005 [1.004, 1.009] | 1.003 [1.002, 1.009] |
+| delimiter_scan_1k_hand | 0.986 [0.970, 1.001] | 0.953 [0.951, 0.960] | 0.968 [0.949, 0.980] |
+| newline_count | 1.000 [1.000, 1.001] | 1.254 [1.252, 1.256] | 1.254 [1.250, 1.258] |
+| decimal_parse | 1.000 [0.997, 1.006] | 0.927 [0.831, 1.009] | 0.918 [0.824, 1.007] |
+| varint_decode | 0.992 [0.975, 1.008] | 1.111 [1.098, 1.116] | 1.120 [1.100, 1.138] |
+| bitfield_repack | 0.997 [0.993, 1.001] | 1.486 [1.483, 1.494] | 1.495 [1.492, 1.497] |
+| first_zero | 1.003 [0.994, 1.006] | 0.584 [0.558, 0.635] | 0.583 [0.567, 0.632] |
+| id_alloc | 0.961 [0.959, 0.964] | 0.965 [0.963, 0.966] | 1.005 [1.004, 1.006] |
+| id_range | 0.999 [0.997, 1.002] | 1.081 [1.078, 1.081] | 1.081 [1.079, 1.085] |
+| record_copy | 1.000 [1.000, 1.000] | 0.934 [0.930, 0.937] | 0.934 [0.931, 0.936] |
+| short_copy | 0.163 [0.163, 0.165] | 0.066 [0.063, 0.067] | 0.400 [0.382, 0.412] |
+| short_copy_hand | 0.994 [0.977, 1.020] | 1.148 [1.104, 1.154] | 1.132 [1.124, 1.168] |
+| checked_gather | 0.999 [0.995, 1.013] | 1.159 [1.134, 1.180] | 1.162 [1.133, 1.167] |
+| boxed_churn | 1.003 [0.990, 1.008] | 0.999 [0.991, 1.012] | 1.001 [0.991, 1.006] |
+| chacha20 | 1.001 [0.988, 1.004] | 1.142 [1.140, 1.144] | 1.142 [1.138, 1.144] |
+| sha512 | 1.000 [1.000, 1.001] | 1.043 [1.042, 1.045] | 1.043 [1.042, 1.044] |
+| siphash | 1.000 [1.000, 1.000] | 0.999 [0.999, 0.999] | 0.999 [0.999, 0.999] |
+| checksum_unrolled | 0.378 [0.378, 0.379] | 0.489 [0.488, 0.489] | 1.292 [1.289, 1.293] |
+
+Four kernels move, all by the intended mechanism: `add256` (carry lowering), `checksum` and
+`checksum_unrolled` (carry lowering on the unrolled loop) and `short_copy` (inline copies of 17 to
+32 bytes). The v3 `escape_scan_32` ratio of 1.089 executes the same instructions in both builds, so
+it is layout or noise and is undecided. `add256` still costs 1.17 to 1.21 times LLVM's cycles.
 
 ```sh
-h=research/meta-isa/harness.sh
-export BACKENDS="llvm base forge"
-export KROOT=.work/r1/k PROOT=.work/r1/p CROOT=.work/r1/c XROOT=.work/r1/x
+export BACKENDS="llvm base forge" KROOT=.work/r1/k CORE=6
 export PLUGIN=.work/r1/plugin/release/librustc_codegen_forge.so
 export BASE_PLUGIN=.work/plugin/release/librustc_codegen_forge.so
-export CONSUMER_PLUGIN=.work/r1/plugin-1109/release/librustc_codegen_forge.so
-export BASE_CONSUMER_PLUGIN=.work/plugin-1109/release/librustc_codegen_forge.so
-export JOBS=8 CORE=6
-$h run kernels 15    > .work/r1/runs-kernels.tsv
-$h run kernels-v3 15 > .work/r1/runs-kernels-v3.tsv
-$h summarize-arms .work/r1/runs-kernels.tsv    > .work/r1/summary-kernels.tsv
-$h summarize-arms .work/r1/runs-kernels-v3.tsv > .work/r1/summary-kernels-v3.tsv
-# For valid compile-cost times, rerun the same harness command on an idle host:
-$h compile-cost > .work/r1/compile-cost.tsv
+research/meta-isa/harness.sh run kernels 15 > runs.tsv
+research/meta-isa/harness.sh summarize-arms runs.tsv
 ```
 
-`summarize-arms` prints, for every pair (`llvm/base`, `llvm/forge`, `base/forge`),
-median instructions/cycles and the median paired cycle ratio with a bootstrap 95% CI.
-The table to fill in at the end of `r1-slice.md`:
+## Effect on XSH
 
-| Suite | Kernel | LLVM/Forge cycles, CI | R1/R0 Forge cycles, CI | LLVM/R0 Forge cycles |
-|---|---|---:|---:|---:|
-| kernels | checksum, checksum_unrolled, add256, add256_wide, short_copy, and all others | pending | pending | pending |
-| kernels-v3 | same | pending | pending | pending |
+Retired instructions of the seven development workloads, three pairs. R1/R0 Forge is 1.000 or 1.001
+on every one, so none of these arms helps XSH.
+
+| Workload | R0 Forge/LLVM | R1 Forge/LLVM |
+|---|---:|---:|
+| json_lines_batch | 1.237 | 1.238 |
+| fmt_batch | 1.324 | 1.324 |
+| quote_batch | 1.210 | 1.211 |
+| cli_repeated_parse | 1.203 | 1.205 |
+| text_pad_batch | 1.325 | 1.324 |
+| checksum_batch | 1.269 | 1.269 |
+| mime_batch | 1.287 | 1.288 |
 
 ## Failures and limits
 
-- The checksum and copy changes were not allowed to run at valid timing conditions, so
-  this slice proves mechanism and static effect, not a cycle win. No speedup is claimed.
+- The wins are confined to kernels. No measured XSH workload contains a hot loop these arms change.
 - Forge still emits a separate load before the first `add` in each 4-word checksum
   block; `adc reg,[mem]` remains intentionally out of scope. `runroll` uses a fixed
   factor of 4 (LLVM's unroll choice in R0 was 8); both are ordinary follow-ups, not
@@ -278,7 +339,13 @@ recognize the checksum's `rem >= 8` countdown removes the unrolling blocker that
 identified, so the checksum loop reaches the same `add; adc...; adc 0` form as the
 hand-written loop without new IR; and the 32-byte `small_copy` arm extends bounded copy
 inlining with overlapping loads and page-end/overlap checks. Static text growth is
-bounded (+0.37% worst case) and compile instruction cost is flat. The remaining
-question — the magnitude of cycle-gap closure — is pending valid paired measurements
-on an idle host; if those confirm the expected mechanism, this is ordinary compiler
-work, not justification for a new IR operation.
+bounded (+0.37% worst case) and compile instruction cost is flat. The kernel cycles confirm the
+mechanism: ordinary passes close the gaps R0 attributed to missing semantics, and `checksum` and
+`short_copy` now beat LLVM. G1 therefore stays with the null hypothesis: the existing IR suffices
+for this family. XSH's 20% to 33% instruction gap to LLVM is elsewhere, and is the better target.
+
+## Implementation size
+
+Compiler source is 293 lines of carry lowering plus 227 changed lines across `ops.rs`,
+`runroll.rs` and `smallcopy.rs`, with 515 lines of carry tests. Verification adds six SMT files and
+one native guard-page test. There is no new IR operation, so no other target or pass changes.
