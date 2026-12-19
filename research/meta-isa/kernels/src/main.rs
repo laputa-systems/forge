@@ -215,6 +215,28 @@ fn checksum_hand(data: &[u8]) -> u16 {
     fold(sum)
 }
 
+#[inline(never)]
+fn checksum_unrolled(data: &[u8]) -> u16 {
+    let mut sum = 0u64;
+    let mut chunks = data.chunks_exact(32);
+    for chunk in &mut chunks {
+        let w: [u8; 32] = chunk.try_into().unwrap();
+        let (next, carry) = sum.overflowing_add(u64::from_ne_bytes(w[0..8].try_into().unwrap()));
+        sum = next + carry as u64;
+        let (next, carry) = sum.overflowing_add(u64::from_ne_bytes(w[8..16].try_into().unwrap()));
+        sum = next + carry as u64;
+        let (next, carry) = sum.overflowing_add(u64::from_ne_bytes(w[16..24].try_into().unwrap()));
+        sum = next + carry as u64;
+        let (next, carry) = sum.overflowing_add(u64::from_ne_bytes(w[24..32].try_into().unwrap()));
+        sum = next + carry as u64;
+    }
+    for chunk in chunks.remainder().chunks_exact(8) {
+        let (next, carry) = sum.overflowing_add(u64::from_ne_bytes(chunk.try_into().unwrap()));
+        sum = next + carry as u64;
+    }
+    fold(sum)
+}
+
 fn run_checksum(rounds: u64, sum: fn(&[u8]) -> u16) -> u64 {
     let data = bytes(1504, 5);
     (0..rounds * 8).map(|i| sum(black_box(&data[(i as usize % 4) * 8..])) as u64).sum()
@@ -584,6 +606,7 @@ fn main() {
         "mul256_hand" => run_mul(rounds, mul256_hand),
         "field51" => run_field51(rounds),
         "checksum" => run_checksum(rounds, checksum),
+        "checksum_unrolled" => run_checksum(rounds, checksum_unrolled),
         "checksum_hand" => run_checksum(rounds, checksum_hand),
         "escape_scan_32" => run_scan(rounds, 32, escape_scan),
         "escape_scan_32_hand" => run_scan(rounds, 32, escape_scan_hand),
