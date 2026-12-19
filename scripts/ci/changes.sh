@@ -111,7 +111,8 @@ passed_on() {
   [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "$workflow" ] || return 1
   runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$1&event=push&per_page=100" \
     --jq ".workflow_runs[] | select(.path == \"$workflow\") | \"\(.status) \(.conclusion)\"" </dev/null) || return 1
-  [ "$(printf '%s\n' "$runs" | head -n 1)" = 'completed success' ]
+  newest=$(printf '%s\n' "$runs" | head -n 1)
+  [ "$newest" = 'completed success' ]
 }
 
 ci() {

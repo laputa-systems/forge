@@ -253,16 +253,20 @@ expect_fail "ci-run finds nothing when no run is green" ci_run
 built() { PATH="$bin:$PATH" REPOSITORY=o/r RUN_ID="$1" "$ROOT/scripts/release/archives-built.sh"; }
 artifacts false >"$fixtures/artifacts-7.json"
 expect_ok "archives-built finds the archives of a run" built 7
-[ "$(cat "$work/out")" = true ] || die "archives-built prints true for a run with archives"
+out=$(cat "$work/out")
+[ "$out" = true ] || die "archives-built prints true for a run with archives"
 printf '{"artifacts": [{"name": "release-x86_64-unknown-linux-musl", "expired": true}]}\n' >"$fixtures/artifacts-7.json"
 expect_ok "archives-built says false when the archives expired" built 7
-[ "$(cat "$work/out")" = false ] || die "archives-built prints false for expired archives"
+out=$(cat "$work/out")
+[ "$out" = false ] || die "archives-built prints false for expired archives"
 printf '{"artifacts": [{"name": "receipt-unit-x86_64-unknown-linux-gnu", "expired": false}]}\n' >"$fixtures/artifacts-7.json"
 expect_ok "archives-built says false for a run the filter skipped" built 7
-[ "$(cat "$work/out")" = false ] || die "archives-built prints false for a run with receipts only"
+out=$(cat "$work/out")
+[ "$out" = false ] || die "archives-built prints false for a run with receipts only"
 printf '{"artifacts": []}\n' >"$fixtures/artifacts-7.json"
 expect_ok "archives-built says false for a run with no artifacts" built 7
-[ "$(cat "$work/out")" = false ] || die "archives-built prints false for a run with no artifacts"
+out=$(cat "$work/out")
+[ "$out" = false ] || die "archives-built prints false for a run with no artifacts"
 expect_fail "archives-built fails when the lookup fails" built 8
 
 publish() { PATH="$bin:$PATH" "$ROOT/scripts/release/publish-linux.sh" o/r "$rev" "release-$rev" "$work/dist"; }

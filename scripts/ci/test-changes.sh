@@ -83,11 +83,16 @@ TABLE
 two() {
   printf '%s\n' "$@" | "$changes" paths "$scratch/two.txt" | tr '\n' ' '
 }
-[ "$(two app/a)" = 'app=true site=false ' ] || fail "an app path: $(two app/a)"
-[ "$(two site/a)" = 'app=false site=true ' ] || fail "a site path: $(two site/a)"
-[ "$(two notes/other.md)" = 'app=false site=false ' ] || fail "a note: $(two notes/other.md)"
-[ "$(two notes/keep.md)" = 'app=true site=true ' ] || fail "a kept note: $(two notes/keep.md)"
-[ "$(two other)" = 'app=true site=true ' ] || fail "an unnamed path: $(two other)"
+# two_is LABEL WANT PATH: the groups the synthetic table touches for PATH.
+two_is() {
+  got=$(two "$3")
+  [ "$got" = "$2" ] || fail "$1: want $2, got $got"
+}
+two_is 'an app path' 'app=true site=false ' app/a
+two_is 'a site path' 'app=false site=true ' site/a
+two_is 'a note' 'app=false site=false ' notes/other.md
+two_is 'a kept note' 'app=true site=true ' notes/keep.md
+two_is 'an unnamed path' 'app=true site=true ' other
 
 # A malformed table stops the job rather than guessing.
 printf '@groups a\nx/* b\n' > "$scratch/undeclared.txt"
@@ -155,7 +160,8 @@ runs 'a docs-only pull request' false
 FAKE_GH_SHA=$(git rev-parse HEAD^1)
 runs 'the same merge as a push with no previous tip' true push
 runs 'the same merge pushed onto the tip it replaced' false push "$FAKE_GH_SHA"
-runs 'a push whose previous tip is not its parent' true push "$(git rev-parse HEAD^2)"
+second_parent=$(git rev-parse HEAD^2)
+runs 'a push whose previous tip is not its parent' true push "$second_parent"
 runs 'a force-push' true push 0000000000000000000000000000000000000000
 FAKE_GH_RUNS='completed failure'
 runs 'a push onto a tip whose run failed' true push "$FAKE_GH_SHA"
@@ -201,27 +207,31 @@ runs 'source moved to docs' true
 # A checkout with no merge commit cannot say what changed.
 git reset -q --hard HEAD^1
 runs 'a pull request checkout without a merge commit' true
-if [ "$(cd "$repo" && "$changes" diff "$table" HEAD HEAD | tr '\n' ' ')" != 'code=false ' ]; then fail 'an empty diff touches code'; fi
-if [ "$(cd "$repo" && "$changes" diff "$table" no-such-commit HEAD 2>/dev/null | tr '\n' ' ')" != 'code=true ' ]; then fail 'a failed diff did not run everything'; fi
+got=$(cd "$repo" && "$changes" diff "$table" HEAD HEAD | tr '\n' ' ')
+[ "$got" = 'code=false ' ] || fail "an empty diff touches code: $got"
+got=$(cd "$repo" && "$changes" diff "$table" no-such-commit HEAD 2>/dev/null | tr '\n' ' ')
+[ "$got" = 'code=true ' ] || fail "a failed diff did not run everything: $got"
 
 # verify-needs.sh: a skip passes only when SKIPPED_OK says the filter skipped it.
-needs() { # SKIPPED_OK NEEDS-JSON
-    SKIPPED_OK=$1 NEEDS=$2 "$verify_needs" >/dev/null 2>&1 && echo pass || echo fail
+# needs_is WANT LABEL SKIPPED_OK NEEDS-JSON
+needs_is() {
+  if SKIPPED_OK=$3 NEEDS=$4 "$verify_needs" >/dev/null 2>&1; then got=pass; else got=fail; fi
+  [ "$got" = "$1" ] || fail "$2: want $1, got $got"
 }
 ok='{"changes":{"result":"success"},"unit":{"result":"success"}}'
 skipped='{"changes":{"result":"success"},"unit":{"result":"skipped"}}'
 failed='{"changes":{"result":"success"},"unit":{"result":"failure"}}'
 cancelled='{"changes":{"result":"success"},"unit":{"result":"cancelled"}}'
 bad_filter='{"changes":{"result":"failure"},"unit":{"result":"skipped"}}'
-[ "$(needs false "$ok")" = pass ] || fail 'all success did not pass'
-[ "$(needs true "$ok")" = pass ] || fail 'all success with the filter on did not pass'
-[ "$(needs true "$skipped")" = pass ] || fail 'a filter skip did not pass'
-[ "$(needs false "$skipped")" = fail ] || fail 'a skip with the filter off passed'
-[ "$(needs '' "$skipped")" = fail ] || fail 'a skip with the filter unset passed'
-[ "$(needs true "$failed")" = fail ] || fail 'a failure passed'
-[ "$(needs true "$cancelled")" = fail ] || fail 'a cancellation passed'
-[ "$(needs true "$bad_filter")" = fail ] || fail 'a failed filter with skipped jobs passed'
-[ "$(needs true '{}')" = fail ] || fail 'no jobs passed'
+needs_is pass 'all success' false "$ok"
+needs_is pass 'all success with the filter on' true "$ok"
+needs_is pass 'a filter skip' true "$skipped"
+needs_is fail 'a skip with the filter off' false "$skipped"
+needs_is fail 'a skip with the filter unset' '' "$skipped"
+needs_is fail 'a failure' true "$failed"
+needs_is fail 'a cancellation' true "$cancelled"
+needs_is fail 'a failed filter with skipped jobs' true "$bad_filter"
+needs_is fail 'no jobs' true '{}'
 
 oneline() { printf '%s\n' "$1" | tr '\n' ' '; }
 
@@ -231,12 +241,17 @@ oneline() { printf '%s\n' "$1" | tr '\n' ' '; }
 ci_yml="$root/.github/workflows/ci.yml"
 jobs=$(awk '/^jobs:/ { in_jobs = 1; next } in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$ci_yml")
 block() { awk -v job="$1" '$0 == "  " job ":" { on = 1; next } on && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { exit } on { print }' "$ci_yml"; }
-[ -n "$(block result)" ] || fail 'ci.yml has no result job'
-needs_list=$(block result | sed -n 's/^    needs: *\[\(.*\)\].*$/\1/p' | tr -d ' ' | tr ',' '\n' | sort)
+result_block=$(block result)
+[ -n "$result_block" ] || fail 'ci.yml has no result job'
+needs_list=$(printf '%s\n' "$result_block" | sed -n 's/^    needs: *\[\(.*\)\].*$/\1/p' | tr -d ' ' | tr ',' '\n' | sort)
 want=$(printf '%s\n' "$jobs" | awk '$1 != "result" && $1 != "archive"' | sort)
-[ "$needs_list" = "$want" ] || fail "the result job needs: $(oneline "$needs_list"), but the other jobs are: $(oneline "$want")"
+if [ "$needs_list" != "$want" ]; then
+    needs_line=$(oneline "$needs_list")
+    want_line=$(oneline "$want")
+    fail "the result job needs: $needs_line, but the other jobs are: $want_line"
+fi
 always=$(printf 'if: %s{{ always() }}' '$')
-block result | grep -Fq "$always" || fail 'the result job does not run always()'
+printf '%s\n' "$result_block" | grep -Fq "$always" || fail 'the result job does not run always()'
 for job in $jobs; do
     case $job in changes | scripts | result) continue ;; esac
     block "$job" | grep -Fq "needs.changes.outputs.code == 'true'" || fail "$job does not gate on the filter"
