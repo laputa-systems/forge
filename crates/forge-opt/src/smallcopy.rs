@@ -1,7 +1,8 @@
 //! Copies of unknown length: short ones are done inline.
 //!
 //! ```text
-//! memcpy dst, src, n      =>   n > 16 ? memcpy dst, src, n
+//! memcpy dst, src, n      =>   n > 32 ? memcpy dst, src, n
+//!                            : n >= 16 ? two (overlapping) 16-byte moves
 //!                            : n >= 8 ? two (overlapping) 8-byte moves
 //!                            : n >= 4 ? two 4-byte moves
 //!                            : n >= 1 ? bytes 0, n/2 and n-1
@@ -28,7 +29,7 @@ use crate::alias::{Base, decompose};
 use crate::util::*;
 
 /// Lengths up to this are copied inline.
-const INLINE_MAX: u128 = 16;
+const INLINE_MAX: u128 = 32;
 /// Expansions per function (code size).
 const MAX_SITES: usize = 24;
 
@@ -268,7 +269,7 @@ fn expand_shift(f: &mut Function, b: Block, at: usize, pos: usize, shift: ArrayS
 }
 
 /// Expands the copy at `pos` of `b`; the new blocks go to `layout[at..]`.
-/// New allocations inline up to eight bytes, other destinations up to sixteen.
+/// New allocations inline up to eight bytes, other destinations up to thirty-two.
 fn expand(f: &mut Function, b: Block, at: usize, pos: usize, max: i64, nonempty: bool) {
     let m = f.block_insts(b)[pos];
     let InstData::MemOp { args: [dst, src, n], .. } = *f.inst(m) else { unreachable!() };
@@ -277,9 +278,19 @@ fn expand(f: &mut Function, b: Block, at: usize, pos: usize, max: i64, nonempty:
     f.blocks[b.index()].insts.pop();
     let [call, lt8, b4, lt4, cont] = [(); 5].map(|_| f.create_block());
     let byte_copy = (!nonempty).then(|| f.create_block());
-    let wide = (max > 8).then(|| (f.create_block(), f.create_block()));
+    let wide16 = (max > 16).then(|| (f.create_block(), f.create_block()));
+    let wide8 = (max > 8).then(|| (f.create_block(), f.create_block()));
     f.blocks[cont.index()].insts = tail;
-    f.layout.splice(at..at, wide.into_iter().flat_map(|(test, copy)| [test, copy]).chain([lt8, b4, lt4]).chain(byte_copy).chain([call, cont]));
+    f.layout.splice(
+        at..at,
+        wide16
+            .into_iter()
+            .flat_map(|(test, copy)| [test, copy])
+            .chain(wide8.into_iter().flat_map(|(test, copy)| [test, copy]))
+            .chain([lt8, b4, lt4])
+            .chain(byte_copy)
+            .chain([call, cont]),
+    );
     f.emit_order.clear();
 
     let ins = |f: &mut Function, blk: Block, d: InstData, ty: Type| -> Value {
@@ -310,14 +321,17 @@ fn expand(f: &mut Function, b: Block, at: usize, pos: usize, max: i64, nonempty:
     // b: long copies call.
     let limit = konst(f, b, max);
     let c = ins(f, b, InstData::Icmp { cc: IntCC::Ugt, args: [n, limit] }, Type::I8);
-    let short = wide.map_or(lt8, |(test, _)| test);
+    let short = wide16.map_or_else(|| wide8.map_or(lt8, |(test, _)| test), |(test, _)| test);
     brif(f, b, c, call, short);
     f.append_inst(call, m);
     jump(f, call, cont);
     let src_end = add(f, short, src, n);
     let dst_end = add(f, short, dst, n);
-    // 8..=16 and 4..=7: the first and the last word.
-    let sizes = wide.into_iter().map(|(test, copy)| (test, copy, lt8, Type::I64, 8i64))
+    // 16..=32, 8..=16 and 4..=7: the first and the last chunk.
+    let sizes = wide16
+        .into_iter()
+        .map(|(test, copy)| (test, copy, wide8.map_or(lt8, |(t, _)| t), Type::V128, 16i64))
+        .chain(wide8.into_iter().map(|(test, copy)| (test, copy, lt8, Type::I64, 8i64)))
         .chain([(lt8, b4, lt4, Type::I32, 4)]);
     for (blk, body, next, ty, w) in sizes {
         let kw = konst(f, blk, w);
@@ -397,9 +411,9 @@ block0(dst: ptr, src: ptr, n: i64):
             // The zero-length path must not dereference either pointer.
             vm.call("copy", &[Val::ptr(0), Val::ptr(0), Val::u64(0)]).unwrap();
 
-            let original: Vec<u8> = (0..35).collect();
+            let original: Vec<u8> = (0..80).collect();
             let base = vm.mem.malloc(original.len() as u64).unwrap();
-            for n in 1..=17 {
+            for n in 0..=33 {
                 // Put either end of the transfer against the heap boundary.
                 // Include unaligned ranges, coincident pointers, and both
                 // directions of overlap at displacements of one and two.
@@ -442,7 +456,7 @@ block3:
         let panic_path = f.block_insts(Block::new(2)).to_vec();
         assert!(run(f, &PassCtx { decls: &m.decls, level: OptLevel::O3, attrs: None }));
         assert_eq!(f.block_insts(Block::new(2)), panic_path);
-        assert_eq!(f.blocks.len(), before + 8);
+        assert_eq!(f.blocks.len(), before + 10);
         forge_ir::verify::verify_module(&m).unwrap();
     }
 
