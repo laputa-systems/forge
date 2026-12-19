@@ -107,7 +107,19 @@ change production compilers, consumer pins, or release machinery.
 
 ## Separate research campaign: MetaISA
 
-**Owner authorized 2026-12-19; not started, manually activated.** This is a
+**Owner authorized and started 2026-12-19.** R0, R1 and the first R4 checkpoint are
+done; the evidence is on the research branch under `docs/research/meta-isa/`.
+
+- **R1: no new IR operation.** Ordinary lowering of carries, countdown loops and short
+  copies took `add256` to half and `checksum` to about a quarter of their previous cycles.
+  XSH's instruction counts did not move, and it still retires 20% to 33% more than with LLVM.
+- **R4: NARROW.** Making every allocation and copy in XSH free would save 5% to 21% of its
+  instructions, and a provider contract could remove only an unmeasured part of that.
+- **Next:** check whether the hot `memcpy` calls in `fmt_batch` and `json_lines_batch` have
+  sizes known at compile time. If they do not, stop R4. R2 and R3 wait for a measured gap
+  that ordinary passes cannot close.
+
+This is a
 strategic compiler/runtime co-design campaign, independent of the production
 `forge-critical-path` and Rust development stack research.
 
