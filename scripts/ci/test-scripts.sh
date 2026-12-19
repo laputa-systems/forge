@@ -6,6 +6,7 @@
 #   ci-run.sh, verify-archives.sh, sha256sums.sh, publish-linux.sh     the promotion of the
 #       archives a green CI run built, including a wrong commit, a tampered archive and an
 #       existing tag
+#   archives-built.sh   a run the path filter left without archives, which releases nothing
 #
 # Usage: scripts/ci/test-scripts.sh   (from anywhere; needs jq, GNU tar and xz)
 set -eu
@@ -96,6 +97,9 @@ expect_fail "a failed job fails" env 'NEEDS={"a":{"result":"success"},"b":{"resu
 expect_fail "a skipped job fails" env 'NEEDS={"a":{"result":"skipped"}}' "$ROOT/scripts/ci/verify-needs.sh"
 expect_fail "a cancelled job fails" env 'NEEDS={"a":{"result":"cancelled"}}' "$ROOT/scripts/ci/verify-needs.sh"
 expect_fail "no jobs fails" env 'NEEDS={}' "$ROOT/scripts/ci/verify-needs.sh"
+expect_ok "a job the filter skipped passes" env SKIPPED_OK=true 'NEEDS={"a":{"result":"success"},"b":{"result":"skipped"}}' "$ROOT/scripts/ci/verify-needs.sh"
+expect_fail "a skipped job fails when the filter is off" env SKIPPED_OK=false 'NEEDS={"a":{"result":"skipped"}}' "$ROOT/scripts/ci/verify-needs.sh"
+expect_fail "a failed job fails when the filter is on" env SKIPPED_OK=true 'NEEDS={"a":{"result":"failure"},"b":{"result":"skipped"}}' "$ROOT/scripts/ci/verify-needs.sh"
 
 # --- plugin-scripts.sh, on a copy of the layout it runs in -----------------
 
@@ -245,6 +249,25 @@ expect_fail "ci-run rejects an expired archive" ci_run 7
 expect_message "ci-run rejects an expired archive" "release-aarch64-unknown-linux-musl"
 printf '{"workflow_runs": []}\n' >"$fixtures/runs.json"
 expect_fail "ci-run finds nothing when no run is green" ci_run
+
+built() { PATH="$bin:$PATH" REPOSITORY=o/r RUN_ID="$1" "$ROOT/scripts/release/archives-built.sh"; }
+artifacts false >"$fixtures/artifacts-7.json"
+expect_ok "archives-built finds the archives of a run" built 7
+out=$(cat "$work/out")
+[ "$out" = true ] || die "archives-built prints true for a run with archives"
+printf '{"artifacts": [{"name": "release-x86_64-unknown-linux-musl", "expired": true}]}\n' >"$fixtures/artifacts-7.json"
+expect_ok "archives-built says false when the archives expired" built 7
+out=$(cat "$work/out")
+[ "$out" = false ] || die "archives-built prints false for expired archives"
+printf '{"artifacts": [{"name": "receipt-unit-x86_64-unknown-linux-gnu", "expired": false}]}\n' >"$fixtures/artifacts-7.json"
+expect_ok "archives-built says false for a run the filter skipped" built 7
+out=$(cat "$work/out")
+[ "$out" = false ] || die "archives-built prints false for a run with receipts only"
+printf '{"artifacts": []}\n' >"$fixtures/artifacts-7.json"
+expect_ok "archives-built says false for a run with no artifacts" built 7
+out=$(cat "$work/out")
+[ "$out" = false ] || die "archives-built prints false for a run with no artifacts"
+expect_fail "archives-built fails when the lookup fails" built 8
 
 publish() { PATH="$bin:$PATH" "$ROOT/scripts/release/publish-linux.sh" o/r "$rev" "release-$rev" "$work/dist"; }
 : >"$GH_LOG"

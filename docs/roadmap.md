@@ -39,7 +39,7 @@ Updated 2026-12-16.
   Linux release about a minute after its archives finish: 11 to 12 minutes from the push, against
   57 minutes. The optimized x86-64 musl build, 8.3 to 10.7 minutes on hosted runners, is the floor;
   building the plugin and the CLI side by side did not shorten it (9m00 against 8m52 in turn).
-  Docs-only changes run no CI and release nothing. Every check is listed once in
+  A change that touches only prose runs no build, test or archive job (`scripts/ci/changed-paths.txt`) and releases nothing. Every check is listed once in
   `scripts/ci/checks.txt`; a check that is missing, repeated or failed fails `CI result`.
 - Slice 3, part A: in progress on xsh `feat/forge-linux-dist`. This is Linux
   `XSH_CODEGEN=forge` selection for dist.

@@ -38,13 +38,18 @@ needs the CI run's `archive` jobs rerun first. `gh workflow run buildlib-release
 exception path for the head of `main` when its release did not start automatically; it needs the same
 passing `CI` run and every other run of that commit passing too. Do not tag releases by hand.
 
-Changes that touch only `docs/**` or Markdown files run no CI, so they release nothing; the next
-change to code does. Dispatching a release for a head commit of that kind fails the gate for want of a
-CI run.
+CI runs on every change, and its `changes` job maps the paths a change touches to job groups from the
+one table `scripts/ci/changed-paths.txt` (`scripts/ci/changes.sh`). A change that touches only prose, such as
+`TODO.md`, `docs/*.md` or `.agents/**`, runs no build, test or archive job and passes `CI result`, so it
+releases nothing (the release finds no archives in the run and stops); the next change to code releases.
+Workflows, the table, scripts, manifests, the lockfile and the pins run everything, and so does a path
+no rule names. A push to `main` is filtered only when its first parent is the event's `before` commit and
+that commit's push run of CI passed, so a filtered push cannot turn a red `main` green; any other push runs
+everything. Dispatching a release for a head commit whose run was filtered fails the gate for want of archives.
 
-CI's `CI result` job is the one to require: it fails on any failed, cancelled or skipped job of the
-checks, and unless the receipts of both Linux targets hold every check of `scripts/ci/checks.txt`
-exactly once. A new check goes into that file and runs through `scripts/ci/check.sh`. The `archive`
+CI's `CI result` job is the one to require: it fails on any failed or cancelled job of the checks, on a
+skipped one unless the filter skipped them, and, when they ran, unless the receipts of both Linux targets
+hold every check of `scripts/ci/checks.txt` exactly once. A new check goes into that file and runs through `scripts/ci/check.sh`. The `archive`
 jobs are not among its needs, so the result is ready when the checks are; the run, which the release
 waits for, completes when the archives do, and a failed archive job fails the run and so the release.
 `scripts/ci/test-scripts.sh` tests these scripts and the release promotion offline.

@@ -1,0 +1,39 @@
+# The one table that maps a change's paths to the CI job groups it must run
+# (scripts/ci/changes.sh reads it; ci.yml gates its jobs on it).
+#
+# @groups names the job groups. Each other line is PATTERN GROUPS:
+#   PATTERN  a shell glob over the repository-relative path; * also crosses /
+#   GROUPS   * for every group, - for none, or a comma-separated list
+# The first rule that matches a path decides it. A path that matches no rule runs every group, so a
+# new kind of file runs everything until a rule below names it.
+#
+# code: every ci.yml job except the script and workflow syntax checks, which run on every change: the
+# unit, lint, backend, smoke and musl host jobs, the release archives, and the receipts that prove every
+# check of checks.txt ran.
+@groups code
+
+# What every job builds, tests or runs: workflows, this table and the scripts CI and the release call, the
+# lockfile and manifests, the toolchain and source pins, and the setup action the archives ship.
+.github/**                       *
+scripts/**                       *
+Cargo.lock                       *
+Cargo.toml                       *
+*/Cargo.toml                     *
+rust-toolchain.toml              *
+sources.lock.json                *
+setup/README.md                  -
+setup/**                         *
+LICENSE-APACHE                   *
+LICENSE-MIT                      *
+
+# Prose and tickets that no job builds, tests or runs. Nothing includes them: the crate READMEs are
+# referred to by doc comments only, and the benchmark notes are not read by bench/*.xsh.
+TODO.md                          -
+AGENTS.md                        -
+ARCHITECTURE.md                  -
+README.md                        -
+SECURITY.md                      -
+docs/*.md                        -
+.agents/**                       -
+bench/*.md                       -
+crates/*/README.md               -
