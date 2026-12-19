@@ -12,6 +12,8 @@ use forge_codegen::{LibCall, TlsModel};
 
 use super::*;
 
+mod carry;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CopyBase {
     Slot(u32),
@@ -40,15 +42,7 @@ impl<'a> Lower<'a> {
             }
             InstData::Unary { op, ty, arg } => self.lower_unary(inst, op, ty, arg)?,
             InstData::Binary { op, args } => self.lower_binary(inst, op, args[0], args[1])?,
-            InstData::Overflow { op, args } => {
-                let flag = f.result(inst, 1);
-                let flag_used = self.c.uses[flag.index()] > 0;
-                let cc = self.emit_overflow(inst, op, args[0], args[1]);
-                if flag_used {
-                    let rd = self.vreg(flag);
-                    self.emit(MInst::Setcc { cc, rd });
-                }
-            }
+            InstData::Overflow { op, args } => self.lower_overflow(inst, op, args),
             InstData::Icmp { cc, args } => {
                 let rd = self.vreg(f.first_result(inst));
                 let c = self.emit_icmp(cc, args[0], args[1], Some(inst), inst);
@@ -1344,6 +1338,9 @@ impl<'a> Lower<'a> {
     fn lower_binary(&mut self, inst: Inst, op: BinaryOp, a: Value, b: Value) -> R<()> {
         let f = self.f;
         let ty = self.ty(a);
+        if ty == Type::I8 && matches!(op, BinaryOp::Bor | BinaryOp::Bxor) && self.defer_join(inst, a, b) {
+            return Ok(());
+        }
         let rd = self.vreg(f.first_result(inst));
         if op == BinaryOp::Band && let Some(rn) = self.c.rotated_payloads.remove(&inst) {
             self.consume(a);
@@ -2043,13 +2040,23 @@ impl<'a> Lower<'a> {
                 _ => None,
             });
             // Sinking the low operation past a use of its value would break
-            // SSA. Only the instructions replaced here and constants may lie
-            // between it and the new carry reader.
-            let preceding = &f.block_insts(Block(self.cur_block))[..self.cur_pos];
-            let previous = preceding.iter().rev().find(|&&i| {
-                i != ext && high.is_none_or(|(h, _)| h != i) && !matches!(f.inst(i), InstData::Iconst { .. })
-            });
-            if previous != Some(&low) { continue; }
+            // SSA: only the instructions replaced here may read it before
+            // the place of the new carry reader (that of the jump, for a
+            // sum sunk into one).
+            let value = f.result(low, 0);
+            let mut sinkable = false;
+            for &i in f.block_insts(Block(self.cur_block))[..self.cur_pos].iter().rev().take(64) {
+                if i == low {
+                    sinkable = true;
+                    break;
+                }
+                let mut read = false;
+                if i != inst && i != ext && high.is_none_or(|(h, _)| h != i) {
+                    f.for_each_arg(i, |v| read |= f.resolve(v) == value);
+                }
+                if read { break; }
+            }
+            if !sinkable { continue; }
 
             self.fuse(ext);
             self.c.fused[low.index()] = true;
@@ -2075,6 +2082,31 @@ impl<'a> Lower<'a> {
             };
             self.emit_overflow(low, low_op, args[0], args[1]);
             self.emit(reader);
+            return true;
+        }
+        // The carry of an operation that stays where it is.
+        for (base, carry) in [(a, b), (b, a)] {
+            if !add && carry != b { break; }
+            let Some((ext, flag)) = self.carry_operand(carry, inst) else { continue };
+            if !self.is_block_carry(flag) { continue; }
+            let high = self.fusable(base, inst).and_then(|i| match *f.inst(i) {
+                InstData::Binary { op: high_op, args: [x, y] }
+                    if high_op == op && self.deferred_scale_mul(x, i).is_none() && self.deferred_scale_mul(y, i).is_none() =>
+                {
+                    Some((i, x, y))
+                }
+                _ => None,
+            });
+            self.fuse(ext);
+            let (x, y) = match high {
+                Some((i, x, y)) => {
+                    self.fuse(i);
+                    (x, Some(y))
+                }
+                None => (base, None),
+            };
+            let op = if add { OverflowOp::Uadd } else { OverflowOp::Usub };
+            self.emit_with_carry(op, flag, x, y, rd, false);
             return true;
         }
         false
@@ -2244,6 +2276,12 @@ impl<'a> Lower<'a> {
         let bits = ty.bits();
         let val_used = self.c.uses[val.index()] > 0;
         let vd = if val_used { self.vreg(val) } else { self.new_int() };
+        if let Some((sum, ext, [x, y, carry])) = self.end_around_carry(inst, op, [a, b]) {
+            self.fuse(sum);
+            self.fuse(ext);
+            self.emit_with_carry(op, carry, x, Some(y), vd, true);
+            return Cc::B;
+        }
         match op {
             OverflowOp::Uadd | OverflowOp::Sadd | OverflowOp::Usub | OverflowOp::Ssub => {
                 // Native-width add/sub: the flags are exact for every width.

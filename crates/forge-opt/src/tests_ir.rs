@@ -9692,6 +9692,7 @@ block0(v0: i64, v1: i64, v2: i64):
     let (f, g) = (text(&m, "f"), text(&m, "g"));
     // The fresh buffer uses four-byte end copies up to eight bytes.
     assert_not(&f, "load.i64");
+    assert_has(&g, "load.v128");
     assert_has(&g, "load.i64");
     assert_has(&f, "load.i32");
     assert_has(&f, "load.i8");
