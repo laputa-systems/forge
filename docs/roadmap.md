@@ -104,3 +104,13 @@ independent Rust semantic frontends (RA/rustd and Blaze), Cargo-free Buildlib
 orchestration, and item-granular reuse against the existing rustc + Forge baseline.
 This is strategic research, not a dependency of slices 1–6 or authorization to
 change production compilers, consumer pins, or release machinery.
+
+## Separate research campaign: MetaISA
+
+Owner authorized 2026-12-19. **Not started; manually activated.** See the
+[MetaISA research campaign](meta-isa-research.md) for the pinned baselines,
+semantic execution contracts, verified lowering and offline superoptimization,
+microarchitecture-aware region optimization, and Crabc compiler/runtime co-design.
+This work is independent of the Rust-stack research and production qualification;
+no new release, consumer pin or default is authorized. Retain only measured and
+validated improvements. Research branch: `research/meta-isa`.
