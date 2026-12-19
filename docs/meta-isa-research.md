@@ -1,7 +1,7 @@
 # MetaISA — semantic architecture and compiler/runtime co-design
 
 **Status:** research plan, not started. Owner authorized experimentation 2026-12-19.
-**Branch:** `research/meta-isa`. **Activation:** manual, independent of production qualification.
+**Canonical plan:** this document on `main`. **Implementation branch:** `research/meta-isa`. **Activation:** manual, independent of production qualification. The fleet roadmap registers the campaign and Crabc's roadmap records its participant scope; this plan owns the detailed gates. On activation, reconcile research-plan changes into the experiment branch without changing the pinned R0 control.
 **Decision owner:** fleet owner. One research coordinator owns interfaces, lockfile and integration.
 
 ## 1. Thesis and falsifiable questions
