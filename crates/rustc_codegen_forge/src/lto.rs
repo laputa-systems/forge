@@ -40,6 +40,10 @@
 //!   object of an rlib under `-C lto`: the ones whose code the step did not
 //!   merge are linked again from their rlibs ([`relink_upstream_objects`]).
 //!
+//! * `FORGE_LTO_NATIVE` names crates (comma-separated crate names) the step
+//!   leaves out although they have a module: they are linked from their own
+//!   Forge objects as boundaries, pinned by what their modules import.
+//!
 //! Crates without such a file (the prebuilt std, LLVM-compiled crates) are
 //! boundaries. For a non-sysroot boundary whose rlib holds native relocatable
 //! objects (not bitcode-only archives or deferred stubs), Forge scans its
@@ -604,6 +608,32 @@ pub(crate) fn scan_opaque_rlib_refs(rlib: &Path, target: &rustc_target::spec::Ta
     scan_opaque_rlib_refs_for(rlib, format, target.is_like_darwin)
 }
 
+/// `FORGE_LTO_NATIVE`: the crates, by name (`-` read as `_`), that the
+/// whole-program step leaves as their own native objects, as boundaries.
+fn native_selection(value: Option<&str>) -> Result<Vec<String>, String> {
+    let Some(value) = value.filter(|v| !v.trim().is_empty()) else { return Ok(Vec::new()) };
+    let mut names = Vec::new();
+    for name in value.split(',').map(str::trim) {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err(format!("FORGE_LTO_NATIVE: `{name}` is not a crate name (expected comma-separated crate names)"));
+        }
+        names.push(name.replace('-', "_"));
+    }
+    names.sort_unstable();
+    names.dedup();
+    Ok(names)
+}
+
+/// The symbols the module at `path` names and does not define: what the
+/// native object compiled from it can reference in the rest of the program.
+fn module_imports(path: &Path) -> Result<Vec<String>, String> {
+    let m = scan(path, true)?.into_module().map_err(|e| format!("{}: {e}", path.display()))?;
+    let import = |l: ir::Linkage| matches!(l, ir::Linkage::Import | ir::Linkage::WeakImport);
+    Ok(m.decls.funcs.iter().filter(|d| import(d.linkage)).map(|d| d.name.clone())
+        .chain(m.decls.datas.iter().filter(|d| import(d.linkage)).map(|d| d.name.clone()))
+        .collect())
+}
+
 fn is_llvm_bitcode(bytes: &[u8]) -> bool {
     bytes.starts_with(LLVM_BITCODE_MAGIC) || bytes.starts_with(LLVM_BITCODE_WRAPPER_MAGIC)
 }
@@ -1166,6 +1196,7 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
     let mut helpers = Vec::new();
     let mut boundary_refs = Vec::new();
     let mut opaque_crates = 0usize;
+    let native = native_selection(std::env::var("FORGE_LTO_NATIVE").ok().as_deref()).unwrap_or_else(|e| tcx.dcx().fatal(e));
     let allow_helpers = tcx.sess.target.os == rustc_target::spec::Os::Linux
         && tcx.sess.target.arch == rustc_target::spec::Arch::X86_64
         && tcx.sess.opts.output_types.should_link()
@@ -1193,6 +1224,23 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
             && let Err(damage) = check_module(&ir, &symbol)
         {
             tcx.dcx().fatal(damaged_module_message(tcx.crate_name(cnum).as_str(), rlib, &ir, damage));
+        }
+        if ir.is_file() && native.iter().any(|n| n == tcx.crate_name(cnum).as_str()) {
+            match module_imports(&ir) {
+                Ok(refs) => {
+                    if forge_ir::time::enabled() {
+                        forge_ir::time::print(format_args!(
+                            "LTO: keeping crate `{}` native (FORGE_LTO_NATIVE; {} boundary refs)",
+                            tcx.crate_name(cnum),
+                            refs.len()
+                        ));
+                    }
+                    boundary_refs.extend(refs);
+                    opaque_crates += 1;
+                }
+                Err(e) => tcx.dcx().fatal(format!("FORGE_LTO_NATIVE: crate `{}`: {e}", tcx.crate_name(cnum))),
+            }
+            continue;
         }
         if ir.is_file() {
             if cli_requested(tcx.sess) {
@@ -2611,7 +2659,7 @@ pub(crate) fn cache_root() -> Option<PathBuf> {
 
 fn is_known_forge_env(name: &str) -> bool {
     const KNOWN: &[&str] = &[
-        "FORGE_LTO", "FORGE_DYLIB_LTO", "FORGE_DYLIB_EXPORTS", "FORGE_LAZY_LIBS", "FORGE_TIME", "FORGE_STORE", "FORGE_STORE_NO_CLONE", "FORGE_STORE_LINK_MODE", "FORGE_STORE_VERIFY", "FORGE_STORE_INCREMENTAL", "FORGE_HOME", "FORGE_BACKEND",
+        "FORGE_LTO", "FORGE_LTO_NATIVE", "FORGE_DYLIB_LTO", "FORGE_DYLIB_EXPORTS", "FORGE_LAZY_LIBS", "FORGE_TIME", "FORGE_STORE", "FORGE_STORE_NO_CLONE", "FORGE_STORE_LINK_MODE", "FORGE_STORE_VERIFY", "FORGE_STORE_INCREMENTAL", "FORGE_HOME", "FORGE_BACKEND",
         "FORGE_ALLOW_UNTRUSTED_BACKEND", "FORGE_CARGO", "FORGE_RUSTC",
         "FORGE_THREADS", "FORGE_VERBOSE", "FORGE_KEY_TRACE", "FORGE_NO_PROBE_CACHE", "FORGE_BUILD_STD",
         // These configure Cargo's native compiler cache or the Docker linker
@@ -6227,6 +6275,261 @@ fn main() {
         bc_err.contains("FORGE_LTO: crate `llvm_mid` has no Forge IR: building without the whole-program step"),
         "expected clean fallback warning for bitcode-only rlib, got:\n{bc_err}"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn native_selection_reads_crate_names() {
+    assert_eq!(native_selection(None), Ok(Vec::new()));
+    assert_eq!(native_selection(Some(" ")), Ok(Vec::new()));
+    assert_eq!(native_selection(Some("regex-lite, serde,serde")), Ok(vec!["regex_lite".to_string(), "serde".to_string()]));
+    for bad in ["serde,", "a b", "lib/serde", ",x"] {
+        assert!(native_selection(Some(bad)).is_err(), "{bad:?} must be refused");
+    }
+}
+
+/// `FORGE_LTO_NATIVE` keeps a Forge-built library out of the whole-program
+/// step: `forge_mid` is linked from its own native object (the rlib's, or the
+/// one compiled from its module when the rlib is a stub), `forge_dep` and
+/// `forge_exe` are merged, and what `forge_mid` names in them stays defined,
+/// global and writable. Every mode prints what the build without the
+/// selection prints.
+#[test]
+fn selected_crates_stay_native_outside_the_whole_program_end_to_end() {
+    use std::process::Command;
+
+    let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let lib_name = format!("librustc_codegen_forge.{ext}");
+    let plugin = std::env::var_os("FORGE_BACKEND").map(PathBuf::from).or_else(|| {
+        let exe = std::env::current_exe().ok()?;
+        exe.ancestors().take(6).map(|d| d.join(&lib_name)).find(|p| p.is_file())
+    });
+    let Some(plugin) = plugin.filter(|p| p.is_file()) else {
+        eprintln!("skipped: {lib_name} not built yet");
+        return;
+    };
+
+    let dir = std::env::temp_dir().join(format!("forge-native-selection-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dep_rs = dir.join("forge_dep.rs");
+    let mid_rs = dir.join("forge_mid.rs");
+    let exe_rs = dir.join("forge_exe.rs");
+    std::fs::write(
+        &dep_rs,
+        r#"
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static PRIVATE_COUNTER: AtomicU64 = AtomicU64::new(10);
+pub static SHARED_VAL: AtomicU64 = AtomicU64::new(100);
+static UNTOUCHED_PRIVATE: AtomicU64 = AtomicU64::new(77);
+
+#[inline]
+pub fn bump_counter(delta: u64) -> u64 {
+    PRIVATE_COUNTER.fetch_add(delta, Ordering::SeqCst)
+}
+
+#[inline]
+pub fn read_counter() -> u64 {
+    PRIVATE_COUNTER.load(Ordering::SeqCst)
+}
+
+#[inline]
+pub fn read_untouched() -> u64 {
+    UNTOUCHED_PRIVATE.load(Ordering::SeqCst)
+}
+
+#[inline(never)]
+pub fn used_by_mid_only(x: u64) -> u64 {
+    x.wrapping_mul(7).wrapping_add(3)
+}
+
+#[inline(never)]
+pub fn used_by_exe_only(x: u64) -> u64 {
+    x.wrapping_mul(11).wrapping_add(5)
+}
+
+#[inline(never)]
+pub fn generic_op<T: Copy + Into<u64>>(v: T) -> u64 {
+    v.into().wrapping_mul(3).wrapping_add(1)
+}
+
+#[inline(never)]
+pub fn unused_dead_sentinel(x: u64) -> u64 {
+    x.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0xdead_beef
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &mid_rs,
+        r#"
+use std::sync::atomic::Ordering;
+
+pub use forge_dep::used_by_exe_only as reexported_dep_fn;
+
+#[inline(never)]
+pub fn mid_entry(x: u64) -> u64 {
+    let from_dep = forge_dep::used_by_mid_only(x);
+    let g = forge_dep::generic_op(x as u32);
+    let prev = forge_dep::bump_counter(32);
+    forge_dep::SHARED_VAL.fetch_add(23, Ordering::SeqCst);
+    from_dep + g + prev
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &exe_rs,
+        r#"
+use std::sync::atomic::Ordering;
+
+fn main() {
+    let mid = forge_mid::mid_entry(7);
+    let direct = forge_mid::reexported_dep_fn(9) + forge_dep::generic_op(7u32);
+    let counter = forge_dep::read_counter();
+    let shared = forge_dep::SHARED_VAL.load(Ordering::SeqCst);
+    let untouched = forge_dep::read_untouched();
+    println!("mid={mid} direct={direct} counter={counter} shared={shared} untouched={untouched}");
+}
+"#,
+    )
+    .unwrap();
+
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let clean_cmd = || {
+        let mut cmd = Command::new(&rustc);
+        for (k, _) in std::env::vars_os() {
+            if k.to_str().is_none_or(|s| s.starts_with("FORGE_") || s.starts_with("__FORGE_")) {
+                cmd.env_remove(k);
+            }
+        }
+        cmd.arg(format!("-Zcodegen-backend={}", plugin.display()))
+            .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort"])
+            .env_remove(forge_ir::time::LOG_ENV);
+        cmd
+    };
+    let has_symbol = |path: &Path, needle: &str| {
+        let nm = Command::new("nm").arg(path).output().unwrap();
+        assert!(nm.status.success(), "nm {} failed", path.display());
+        String::from_utf8_lossy(&nm.stdout).contains(needle)
+    };
+    let expected = "mid=84 direct=126 counter=42 shared=123 untouched=77";
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode {
+        Env,
+        Prune,
+        Cli(&'static str),
+        Deferred,
+    }
+    for (label, mode) in [("env", Mode::Env), ("prune", Mode::Prune), ("cli-thin", Mode::Cli("thin")), ("cli-fat", Mode::Cli("fat")), ("deferred", Mode::Deferred)] {
+        let sub = dir.join(label);
+        std::fs::create_dir_all(&sub).unwrap();
+        let lib_env = |cmd: &mut Command| {
+            match mode {
+                Mode::Cli(_) => {
+                    cmd.arg("-Clinker-plugin-lto");
+                }
+                Mode::Deferred => {
+                    cmd.env("FORGE_LTO", "1").env("FORGE_LAZY_LIBS", "1").env("__FORGE_LAZY_LIB", "1");
+                }
+                Mode::Env | Mode::Prune => {
+                    cmd.env("FORGE_LTO", "1");
+                }
+            }
+        };
+        let dep_rlib = sub.join("libforge_dep.rlib");
+        let mid_rlib = sub.join("libforge_mid.rlib");
+        let mut dep = clean_cmd();
+        dep.args(["--crate-type=rlib", "--crate-name=forge_dep"]).arg(&dep_rs).arg("-o").arg(&dep_rlib);
+        lib_env(&mut dep);
+        let out = dep.output().unwrap();
+        assert!(out.status.success(), "{label} forge_dep failed:\n{}", String::from_utf8_lossy(&out.stderr));
+        let mut mid = clean_cmd();
+        mid.args(["--crate-type=rlib", "--crate-name=forge_mid"])
+            .arg("--extern")
+            .arg(format!("forge_dep={}", dep_rlib.display()))
+            .arg(&mid_rs)
+            .arg("-o")
+            .arg(&mid_rlib);
+        lib_env(&mut mid);
+        let out = mid.output().unwrap();
+        assert!(out.status.success(), "{label} forge_mid failed:\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(sidecar(&mid_rlib).is_file(), "{label}: forge_mid wrote no module");
+        assert_eq!(has_symbol(&mid_rlib, "__forge_deferred_native_code_"), mode == Mode::Deferred, "{label}: forge_mid stub");
+
+        let link = |selection: Option<&str>| {
+            let bin = sub.join(if selection.is_some() { "selected" } else { "whole" });
+            let mut exe = clean_cmd();
+            exe.args(["--crate-name=forge_exe"])
+                .arg("-L")
+                .arg(&sub)
+                .arg("--extern")
+                .arg(format!("forge_dep={}", dep_rlib.display()))
+                .arg("--extern")
+                .arg(format!("forge_mid={}", mid_rlib.display()))
+                .arg(&exe_rs)
+                .arg("-o")
+                .arg(&bin)
+                .env("FORGE_TIME", "1");
+            match mode {
+                Mode::Cli(arg) => {
+                    exe.arg(format!("-Clto={arg}"));
+                }
+                Mode::Deferred => {
+                    exe.env("FORGE_LTO", "1").env("FORGE_LAZY_LIBS", "1");
+                }
+                Mode::Env => {
+                    exe.env("FORGE_LTO", "1");
+                }
+                Mode::Prune => {
+                    exe.env("FORGE_LTO", "1").env("FORGE_LTO_PRUNE", "1");
+                }
+            }
+            if let Some(s) = selection {
+                exe.env("FORGE_LTO_NATIVE", s);
+            }
+            let out = exe.output().unwrap();
+            let err = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{label} forge_exe {selection:?} failed:\n{err}");
+            let run = Command::new(&bin).output().unwrap();
+            assert!(run.status.success(), "{label} {selection:?} binary failed:\n{}", String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), expected, "{label} {selection:?}: wrong output");
+            (bin, err)
+        };
+
+        let (_, whole) = link(None);
+        assert!(whole.contains("whole program of 3 crates"), "{label}: baseline did not merge all three crates:\n{whole}");
+
+        let (bin, err) = link(Some("forge-mid"));
+        assert!(err.contains("keeping crate `forge_mid` native (FORGE_LTO_NATIVE;"), "{label}: forge_mid not kept native:\n{err}");
+        assert!(err.contains("whole program of 2 crates"), "{label}: forge_dep and forge_exe not merged:\n{err}");
+        assert!(err.contains("1 opaque crate pinning"), "{label}: no boundary pins:\n{err}");
+        assert!(!err.contains("building without the whole-program step"), "{label}: fell back:\n{err}");
+        assert!(has_symbol(&bin, "mid_entry"), "{label}: forge_mid's own mid_entry is not in the binary");
+        assert!(has_symbol(&bin, "used_by_mid_only"), "{label}: what forge_mid calls in forge_dep was dropped");
+        assert!(!has_symbol(&bin, "unused_dead_sentinel"), "{label}: unused_dead_sentinel was not dead-stripped");
+    }
+
+    let bad = clean_cmd()
+        .args(["--crate-name=forge_exe", "-Clinker=true"])
+        .arg("-L")
+        .arg(dir.join("env"))
+        .arg("--extern")
+        .arg(format!("forge_dep={}", dir.join("env/libforge_dep.rlib").display()))
+        .arg("--extern")
+        .arg(format!("forge_mid={}", dir.join("env/libforge_mid.rlib").display()))
+        .arg(&exe_rs)
+        .arg("-o")
+        .arg(dir.join("bad"))
+        .env("FORGE_LTO", "1")
+        .env("FORGE_LTO_NATIVE", "forge_mid,")
+        .output()
+        .unwrap();
+    let bad_err = String::from_utf8_lossy(&bad.stderr);
+    assert!(!bad.status.success() && bad_err.contains("FORGE_LTO_NATIVE"), "a malformed selection must fail the link:\n{bad_err}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
