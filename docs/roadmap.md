@@ -104,3 +104,4 @@ independent Rust semantic frontends (RA/rustd and Blaze), Cargo-free Buildlib
 orchestration, and item-granular reuse against the existing rustc + Forge baseline.
 This is strategic research, not a dependency of slices 1–6 or authorization to
 change production compilers, consumer pins, or release machinery.
+<!-- throwaway docs-only proof -->
