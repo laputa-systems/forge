@@ -1,11 +1,10 @@
 # R4 first checkpoint: allocation and exact-copy contract evidence
 
-Decision: **NARROW**. Keep the link-time provider identity/contract check and run one bounded
-contract-eligible codegen experiment only after finding a hot call site whose extent or layout is
-statically known; do not start a general allocation contract or allocator replacement. The upper
-bound is large enough to keep the question open, but almost all measured allocator/copy work is
-ordinary heap management or runtime-sized copies that a provider-bound fact cannot delete, and the
-fraction ordinary LTO/inlining already removes was not isolated by an ablation build.
+Decision: **STOP the exact-copy contract; NARROW for allocation.** Most hot copies already have a
+length the compiler knows ([call sites](#hot-memcpy-call-sites)), so a contract would tell it nothing
+new. They reach libc because Forge inlines at most 128 bytes in a function that holds no 256-bit
+values. The next experiment is that ordinary lowering limit. Keep the link-time provider
+identity/contract check; do not start a general allocation contract or allocator replacement.
 
 ## Question and scope
 
@@ -272,8 +271,8 @@ instruction share does not make an allocation/copy contract eligible. This ceili
 bound on **total** allocator + copy/fill instructions, not on contract-attributable instructions:
 a contract cannot delete the need to allocate memory, cannot remove bitmap/free-list maintenance
 for live allocations, and cannot delete a runtime-sized copy whose bytes are still needed. In
-`fmt_batch` and `json_lines_batch`, ~80% of `memcpy` calls are in the 129-256 B bin, a
-runtime-sized class; the 0-16 B class where `small_copy`/constant inlining already applies is a
+`fmt_batch` and `json_lines_batch`, ~80% of `memcpy` calls are in the 129-256 B bin, and most of
+those have a constant length ([call sites](#hot-memcpy-call-sites)); the 0-16 B class where `small_copy`/constant inlining already applies is a
 minority of calls. In `mime_batch` 15.7 of the 18.08 allocator points are `mi_malloc`/`mi_free`
 fast paths.
 
@@ -316,11 +315,10 @@ was not measured and is reported missing rather than estimated.
 - Forge's default-allocator direct redirect (`crates/rustc_codegen_forge/src/driver.rs:447-467`)
   applies only when `allocator_kind_for_codegen == Default`; XSH links a custom `#[global_allocator]`,
   so that redirect does not apply here.
-- Copy routines: constant-size copies are already lowered inline (up to eight vector moves) and
-  `small_copy` already covers copies up to 16 bytes (`docs/research/meta-isa/r0-census.md:88-89,117-119`).
-  Those static copies do not appear in the dynamic `memcpy`/`memmove`/`memset` counts above; the
-  remaining calls are dynamic/runtime-sized (mean 85-276 B for `memcpy`, 80% in 129-256 B for
-  `fmt_batch`/`json_lines_batch`).
+- Copy routines: constant-size copies are lowered inline up to eight vector moves, and `small_copy`
+  covers copies up to 16 bytes (`docs/research/meta-isa/r0-census.md:88-89,117-119`). Eight moves are
+  128 bytes unless the function already holds `ymm` values (`copy_chunk` in
+  `crates/forge-x86_64/src/emit.rs`), so longer constant copies do appear in the dynamic counts above.
 - Rust/LLVM allocator attributes (`GlobalAlloc` contract, allocator shims, dead-allocation/forwarding
   opportunities, `noalias`/`allocsize`-style knowledge) are already active in this optimized build.
   An ablation build (e.g. `method/measure` with `FORGE_NO_ALLOC_REDIRECT`/
@@ -388,21 +386,37 @@ wraps the link step.
    negative controls.
 2. **Do not GO on a general allocation contract or allocator replacement:** the allocator/copy
    ceiling is 5.08%-20.84% of retired instructions, but most of it is `mi_malloc`/`mi_free` fast
-   paths (up to 15.7 points in `mime_batch`) and runtime-sized copies (up to 8.52 points in
-   `fmt_batch`), not facts a provider binding can erase. The contract-eligible subset and the
+   paths (up to 15.7 points in `mime_batch`) and copies whose length the compiler already knows (up to
+   8.52 points in `fmt_batch`), not facts a provider binding can erase. The contract-eligible subset and the
    amount already removed by LLVM/Rust allocator attributes are missing, so a material G4 win is
    not demonstrated.
-3. **Next bounded experiment before any implementation:** inspect the hot `memcpy` call sites in
-   `fmt_batch`/`json_lines_batch` and one fixed-layout allocation site to determine whether extent
-   or layout is compile-time-known; compare the ordinary arm (fat LTO + `small_copy` + existing
-   allocator attributes) with a single contract-enabled specialization. Continue only if one
-   representative workload shows >=5% end-to-end instruction/time gain attributable to the
-   contract, or >=10% fewer dynamic alloc/copy operations with a meaningful end-to-end effect;
-   otherwise stop the R4 allocation/copy track as performance-negative (retaining only a
-   correctness/identity fixture if justified).
-4. **Stop conditions:** if the hot call-site extents/layouts are runtime-only (no static fact to
-   bind), or if the contract-enabled arm is within noise of the ordinary arm, stop R4 rather than
-   building a provider-bound allocator. Do not replace the allocator or broaden the contract schema.
+3. **Next bounded experiment, ordinary lowering:** let a constant copy of 129 to 256 bytes use 32-byte
+   moves wherever the target has AVX, and separately try 312 bytes. Compare XSH's retired instructions
+   and text size on the seven workloads. Count the `vzeroupper` cost. Keep it only if a workload
+   retires fewer instructions without a size increase that outweighs it.
+4. **Still open for allocation:** no fixed-layout allocation site was inspected. Do not replace the
+   allocator or broaden the contract schema without one.
+
+## Hot memcpy call sites
+
+`method/sites.gdb` breaks on `memcpy` in the pinned binary and counts calls by return address and
+length. Its totals equal the counts above exactly.
+
+```sh
+env -i PATH=/usr/bin:/bin setarch x86_64 -R gdb -q -batch \
+  -x "$GLOB/research/meta-isa/crabc/method/sites.gdb" --args "$B" fmt_batch.xsh
+```
+
+| workload | `memcpy` calls | from sites that only ever pass one length | disassembled, length is an immediate |
+|---|---:|---:|---:|
+| fmt_batch | 71,041 | 69,350 (97.6%) | 68,005 (95.7%) |
+| json_lines_batch | 74,724 | 62,188 (83.2%) | 60,017 (80.3%) |
+
+The last column covers the seven hottest `fmt_batch` sites and the four hottest `json_lines_batch`
+sites. Lengths are 152 and 168 bytes in XSH's interpreter (`ExplicitFrames`), 232 bytes in its
+serializer, and 312 bytes for 12,000 of the `fmt_batch` calls. The largest runtime-sized site is
+`deser_core::io::write_output`, 10,000 calls of 40 to 46 bytes in `json_lines_batch`. The other five
+workloads were not broken down by site.
 
 ## Missing and unverified
 
