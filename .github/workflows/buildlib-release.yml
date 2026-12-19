@@ -58,8 +58,32 @@ jobs:
             exit 1
           fi
 
+      # CI's path filter skips the archive jobs of a change that touches only prose, and that run
+      # passes with no archives: there is nothing to release, and the next change to code releases.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'workflow_run'
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Find the archives of the CI run
+        id: archives
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          built=$(scripts/release/archives-built.sh)
+          echo "built=$built" >>"$GITHUB_OUTPUT"
+
+      - name: Say that nothing is released
+        if: steps.archives.outputs.built == 'false'
+        run: echo "::notice::the CI run built no release archives, so its filter found nothing to release"
+
       - name: Require green CI for this commit and a free release tag
         id: gate
+        if: steps.archives.outputs.built != 'false'
         uses: laputa-systems/buildlib/release-gate@cc4e57befb7c781175cda55b070b07fe3444d29b # release-cc4e57be
         with:
           workflows: |
