@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tests the CI and release scripts offline, with fixtures instead of GitHub:
 #
-#   check.sh, verify-needs.sh, verify-receipts.sh, plugin-scripts.sh   the receipts that prove
+#   check.sh, verify-receipts.sh, plugin-scripts.sh   the receipts that prove
 #       every CI check ran exactly once, including a missing, a duplicated and a failed check
 #   ci-run.sh, verify-archives.sh, sha256sums.sh, publish-linux.sh     the promotion of the
 #       archives a green CI run built, including a wrong commit, a tampered archive and an
@@ -89,17 +89,6 @@ rm "$receipts/c.txt" "$receipts/b.txt"
 expect_fail "a target without receipts fails" verify
 rm -rf "$receipts"
 expect_fail "no receipt directory fails" verify
-
-# --- the aggregate over job results ---------------------------------------
-
-expect_ok "all jobs succeeded" env 'NEEDS={"a":{"result":"success"},"b":{"result":"success"}}' "$ROOT/scripts/ci/verify-needs.sh"
-expect_fail "a failed job fails" env 'NEEDS={"a":{"result":"success"},"b":{"result":"failure"}}' "$ROOT/scripts/ci/verify-needs.sh"
-expect_fail "a skipped job fails" env 'NEEDS={"a":{"result":"skipped"}}' "$ROOT/scripts/ci/verify-needs.sh"
-expect_fail "a cancelled job fails" env 'NEEDS={"a":{"result":"cancelled"}}' "$ROOT/scripts/ci/verify-needs.sh"
-expect_fail "no jobs fails" env 'NEEDS={}' "$ROOT/scripts/ci/verify-needs.sh"
-expect_ok "a job the filter skipped passes" env SKIPPED_OK=true 'NEEDS={"a":{"result":"success"},"b":{"result":"skipped"}}' "$ROOT/scripts/ci/verify-needs.sh"
-expect_fail "a skipped job fails when the filter is off" env SKIPPED_OK=false 'NEEDS={"a":{"result":"skipped"}}' "$ROOT/scripts/ci/verify-needs.sh"
-expect_fail "a failed job fails when the filter is on" env SKIPPED_OK=true 'NEEDS={"a":{"result":"failure"},"b":{"result":"skipped"}}' "$ROOT/scripts/ci/verify-needs.sh"
 
 # --- plugin-scripts.sh, on a copy of the layout it runs in -----------------
 

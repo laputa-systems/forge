@@ -39,7 +39,7 @@ exception path for the head of `main` when its release did not start automatical
 passing `CI` run and every other run of that commit passing too. Do not tag releases by hand.
 
 CI runs on every change, and its `changes` job maps the paths a change touches to job groups from the
-one table `scripts/ci/changed-paths.txt` (`scripts/ci/changes.sh`). A change that touches only prose, such as
+one table `scripts/ci/changed-paths.txt` (Buildlib's `ci-filter` action, `mode: changes`). A change that touches only prose, such as
 `TODO.md`, `docs/*.md` or `.agents/**`, runs no build, test or archive job and passes `CI result`, so it
 releases nothing (the release finds no archives in the run and stops); the next change to code releases.
 Workflows, the table, scripts, manifests, the lockfile and the pins run everything, and so does a path
