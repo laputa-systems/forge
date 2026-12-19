@@ -175,10 +175,9 @@ struct Plan {
 fn countdown_guard(f: &Function, cc: IntCC, xs: Value, ys: Value, stay_then: bool, params: &[Value]) -> Option<(usize, u128)> {
     let (iv, cc, k) = if let Some(k) = params.iter().position(|&p| p == xs) {
         (k, cc, iconst_of(f, ys)?.1)
-    } else if let Some(k) = params.iter().position(|&p| p == ys) {
-        (k, cc.swap(), iconst_of(f, xs)?.1)
     } else {
-        return None;
+        let k = params.iter().position(|&p| p == ys)?;
+        (k, cc.swap(), iconst_of(f, xs)?.1)
     };
     let ty = f.value_type(params[iv]);
     if !ty.is_int() || ty.bits() > 64 {
@@ -271,7 +270,7 @@ fn find(f: &Function, done: &[Block]) -> Option<Plan> {
             }
             (iv, Some(end), None)
         } else {
-            let Some((iv, mag)) = countdown_guard(f, cc, xs, ys, stay_then, &params) else { continue };
+            let Some((iv, mag)) = countdown_guard(f, cc, xs, ys, stay_then, params) else { continue };
             (iv, None, Some(mag))
         };
         // Back edge: iv + step.

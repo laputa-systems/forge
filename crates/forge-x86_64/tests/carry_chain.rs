@@ -279,7 +279,7 @@ impl Program {
 
     fn ir(&self) -> String {
         let ty = format!("i{}", self.bits);
-        let mut ir = format!("func @f(i64, i64) -> i64 export {{\nblock0(p: i64, q: i64):\n");
+        let mut ir = String::from("func @f(i64, i64) -> i64 export {\nblock0(p: i64, q: i64):\n");
         for i in 0..INPUTS {
             writeln!(ir, " v{i} = load.{ty} notrap p+{}", 8 * i).unwrap();
         }
@@ -433,9 +433,11 @@ impl Program {
     }
 }
 
+type Case = ([u64; INPUTS], [u64; OUTPUTS]);
+
 /// Runs `(code, input, output)` cases in one program. Skipped without a C
 /// compiler for the target or a way to run its programs.
-fn run(name: &str, cases: &[(CompiledFunction, Vec<([u64; INPUTS], [u64; OUTPUTS])>)]) {
+fn run(name: &str, cases: &[(CompiledFunction, Vec<Case>)]) {
     let list = |words: &[u64]| words.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
     let mut asm = String::from(".text\n");
     let mut table = String::from(".data\n.globl table\n.p2align 4\ntable:\n");
