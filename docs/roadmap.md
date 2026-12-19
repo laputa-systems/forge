@@ -104,3 +104,46 @@ independent Rust semantic frontends (RA/rustd and Blaze), Cargo-free Buildlib
 orchestration, and item-granular reuse against the existing rustc + Forge baseline.
 This is strategic research, not a dependency of slices 1–6 or authorization to
 change production compilers, consumer pins, or release machinery.
+
+## Separate research campaign: MetaISA
+
+**Owner authorized 2026-12-19; not started, manually activated.** This is a
+strategic compiler/runtime co-design campaign, independent of the production
+`forge-critical-path` and Rust development stack research.
+
+The authoritative [MetaISA research plan](meta-isa-research.md) specifies the
+research references, pinned control revisions, experiment design, ownership,
+correctness model, performance budgets, and decision gates. Implementation and
+evidence live on [`research/meta-isa`](https://github.com/laputa-systems/forge/tree/research/meta-isa);
+reconcile the canonical plan into that branch on activation while preserving
+the pinned baseline. Forge leads, [Crabc](https://github.com/joshuarli/crabc/blob/main/docs/roadmap.md#separate-research-metaisa-compiler-runtime-co-design)
+is a first-class co-design participant, and XSH and Asterinas are downstream
+qualification workloads. The
+[fleet campaign](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-metaisa-research)
+coordinates activation and the cross-repository boundary, not a duplicate work queue.
+
+| Slice | Deliverable |
+| --- | --- |
+| R0 | Matched optimized Forge/LLVM controls, real fleet profiles and a quantified opportunity census. |
+| R1 | Minimal semantic execution-contract vertical slice: pure integer and exact memory operations, validated lowering, legal native code. |
+| R2 | Offline reusable superoptimization recipes and measured CPU cost model; no solver on the normal compilation path. |
+| R3 | Bounded joint selection/scheduling/allocation and a sealed internal-ABI experiment; each compared with simpler alternatives. |
+| R4 | Crabc provider-bound semantic contracts, exact copy extent and allocation/lifetime pilot; synthetic provider starts alongside R1, real integration follows evidence. |
+| R5 | Held-out XSH/Crabc workloads and separate Asterinas kernel/userspace qualification, AArch64 portability pilot and GO/NARROW/STOP verdict. |
+
+Use the existing Forge IR, machine representation, interpreter, LTO and native
+emitter first. A new IR layer or public ISA is not an assumed deliverable.
+The first checkpoint is R0 plus R1, with independent validation, cost-model
+calibration and a synthetic Crabc identity negative test. The initial
+continuation targets are at least 10% hot-kernel throughput gain, 5% held-out
+kernel and XSH CPU-dominated gains, no unexplained semantic/ABI differences,
+and no more than 5% normal compile wall/RSS overhead, against the qualified
+optimized controls defined in the plan. Distinguish actual evidence, bounded
+proofs, and hypotheses; publish negative results and retain narrow wins even if
+the architecture is rejected.
+
+Do not start automatically, change consumer pins or defaults, expand target
+support, introduce production solver dependencies or consume critical-path
+capacity without owner activation. Existing Forge qualification, CI budgets,
+release gates and Crabc promotion rules remain unchanged. Production adoption
+requires a separate owner decision and existing qualification evidence.
