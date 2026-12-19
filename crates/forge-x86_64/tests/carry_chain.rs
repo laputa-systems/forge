@@ -10,12 +10,20 @@ use std::process::Command;
 
 use forge_codegen::{CompiledFunction, Triple};
 
-fn compile(ir: &str) -> CompiledFunction {
-    let module = forge_ir::parse::parse_module(ir).unwrap_or_else(|e| panic!("{e}\n{ir}"));
-    forge_ir::verify::verify_module(&module).unwrap_or_else(|e| panic!("{e}\n{ir}"));
+/// The x86-64-v3 features rustc sets for `-C target-cpu=x86-64-v3`.
+const V3: &str = "avx,avx2,bmi1,bmi2,f16c,fma,lzcnt,movbe,xsave";
+const TARGETS: [&str; 2] = ["", V3];
+
+fn compile_with(ir: &str, features: &str) -> CompiledFunction {
+    let with = if features.is_empty() { ir.to_string() } else { ir.replacen(" export {", &format!(" export target_features \"{features}\" {{"), 1) };
+    if !features.is_empty() {
+        assert!(with != ir, "no export marker in IR:\n{ir}");
+    }
+    let module = forge_ir::parse::parse_module(&with).unwrap_or_else(|e| panic!("{e}\n{with}"));
+    forge_ir::verify::verify_module(&module).unwrap_or_else(|e| panic!("{e}\n{with}"));
     let (_, body) = module.defined_funcs().next().unwrap();
     let isa = forge_x86_64::isa(Triple::parse("x86_64-unknown-linux-gnu").unwrap());
-    let f = isa.compile_function(&module.decls, body, &mut Default::default()).unwrap_or_else(|e| panic!("{e:?}\n{ir}"));
+    let f = isa.compile_function(&module.decls, body, &mut Default::default()).unwrap_or_else(|e| panic!("{e:?}\n{with}"));
     assert!(f.relocs.is_empty());
     f
 }
@@ -39,7 +47,7 @@ fn reloads(f: &CompiledFunction) -> usize {
 
 /// Four limbs of `op`, the carry added after (`sum_first`) or before the
 /// other limb, with `between` after each limb.
-fn four_limbs(op: &str, sum_first: bool, stored: bool, between: &str) -> CompiledFunction {
+fn four_limbs_with(op: &str, sum_first: bool, stored: bool, between: &str, features: &str) -> CompiledFunction {
     let mut ir = String::from("func @f(i64, i64, i64) -> i8 export {\nblock0(p: i64, q: i64, r: i64):\n");
     for i in 0..4 {
         writeln!(ir, " a{i} = load.i64 notrap p+{0}\n b{i} = load.i64 notrap q+{0}", 8 * i).unwrap();
@@ -59,16 +67,18 @@ fn four_limbs(op: &str, sum_first: bool, stored: bool, between: &str) -> Compile
         }
         ir += &between.replace('#', &i.to_string());
     }
-    compile(&(ir + " return c3\n}\n"))
+    compile_with(&(ir + " return c3\n}\n"), features)
 }
 
 #[test]
 fn limbs_pass_the_carry_in_the_flags() {
-    for (op, opcode) in [("uadd_overflow", 0x11), ("usub_overflow", 0x19)] {
-        for sum_first in [true, false] {
-            for stored in [true, false] {
-                let f = four_limbs(op, sum_first, stored, "");
-                assert_eq!((alu(&f, opcode), setb(&f), reloads(&f)), (3, 1, 0), "{op} {sum_first} {stored}: {:02x?}", f.code);
+    for features in TARGETS {
+        for (op, opcode) in [("uadd_overflow", 0x11), ("usub_overflow", 0x19)] {
+            for sum_first in [true, false] {
+                for stored in [true, false] {
+                    let f = four_limbs_with(op, sum_first, stored, "", features);
+                    assert_eq!((alu(&f, opcode), setb(&f), reloads(&f)), (3, 1, 0), "{features} {op} {sum_first} {stored}: {:02x?}", f.code);
+                }
             }
         }
     }
@@ -76,41 +86,111 @@ fn limbs_pass_the_carry_in_the_flags() {
 
 #[test]
 fn a_carry_lost_from_the_flags_is_reloaded() {
-    let f = four_limbs("uadd_overflow", true, true, " m# = imul s#, a#\n store notrap m#, r+32\n");
-    assert_eq!((alu(&f, 0x11), setb(&f), reloads(&f)), (3, 4, 3), "{:02x?}", f.code);
+    for features in TARGETS {
+        let f = four_limbs_with("uadd_overflow", true, true, " m# = imul s#, a#\n store notrap m#, r+32\n", features);
+        assert_eq!((alu(&f, 0x11), setb(&f), reloads(&f)), (3, 4, 3), "{features}: {:02x?}", f.code);
+    }
 }
 
 #[test]
 fn a_carry_with_another_use_is_also_stored() {
-    let f = four_limbs("uadd_overflow", true, true, " store notrap c#, r+32\n");
-    assert_eq!((alu(&f, 0x11), setb(&f), reloads(&f)), (3, 4, 0), "{:02x?}", f.code);
+    for features in TARGETS {
+        let f = four_limbs_with("uadd_overflow", true, true, " store notrap c#, r+32\n", features);
+        assert_eq!((alu(&f, 0x11), setb(&f), reloads(&f)), (3, 4, 0), "{features}: {:02x?}", f.code);
+    }
 }
 
 #[test]
 fn a_value_that_may_exceed_one_is_not_a_carry() {
-    let f = compile(
-        "func @f(i64, i64, i8) -> i64 export {\nblock0(a: i64, b: i64, c: i8):\n t, u = uadd_overflow a, b\n k = uext.i64 c\n \
-         s, v = uadd_overflow t, k\n w = bor u, v\n x = uext.i64 w\n r = iadd s, x\n return r\n}\n",
-    );
-    assert_eq!((alu(&f, 0x11), adc_zero(&f)), (0, 1), "{:02x?}", f.code);
+    for features in TARGETS {
+        let f = compile_with(
+            "func @f(i64, i64, i8) -> i64 export {\nblock0(a: i64, b: i64, c: i8):\n t, u = uadd_overflow a, b\n k = uext.i64 c\n \
+             s, v = uadd_overflow t, k\n w = bor u, v\n x = uext.i64 w\n r = iadd s, x\n return r\n}\n",
+            features,
+        );
+        assert_eq!((alu(&f, 0x11), adc_zero(&f)), (0, 1), "{features}: {:02x?}", f.code);
+    }
 }
 
 #[test]
 fn an_end_around_sum_adds_each_carry_with_the_next_word() {
-    let mut ir = String::from("func @f(i64, i64) -> i64 export {\nblock0(p: i64, t0: i64):\n");
-    for i in 0..4 {
-        writeln!(ir, " x{i} = load.i64 notrap p+{}\n s{i}, c{i} = uadd_overflow t{i}, x{i}\n k{i} = uext.i64 c{i}\n t{} = iadd s{i}, k{i}", 8 * i, i + 1).unwrap();
-    }
-    let f = compile(&(ir + " return t4\n}\n"));
-    assert_eq!((alu(&f, 0x01), alu(&f, 0x11), adc_zero(&f), setb(&f), reloads(&f)), (1, 3, 1, 0, 0), "{:02x?}", f.code);
+    for features in TARGETS {
+        let mut ir = String::from("func @f(i64, i64) -> i64 export {\nblock0(p: i64, t0: i64):\n");
+        for i in 0..4 {
+            writeln!(ir, " x{i} = load.i64 notrap p+{}\n s{i}, c{i} = uadd_overflow t{i}, x{i}\n k{i} = uext.i64 c{i}\n t{} = iadd s{i}, k{i}", 8 * i, i + 1).unwrap();
+        }
+        let f = compile_with(&(ir + " return t4\n}\n"), features);
+        assert_eq!((alu(&f, 0x01), alu(&f, 0x11), adc_zero(&f), setb(&f), reloads(&f)), (1, 3, 1, 0, 0), "{features}: {:02x?}", f.code);
 
-    let body = compile(
-        "func @f(i64, i64) -> i64 export {\nblock0(p: i64, n: i64):\n z = iconst.i64 0\n jump block1(z, p, n)\n\
-         block1(s: i64, q: i64, i: i64):\n x = load.i64 notrap q\n t, c = uadd_overflow s, x\n eight = iconst.i64 8\n q2 = iadd q, eight\n \
-         k = uext.i64 c\n s2 = iadd t, k\n one = iconst.i64 1\n i2 = isub i, one\n done = icmp eq i2, z\n brif done, block2, block3\n\
-         block3:\n jump block1(s2, q2, i2)\nblock2:\n return s2\n}\n",
-    );
-    assert_eq!((adc_zero(&body), setb(&body), reloads(&body)), (1, 0, 0), "{:02x?}", body.code);
+        let body = compile_with(
+            "func @f(i64, i64) -> i64 export {\nblock0(p: i64, n: i64):\n z = iconst.i64 0\n jump block1(z, p, n)\n\
+             block1(s: i64, q: i64, i: i64):\n x = load.i64 notrap q\n t, c = uadd_overflow s, x\n eight = iconst.i64 8\n q2 = iadd q, eight\n \
+             k = uext.i64 c\n s2 = iadd t, k\n one = iconst.i64 1\n i2 = isub i, one\n done = icmp eq i2, z\n brif done, block2, block3\n\
+             block3:\n jump block1(s2, q2, i2)\nblock2:\n return s2\n}\n",
+            features,
+        );
+        assert_eq!((adc_zero(&body), setb(&body), reloads(&body)), (1, 0, 0), "{features}: {:02x?}", body.code);
+    }
+}
+
+#[test]
+fn spills_between_limbs_keep_the_carry_in_the_flags() {
+    for features in TARGETS {
+        let f = four_limbs_with("uadd_overflow", true, true, " m# = load.i64 notrap p+64\n store notrap m#, r+64\n", features);
+        assert_eq!((alu(&f, 0x11), setb(&f), reloads(&f)), (3, 1, 0), "{features}: {:02x?}", f.code);
+
+        let mut ir = String::from("func @f(i64, i64, i64) -> i64 export {\nblock0(p: i64, q: i64, r: i64):\n");
+        for i in 0..4 {
+            writeln!(ir, " a{i} = load.i64 notrap p+{0}\n b{i} = load.i64 notrap q+{0}", 8 * i).unwrap();
+        }
+        for k in 0..12 {
+            writeln!(ir, " e{k} = imul a0, a{}", k % 4).unwrap();
+        }
+        writeln!(ir, " s0, c0 = uadd_overflow a0, b0").unwrap();
+        for i in 1..4 {
+            let k = i - 1;
+            writeln!(ir, " k{i} = uext.i64 c{k}\n t{i}, u{i} = uadd_overflow a{i}, k{i}\n s{i}, v{i} = uadd_overflow t{i}, b{i}\n c{i} = bor u{i}, v{i}").unwrap();
+        }
+        ir += " r0 = iadd s0, s1\n r1 = iadd s2, s3\n r2 = iadd r0, r1\n";
+        for k in 0..12 {
+            writeln!(ir, " acc{k} = iadd r2, e{k}").unwrap();
+        }
+        ir += " z0 = iadd acc0, acc1\n";
+        for k in 2..12 {
+            writeln!(ir, " z{} = iadd z{}, acc{k}", k - 1, k - 2).unwrap();
+        }
+        ir += " return z10\n}\n";
+        let f = compile_with(&ir, features);
+        assert_eq!((alu(&f, 0x11), reloads(&f)), (3, 0), "{features}: {:02x?}", f.code);
+    }
+}
+
+#[test]
+fn spills_between_limbs_do_not_change_the_result() {
+    let ir = "func @f(i64, i64) -> i64 export {\nblock0(p: i64, q: i64):\n \
+        a0 = load.i64 notrap p+0\n b0 = load.i64 notrap p+32\n a1 = load.i64 notrap p+8\n b1 = load.i64 notrap p+40\n \
+        a2 = load.i64 notrap p+16\n b2 = load.i64 notrap p+48\n a3 = load.i64 notrap p+24\n b3 = load.i64 notrap p+56\n \
+        s0, c0 = uadd_overflow a0, b0\n store notrap s0, q+0\n \
+        k1 = uext.i64 c0\n t1, u1 = uadd_overflow a1, k1\n s1, v1 = uadd_overflow t1, b1\n c1 = bor u1, v1\n store notrap s1, q+8\n \
+        k2 = uext.i64 c1\n t2, u2 = uadd_overflow a2, k2\n s2, v2 = uadd_overflow t2, b2\n c2 = bor u2, v2\n store notrap s2, q+16\n \
+        k3 = uext.i64 c2\n t3, u3 = uadd_overflow a3, k3\n s3, v3 = uadd_overflow t3, b3\n c3 = bor u3, v3\n store notrap s3, q+24\n store notrap c3, q+32\n ret = uext.i64 c3\n return ret\n}\n";
+    // Values that wrap alternately across all four limbs.
+    let input: [u64; INPUTS] = [
+        u64::MAX, 1, u64::MAX - 1, 0x8000_0000_8000_0000,
+        2, u64::MAX, 7, 0x8000_0000_0000_0000,
+    ];
+    let mut want = [0u64; OUTPUTS];
+    let mut carry = 0u128;
+    for i in 0..4 {
+        let exact = input[i] as u128 + input[4 + i] as u128 + carry;
+        want[i] = exact as u64;
+        carry = exact >> 64;
+    }
+    want[4] = carry as u64;
+    for features in TARGETS {
+        let f = compile_with(ir, features);
+        run(&format!("spills-{}", if features.is_empty() { "base" } else { "v3" }), &[(f, vec![(input, want)])]);
+    }
 }
 
 struct Rng(u64);
@@ -397,13 +477,12 @@ fn run(name: &str, cases: &[(CompiledFunction, Vec<([u64; INPUTS], [u64; OUTPUTS
     }
 }
 
-#[test]
-fn random_chains_match_their_model() {
-    let mut r = Rng(0x9e37_79b9_7f4a_7c15);
+fn random_chains(seed: u64, count: usize, features: &str, name: &str) {
+    let mut r = Rng(seed);
     let mut cases = Vec::new();
-    for _ in 0..2000 {
+    for _ in 0..count {
         let program = Program::random(&mut r);
-        let f = compile(&program.ir());
+        let f = compile_with(&program.ir(), features);
         let runs = (0..6)
             .map(|_| {
                 let input: [u64; INPUTS] = std::array::from_fn(|_| match r.below(6) {
@@ -422,5 +501,15 @@ fn random_chains_match_their_model() {
             .collect();
         cases.push((f, runs));
     }
-    run("random", &cases);
+    run(name, &cases);
+}
+
+#[test]
+fn random_chains_match_their_model() {
+    random_chains(0x9e37_79b9_7f4a_7c15, 2000, "", "random");
+}
+
+#[test]
+fn random_chains_match_their_model_on_x86_64_v3() {
+    random_chains(0xd1b5_4a32_d192_ed03, 1000, V3, "random-v3");
 }
