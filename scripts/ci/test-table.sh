@@ -33,7 +33,8 @@ expect() {
   want=$2
   shift 2
   got=$("$CI_FILTER" paths "$table" "$@") || { fail "$label: the filter failed"; return; }
-  [ "$(printf '%s\n' "$got" | head -n 1)" = "code=$want" ] || fail "$label: want code=$want, got $got"
+  first=$(printf '%s\n' "$got" | head -n 1)
+  [ "$first" = "code=$want" ] || fail "$label: want code=$want, got $got"
 }
 
 expect 'a ticket edit' false TODO.md

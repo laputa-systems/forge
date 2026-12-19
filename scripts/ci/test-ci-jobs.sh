@@ -24,7 +24,9 @@ result_block=$(block result)
 needs_list=$(printf '%s\n' "$result_block" | sed -n 's/^    needs: *\[\(.*\)\].*$/\1/p' | tr -d ' ' | tr ',' '\n' | sort)
 want=$(printf '%s\n' "$jobs" | awk '$1 != "result" && $1 != "archive"' | sort)
 if [ "$needs_list" != "$want" ]; then
-  fail "the result job needs: $(oneline "$needs_list"), but the other jobs are: $(oneline "$want")"
+  needs_line=$(oneline "$needs_list")
+  want_line=$(oneline "$want")
+  fail "the result job needs: $needs_line, but the other jobs are: $want_line"
 fi
 always=$(printf 'if: %s{{ always() }}' '$')
 printf '%s\n' "$result_block" | grep -Fq "$always" || fail 'the result job does not run always()'
