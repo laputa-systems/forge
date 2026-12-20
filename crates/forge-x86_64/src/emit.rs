@@ -2901,7 +2901,7 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
             || lc.has_v256_call_ret
             || lc.has_v512_call_ret
             || edit_uses_ymm
-            || lc.insts.iter().any(|mi| inst_uses_ymm(mi, ymm || zmm)));
+            || lc.insts.iter().any(|mi| inst_uses_ymm(mi, ymm, zmm, lc.avx)));
     let depth = locals + 8 * saved.len() as u64;
     if depth > X86_FRAME_MAX {
         fp_bias = 0;
@@ -3690,7 +3690,8 @@ fn emit_body(
 /// True when `mi` emits at least one `L=1` (256-bit) VEX instruction or
 /// a 512-bit `EVEX` one: either leaves the upper state dirty. `wide`: the
 /// function's vector moves are 256 or 512 bits.
-fn inst_uses_ymm(mi: &MInst, wide: bool) -> bool {
+fn inst_uses_ymm(mi: &MInst, ymm: bool, zmm: bool, avx: bool) -> bool {
+    let wide = ymm || zmm;
     match *mi {
         MInst::Load { op: LoadOp::V256 | LoadOp::V512, .. }
         | MInst::LoadTable { op: LoadOp::V256 | LoadOp::V512, .. }
@@ -3729,8 +3730,7 @@ fn inst_uses_ymm(mi: &MInst, wide: bool) -> bool {
         | MInst::EvexMaskLoad { ll, .. }
         | MInst::EvexMaskStore { ll, .. } => ll != VecLen::L128,
         MInst::VMov { rd, rn } => wide && rd != rn,
-        // `mem_inline` copies through `ymm` / `zmm` in such a function.
-        MInst::MemInline { kind: MemKind::Copy, len, .. } => wide && len >= 32,
+        MInst::MemInline { kind: MemKind::Copy, len, .. } => len >= 32 && copy_chunk(ymm, zmm, avx, len) >= 32,
         _ => false,
     }
 }
@@ -3739,13 +3739,23 @@ fn inst_uses_ymm(mi: &MInst, wide: bool) -> bool {
 /// function already holds in registers (`ymm`, `zmm`: it uses `v256` or
 /// `v512` values), so the copy brings in no wider register state.
 /// `FORGE_NO_V512` keeps `zmm` to what the IR asked for.
-pub(crate) fn copy_chunk(ymm: bool, zmm: bool) -> u32 {
+pub(crate) fn copy_chunk(ymm: bool, zmm: bool, avx: bool, len: u32) -> u32 {
     if zmm && !crate::no_v512() {
         64
-    } else if ymm || zmm {
+    } else if ymm || zmm || (avx && len > 128) {
         32
     } else {
         16
+    }
+}
+
+pub(crate) fn copy_limit(ymm: bool, zmm: bool, avx: bool) -> u64 {
+    if zmm && !crate::no_v512() {
+        8 * 64
+    } else if zmm || ymm || avx {
+        8 * 32
+    } else {
+        8 * 16
     }
 }
 
@@ -7428,7 +7438,7 @@ impl Emitter<'_> {
                         me.sse_m(sse::MOVUPS_ST, x, d(off));
                     }
                 };
-                let widest = copy_chunk(self.frame.ymm, self.frame.zmm) as i32;
+                let widest = copy_chunk(self.frame.ymm, self.frame.zmm, self.frame.avx, len as u32) as i32;
                 let mut off = 0;
                 for w in [64, 32, 16] {
                     while w <= widest && len - off >= w {
