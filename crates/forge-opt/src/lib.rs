@@ -333,10 +333,7 @@ impl Requirement {
             "carry_store" | "merge_steps" => Self::HasLoopAndStore,
             "heap2stack" => Self::HasAllocDealloc,
             "heapfwd" => Self::HasAllocMemOp,
-            // memcpyopt also elides by-value copies passed to read-only calls,
-            // which are plain stores, not MemOp::Copy.
-            "memcpyopt" => Self::HasStoreOrMemOp,
-            "small_copy" => Self::HasMemOp,
+            "memcpyopt" | "small_copy" => Self::HasMemOp,
             "dse" => Self::HasStoreOrMemOp,
             "slice_cmp" => Self::HasMemcmp,
             "ro_args" => Self::HasRoArgs,
@@ -1593,3 +1590,6 @@ mod tests_unwind;
 
 #[cfg(test)]
 mod tests_devirt;
+
+#[cfg(test)]
+mod review_counterexamples;
