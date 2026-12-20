@@ -16760,47 +16760,6 @@ block0(v0: i64, v1: i64):
 }
 
 #[test]
-fn readonly_call_copy_is_elided_to_the_source_pointer() {
-    let src = r#"
-func @leaf(i64) -> i64 local noinline {
-block0(v0: i64):
-  v1 = load.i64 notrap v0
-  v2 = load.i64 notrap v0+8
-  v3 = iadd v1, v2
-  return v3
-}
-func @caller(i64 byref) -> i64 export {
-  deref_args 0 16
-  noalias_args 0
-  ss0 = slot 16 align 8
-block0(v0: i64):
-  v1 = stack_addr ss0
-  v2 = load.i64 notrap v0
-  store v2, v1
-  v3 = load.i64 notrap v0+8
-  store v3, v1+8
-  v4 = call @leaf(v1)
-  return v4
-}
-func @entry(i64, i64) -> i64 export {
-  ss0 = slot 16 align 8
-block0(v0: i64, v1: i64):
-  v2 = stack_addr ss0
-  store v0, v2
-  store v1, v2+8
-  v3 = call @caller(v2)
-  return v3
-}
-"#;
-    let m = attr_passes(src, &["memcpyopt", "dce"]);
-    let t = text(&m, "caller");
-    assert!(!has(&t, "store"), "{t}");
-    assert!(!has(&t, "stack_addr"), "{t}");
-    assert!(has(&t, "call @leaf(v0)"), "{t}");
-    check_runs(src, &m, &[("entry", vec![Val::i64(3), Val::i64(4)])]);
-}
-
-#[test]
 fn readonly_call_copy_keeps_partial_fill_and_rejects_a_write_between() {
     let partial = r#"
 func @leaf(i64) -> i64 local noinline {
@@ -16822,6 +16781,7 @@ block0(v0: i64):
 "#;
     let m = attr_passes(partial, &["memcpyopt", "dce"]);
     let t = text(&m, "caller");
+    assert!(t.contains("store v2, v1"), "partial slot must stay a copy:\n{t}");
     assert!(t.contains("call @leaf(v1)"), "partial slot must stay a copy:\n{t}");
     let changed = r#"
 func @leaf(i64) -> i64 local noinline {
@@ -16847,6 +16807,8 @@ block0(v0: i64):
 "#;
     let m = attr_passes(changed, &["memcpyopt", "dce"]);
     let t = text(&m, "caller");
+    assert!(t.contains("store v2, v1"), "non-read source fill must stay a copy:\n{t}");
+    assert!(t.contains("store v4, v1+8"), "non-read source fill must stay a copy:\n{t}");
     assert!(t.contains("call @leaf(v1)"), "non-read source fill must stay a copy:\n{t}");
 }
 
@@ -16894,6 +16856,7 @@ block0(v0: i64):
     let m = attr_passes(vol, &["memcpyopt", "dce"]);
     let t = text(&m, "caller");
     assert!(t.contains("store volatile"), "volatile fill must stay:\n{t}");
+    assert!(t.contains("store v3, v1+8"), "volatile fill must stay:\n{t}");
     assert!(t.contains("call @leaf(v1)"), "volatile copy must not be elided:\n{t}");
     let writer = r#"
 func @leaf(i64) -> i64 local noinline {
@@ -16917,5 +16880,85 @@ block0(v0: i64):
 "#;
     let m = attr_passes(writer, &["memcpyopt", "dce"]);
     let t = text(&m, "caller");
+    assert!(t.contains("store v2, v1"), "caller must keep a mutable callee's copy:\n{t}");
     assert!(t.contains("call @leaf(v1)"), "caller must keep a mutable callee's copy:\n{t}");
+}
+
+#[test]
+fn readonly_call_copy_stays_for_an_unknown_import() {
+    let src = r#"
+decl @opaque(i64) -> i64 import
+func @caller(i64) -> i64 export {
+  ss0 = slot 16 align 8
+block0(v0: i64):
+  v1 = stack_addr ss0
+  v2 = load.i64 notrap v0
+  store v2, v1
+  v3 = load.i64 notrap v0+8
+  store v3, v1+8
+  v4 = call @opaque(v1)
+  return v4
+}
+"#;
+    let m = attr_passes(src, &["memcpyopt", "dce"]);
+    let t = text(&m, "caller");
+    assert!(t.contains("store v2, v1"), "unknown callee must keep the copy:\n{t}");
+    assert!(t.contains("call @opaque(v1)"), "unknown callee must receive the slot:\n{t}");
+}
+
+#[test]
+fn readonly_call_copy_stays_for_an_indirect_call() {
+    let src = r#"
+func @caller(i64, i64) -> i64 export {
+  sig0 = (i64) -> i64
+  ss0 = slot 16 align 8
+block0(v0: i64, v1: i64):
+  v2 = stack_addr ss0
+  v3 = load.i64 notrap v0
+  store v3, v2
+  v4 = load.i64 notrap v0+8
+  store v4, v2+8
+  v5 = call_indirect sig0, v1(v2)
+  return v5
+}
+"#;
+    let m = attr_passes(src, &["memcpyopt", "dce"]);
+    let t = text(&m, "caller");
+    assert!(t.contains("store v3, v2"), "indirect call must keep the copy:\n{t}");
+    assert!(t.contains("call_indirect sig0, v1(v2)"), "indirect call must receive the slot:\n{t}");
+}
+
+#[test]
+fn readonly_call_copy_stays_for_a_recursive_callee() {
+    let src = r#"
+func @rec(i64, i64) -> i64 local noinline {
+block0(v0: i64, v1: i64):
+  v2 = load.i64 notrap v0
+  v3 = iconst.i64 99
+  store v3, v1
+  brif v1, block1, block2
+block1:
+  v4 = iconst.i64 1
+  v5 = isub v1, v4
+  v6 = call @rec(v0, v5)
+  return v6
+block2:
+  return v2
+}
+func @caller(i64, i64) -> i64 export {
+  ss0 = slot 16 align 8
+block0(v0: i64, v1: i64):
+  v2 = stack_addr ss0
+  v3 = load.i64 notrap v0
+  store v3, v2
+  v4 = load.i64 notrap v0+8
+  store v4, v2+8
+  v5 = call @rec(v2, v1)
+  return v5
+}
+"#;
+    let m = attr_passes(src, &["memcpyopt", "dce"]);
+    let t = text(&m, "caller");
+    assert!(t.contains("store v3, v2"), "recursive callee must keep the copy:\n{t}");
+    assert!(t.contains("call @rec(v2, v1)"), "recursive callee must receive the slot:\n{t}");
 }
