@@ -179,10 +179,8 @@ fn remove_dead_arg_stores(f: &mut Function, cx: &PassCtx) -> bool {
                             continue 'cand;
                         }
                     }
-                    InstData::Return { args } => {
-                        if f.list(args).iter().any(|&a| taint[f.resolve(a).index()] & bit != 0) {
-                            continue 'cand;
-                        }
+                    InstData::Return { args } if f.list(args).iter().any(|&a| taint[f.resolve(a).index()] & bit != 0) => {
+                        continue 'cand;
                     }
                     _ => {}
                 }
@@ -282,7 +280,7 @@ fn remove_dead_arg_stores(f: &mut Function, cx: &PassCtx) -> bool {
             return None;
         }
         let end = i128::from(l.off) + i128::from(l.size);
-        (end <= i128::from(i64::MAX)).then(|| (l.off, end as i64))
+        (end <= i128::from(i64::MAX)).then_some((l.off, end as i64))
     }
     let full_loc = |c: &ArgCand| Loc { base: Base::Val(c.param), off: 0, size: c.size };
     let alias = AliasInfo::compute_cx(f, cx);
@@ -310,14 +308,14 @@ fn remove_dead_arg_stores(f: &mut Function, cx: &PassCtx) -> bool {
                         } else {
                             live.add_full(g as u8);
                         }
-                        for g2 in 0..good.len() {
-                            if g2 != g && alias.may_alias_at(b, i, &l, &full_loc(&good[g2])) {
+                        for (g2, c2) in good.iter().enumerate() {
+                            if g2 != g && alias.may_alias_at(b, i, &l, &full_loc(c2)) {
                                 live.add_full(g2 as u8);
                             }
                         }
                     } else {
-                        for g in 0..good.len() {
-                            if alias.may_alias_at(b, i, &l, &full_loc(&good[g])) {
+                        for (g, c) in good.iter().enumerate() {
+                            if alias.may_alias_at(b, i, &l, &full_loc(c)) {
                                 live.add_full(g as u8);
                             }
                         }
@@ -327,23 +325,24 @@ fn remove_dead_arg_stores(f: &mut Function, cx: &PassCtx) -> bool {
                     let l = loc(f, addr, i64::from(offset), u64::from(f.value_type(value).bytes()));
                     if let Some(g) = arg_index(&l) {
                         if let Some((s, e)) = span(&l) {
-                            if !flags.contains(MemFlags::VOLATILE) && !live.inter(g as u8, s, e) {
-                                if let Some(d) = dead_out.as_deref_mut() {
-                                    d.push(i);
-                                }
+                            if !flags.contains(MemFlags::VOLATILE)
+                                && !live.inter(g as u8, s, e)
+                                && let Some(d) = dead_out.as_deref_mut()
+                            {
+                                d.push(i);
                             }
                             live.kill(g as u8, s, e);
                         } else {
                             live.add_full(g as u8);
                         }
-                        for g2 in 0..good.len() {
-                            if g2 != g && alias.may_alias_at(b, i, &l, &full_loc(&good[g2])) {
+                        for (g2, c2) in good.iter().enumerate() {
+                            if g2 != g && alias.may_alias_at(b, i, &l, &full_loc(c2)) {
                                 live.add_full(g2 as u8);
                             }
                         }
                     } else {
-                        for g in 0..good.len() {
-                            if alias.may_alias_at(b, i, &l, &full_loc(&good[g])) {
+                        for (g, c) in good.iter().enumerate() {
+                            if alias.may_alias_at(b, i, &l, &full_loc(c)) {
                                 live.add_full(g as u8);
                             }
                         }
@@ -351,8 +350,8 @@ fn remove_dead_arg_stores(f: &mut Function, cx: &PassCtx) -> bool {
                 }
                 InstData::AtomicLoad { ty, addr, .. } => {
                     let l = loc(f, addr, 0, u64::from(ty.bytes()));
-                    for g in 0..good.len() {
-                        if arg_index(&l) == Some(g) || alias.may_alias_at(b, i, &l, &full_loc(&good[g])) {
+                    for (g, c) in good.iter().enumerate() {
+                        if arg_index(&l) == Some(g) || alias.may_alias_at(b, i, &l, &full_loc(c)) {
                             if arg_index(&l) == Some(g)
                                 && let Some((s, e)) = span(&l)
                             {
@@ -371,8 +370,8 @@ fn remove_dead_arg_stores(f: &mut Function, cx: &PassCtx) -> bool {
                 }
                 InstData::AtomicRmw { ty, addr, .. } | InstData::AtomicCas { ty, addr, .. } => {
                     let l = loc(f, addr, 0, u64::from(ty.bytes()));
-                    for g in 0..good.len() {
-                        if arg_index(&l) == Some(g) || alias.may_alias_at(b, i, &l, &full_loc(&good[g])) {
+                    for (g, c) in good.iter().enumerate() {
+                        if arg_index(&l) == Some(g) || alias.may_alias_at(b, i, &l, &full_loc(c)) {
                             if arg_index(&l) == Some(g)
                                 && let Some((s, e)) = span(&l)
                             {
@@ -387,8 +386,8 @@ fn remove_dead_arg_stores(f: &mut Function, cx: &PassCtx) -> bool {
                     let size = memop_size(f, len);
                     let ld = loc(f, dst, 0, size);
                     let ls = loc(f, src, 0, size);
-                    for g in 0..good.len() {
-                        let full = full_loc(&good[g]);
+                    for (g, c) in good.iter().enumerate() {
+                        let full = full_loc(c);
                         if alias.may_alias_at(b, i, &ld, &full)
                             || (kind != MemOpKind::Set && alias.may_alias_at(b, i, &ls, &full))
                         {
@@ -397,8 +396,8 @@ fn remove_dead_arg_stores(f: &mut Function, cx: &PassCtx) -> bool {
                     }
                 }
                 InstData::Call { .. } | InstData::CallIndirect { .. } => {
-                    for g in 0..good.len() {
-                        let full = full_loc(&good[g]);
+                    for (g, c) in good.iter().enumerate() {
+                        let full = full_loc(c);
                         if alias.call_may_read(f, cx, i, &full) || alias.call_may_write(f, cx, i, &full) {
                             live.add_full(g as u8);
                         }
