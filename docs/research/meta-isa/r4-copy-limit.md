@@ -86,8 +86,9 @@ static observation is diagnostic; a separate dynamic `vzeroupper` count was not 
 - `crates/forge-x86_64/tests/inline_copy_limit.rs` executes copies of 129, 152, 168, 232, 255,
   256, and 257 bytes with before/after guard bytes and source checks in functions both with and
   without other `v256` values, and checks that a function with a `v256` value, a 152-byte copy,
-  and a following call emits `vzeroupper` before the call. The same tests passed under the Arm A
-  compiler before it was reverted; after the revert they pass against the baseline lowering.
+  and a following call emits `vzeroupper` before the call. The guard execution and vzeroupper
+  tests pass against both the Arm A compiler before the revert and the baseline lowering after
+  the revert; the Arm A-specific YMM-shape assertions were removed with the revert.
 - Clippy: the pinned toolchain `nightly-2026-11-13` has no installed `clippy` component on this
   host, so clippy was run with the installed `nightly-2026-11-09` component:
   `cargo +nightly-2026-11-09 clippy --locked -j6 --target-dir .work/r4-copy/clippy-x86 -p forge-x86_64 -- -D warnings`
