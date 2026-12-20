@@ -131,11 +131,19 @@ int main(void)
         }
         child_pid = pid;
         alarm((unsigned int)(timeout > 0 ? timeout : 300));
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        pid_t waited;
+        while ((waited = waitpid(pid, &status, 0)) < 0 && errno == EINTR)
             ;
         alarm(0);
         child_pid = -1;
 
+        if (waited != pid) {
+            printf("RESULT %s exit=-1 sig=0 wait-failed errno=%d\n", label, errno);
+            fflush(stdout);
+            failures++;
+            total++;
+            continue;
+        }
         if (WIFEXITED(status)) {
             exit_code = WEXITSTATUS(status);
             term_sig = 0;

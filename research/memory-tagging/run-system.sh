@@ -197,6 +197,9 @@ EOF
 ) | gzip -9 >"$work/initramfs.cpio.gz"
 [ -s "$work/initramfs.cpio.gz" ] || die "initramfs was not created"
 
+# Bind this run's receipt to the exact artifacts it booted.
+(cd "$work" && sha256sum "$kbuild/arch/arm64/boot/Image" initramfs.cpio.gz bin/probe) | tee "$work/artifacts.sha256"
+
 # 6. Boot the guest. Machine virt with mte=on, cpu max, TCG only.
 log "booting qemu-system-aarch64 -machine virt,mte=on -cpu max -accel tcg"
 qemu-system-aarch64 \
