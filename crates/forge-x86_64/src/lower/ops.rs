@@ -3906,9 +3906,12 @@ impl<'a> Lower<'a> {
 
     fn lower_memop(&mut self, kind: MemOpKind, args: [Value; 3]) -> R<()> {
         let [dst, src, len] = args;
+        // A copy is inline up to eight moves of its widest chunk (what LLVM
+        // allows itself: 128 bytes in `xmm`, 256 in `ymm`, 512 in `zmm`).
+        let chunk = u64::from(crate::emit::copy_chunk(self.c.ymm, self.c.zmm));
         let inline = match (kind, self.iconst(len)) {
             (MemOpKind::Move, Some(n)) => !self.c.bare_metal && n <= 16 && n != 3,
-            (MemOpKind::Copy, Some(n)) => n <= crate::emit::copy_limit(self.c.ymm, self.c.zmm, self.c.avx),
+            (MemOpKind::Copy, Some(n)) => n <= 8 * chunk,
             (_, Some(n)) => n <= 128,
             _ => false,
         };
