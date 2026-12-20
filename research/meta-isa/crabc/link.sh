@@ -56,7 +56,7 @@ case $copy_extent in
     ''|*[!0-9]*) fail "manifest copy_extent is not a number: $copy_extent" ;;
 esac
 [ "$version" = "crabc.copy.v1" ] || fail "unsupported contract version: $version"
-[ "$copy_extent" -ge 16 ] || fail "manifest copy_extent $copy_extent is below consumer need 16"
+[ "$copy_extent" -eq 16 ] || fail "manifest copy_extent $copy_extent is not the consumer's exact extent 16"
 
 actual_sha256=$(sha256sum "$provider" | awk '{print $1}')
 [ "$actual_sha256" = "$provider_sha256" ] ||

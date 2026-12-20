@@ -339,18 +339,20 @@ POSIX `sh` and the existing C toolchain/binutils):
   copied bytes and untouched guards, and prints a positive verification line.
 - `link.sh` (104 lines): the link-time check. It rejects missing manifest/provider/consumer,
   parses the fixed manifest lines (`provider`, `version`, `copy_extent`, `provider_sha256`), checks
-  version is `crabc.copy.v1`, extent is numeric and `>= 16` (consumer need), compares the manifest
+  version is `crabc.copy.v1`, extent is numeric and exactly 16 (the consumer's exact extent), compares the manifest
   SHA-256 with the exact `provider.o` bytes, extracts `.provider.contract` with `objcopy` and
   requires exactly three lines whose provider/version/extent match the manifest. Only then does it
   invoke `cc` to link consumer and provider. It fails closed on any mismatch and produces no output
   executable.
 - `check.sh` (87 lines): compiles provider/consumer, generates a manifest bound to the positive
-  provider object's SHA-256, runs the positive link and executes it, then asserts all five negative
+  provider object's SHA-256, runs the positive link and executes it, then asserts all six negative
   controls fail and leave no output: (1) substituted provider bytes with identical metadata but a
   different hash, (2) edited manifest fact (`copy_extent=24`) with unchanged provider hash,
   (3) version mismatch (`provider` v2 with manifest hash updated to it, manifest v1), (4) missing
   manifest, (5) provider violating stated extent (`PROVIDER_EXTENT=8` that declares and copies 8
-  bytes, with manifest hash updated to it and manifest extent 16).
+  bytes, with manifest hash updated to it and manifest extent 16), (6) oversized provider
+  (`PROVIDER_EXTENT=24` with a matching 24-byte manifest, which an extent check of `>= 16` accepted
+  before 2026-12-20 even though the consumer relies on exactly 16).
 
 Exact command and observed result (`exit 0`):
 
@@ -358,11 +360,12 @@ Exact command and observed result (`exit 0`):
 $ sh research/meta-isa/crabc/check.sh
 POSITIVE accepted: positive: provider copy extent 16 verified
 REJECTED substituted-provider: link check failed: provider bytes do not match manifest sha256: ...
-REJECTED edited-manifest: link check failed: provider copy_extent mismatch: '16' != '24'
+REJECTED edited-manifest: link check failed: manifest copy_extent 24 is not the consumer's exact extent 16
 REJECTED version-mismatch: link check failed: provider version mismatch: 'crabc.copy.v2' != 'crabc.copy.v1'
 REJECTED missing-manifest: link check failed: manifest missing: .../no-such-manifest
 REJECTED extent-violation: link check failed: provider copy_extent mismatch: '8' != '16'
-ALL 5 NEGATIVE CONTROLS REJECTED
+REJECTED oversized-extent: link check failed: manifest copy_extent 24 is not the consumer's exact extent 16
+ALL 6 NEGATIVE CONTROLS REJECTED
 ```
 
 Methodology helpers (not part of the fixture) are in `research/meta-isa/crabc/method/` (6 files,
@@ -382,7 +385,7 @@ wraps the link step.
 ## Recommendation: NARROW
 
 1. **NARROW (bounded proof/identity track):** keep the link-time identity + manifest + extent
-   fixture as the accepted mechanism; it is small, fails closed, and rejects all five required
+   fixture as the accepted mechanism; it is small, fails closed, and rejects all six
    negative controls.
 2. **Do not GO on a general allocation contract or allocator replacement:** the allocator/copy
    ceiling is 5.08%-20.84% of retired instructions, but most of it is `mi_malloc`/`mi_free` fast

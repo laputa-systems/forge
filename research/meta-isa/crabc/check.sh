@@ -84,4 +84,10 @@ $CC $CFLAGS -DPROVIDER_EXTENT=8 -c "$here/provider.c" -o "$tmp/provider_extent8.
 make_manifest "$tmp/manifest_extent8" "$(sha_of "$tmp/provider_extent8.o")" "crabc.copy.v1" 16
 reject extent-violation "$tmp/manifest_extent8" "$tmp/provider_extent8.o" "$tmp/out-extent"
 
-echo "ALL 5 NEGATIVE CONTROLS REJECTED"
+# 6. Oversized provider: manifest and provider agree on 24 bytes, but the consumer relies on
+#    exactly 16, so a provider that writes past them must not link.
+$CC $CFLAGS -DPROVIDER_EXTENT=24 -c "$here/provider.c" -o "$tmp/provider_extent24.o"
+make_manifest "$tmp/manifest_extent24" "$(sha_of "$tmp/provider_extent24.o")" "crabc.copy.v1" 24
+reject oversized-extent "$tmp/manifest_extent24" "$tmp/provider_extent24.o" "$tmp/out-oversized"
+
+echo "ALL 6 NEGATIVE CONTROLS REJECTED"
