@@ -228,32 +228,69 @@ rg -q '^GUEST-DONE ' "$work/guest.txt" \
     || die "guest did not reach GUEST-DONE; see $work/guest.log"
 
 : >"$work/results.txt"
+# Accept only the exact inventory in tests.list: one RESULT per test, no unknown
+# or duplicate labels, one kselftest Totals record per check_* test with no
+# failures or errors, the probe's completion record, and only the skips
+# classified below.
+expected_skips() {
+    case $1 in
+        check_prctl) echo 3 ;;          # HWCAP3_MTE_STORE_ONLY absent in qemu 11.1.4 -cpu max
+        check_mmap_options) echo 36 ;;  # HWCAP3_MTE_FAR absent in qemu 11.1.4 -cpu max
+        *) echo 0 ;;
+    esac
+}
 pass=0
 fail=0
+totals=
+seen=
 while IFS= read -r line; do
     case $line in
+        "# Totals: "*)
+            [ -z "$totals" ] || die "two kselftest Totals records before one RESULT: $line"
+            totals=$line
+            ;;
         "RESULT "*)
             set -- $line
             label=$2
             exit_code=${3#exit=}
             sig_code=${4#sig=}
-            if [ "$exit_code" = 0 ] && [ "$sig_code" = 0 ]; then
-                status=PASS
-                pass=$((pass + 1))
-            else
-                status=FAIL
-                fail=$((fail + 1))
-            fi
+            case " $seen " in *" $label "*) die "duplicate result for $label" ;; esac
+            seen="$seen $label"
+            status=PASS
+            [ "$exit_code" = 0 ] && [ "$sig_code" = 0 ] || status=FAIL
+            case $label in
+                check_*)
+                    [ -n "$totals" ] || die "$label reported no kselftest Totals record"
+                    set -- $totals
+                    t_fail=${4#fail:} t_xpass=${6#xpass:} t_skip=${7#skip:} t_error=${8#error:}
+                    want_skip=$(expected_skips "$label")
+                    if [ "$t_fail" != 0 ] || [ "$t_xpass" != 0 ] || [ "$t_error" != 0 ] || [ "$t_skip" != "$want_skip" ]; then
+                        printf '%s: unexpected totals (want skip:%s): %s\n' "$label" "$want_skip" "$totals" >&2
+                        status=FAIL
+                    fi
+                    ;;
+                probe)
+                    rg -qx 'probe: PROBE-DONE pass=14 fail=0 skip=0' "$work/guest.txt" || status=FAIL
+                    ;;
+            esac
+            totals=
+            if [ "$status" = PASS ]; then pass=$((pass + 1)); else fail=$((fail + 1)); fi
             printf '%s %s exit=%s sig=%s\n' "$status" "$label" "$exit_code" "$sig_code" \
                 | tee -a "$work/results.txt"
             ;;
     esac
 done <"$work/guest.txt"
 
+expected=$(awk '{ print $1 }' "$work/initramfs/tests.list" | sort)
+reported=$(printf '%s\n' $seen | sort)
+[ "$reported" = "$expected" ] || die "guest results ($(echo $reported)) do not match tests.list ($(echo $expected))"
+count=$(printf '%s\n' "$expected" | wc -l | tr -d ' ')
+rg -qx "GUEST-DONE tests=$count nonzero=[0-9]+" "$work/guest.txt" || die "GUEST-DONE does not report $count tests"
+
 log "guest $(rg -m1 '^init: /proc/version: ' "$work/guest.txt" | cut -c1-100 || true)"
 rg -m1 '^probe: AT_HWCAP2=' "$work/guest.txt" || true
 rg -m1 '^probe: PROBE-DONE ' "$work/guest.txt" || true
 rg '^# Totals: ' "$work/guest.txt" || true
 log "EMULATOR-ONLY: qemu-system-aarch64 TCG guest; Arm MTE is a comparator and does not qualify x86 MTT"
-log "SUMMARY tests=$((pass + fail)) pass=$pass fail=$fail"
+log "SUMMARY tests=$((pass + fail)) pass=$pass fail=$fail expected=$count"
 [ "$fail" -eq 0 ] || exit 1
