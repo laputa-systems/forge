@@ -20,6 +20,460 @@ use crate::alias::{AliasInfo, Base, Loc, loc};
 use crate::util::*;
 
 pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
+    let mut changed = run_slots(f, cx);
+    changed |= remove_dead_arg_stores(f, cx);
+    changed
+}
+
+/// Entry parameters whose pointee the ABI says is dead on return: the
+/// caller may pass a value in this memory and the callee may read and write
+/// it during the call, but it keeps no usable pointer to it afterwards. A
+/// store into that memory that nothing in the function reads or passes to a
+/// callee before the function returns is therefore dead.
+///
+/// This is what removes the trailing stores of a decoder cursor: each field
+/// read advances `index` in memory for the next read, and the final advance
+/// is never observed.
+fn remove_dead_arg_stores(f: &mut Function, cx: &PassCtx) -> bool {
+    #[derive(Clone, Copy)]
+    struct ArgCand {
+        param: Value,
+        size: u64,
+    }
+    let Some(entry) = f.entry_block() else { return false };
+    let params = f.block_params(entry).to_vec();
+    let mut cands: Vec<ArgCand> = Vec::new();
+    for (idx, p) in f.sig.params.iter().enumerate() {
+        let Some(&param) = params.get(idx) else { break };
+        // Only a by-value argument passed indirectly (`ByRef`). A
+        // `StructReturn` slot is the caller-visible return value, and a
+        // `ByVal` pointer is an ABI-provided copy we do not need here.
+        if p.purpose != ArgPurpose::ByRef {
+            continue;
+        }
+        if !f.noalias_args.contains(&(idx as u32)) || f.value_type(param) != Type::I64 {
+            continue;
+        }
+        let size = f.deref_args.iter().find(|&&(k, _)| k == idx as u32).map_or(u64::MAX, |&(_, n)| u64::from(n));
+        cands.push(ArgCand { param, size });
+    }
+    if cands.is_empty() || cands.len() > 16 {
+        return false;
+    }
+    // Fast exit: no store goes through any of these parameters.
+    let mut any_store = false;
+    for (_, i) in f.layout_insts() {
+        if let InstData::Store { addr, offset, .. } = *f.inst(i) {
+            let (base, _) = crate::alias::decompose(f, addr, i64::from(offset));
+            if let Base::Val(v) = base
+                && cands.iter().any(|c| c.param == v)
+            {
+                any_store = true;
+                break;
+            }
+        }
+    }
+    if !any_store {
+        return false;
+    }
+    // The pointer must not escape: no store of the pointer value, no return
+    // of it, and no memory access through an address we cannot decompose to
+    // a constant offset from the parameter.
+    let ana = crate::util::analyses_rpo(f);
+    let rpo: Vec<Block> = ana.rpo().to_vec();
+    let mut taint = vec![0u32; f.values.len()];
+    for (bi, c) in cands.iter().enumerate() {
+        taint[c.param.index()] |= 1 << bi;
+    }
+    let mut settled = false;
+    for _ in 0..32 {
+        let mut changed = false;
+        for &b in &rpo {
+            for &i in f.block_insts(b) {
+                let mut t = 0u32;
+                f.for_each_arg(i, |v| t |= taint[f.resolve(v).index()]);
+                // A load's result is a value read from candidate memory, not
+                // a pointer derived from it, so its taint does not propagate.
+                // A call's results can hold a pointer derived from a pointer
+                // argument only when that argument is not `nocapture` (the
+                // summary then says it cannot be returned or stored).
+                let mut escaping = t;
+                match *f.inst(i) {
+                    InstData::Load { .. } | InstData::AtomicLoad { .. } => escaping = 0,
+                    InstData::Call { callee, args } => {
+                        let sum = crate::fnattr::summary_of(cx, callee);
+                        let mut e = 0u32;
+                        for (j, &a) in f.list(args).iter().enumerate() {
+                            let at = taint[f.resolve(a).index()];
+                            if at != 0 && !sum.is_some_and(|s| s.arg_nocapture(j)) {
+                                e |= at;
+                            }
+                        }
+                        escaping = e;
+                    }
+                    InstData::CallIndirect { .. } => {} // cannot prove nocapture
+                    _ => {}
+                }
+                if escaping != 0 {
+                    for r in f.inst_results(i) {
+                        let ri = r.index();
+                        if taint[ri] | escaping != taint[ri] {
+                            taint[ri] |= escaping;
+                            changed = true;
+                        }
+                    }
+                }
+                if f.inst(i).is_terminator() {
+                    f.for_each_dest(i, |bc| {
+                        let args = f.list(bc.args);
+                        let ps = f.block_params(bc.block);
+                        for (k, &a) in args.iter().enumerate() {
+                            let Some(&p) = ps.get(k) else { break };
+                            let at = taint[f.resolve(a).index()];
+                            if at != 0 {
+                                let pi = p.index();
+                                if taint[pi] | at != taint[pi] {
+                                    taint[pi] |= at;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        if !changed {
+            settled = true;
+            break;
+        }
+    }
+    if !settled {
+        return false;
+    }
+    let mut good: Vec<ArgCand> = Vec::new();
+    'cand: for (bi, c) in cands.iter().enumerate() {
+        let bit = 1u32 << bi;
+        for &b in &rpo {
+            for &i in f.block_insts(b) {
+                match *f.inst(i) {
+                    InstData::Load { addr, offset, .. } | InstData::Store { addr, offset, .. } => {
+                        let addr = f.resolve(addr);
+                        if taint[addr.index()] & bit != 0 {
+                            let (base, _) = crate::alias::decompose(f, addr, i64::from(offset));
+                            if base != Base::Val(c.param) {
+                                continue 'cand;
+                            }
+                        }
+                        if let InstData::Store { value, .. } = *f.inst(i)
+                            && taint[f.resolve(value).index()] & bit != 0
+                        {
+                            continue 'cand;
+                        }
+                    }
+                    InstData::AtomicLoad { .. }
+                    | InstData::AtomicStore { .. }
+                    | InstData::AtomicRmw { .. }
+                    | InstData::AtomicCas { .. }
+                    | InstData::MemOp { .. } => {
+                        if f.inst_args(i).iter().any(|&a| taint[f.resolve(a).index()] & bit != 0) {
+                            continue 'cand;
+                        }
+                    }
+                    InstData::Return { args } => {
+                        if f.list(args).iter().any(|&a| taint[f.resolve(a).index()] & bit != 0) {
+                            continue 'cand;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        good.push(*c);
+    }
+    if good.is_empty() {
+        return false;
+    }
+
+    use std::collections::VecDeque;
+    /// Live byte ranges of each candidate parameter, as sorted half-open
+    /// intervals. Ranges are kept apart per argument and never overlap.
+    #[derive(Clone, PartialEq, Eq, Default)]
+    struct Live {
+        segs: SmallVec<[(u8, i64, i64); 16]>,
+    }
+    impl Live {
+        fn add(&mut self, a: u8, s: i64, e: i64) {
+            if s >= e {
+                return;
+            }
+            if self.segs.iter().any(|&(x, l, r)| x == a && l <= s && e <= r) {
+                return;
+            }
+            if self.segs.len() >= 48 {
+                self.add_full(a);
+                return;
+            }
+            self.segs.push((a, s, e));
+            self.segs.sort_unstable();
+            let mut out: SmallVec<[(u8, i64, i64); 16]> = SmallVec::new();
+            let mut i = 0;
+            while i < self.segs.len() {
+                let mut seg = self.segs[i];
+                i += 1;
+                while i < self.segs.len() && self.segs[i].0 == seg.0 && self.segs[i].1 <= seg.2 {
+                    seg.2 = seg.2.max(self.segs[i].2);
+                    i += 1;
+                }
+                out.push(seg);
+            }
+            self.segs = out;
+        }
+        fn add_full(&mut self, a: u8) {
+            if self.segs.iter().any(|&(x, l, r)| x == a && l == i64::MIN && r == i64::MAX) {
+                return;
+            }
+            self.segs.retain(|x| x.0 != a);
+            self.segs.push((a, i64::MIN, i64::MAX));
+            self.segs.sort_unstable();
+        }
+        fn kill(&mut self, a: u8, s: i64, e: i64) {
+            if s >= e {
+                return;
+            }
+            let mut out: SmallVec<[(u8, i64, i64); 16]> = SmallVec::new();
+            let mut count = 0usize;
+            let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+            for &(x, l, r) in &self.segs {
+                if x != a || r <= s || e <= l {
+                    if x == a {
+                        count += 1;
+                        lo = lo.min(l);
+                        hi = hi.max(r);
+                    }
+                    out.push((x, l, r));
+                } else {
+                    if l < s {
+                        out.push((x, l, s));
+                        count += 1;
+                        lo = lo.min(l);
+                        hi = hi.max(s);
+                    }
+                    if e < r {
+                        out.push((x, e, r));
+                        count += 1;
+                        lo = lo.min(e);
+                        hi = hi.max(r);
+                    }
+                }
+            }
+            if count > 16 {
+                out.retain(|x| x.0 != a);
+                out.push((a, lo, hi));
+            }
+            out.sort_unstable();
+            self.segs = out;
+        }
+        fn inter(&self, a: u8, s: i64, e: i64) -> bool {
+            self.segs.iter().any(|&(x, l, r)| x == a && l < e && s < r)
+        }
+    }
+    fn span(l: &Loc) -> Option<(i64, i64)> {
+        if l.size == u64::MAX {
+            return None;
+        }
+        let end = i128::from(l.off) + i128::from(l.size);
+        (end <= i128::from(i64::MAX)).then(|| (l.off, end as i64))
+    }
+    let full_loc = |c: &ArgCand| Loc { base: Base::Val(c.param), off: 0, size: c.size };
+    let alias = AliasInfo::compute_cx(f, cx);
+    let arg_index = |l: &Loc| -> Option<usize> {
+        if let Base::Val(v) = l.base {
+            good.iter().position(|c| c.param == v)
+        } else {
+            None
+        }
+    };
+    let live_step = |b: Block, mut live: Live, mut dead_out: Option<&mut Vec<Inst>>| -> Live {
+        let invoking = f.invoking_call(b);
+        for &i in f.block_insts(b).iter().rev() {
+            if Some(i) == invoking {
+                for g in 0..good.len() {
+                    live.add_full(g as u8);
+                }
+            }
+            match *f.inst(i) {
+                InstData::Load { ty, addr, offset, .. } => {
+                    let l = loc(f, addr, i64::from(offset), u64::from(ty.bytes()));
+                    if let Some(g) = arg_index(&l) {
+                        if let Some((s, e)) = span(&l) {
+                            live.add(g as u8, s, e);
+                        } else {
+                            live.add_full(g as u8);
+                        }
+                        for g2 in 0..good.len() {
+                            if g2 != g && alias.may_alias_at(b, i, &l, &full_loc(&good[g2])) {
+                                live.add_full(g2 as u8);
+                            }
+                        }
+                    } else {
+                        for g in 0..good.len() {
+                            if alias.may_alias_at(b, i, &l, &full_loc(&good[g])) {
+                                live.add_full(g as u8);
+                            }
+                        }
+                    }
+                }
+                InstData::Store { flags, value, addr, offset } => {
+                    let l = loc(f, addr, i64::from(offset), u64::from(f.value_type(value).bytes()));
+                    if let Some(g) = arg_index(&l) {
+                        if let Some((s, e)) = span(&l) {
+                            if !flags.contains(MemFlags::VOLATILE) && !live.inter(g as u8, s, e) {
+                                if let Some(d) = dead_out.as_deref_mut() {
+                                    d.push(i);
+                                }
+                            }
+                            live.kill(g as u8, s, e);
+                        } else {
+                            live.add_full(g as u8);
+                        }
+                        for g2 in 0..good.len() {
+                            if g2 != g && alias.may_alias_at(b, i, &l, &full_loc(&good[g2])) {
+                                live.add_full(g2 as u8);
+                            }
+                        }
+                    } else {
+                        for g in 0..good.len() {
+                            if alias.may_alias_at(b, i, &l, &full_loc(&good[g])) {
+                                live.add_full(g as u8);
+                            }
+                        }
+                    }
+                }
+                InstData::AtomicLoad { ty, addr, .. } => {
+                    let l = loc(f, addr, 0, u64::from(ty.bytes()));
+                    for g in 0..good.len() {
+                        if arg_index(&l) == Some(g) || alias.may_alias_at(b, i, &l, &full_loc(&good[g])) {
+                            if arg_index(&l) == Some(g)
+                                && let Some((s, e)) = span(&l)
+                            {
+                                live.add(g as u8, s, e);
+                            } else {
+                                live.add_full(g as u8);
+                            }
+                        }
+                    }
+                }
+                InstData::AtomicStore { addr, .. } => {
+                    for g in 0..good.len() {
+                        live.add_full(g as u8);
+                    }
+                    let _ = addr;
+                }
+                InstData::AtomicRmw { ty, addr, .. } | InstData::AtomicCas { ty, addr, .. } => {
+                    let l = loc(f, addr, 0, u64::from(ty.bytes()));
+                    for g in 0..good.len() {
+                        if arg_index(&l) == Some(g) || alias.may_alias_at(b, i, &l, &full_loc(&good[g])) {
+                            if arg_index(&l) == Some(g)
+                                && let Some((s, e)) = span(&l)
+                            {
+                                live.add(g as u8, s, e);
+                            } else {
+                                live.add_full(g as u8);
+                            }
+                        }
+                    }
+                }
+                InstData::MemOp { kind, args: [dst, src, len] } => {
+                    let size = memop_size(f, len);
+                    let ld = loc(f, dst, 0, size);
+                    let ls = loc(f, src, 0, size);
+                    for g in 0..good.len() {
+                        let full = full_loc(&good[g]);
+                        if alias.may_alias_at(b, i, &ld, &full)
+                            || (kind != MemOpKind::Set && alias.may_alias_at(b, i, &ls, &full))
+                        {
+                            live.add_full(g as u8);
+                        }
+                    }
+                }
+                InstData::Call { .. } | InstData::CallIndirect { .. } => {
+                    for g in 0..good.len() {
+                        let full = full_loc(&good[g]);
+                        if alias.call_may_read(f, cx, i, &full) || alias.call_may_write(f, cx, i, &full) {
+                            live.add_full(g as u8);
+                        }
+                    }
+                }
+                InstData::Fence { .. } => {
+                    for g in 0..good.len() {
+                        live.add_full(g as u8);
+                    }
+                }
+                _ => {}
+            }
+        }
+        live
+    };
+    let nb = f.blocks.len();
+    let mut preds: Vec<SmallVec<[Block; 2]>> = vec![SmallVec::new(); nb];
+    for &b in &rpo {
+        for s in f.successors(b) {
+            preds[s.index()].push(b);
+        }
+    }
+    let mut live_in: Vec<Live> = vec![Live::default(); nb];
+    let mut queue: VecDeque<Block> = rpo.iter().copied().collect();
+    let mut in_queue = BitSet::new(nb);
+    for &b in &rpo {
+        in_queue.insert(b.index());
+    }
+    let mut steps = 0usize;
+    while let Some(b) = queue.pop_front() {
+        in_queue.remove(b.index());
+        steps += 1;
+        if steps > 4 * nb * nb + 1024 {
+            return false;
+        }
+        let mut out = Live::default();
+        for s in f.successors(b) {
+            for &(a, l, r) in &live_in[s.index()].segs {
+                out.add(a, l, r);
+            }
+        }
+        let new_in = live_step(b, out, None);
+        if new_in != live_in[b.index()] {
+            live_in[b.index()] = new_in;
+            for &p in &preds[b.index()] {
+                if !in_queue.contains(p.index()) {
+                    in_queue.insert(p.index());
+                    queue.push_back(p);
+                }
+            }
+        }
+    }
+    let mut removals: Vec<(Block, Vec<Inst>)> = Vec::new();
+    for &b in &rpo {
+        let mut out = Live::default();
+        for s in f.successors(b) {
+            for &(a, l, r) in &live_in[s.index()].segs {
+                out.add(a, l, r);
+            }
+        }
+        let mut dead: Vec<Inst> = Vec::new();
+        let _ = live_step(b, out, Some(&mut dead));
+        if !dead.is_empty() {
+            removals.push((b, dead));
+        }
+    }
+    let mut changed = false;
+    for (b, dead) in removals {
+        f.blocks[b.index()].insts.retain(|i| !dead.contains(i));
+        changed = true;
+    }
+    changed
+}
+
+fn run_slots(f: &mut Function, cx: &PassCtx) -> bool {
     // Fast single-pass scan over live blocks to see which sub-passes can apply:
     // avoids 3 separate full-function walks on the 95%+ of calls that are no-ops.
     let resolved = crate::util::pipe_operands_resolved(f);

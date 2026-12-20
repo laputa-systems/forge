@@ -333,7 +333,10 @@ impl Requirement {
             "carry_store" | "merge_steps" => Self::HasLoopAndStore,
             "heap2stack" => Self::HasAllocDealloc,
             "heapfwd" => Self::HasAllocMemOp,
-            "memcpyopt" | "small_copy" => Self::HasMemOp,
+            // memcpyopt also elides by-value copies passed to read-only calls,
+            // which are plain stores, not MemOp::Copy.
+            "memcpyopt" => Self::HasStoreOrMemOp,
+            "small_copy" => Self::HasMemOp,
             "dse" => Self::HasStoreOrMemOp,
             "slice_cmp" => Self::HasMemcmp,
             "ro_args" => Self::HasRoArgs,
@@ -554,6 +557,13 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             "dce",
             "chain_resumes",
             "cfg_simplify",
+            // Branch-tail duplication and the jump-chain cleanup that
+            // follows it copy the code after a join into each arm. Forward
+            // the loads that copy left behind from the stores and values
+            // already in scope before layout, then drop the stores that are
+            // no longer observed.
+            "cse",
+            "dse",
             // Allocations that threading left alone with their free.
             "heap2stack",
             "slice_cmp",
@@ -636,6 +646,13 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             "dce",
             "chain_resumes",
             "cfg_simplify",
+            // Branch-tail duplication and the jump-chain cleanup that
+            // follows it copy the code after a join into each arm. Forward
+            // the loads that copy left behind from the stores and values
+            // already in scope before layout, then drop the stores that are
+            // no longer observed.
+            "cse",
+            "dse",
             // Allocations that threading left alone with their free.
             "heap2stack",
             "slice_cmp",
