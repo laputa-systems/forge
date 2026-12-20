@@ -29,8 +29,12 @@ use crate::util::{make1, resolve_args};
 const MAX_CONST_CLONE_ARMS: usize = 3;
 
 fn sinkable(d: &InstData, loads_ok: bool) -> bool {
+    // A non-volatile, non-trapping load has no effect on the path that does
+    // not take the branch, and moving it past the branch changes no memory
+    // observation (`loads_ok` says nothing after it writes, calls or
+    // synchronizes).
     if let InstData::Load { flags, .. } = *d {
-        return loads_ok && flags.contains(MemFlags::READONLY);
+        return loads_ok && flags.contains(MemFlags::NOTRAP) && !flags.contains(MemFlags::VOLATILE);
     }
     // Floating/vector constants and addresses are placed by `fsched` and the
     // backend; integer constants sink into dominated cold/switch arms so hot
@@ -241,7 +245,6 @@ block2:
     fn keeps_loads_that_can_trap_or_would_cross_memory_effects() {
         for (flags, effect) in [
             ("readonly", ""),
-            ("notrap", ""),
             ("readonly notrap volatile", ""),
             ("readonly notrap", "call @opaque(v2)"),
             ("readonly notrap", "store v0, v2"),
@@ -362,6 +365,51 @@ block4(res: i32):
                 let args = [Val::i32(c), Val::i32(next)];
                 check_refines(&run_outcome(&orig, id, &args, 500), &run_outcome(&m, id, &args, 500)).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn sinks_a_nonvolatile_nontrapping_load_but_keeps_volatile_and_trapping_loads() {
+        use forge_interp::{check_refines, run_outcome};
+        let src = r#"
+func @f(i64, i64) -> i64 export {
+block0(v0: i64, v1: i64):
+  v2 = load.i64 notrap v1
+  brif v0, block1, block2
+block1:
+  return v0
+block2:
+  v3 = iadd v2, v0
+  return v3
+}
+func @entry(i64) -> i64 export {
+  ss0 = slot 8 align 8
+block0(v0: i64):
+  v1 = stack_addr ss0
+  v2 = iconst.i64 42
+  store v2, v1
+  v3 = call @f(v0, v1)
+  return v3
+}
+"#;
+        let (orig, m, changed) = apply(src);
+        assert!(changed);
+        let id = m.decls.func_by_name("f").unwrap();
+        let f = m.body(id).unwrap();
+        let entry = f.entry_block().unwrap();
+        assert!(!f.block_insts(entry).iter().any(|&i| matches!(f.inst(i), InstData::Load { .. })));
+        let target = f.layout[2];
+        assert!(f.block_insts(target).iter().any(|&i| matches!(f.inst(i), InstData::Load { .. })));
+        let entry_id = m.decls.func_by_name("entry").unwrap();
+        for a in [0i64, 1, 7] {
+            let args = [Val::i64(a)];
+            check_refines(&run_outcome(&orig, entry_id, &args, 1000), &run_outcome(&m, entry_id, &args, 1000)).unwrap();
+        }
+        for kept in ["load.i64 volatile v1", "load.i64 v1"] {
+            let src = format!(
+                "func @f(i64, i64) -> i64 export {{\nblock0(v0: i64, v1: i64):\n  v2 = {kept}\n  brif v0, block1, block2\nblock1:\n  return v0\nblock2:\n  v3 = iadd v2, v0\n  return v3\n}}\n"
+            );
+            assert!(!apply(&src).2, "{kept} must stay in the entry block");
         }
     }
 

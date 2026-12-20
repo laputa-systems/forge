@@ -92,12 +92,13 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
             break;
         }
     }
+    let mut changed = false;
     if !has_copy {
-        return false;
+        return changed;
     }
     if !has_slots {
         let ana = crate::util::analyses_rpo(f);
-        let shared = AliasInfo::try_shared(f, true);
+        let shared = AliasInfo::try_shared(f, !changed);
         let owned;
         let alias: &AliasInfo = match &shared {
             Some(s) => s,
@@ -106,11 +107,11 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
                 &owned
             }
         };
-        return forward(f, cx, alias, &ana);
+        return forward(f, cx, alias, &ana) || changed;
     }
     // Call-slot (`sret`) elision and slot merging first: forwarding would turn
     // reads of the final destination into reads of the temporary and keep it alive.
-    let mut changed = has_slot_to_slot && has_sret_call && elide_call_slots(f, cx);
+    changed |= has_slot_to_slot && has_sret_call && elide_call_slots(f, cx);
     if changed {
         crate::alias::forget_shared();
     }

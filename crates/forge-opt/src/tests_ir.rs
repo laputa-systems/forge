@@ -16584,3 +16584,382 @@ block0(v0: i32):
     runs.extend(same_runs);
     check_runs(src, &m, &runs);
 }
+
+#[test]
+fn dead_stores_to_a_byref_argument_are_removed() {
+    // `ByRef` is a by-value argument passed indirectly: the callee may
+    // update it while decoding, but no read after the last update observes
+    // the final store.
+    let src = r#"
+func @decode(i64, i64 byref) -> i64 local {
+  deref_args 1 24
+  noalias_args 1
+block0(v0: i64, v1: i64):
+  v2 = load.i64 notrap v1
+  v3 = load.i64 notrap v1+8
+  v4 = iadd v2, v3
+  v5 = iconst.i64 99
+  store v5, v1+8
+  v6 = iconst.i64 77
+  store v6, v1+16
+  return v4
+}
+func @entry(i64, i64) -> i64 export {
+  ss0 = slot 24 align 8
+block0(v0: i64, v1: i64):
+  v2 = stack_addr ss0
+  store v0, v2
+  store v1, v2+8
+  v3 = iconst.i64 0
+  store v3, v2+16
+  v4 = iconst.i64 123
+  v5 = call @decode(v4, v2)
+  return v5
+}
+"#;
+    let m = attr_passes(src, &["dse"]);
+    let t = text(&m, "decode");
+    assert_eq!(count(&t, "store"), 0, "trailing stores to a dead byref arg must go:\n{t}");
+    check_runs(src, &m, &[("entry", vec![Val::i64(7), Val::i64(9)])]);
+}
+
+#[test]
+fn dead_byref_store_keeps_a_partially_overlapping_read() {
+    let src = r#"
+func @f(i64 byref) -> i64 local {
+  deref_args 0 16
+  noalias_args 0
+block0(v0: i64):
+  v1 = iconst.i64 5
+  store v1, v0
+  v2 = load.i64 notrap v0+4
+  return v2
+}
+"#;
+    let m = attr_passes(src, &["dse"]);
+    let t = text(&m, "f");
+    assert_has(&t, "store v1, v0");
+    assert_has(&t, "load.i64 notrap v0+4");
+    check_runs(src, &m, &[]);
+}
+
+#[test]
+fn dead_byref_store_keeps_store_seen_by_a_call() {
+    let src = r#"
+func @read(i64) -> i64 local {
+block0(v0: i64):
+  v1 = load.i64 notrap v0
+  return v1
+}
+func @f(i64 byref) -> i64 local {
+  deref_args 0 8
+  noalias_args 0
+block0(v0: i64):
+  v1 = iconst.i64 5
+  store v1, v0
+  v2 = call @read(v0)
+  return v2
+}
+"#;
+    let m = attr_passes(src, &["dse"]);
+    let t = text(&m, "f");
+    assert_has(&t, "store v1, v0");
+    assert_has(&t, "call @read");
+}
+
+#[test]
+fn dead_byref_store_stays_for_volatile_and_atomics() {
+    let vol = r#"
+func @f(i64 byref) -> i64 local {
+  deref_args 0 8
+  noalias_args 0
+block0(v0: i64):
+  v1 = iconst.i64 5
+  store volatile v1, v0
+  v2 = iconst.i64 0
+  return v2
+}
+"#;
+    let m = attr_passes(vol, &["dse"]);
+    assert_has(&text(&m, "f"), "store volatile v1, v0");
+    let atom = r#"
+func @f(i64 byref) -> i64 local {
+  deref_args 0 8
+  noalias_args 0
+block0(v0: i64):
+  v1 = iconst.i64 5
+  store v1, v0
+  v2 = atomic_load.i64 acquire v0
+  return v2
+}
+"#;
+    let m = attr_passes(atom, &["dse"]);
+    let t = text(&m, "f");
+    assert_has(&t, "store v1, v0");
+    assert_has(&t, "atomic_load.i64 acquire v0");
+}
+
+#[test]
+fn dead_byref_store_stays_when_its_pointer_is_returned() {
+    let src = r#"
+func @f(i64 byref) -> i64 local {
+  deref_args 0 8
+  noalias_args 0
+block0(v0: i64):
+  v1 = iconst.i64 5
+  store v1, v0
+  return v0
+}
+"#;
+    let m = attr_passes(src, &["dse"]);
+    assert_has(&text(&m, "f"), "store v1, v0");
+}
+
+#[test]
+fn dead_byref_store_stays_in_a_loop_with_a_backedge_read() {
+    let src = r#"
+func @f(i64 byref, i64) -> i64 local {
+  deref_args 0 8
+  noalias_args 0
+block0(v0: i64, v1: i64):
+  v2 = iconst.i64 0
+  jump block1(v2)
+block1(v3: i64):
+  v4 = load.i64 notrap v0
+  v5 = iadd v4, v1
+  store v5, v0
+  v6 = iadd v3, v1
+  v7 = iconst.i64 10
+  v8 = icmp ult v6, v7
+  brif v8, block1(v6), block2
+block2:
+  v9 = load.i64 notrap v0
+  return v9
+}
+"#;
+    let m = attr_passes(src, &["dse"]);
+    let t = text(&m, "f");
+    assert_has(&t, "store v5, v0");
+}
+
+#[test]
+fn struct_return_stores_are_not_dead_on_return() {
+    let src = r#"
+func @f(i64 sret, i64) -> i64 local {
+  deref_args 0 16
+  noalias_args 0
+block0(v0: i64, v1: i64):
+  store v1, v0
+  store v1, v0+8
+  v2 = iconst.i64 0
+  return v2
+}
+"#;
+    let m = attr_passes(src, &["dse"]);
+    let t = text(&m, "f");
+    assert_eq!(count(&t, "store"), 2, "sret bytes are the return value:\n{t}");
+}
+
+#[test]
+fn readonly_call_copy_keeps_partial_fill_and_rejects_a_write_between() {
+    let partial = r#"
+func @leaf(i64) -> i64 local noinline {
+block0(v0: i64):
+  v1 = load.i64 notrap v0
+  v2 = load.i64 notrap v0+8
+  v3 = iadd v1, v2
+  return v3
+}
+func @caller(i64) -> i64 export {
+  ss0 = slot 16 align 8
+block0(v0: i64):
+  v1 = stack_addr ss0
+  v2 = load.i64 notrap v0
+  store v2, v1
+  v3 = call @leaf(v1)
+  return v3
+}
+"#;
+    let m = attr_passes(partial, &["memcpyopt", "dce"]);
+    let t = text(&m, "caller");
+    assert!(t.contains("store v2, v1"), "partial slot must stay a copy:\n{t}");
+    assert!(t.contains("call @leaf(v1)"), "partial slot must stay a copy:\n{t}");
+    let changed = r#"
+func @leaf(i64) -> i64 local noinline {
+block0(v0: i64):
+  v1 = load.i64 notrap v0
+  v2 = load.i64 notrap v0+8
+  v3 = iadd v1, v2
+  return v3
+}
+func @caller(i64) -> i64 export {
+  ss0 = slot 16 align 8
+block0(v0: i64):
+  v1 = stack_addr ss0
+  v2 = load.i64 notrap v0
+  store v2, v1
+  v3 = iconst.i64 99
+  store v3, v1+8
+  v4 = load.i64 notrap v0+8
+  store v4, v1+8
+  v5 = call @leaf(v1)
+  return v5
+}
+"#;
+    let m = attr_passes(changed, &["memcpyopt", "dce"]);
+    let t = text(&m, "caller");
+    assert!(t.contains("store v2, v1"), "non-read source fill must stay a copy:\n{t}");
+    assert!(t.contains("store v4, v1+8"), "non-read source fill must stay a copy:\n{t}");
+    assert!(t.contains("call @leaf(v1)"), "non-read source fill must stay a copy:\n{t}");
+}
+
+#[test]
+fn dead_byref_store_stays_for_a_dynamic_pointer_offset() {
+    let src = r#"
+func @f(i64 byref, i64) -> i64 local {
+  deref_args 0 16
+  noalias_args 0
+block0(v0: i64, v1: i64):
+  v2 = iadd v0, v1
+  v3 = iconst.i64 5
+  store v3, v2
+  v4 = load.i64 notrap v0
+  return v4
+}
+"#;
+    let m = attr_passes(src, &["dse"]);
+    let t = text(&m, "f");
+    assert_has(&t, "store v3, v2");
+}
+
+#[test]
+fn readonly_call_copy_respects_volatile_fills_and_writer_callees() {
+    let vol = r#"
+func @leaf(i64) -> i64 local noinline {
+block0(v0: i64):
+  v1 = load.i64 notrap v0
+  v2 = load.i64 notrap v0+8
+  v3 = iadd v1, v2
+  return v3
+}
+func @caller(i64) -> i64 export {
+  ss0 = slot 16 align 8
+block0(v0: i64):
+  v1 = stack_addr ss0
+  v2 = load.i64 notrap v0
+  store volatile v2, v1
+  v3 = load.i64 notrap v0+8
+  store v3, v1+8
+  v4 = call @leaf(v1)
+  return v4
+}
+"#;
+    let m = attr_passes(vol, &["memcpyopt", "dce"]);
+    let t = text(&m, "caller");
+    assert!(t.contains("store volatile"), "volatile fill must stay:\n{t}");
+    assert!(t.contains("store v3, v1+8"), "volatile fill must stay:\n{t}");
+    assert!(t.contains("call @leaf(v1)"), "volatile copy must not be elided:\n{t}");
+    let writer = r#"
+func @leaf(i64) -> i64 local noinline {
+block0(v0: i64):
+  v1 = load.i64 notrap v0
+  v2 = iconst.i64 0
+  store v2, v0+8
+  return v1
+}
+func @caller(i64) -> i64 export {
+  ss0 = slot 16 align 8
+block0(v0: i64):
+  v1 = stack_addr ss0
+  v2 = load.i64 notrap v0
+  store v2, v1
+  v3 = load.i64 notrap v0+8
+  store v3, v1+8
+  v4 = call @leaf(v1)
+  return v4
+}
+"#;
+    let m = attr_passes(writer, &["memcpyopt", "dce"]);
+    let t = text(&m, "caller");
+    assert!(t.contains("store v2, v1"), "caller must keep a mutable callee's copy:\n{t}");
+    assert!(t.contains("call @leaf(v1)"), "caller must keep a mutable callee's copy:\n{t}");
+}
+
+#[test]
+fn readonly_call_copy_stays_for_an_unknown_import() {
+    let src = r#"
+decl @opaque(i64) -> i64 import
+func @caller(i64) -> i64 export {
+  ss0 = slot 16 align 8
+block0(v0: i64):
+  v1 = stack_addr ss0
+  v2 = load.i64 notrap v0
+  store v2, v1
+  v3 = load.i64 notrap v0+8
+  store v3, v1+8
+  v4 = call @opaque(v1)
+  return v4
+}
+"#;
+    let m = attr_passes(src, &["memcpyopt", "dce"]);
+    let t = text(&m, "caller");
+    assert!(t.contains("store v2, v1"), "unknown callee must keep the copy:\n{t}");
+    assert!(t.contains("call @opaque(v1)"), "unknown callee must receive the slot:\n{t}");
+}
+
+#[test]
+fn readonly_call_copy_stays_for_an_indirect_call() {
+    let src = r#"
+func @caller(i64, i64) -> i64 export {
+  sig0 = (i64) -> i64
+  ss0 = slot 16 align 8
+block0(v0: i64, v1: i64):
+  v2 = stack_addr ss0
+  v3 = load.i64 notrap v0
+  store v3, v2
+  v4 = load.i64 notrap v0+8
+  store v4, v2+8
+  v5 = call_indirect sig0, v1(v2)
+  return v5
+}
+"#;
+    let m = attr_passes(src, &["memcpyopt", "dce"]);
+    let t = text(&m, "caller");
+    assert!(t.contains("store v3, v2"), "indirect call must keep the copy:\n{t}");
+    assert!(t.contains("call_indirect sig0, v1(v2)"), "indirect call must receive the slot:\n{t}");
+}
+
+#[test]
+fn readonly_call_copy_stays_for_a_recursive_callee() {
+    let src = r#"
+func @rec(i64, i64) -> i64 local noinline {
+block0(v0: i64, v1: i64):
+  v2 = load.i64 notrap v0
+  v3 = iconst.i64 99
+  store v3, v1
+  brif v1, block1, block2
+block1:
+  v4 = iconst.i64 1
+  v5 = isub v1, v4
+  v6 = call @rec(v0, v5)
+  return v6
+block2:
+  return v2
+}
+func @caller(i64, i64) -> i64 export {
+  ss0 = slot 16 align 8
+block0(v0: i64, v1: i64):
+  v2 = stack_addr ss0
+  v3 = load.i64 notrap v0
+  store v3, v2
+  v4 = load.i64 notrap v0+8
+  store v4, v2+8
+  v5 = call @rec(v2, v1)
+  return v5
+}
+"#;
+    let m = attr_passes(src, &["memcpyopt", "dce"]);
+    let t = text(&m, "caller");
+    assert!(t.contains("store v3, v2"), "recursive callee must keep the copy:\n{t}");
+    assert!(t.contains("call @rec(v2, v1)"), "recursive callee must receive the slot:\n{t}");
+}

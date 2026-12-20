@@ -554,6 +554,13 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             "dce",
             "chain_resumes",
             "cfg_simplify",
+            // Branch-tail duplication and the jump-chain cleanup that
+            // follows it copy the code after a join into each arm. Forward
+            // the loads that copy left behind from the stores and values
+            // already in scope before layout, then drop the stores that are
+            // no longer observed.
+            "cse",
+            "dse",
             // Allocations that threading left alone with their free.
             "heap2stack",
             "slice_cmp",
@@ -636,6 +643,13 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             "dce",
             "chain_resumes",
             "cfg_simplify",
+            // Branch-tail duplication and the jump-chain cleanup that
+            // follows it copy the code after a join into each arm. Forward
+            // the loads that copy left behind from the stores and values
+            // already in scope before layout, then drop the stores that are
+            // no longer observed.
+            "cse",
+            "dse",
             // Allocations that threading left alone with their free.
             "heap2stack",
             "slice_cmp",
@@ -1576,3 +1590,6 @@ mod tests_unwind;
 
 #[cfg(test)]
 mod tests_devirt;
+
+#[cfg(test)]
+mod review_counterexamples;
