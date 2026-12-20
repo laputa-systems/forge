@@ -173,3 +173,13 @@ At activation, produce the locked manifest, R0 report, existing-source/optimizat
 First checkpoint: R0 + R1 minimal vertical slice, a pure integer and exact memory operation, native x86 comparison, cost-model calibration sketch, one synthetic Crabc identity negative test, and explicit GO/NARROW/STOP. Then R2/R3/R4 as bounded experiments; authorize no open-ended swarm or release. Do not declare success based on a plan, a compile, an IR dump, or a cross-built ELF.
 
 Long-term option only after evidence: a stable semantic operation vocabulary shared by Forge and Crabc, independently verifiable lowering recipes and an offline feedback loop from fleet profiles. Add new operations because they preserve useful semantics, not because a particular application has a fashionable pattern. Keep the physical architecture abstract, preserve native deployment, and prefer the smallest architecture that actually wins.
+
+## Hardware-backed memory tagging (MTT / MTE)
+
+Independent follow-up hypothesis, owner requested 2026-12-19: see
+[the bounded memory-tagging research brief](research/meta-isa-memory-tagging.md).
+MT0–MT4 are parked pending the availability of verified specifications and an
+executable target; do not reopen R2/R3 or exact-copy contracts on this basis.
+Existing R0–R5 evidence, thresholds, and production approval boundaries remain
+unchanged. A conventional target feature and runtime/OS integration is a valid
+result; no separate MetaISA architecture is required.

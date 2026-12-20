@@ -159,3 +159,13 @@ support, introduce production solver dependencies or consume critical-path
 capacity without owner activation. Existing Forge qualification, CI budgets,
 release gates and Crabc promotion rules remain unchanged. Production adoption
 requires a separate owner decision and existing qualification evidence.
+
+### Hardware-backed memory tagging (MTT / MTE)
+
+Owner requested 2026-12-19; **parked, manual activation**. See the
+[research brief and pinned source register](research/meta-isa-memory-tagging.md).
+Forge leads a small compiler/Crabc/Asterinas co-design investigation once a
+conforming executable target and a real consumer are identified. This is an
+independent hardening hypothesis, not a reopening of R1/R4's rejected ideas or
+an authorization to build an additional IR. Preserve the critical path, existing
+runtime defaults and all qualification gates.
