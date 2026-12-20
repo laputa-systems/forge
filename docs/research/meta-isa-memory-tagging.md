@@ -1,6 +1,6 @@
 # Hardware-backed memory tagging research (MTT / MTE)
 
-**Status:** MT0-MT2 active 2026-12-20; MT3-MT4 parked. Independent of the current MetaISA optimization experiments, Crabc promotion, and Asterinas qualification. No new IR, allocator rewrite, ISA implementation, or production hardening default is authorized by this entry.
+**Status:** MT0–MT2 ran 2026-12-20 with verdict NARROW (emulator-only Arm MTE comparator; no x86 MTT target exists); MT3–MT4 parked. Independent of the current MetaISA optimization experiments, Crabc promotion, and Asterinas qualification. No new IR, allocator rewrite, ISA implementation, or production hardening default is authorized by this entry.
 
 ## Primary-source register
 
