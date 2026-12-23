@@ -47,6 +47,13 @@ no rule names. A push to `main` is filtered only when its first parent is the ev
 that commit's push run of CI passed, so a filtered push cannot turn a red `main` green; any other push runs
 everything. Dispatching a release for a head commit whose run was filtered fails the gate for want of archives.
 
+A push whose exact tree already passed in its pull request skips the `unit`, `lint`, `backend-scripts` and
+`backend-lto` jobs (Buildlib's `ci-reuse` action). `CI result` names the run it relies on and checks that run's
+receipts for those jobs beside its own. The other jobs run again, because `smoke` resolves unlocked crates and
+takes the artifacts of `backend-cli` and `backend-1109`, `musl-host` uses an unpinned image and packages, and the
+release takes the push run's archives. A merge that is not a merge commit, a base that moved after the pull request
+run, or a record older than 3 days runs everything.
+
 CI's `CI result` job is the one to require: it fails on any failed or cancelled job of the checks, on a
 skipped one unless the filter skipped them, and, when they ran, unless the receipts of both Linux targets
 hold every check of `scripts/ci/checks.txt` exactly once. A new check goes into that file and runs through `scripts/ci/check.sh`. The `archive`

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Prove ci.yml's wiring: the result job waits for every other job but the archives, always runs and reports its
-# needs, and each job gates on the path filter. The filter and the aggregator are buildlib's ci-filter action,
-# which its own tests prove.
+# needs, each job gates on the path filter, and a push that relies on a pull request run skips only jobs that run
+# must have passed. The filter, the aggregator and the lookup are buildlib's ci-filter and ci-reuse actions, which
+# its own tests prove.
 set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -35,6 +36,34 @@ for job in $jobs; do
   case $job in changes | scripts | result) continue ;; esac
   block "$job" | grep -Fq "needs.changes.outputs.code == 'true'" || fail "$job does not gate on the filter"
 done
+# The jobs a reused run skips, the skips the result job then allows, the receipts it takes from that run and the
+# jobs the lookup requires are one set.
+reused_jobs=''
+want_required='CI result'
+for job in $jobs; do
+  job_block=$(block "$job")
+  printf '%s\n' "$job_block" | grep -Fq "needs.changes.outputs.reused == ''" || continue
+  reused_jobs="$reused_jobs $job"
+  name=$(printf '%s\n' "$job_block" | sed -n 's/^    name: \(.*\) (${{ matrix\.target }})$/\1/p')
+  targets=$(printf '%s\n' "$job_block" | sed -n 's/^            target: //p')
+  for target in $targets; do
+    want_required=$(printf '%s\n%s (%s)' "$want_required" "$name" "$target")
+  done
+done
+reused_jobs=${reused_jobs# }
+[ -n "$reused_jobs" ] || fail 'no job is skipped when a pull request run passed the tree'
+allowed=$(printf '%s\n' "$result_block" | sed -n "s/.*needs\.changes\.outputs\.reused != '' && '\([^']*\)'.*/\1/p")
+[ "$allowed" = "$reused_jobs" ] || fail "a reused run skips: $reused_jobs, but the result job allows: $allowed"
+receipts=$(printf '%s\n' "$result_block" | sed -n 's/^ *pattern: receipt-{\(.*\)}-\*$/\1/p' | tr ',' ' ')
+[ "$receipts" = "$reused_jobs" ] || fail "a reused run skips: $reused_jobs, but the result job takes the receipts of: $receipts"
+changes_block=$(block changes)
+required=$(printf '%s\n' "$changes_block" | awk '/^          require: \|$/ { on = 1; next } on && !/^            / { exit } on { sub(/^ */, ""); print }' | sort)
+want_required=$(printf '%s\n' "$want_required" | sort)
+if [ "$required" != "$want_required" ]; then
+  required_line=$(oneline "$required")
+  want_line=$(oneline "$want_required")
+  fail "the lookup requires: $required_line, but a reused run stands for: $want_line"
+fi
 # No trigger carries a path filter: a workflow a filter skips reports no check at all.
 if grep -Eq '^[[:space:]]+paths(-ignore)?:' "$ci_yml"; then fail 'ci.yml filters its triggers by path'; fi
 

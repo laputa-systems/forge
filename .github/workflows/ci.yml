@@ -44,6 +44,7 @@ jobs:
       actions: read
     outputs:
       code: ${{ fromJSON(steps.paths.outputs.groups).code }}
+      reused: ${{ steps.reuse.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,20 +57,50 @@ jobs:
         with:
           mode: changes
           table: scripts/ci/changed-paths.txt
+      # A push skips unit, lint, backend-scripts and backend-lto when a pull request run passed
+      # this tree. The other jobs run again: smoke resolves unlocked crates and needs what
+      # backend-cli and backend-1109 build, musl-host uses a floating image, and the release takes
+      # the archives of the push run.
+      - name: Find a passing pull request run of this tree
+        id: reuse
+        uses: laputa-systems/buildlib/ci-reuse@d0fc7919c1f96d7ea3af091642867b09c5f67429 # feat/ci-reuse
+        with:
+          workflow: .github/workflows/ci.yml
+          prefix: test-tree
+          require: |
+            unit (x86_64-unknown-linux-gnu)
+            unit (aarch64-unknown-linux-gnu)
+            clippy and freestanding opt-in (x86_64-unknown-linux-gnu)
+            clippy and freestanding opt-in (aarch64-unknown-linux-gnu)
+            backend scripts (x86_64-unknown-linux-gnu)
+            backend scripts (aarch64-unknown-linux-gnu)
+            backend LTO (x86_64-unknown-linux-gnu)
+            backend LTO (aarch64-unknown-linux-gnu)
+            CI result
+      # Kept for less time than the receipts a reuse reads.
+      - name: Record the tree this pull request run tests
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-tree-${{ steps.reuse.outputs.tree }}
+          path: scripts/ci/changed-paths.txt
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
 
   # cargo test --workspace stays one invocation: the tests find the backend next to the
   # workspace build, and a test run per package would skip them without saying so.
   unit:
     name: unit (${{ matrix.target }})
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.reused == '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
@@ -89,14 +120,14 @@ jobs:
   lint:
     name: clippy and freestanding opt-in (${{ matrix.target }})
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.reused == '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             target: x86_64-unknown-linux-gnu
             arch: x86_64
           - os: ubuntu-24.04-arm
@@ -126,14 +157,14 @@ jobs:
   backend-scripts:
     name: backend scripts (${{ matrix.target }})
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.reused == '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             target: x86_64-unknown-linux-gnu
             arch: x86_64
           - os: ubuntu-24.04-arm
@@ -172,14 +203,14 @@ jobs:
   backend-lto:
     name: backend LTO (${{ matrix.target }})
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.reused == '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
@@ -461,18 +492,36 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The filter skips the jobs it gates when the change cannot affect them; with it on, a skip is a
-      # pass, with it off or failed, a skip is as bad as a failure.
+      # pass, with it off or failed, a skip is as bad as a failure. A reused run allows only the skips
+      # it stands for.
       - name: Every job succeeded
         uses: laputa-systems/buildlib/ci-filter@ae5fd61a0425ddd345f3145f86882a5a5496db67 # release-ae5fd61a0425ddd345f3145f86882a5a5496db67
         with:
           mode: aggregate
           needs: ${{ toJSON(needs) }}
-          skippable: ${{ needs.changes.outputs.code == 'false' && '*' || '' }}
+          skippable: ${{ needs.changes.outputs.code == 'false' && '*' || needs.changes.outputs.reused != '' && 'unit lint backend-scripts backend-lto' || '' }}
+      - name: Name the run the skipped jobs rely on
+        if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.reused != '' }}
+        env:
+          RUN: ${{ needs.changes.outputs.reused }}
+        run: echo "::notice::unit, lint, backend-scripts and backend-lto were skipped - pull request run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN passed them on this tree"
+      - name: Take the skipped jobs' receipts from that run
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.changes.outputs.reused != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ needs.changes.outputs.reused }}
+          github-token: ${{ github.token }}
+          pattern: receipt-{unit,lint,backend-scripts,backend-lto}-*
+          path: receipts
+          merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
         with:
