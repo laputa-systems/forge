@@ -2,6 +2,7 @@
 
 Status: authorized research; not started. Owner direction: 2026-12-18.
 Campaign: `rust-stack-research`. Activation: explicit owner dispatch. Owner: Forge.
+Lane C (build graph) started on 2026-12-23 in [Freight](https://github.com/laputa-systems/freight/blob/main/docs/roadmap.md), which owns it now. The other lanes are not started.
 This is separate from [forge-critical-path](roadmap.md), not a prerequisite for it.
 Read [charter.md](charter.md), [architecture.md](architecture.md), AGENTS.md and the
 [Fleet Creed](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md).
