@@ -52,7 +52,7 @@ A push whose exact tree already passed in its pull request skips the `unit`, `li
 receipts for those jobs beside its own. The other jobs run again, because `smoke` resolves unlocked crates and
 takes the artifacts of `backend-cli` and `backend-1109`, `musl-host` uses an unpinned image and packages, and the
 release takes the push run's archives. A merge that is not a merge commit, a base that moved after the pull request
-run, or a record older than 3 days runs everything.
+run, or a record older than a day runs everything.
 
 CI's `CI result` job is the one to require: it fails on any failed or cancelled job of the checks, on a
 skipped one unless the filter skipped them, and, when they ran, unless the receipts of both Linux targets

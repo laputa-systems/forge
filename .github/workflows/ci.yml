@@ -85,7 +85,7 @@ jobs:
           name: test-tree-${{ steps.reuse.outputs.tree }}
           path: scripts/ci/changed-paths.txt
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 1
           overwrite: true
 
   # cargo test --workspace stays one invocation: the tests find the backend next to the
