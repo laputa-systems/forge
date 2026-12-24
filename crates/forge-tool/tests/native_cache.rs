@@ -47,6 +47,8 @@ impl Fixture {
         } else {
             ""
         };
+        // Some assemblers compress debug sections by default, which hides the
+        // paths the tests look for. Mach-O has no such sections.
         fs::write(
             &counter,
             format!(
@@ -61,15 +63,20 @@ impl Fixture {
                  FILE *a = fopen(\"{}\", \"a\");\n\
                  for (int i = 1; i < argc; i++) {{ fprintf(a, \"%s%s\", i > 1 ? \" \" : \"\", argv[i]); }}\n\
                  fprintf(a, \"\\n\"); fclose(a);\n\
+                 char *args[argc + 2]; memcpy(args, argv, argc * sizeof *argv); args[argc] = args[argc + 1] = NULL;\n\
+                 args[0] = (char *)real;\n\
+                 #ifdef __linux__\n\
+                 args[argc] = getenv(\"FORGE_TEST_GZ\"); if (!args[argc]) args[argc] = \"-gz=none\";\n\
+                 #endif\n\
                  const char *hook = getenv(\"FORGE_TEST_AFTER_COMPILE\");\n\
                  if (hook && !strcmp(kind, \"compile\")) {{\n\
                    pid_t p = fork();\n\
-                   if (p == 0) {{ argv[0] = (char *)real; execv(argv[0], argv); _exit(127); }}\n\
+                   if (p == 0) {{ execv(real, args); _exit(127); }}\n\
                    int st = 0; waitpid(p, &st, 0);\n\
                    int rc = system(hook); (void)rc;\n\
                    return WIFEXITED(st) ? WEXITSTATUS(st) : 1;\n\
                  }}\n\
-                 argv[0] = (char *)real; execv(argv[0], argv); return 127; }}\n",
+                 execv(real, args); return 127; }}\n",
                 dir.join("runs").display(),
                 dir.join("argvs").display(),
             ),
@@ -116,6 +123,7 @@ impl Fixture {
             .env_remove("C_INCLUDE_PATH")
             .env_remove("CPLUS_INCLUDE_PATH")
             .env_remove("FORGE_TEST_AFTER_COMPILE")
+            .env_remove("FORGE_TEST_GZ")
             .envs(envs.iter().copied())
             .output()
             .unwrap()
@@ -306,6 +314,33 @@ fn compiler_without_file_prefix_map_falls_back_without_leaking_paths() {
     build("one", "-g0");
     build("two", "-g0");
     assert_eq!(f.compilations(), 3);
+}
+
+// Mach-O objects have no compressed sections.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_path_in_a_compressed_debug_section_keeps_an_object_in_its_worktree() {
+    let f = Fixture::new("compressed-debug");
+    f.write("a.c", "#include \"gen.h\"\n");
+    let build = |worktree: &str| {
+        let out = f.out(worktree);
+        fs::write(out.join("gen.h"), "int twice(int x) { int y = x * 2; return y; }\n").unwrap();
+        let object = out.join("a.o");
+        let include = format!("-I{}", out.display());
+        // With a mapping of the caller's, forge adds none for the target directory.
+        let args = ["-g", "-fdebug-prefix-map=/nowhere=/else", &include, "-c", "a.c", "-o", object.to_str().unwrap()];
+        let res = f.cc(&args, &[("OUT_DIR", &out), ("FORGE_TEST_GZ", Path::new("-gz=zlib"))]);
+        assert!(res.status.success(), "{}", String::from_utf8_lossy(&res.stderr));
+        fs::read(object).unwrap()
+    };
+    let one = build("one");
+    let needle = f.dir.join("one");
+    let needle = needle.to_str().unwrap().as_bytes();
+    assert!(!one.windows(needle.len()).any(|w| w == needle), "not compressed");
+    build("two");
+    assert_eq!(f.compilations(), 2, "the second worktree got the object of the first");
+    build("two");
+    assert_eq!(f.compilations(), 2);
 }
 
 #[test]
