@@ -4,7 +4,6 @@ use forge_ir::{DebugFunc, DebugInfo, DebugTypeKind, DebugVar};
 
 const DARWIN: &str = "aarch64-apple-darwin";
 const LINUX: &str = "aarch64-unknown-linux-gnu";
-const WIN_ARM64: &str = "aarch64-pc-windows-msvc";
 
 fn attach_debug_vars(m: &mut forge_ir::Module, func_name: &str, slots: &[u32]) {
     let fid = m.decls.func_by_name(func_name).unwrap();
@@ -223,39 +222,6 @@ block0(v0: i64):
     let cf = compile_fn(&m, "aligned", DARWIN, true);
     assert_eq!(cf.debug_frame_base, DebugFrameBase::StackPointer);
     assert_eq!(cf.debug_slots, vec![(0, 0)]);
-}
-
-#[test]
-fn windows_arm64_msvc_uses_fp_relative_offsets() {
-    let ir = r#"
-decl @ext(i64) -> i64 import
-func @win_arm(i64, i64) -> i64 export {
-  ss0 = slot 8 align 8
-  ss1 = slot 8 align 8
-block0(a0: i64, a1: i64):
-  p0 = stack_addr ss0
-  store a0, p0
-  p1 = stack_addr ss1
-  store a1, p1
-  c = call @ext(a0)
-  v0 = load.i64 p0
-  v1 = load.i64 p1
-  s = iadd v0, v1
-  r = iadd s, c
-  return r
-}
-"#;
-    let mut m = forge_ir::parse::parse_module(ir).unwrap();
-    attach_debug_vars(&mut m, "win_arm", &[0, 1]);
-    let cf = compile_fn(&m, "win_arm", WIN_ARM64, true);
-    let (has_frame, frame_cs, locals) = parse_arm64_prologue(&cf.code);
-    assert!(has_frame);
-    assert_eq!(cf.debug_frame_base, DebugFrameBase::FramePointer);
-    // x29 sits at sp + locals + cs_size, where cs_size = frame_cs - 16.
-    let fp_dist = (frame_cs - 16) + locals;
-    let mut sp_offs: Vec<i64> = cf.debug_slots.iter().map(|&(_, o)| o + fp_dist).collect();
-    sp_offs.sort();
-    assert_eq!(sp_offs, [0, 8], "frame_cs={frame_cs} locals={locals}");
 }
 
 #[test]

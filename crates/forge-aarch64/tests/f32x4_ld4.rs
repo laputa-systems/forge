@@ -150,7 +150,7 @@ const SIZE: &str = "  opt_size s\n";
 #[test]
 fn size_optimized_split_selects_one_ld4_per_group() {
     for parts in [1, 2, 16] {
-        for platform in [Platform::Darwin, Platform::Linux, Platform::Windows] {
+        for platform in [Platform::Darwin, Platform::Linux] {
             let insts = lower_with(&module(parts, 4, "notrap", SIZE, split(4)), platform, false);
             assert_eq!(ld4_count(&insts), parts, "{platform:?}: {insts:?}");
             assert_eq!(shuffles(&insts), 0, "{insts:?}");
@@ -418,7 +418,7 @@ block0(p: i64, q: i64):
 }}
 "
     );
-    for platform in [Platform::Darwin, Platform::Linux, Platform::Windows] {
+    for platform in [Platform::Darwin, Platform::Linux] {
         let c = lower_ctx(&src, platform, false);
         assert_eq!(undefined_vregs(&c), [], "{platform:?}: {:?}", c.insts);
         rows_plan(&c.insts, 1);

@@ -870,24 +870,7 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
                 .is_some_and(|(d, fid)| d.has_vars_for(fid));
             let (debug_frame_base, debug_slots) = if has_debug_vars {
                 let nir = f.slots.len().min(ec.slot_off.len());
-                if frame.ms {
-                    if !frame.needs_frame || frame.realign > 0 {
-                        let slots = ec.slot_off[..nir]
-                            .iter()
-                            .enumerate()
-                            .map(|(slot, &off)| (slot as u32, off as i64))
-                            .collect();
-                        (forge_codegen::DebugFrameBase::StackPointer, slots)
-                    } else {
-                        let fp_above_locals = frame.locals as i64 + frame.cs_size as i64;
-                        let slots = ec.slot_off[..nir]
-                            .iter()
-                            .enumerate()
-                            .map(|(slot, &off)| (slot as u32, off as i64 - fp_above_locals))
-                            .collect();
-                        (forge_codegen::DebugFrameBase::FramePointer, slots)
-                    }
-                } else if frame.realign > 0 {
+                if frame.realign > 0 {
                     let slots = ec.slot_off[..nir]
                         .iter()
                         .enumerate()

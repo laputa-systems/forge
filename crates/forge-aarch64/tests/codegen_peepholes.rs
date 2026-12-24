@@ -1,5 +1,5 @@
 //! Codegen and semantic tests for AArch64 lowering, peephole, pairing,
-//! and cold-sinking optimizations across Darwin, Linux, and Windows targets.
+//! and cold-sinking optimizations across Darwin and Linux targets.
 
 mod common;
 

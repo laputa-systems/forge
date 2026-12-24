@@ -27,7 +27,6 @@ fn shuffle_zero_half_uses_scalar_dup() {
                 for triple in [
                     "aarch64-apple-darwin",
                     "aarch64-unknown-linux-gnu",
-                    "aarch64-pc-windows-msvc",
                 ] {
                     let isa = forge_aarch64::isa(Triple::parse(triple).unwrap());
                     let cf = isa

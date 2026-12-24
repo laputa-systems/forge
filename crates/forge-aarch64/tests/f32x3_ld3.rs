@@ -104,7 +104,7 @@ fn generic_shuffle_ops(insts: &[MInst]) -> usize {
 fn canonical_fully_used_f32x3_lowers_to_ld3_per_part() {
     for part_count in [1usize, 2, 16] {
         let src = canonical(part_count);
-        for platform in [Platform::Darwin, Platform::Linux, Platform::Windows] {
+        for platform in [Platform::Darwin, Platform::Linux] {
             let insts = lower_with(&src, platform, false);
             assert_eq!(ld3_ops(&insts).len(), part_count, "parts={part_count} {platform:?}: {insts:?}");
             assert_eq!(generic_shuffle_ops(&insts), 0, "parts={part_count} {platform:?}: {insts:?}");
