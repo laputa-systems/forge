@@ -67,11 +67,6 @@ const MAX_SLOTS: usize = 1024;
 /// size, so the cap bounds the memory of a huge function with many slots; a
 /// block count alone would reject a function where the sets stay small.
 const MAX_BLOCK_WORDS: usize = 1 << 17;
-/// Words of the interference matrix (`slots * ceil(slots / 64)`), at most:
-/// about 2,880 slots. A slot count alone is not the cost: a function with a
-/// large `match` easily has several hundred slots, and keeping each in its
-/// own region made its frame tens of kilobytes where LLVM's is a few.
-const MAX_MATRIX_WORDS: usize = 1 << 17;
 
 const ORIG_UNSEEN: u32 = u32::MAX;
 const ORIG_NON_SLOT: u32 = u32::MAX - 1;
@@ -252,7 +247,6 @@ pub fn color_stack_slots(
     let slot_cap = MAX_SLOTS.min(max_words.saturating_mul(64));
     if !slot_color_enabled()
         || nslots < 2
-        || nslots * nslots.div_ceil(64) > MAX_MATRIX_WORDS
         || nslots >= ORIG_MULTI as usize
         || f.layout.is_empty()
         || slot_cap < 2
@@ -1792,9 +1786,8 @@ mod tests {
         assert_eq!(c.groups.len(), 1, "{:?}", c.group_of);
     }
 
-    /// Slots past the old 512-slot cap still share: a long chain of
-    /// short-lived slots, like the temporaries of a large `match`, needs one
-    /// region, and the matrix cap only stops what would not fit it.
+    /// A long chain of short-lived slots, like the temporaries of a large
+    /// `match`, needs one region.
     #[test]
     fn more_than_five_hundred_slots_still_share() {
         let n = 900;
@@ -1816,8 +1809,6 @@ mod tests {
 
         let c = color_stack_slots(&f, &make_decls(), None, &vec![64; n], &vec![8; n]);
         assert_eq!(c.groups.len(), 1, "{:?}", &c.group_of[..8]);
-        let too_many = (1..).find(|&k: &usize| k * k.div_ceil(64) > MAX_MATRIX_WORDS).unwrap();
-        assert!(too_many > 2800, "{too_many}");
     }
 
     /// A function without a loop settles its pointer origins in one round

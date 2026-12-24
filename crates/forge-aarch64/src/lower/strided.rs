@@ -491,7 +491,7 @@ fn match_four_fields(f: &Function, c: &mut LowerCtx, b: Block, insts: &[Inst], p
 pub(super) fn recognize(f: &Function, c: &mut LowerCtx, b: Block) -> Vec<Strided> {
     let mut plans = Vec::new();
     let insts = f.block_insts(b);
-    if c.fast || f.ptr_32 || insts.len() < 13 {
+    if c.fast || insts.len() < 13 {
         return plans;
     }
     // A part takes 12 instructions. Allow interleaving with nearby work

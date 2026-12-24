@@ -9266,8 +9266,8 @@ mod tests {
             ec.remat_def.push(2);
             ec.scratch_bool.resize(2, false);
             ec.forward.push(0);
-            let frame = layout_frame(&lc, &mut ec, &reg_env(), &f, &Default::default(), false).unwrap();
-            emit_once(&lc, &mut ec, &frame, &[], &[], false, None).unwrap();
+            let frame = layout_frame(&lc, &mut ec, &reg_env(), &f, &Default::default()).unwrap();
+            emit_once(&lc, &mut ec, &frame, &[], &[], None).unwrap();
             ec.code
         };
 
@@ -9825,7 +9825,7 @@ mod tests {
             let f = Function::new("shl_remat", forge_ir::Signature::new(&[forge_ir::Type::I64, forge_ir::Type::I64], &[forge_ir::Type::I64]));
             let decls = forge_ir::ModuleDecls::default();
             let mut ec = EmitCtx::default();
-            let compiled = finish(&mut lc, &mut ec, &env, &f, &decls, false).unwrap();
+            let compiled = finish(&mut lc, &mut ec, &env, &f, &decls).unwrap();
             assert!(
                 ec.ra_out.edits.iter().any(|e| matches!(e.from, Loc::RematBase(v, _) if v == scaled.as_vreg().unwrap().0)),
                 "expected a Loc::RematBase edit of the shift: {:?}",

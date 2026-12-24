@@ -144,7 +144,7 @@ impl<'a> Lower<'a> {
             }
             InstData::StackAddr { slot, offset } => {
                 let rd = self.vreg(f.first_result(inst));
-                self.emit(MInst::StackAddr { rd, slot: slot.0, off: offset });
+                self.stack_addr(rd, slot, offset);
             }
             InstData::SymbolAddr { sym, offset } => {
                 let rd = self.vreg(f.first_result(inst));

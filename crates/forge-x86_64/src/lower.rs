@@ -2009,7 +2009,7 @@ impl<'a> Lower<'a> {
         if let Some(&InstData::StackAddr { slot, offset }) = self.f.value_inst_data(v) {
             self.consume(v);
             let r = self.new_int();
-            self.emit(MInst::StackAddr { rd: r, slot: slot.0, off: offset });
+            self.stack_addr(r, slot, offset);
             return r;
         }
         if let Some(wide) = self.low_half_source(v) {

@@ -878,8 +878,7 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
                         .collect();
                     (forge_codegen::DebugFrameBase::StackPointer, slots)
                 } else if frame.needs_frame {
-                    let cfa_above_locals =
-                        frame.locals as i64 + frame.cs_size as i64 + 16 + frame.varargs_home as i64;
+                    let cfa_above_locals = frame.locals as i64 + frame.cs_size as i64 + 16;
                     let slots = ec.slot_off[..nir]
                         .iter()
                         .enumerate()

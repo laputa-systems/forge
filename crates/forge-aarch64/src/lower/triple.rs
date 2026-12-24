@@ -15,7 +15,7 @@ pub(super) struct Triple {
 /// their composition byte by byte without recursively walking a shuffle DAG.
 pub(super) fn recognize(f: &Function, c: &mut LowerCtx, b: Block) -> Option<Triple> {
     let insts = f.block_insts(b);
-    if c.fast || f.ptr_32 || insts.len() < 13 || !insts.iter().any(|&i| matches!(f.inst(i), InstData::Shuffle { .. })) {
+    if c.fast || insts.len() < 13 || !insts.iter().any(|&i| matches!(f.inst(i), InstData::Shuffle { .. })) {
         return None;
     }
     let mut mem = [Inst::INVALID; 6];

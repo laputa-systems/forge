@@ -48,7 +48,7 @@
 //! `FORGE_X86_NO_EDGE_HOIST=1` turns it off, `FORGE_X86_NO_EDGE_DEDUP=1`
 //! the dropping alone.
 
-use forge_codegen::{Edit, Loc, OperandKind, PReg, PRegSet, RegClass, RegEnv};
+use forge_codegen::{Edit, Loc, OperandKind, PReg, RegClass, RegEnv};
 
 use super::NONE;
 use crate::inst::*;
@@ -537,7 +537,7 @@ fn drop_repeated_moves(lc: &LowerCtx, edits: &[Edit], removed: &mut [bool], hois
 mod tests {
     use super::*;
     use crate::lower::MBlock;
-    use forge_codegen::Reg;
+    use forge_codegen::{PRegSet, Reg};
 
     fn r(p: PReg) -> Reg {
         Reg::preg(p)
