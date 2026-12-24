@@ -4931,52 +4931,25 @@ pub(crate) fn contains(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && memchr::memmem::find(hay, needle).is_some()
 }
 
-/// Can a path component go on with `byte`? (Bytes from 0x80 on may belong to
-/// a UTF-8 name.) Any other byte, NUL and escapes included, ends a path.
-fn is_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+' | b'~' | b'@' | b'%') || byte >= 0x80
-}
-
-/// Can an absolute path start right after `before`? Not in the middle of a
-/// longer path (`/home/u` + `/work`, or `src` + `/work`). A `\n` escape or the
-/// end of a color (`\u001b[0m`) in JSON ends a path like any other byte, and
-/// so does an option the path is joined to (`-L/work/target`).
-fn path_starts_after(before: &[u8]) -> bool {
-    let Some((&last, rest)) = before.split_last() else { return true };
-    if !is_name_byte(last) {
-        return true;
-    }
-    let word = before.len() - before.iter().rev().take_while(|b| is_name_byte(**b)).count();
-    if before[word] == b'-' {
-        return true;
-    }
-    match last {
-        b'n' | b'r' | b't' => rest.ends_with(b"\\"),
-        b'm' => {
-            let digits = rest.len() - rest.iter().rev().take_while(|b| b.is_ascii_digit() || **b == b';').count();
-            rest[..digits].ends_with(br"\u001b[") || rest[..digits].ends_with(b"\x1b[")
-        }
-        _ => false,
-    }
-}
-
 /// Is a path complete before `after`? Not at `/work` of `/work_list.rs`,
 /// `/workflows` or `/work.rs`; a dot that nothing follows (the end of a
-/// sentence) does not continue the name.
+/// sentence) does not continue the name. Any byte that is not ASCII ends it,
+/// because rustc's metadata ends a string with 0xC1.
 fn path_ends_before(after: &[u8]) -> bool {
+    let name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
     match after {
-        [] => true,
-        [first, ..] if is_name_byte(*first) => false,
-        [b'.', next, ..] => !is_name_byte(*next),
+        [first, ..] if name(*first) => false,
+        [b'.', next, ..] => !name(*next),
         _ => true,
     }
 }
 
-/// Does `hay` hold the absolute path `root` itself or a path below it, not a
-/// path that merely starts or ends alike (`/work` in `indexed_run/work_list.rs`,
-/// `.github/workflows` or `/home/u/work`)? When in doubt it says yes: a leak
-/// that is missed is stored for other checkouts, one that is invented is
-/// only compiled again.
+/// Does `hay` hold the path `root`, and not only a longer name that starts
+/// like it (`/work` in `indexed_run/work_list.rs` or `.github/workflows`)?
+/// When in doubt it says yes: a leak that is missed is stored for other
+/// checkouts, one that is invented is only compiled again. So nothing is
+/// asked of the byte before the root: in metadata it is a length, and can be
+/// a letter.
 pub(crate) fn contains_path(hay: &[u8], root: &[u8]) -> bool {
     if root.is_empty() {
         return false;
@@ -4985,7 +4958,7 @@ pub(crate) fn contains_path(hay: &[u8], root: &[u8]) -> bool {
     let mut from = 0;
     while let Some(found) = finder.find(&hay[from..]) {
         let at = from + found;
-        if path_starts_after(&hay[..at]) && (root.ends_with(b"/") || path_ends_before(&hay[at + root.len()..])) {
+        if root.ends_with(b"/") || path_ends_before(&hay[at + root.len()..]) {
             return true;
         }
         // Occurrences can overlap (`/a/a` in `/a/a/a`).
@@ -16170,10 +16143,6 @@ mod tests {
             b"/work-tree/src/lib.rs",
             b"/work.rs",
             b"/worker",
-            b"/work\xc3\xa9/x",
-            b"src/work/mod.rs",
-            b"/home/runner/work/xsh/xsh/src/lib.rs",
-            b"\0src/work/mod.rs\0",
             b"no path here",
         ] {
             assert_eq!(work.classify_leak(clean), None, "{}", String::from_utf8_lossy(clean));
@@ -16197,10 +16166,15 @@ mod tests {
             b"-L/work/target/debug/deps",
             b"cc -I/work/include -c x.c",
             b"-Wl,-rpath,/work/lib",
+            // Strings of rustc's metadata: a length before, 0xC1 after.
+            b"A/work/src/lib.rs\xc1",
+            b"\x05/work\xc1",
+            // A path that ends like the root cannot be told from those.
+            b"src/work/mod.rs",
+            b"/work\xc3\xa9/x",
             // A name that is not the root's does not hide the root.
             b"/work_list.rs /work/src/lib.rs",
             b"/workflows /work",
-            b"src/work/mod.rs\0/work\0",
         ] {
             assert_eq!(work.classify_leak(leaked), Some(WorkspaceLeak::Checkout), "{}", String::from_utf8_lossy(leaked));
         }
@@ -16211,7 +16185,7 @@ mod tests {
         assert_eq!(linked.classify_leak(b"/private/work_list.rs /work/x"), Some(WorkspaceLeak::Checkout));
         // A root that names a directory with its separator is whole already.
         assert!(contains_path(b"x /work/y", b"/work/"));
-        assert!(!contains_path(b"x/work/y", b"/work/"));
+        assert!(contains_path(b"x/work/y", b"/work/"));
         assert!(contains_path(b"/a/a/a", b"/a/a"));
         assert!(!contains_path(b"x/a/a_", b"/a/a"));
         assert!(!contains_path(b"anything", b""));
