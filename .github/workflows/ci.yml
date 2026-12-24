@@ -200,40 +200,14 @@ jobs:
       # depends on them are compiled again.
       - name: Run LTO end-to-end tests with the release backend
         env:
-<<<<<<< HEAD
           FORGE_BACKEND: ${{ github.workspace }}/target-plugin/release/librustc_codegen_forge.so
-        run: 'scripts/ci/check.sh lto-lib -- cargo test --locked -p rustc_codegen_forge --lib -- lto::'
-||||||| 81cc71ec
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: |
-          set -eu
-          scripts/ci/forge.sh test --release --locked -p rustc_codegen_forge --lib --target-dir target-plugin -- lto::
-          sh tests/run_forge_lto_cli.sh "${FORGE_BACKEND}"
-=======
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: |
-          set -eu
-          scripts/ci/forge.sh test --release --locked -p rustc_codegen_forge --lib --target-dir target-plugin -- lto:: source_tests::per_cgu_body_cache source_tests::whole_program_cache_verify driver::verify_mismatch
-          sh tests/run_forge_lto_cli.sh "${FORGE_BACKEND}"
->>>>>>> upstream/main
+        run: 'scripts/ci/check.sh lto-lib -- cargo test --locked -p rustc_codegen_forge --lib -- lto:: source_tests::per_cgu_body_cache source_tests::whole_program_cache_verify driver::verify_mismatch'
 
-<<<<<<< HEAD
       - name: Run the LTO command line tests with the release backend
         if: ${{ !cancelled() }}
         run: scripts/ci/check.sh lto-cli -- sh tests/run_forge_lto_cli.sh "$PLUGIN"
       - uses: ./.github/actions/receipt
         if: ${{ !cancelled() }}
-||||||| 81cc71ec
-      - name: Run the edit loop fingerprint, inline LLVM fallback and FORGE_TIME tests with the release backend
-        env:
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: scripts/ci/forge.sh test --release --locked -p forge-tool --test edit_loop_fingerprint --test inline_llvm_fallback --test forge_time --target-dir target-plugin
-=======
-      - name: Run the edit loop fingerprint, inline LLVM fallback, FORGE_TIME, incremental config invalidation, PGO, worktree seed, zero config macro caching and cache doctor tests with the release backend
-        env:
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin/release/${{ matrix.plugin }}
-        run: scripts/ci/forge.sh test --release --locked -p forge-tool --test edit_loop_fingerprint --test inline_llvm_fallback --test forge_time --test incremental_config_invalidation --test pgo_host_code --test worktree_seed --test zero_config_macro_caching --test cache_doctor --target-dir target-plugin
->>>>>>> upstream/main
 
   # Builds the backend and the CLI the smoke job needs, and runs the deferred rlib stub
   # tests with them.
@@ -362,148 +336,9 @@ jobs:
           components: rustc-dev,llvm-tools,rust-src
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-<<<<<<< HEAD
           name: backend-${{ matrix.target }}
           path: target-plugin/release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-||||||| 81cc71ec
-          version: ${{ env.CI_FORGE_VERSION }}
-          target: ${{ matrix.target }}
-          store: test-stable-${{ matrix.stable_version }}
-
-      - name: Install stable toolchain (${{ matrix.stable_version }})
-        run: rustup toolchain install "${{ matrix.stable_version }}" --profile minimal --component rustc-dev,llvm-tools,rust-src
-
-      - name: Build the stable (${{ matrix.stable_version }}) backend
-        env:
-          RUSTC_BOOTSTRAP: "1"
-        run: scripts/ci/forge.sh "+${{ matrix.stable_version }}" build --release --locked -p rustc_codegen_forge --target-dir target-plugin-stable
-
-      - name: Unit-test the stable (1.99.1) backend
-        if: matrix.stable_version == '1.99.1'
-        env:
-          RUSTC_BOOTSTRAP: "1"
-          FORGE_TOOLCHAIN: "1.99.1"
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin-stable/release/${{ matrix.plugin }}
-        run: scripts/ci/forge.sh +1.99.1 test --locked -p rustc_codegen_forge --lib --target-dir target-plugin-stable
-
-      - name: Smoke test forge build --release on stable ${{ matrix.stable_version }}
-        run: |
-          set -eu
-          scripts/ci/forge.sh build --release --locked -p forge-tool --target-dir target-plugin
-          FORGE_HOME=$(mktemp -d)
-          export FORGE_HOME
-          export FORGE_STORE="$FORGE_HOME/store"
-          trap 'rm -rf "$FORGE_HOME"' EXIT
-          target-plugin/release/forge setup \
-            --backend "target-plugin-stable/release/${{ matrix.plugin }}"
-          (cd "$FORGE_HOME" && PATH="$FORGE_HOME/bin:$PATH" "$FORGE_HOME/bin/forge" doctor)
-          (cd bench/realworld && "$FORGE_HOME/bin/forge" "+${{ matrix.stable_version }}" build --release --no-store)
-          bench/realworld/target/release/realworld >/dev/null
-
-      # `-Zthreads` on stable: only the units Forge compiles (they have
-      # RUSTC_BOOTSTRAP=1 for the backend already), never `--llvm`'s.
-      - name: Stable frontend threads (1.100.1)
-        if: matrix.stable_version == '1.100.1'
-        env:
-          FORGE_STABLE_TOOLCHAIN: "1.100.1"
-          FORGE_STABLE_BACKEND: ${{ github.workspace }}/target-plugin-stable/release/${{ matrix.plugin }}
-        run: scripts/ci/forge.sh test --release --locked -p forge-tool --test stable_frontend_threads --target-dir target-plugin
-
-      # The `core::arch` of rustc 1.99 and 1.100 builds `_mm*_mulhi_ep*16`
-      # and `_mm*_avg_ep*` from generic SIMD operations on lanes twice as
-      # wide, where the nightly's calls LLVM intrinsics (#1249).
-      - name: Test x86-64 high multiplies and unsigned averages on stable ${{ matrix.stable_version }}
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: |
-          set -eu
-          FORGE_TOOLCHAIN="${{ matrix.stable_version }}" PLUGIN="$PWD/target-plugin-stable/release/${{ matrix.plugin }}" tests/run_x86_mulhi_avg.sh
-
-      # `#[no_mangle]` and other attributes reach the backend differently in
-      # rustc 1.100, so the whole-program step needs its own stable run.
-      - name: Whole-program checks on stable 1.100.1
-        if: matrix.stable_version == '1.100.1'
-        env:
-          RUSTC_BOOTSTRAP: "1"
-          FORGE_TOOLCHAIN: "1.100.1"
-        run: tests/run_forge_lto_cli.sh "$PWD/target-plugin-stable/release/${{ matrix.plugin }}"
-
-      - uses: ./.github/actions/save-ci-forge-store
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-=======
-          version: ${{ env.CI_FORGE_VERSION }}
-          target: ${{ matrix.target }}
-          store: test-stable-${{ matrix.stable_version }}
-
-      - name: Install stable toolchain (${{ matrix.stable_version }})
-        run: rustup toolchain install "${{ matrix.stable_version }}" --profile minimal --component rustc-dev,llvm-tools,rust-src
-
-      - name: Build the stable (${{ matrix.stable_version }}) backend
-        env:
-          RUSTC_BOOTSTRAP: "1"
-        run: scripts/ci/forge.sh "+${{ matrix.stable_version }}" build --release --locked -p rustc_codegen_forge --target-dir target-plugin-stable
-
-      - name: Unit-test the stable (1.99.1) backend
-        if: matrix.stable_version == '1.99.1'
-        env:
-          RUSTC_BOOTSTRAP: "1"
-          FORGE_TOOLCHAIN: "1.99.1"
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin-stable/release/${{ matrix.plugin }}
-        run: scripts/ci/forge.sh +1.99.1 test --locked -p rustc_codegen_forge --lib --target-dir target-plugin-stable
-
-      - name: Smoke test forge build --release on stable ${{ matrix.stable_version }}
-        run: |
-          set -eu
-          scripts/ci/forge.sh build --release --locked -p forge-tool --target-dir target-plugin
-          FORGE_HOME=$(mktemp -d)
-          export FORGE_HOME
-          export FORGE_STORE="$FORGE_HOME/store"
-          trap 'rm -rf "$FORGE_HOME"' EXIT
-          target-plugin/release/forge setup \
-            --backend "target-plugin-stable/release/${{ matrix.plugin }}"
-          (cd "$FORGE_HOME" && PATH="$FORGE_HOME/bin:$PATH" "$FORGE_HOME/bin/forge" doctor)
-          (cd bench/realworld && "$FORGE_HOME/bin/forge" "+${{ matrix.stable_version }}" build --release --no-store)
-          bench/realworld/target/release/realworld >/dev/null
-
-      # rustc 1.99 links the previous incremental session into the next one
-      # and keeps both, 1.100 does not: what the doctor may remove, and what a
-      # restored session leaves to the next edit, need real builds on each.
-      - name: Incremental sessions on stable ${{ matrix.stable_version }}
-        env:
-          FORGE_TOOLCHAIN: ${{ matrix.stable_version }}
-          FORGE_BACKEND: ${{ github.workspace }}/target-plugin-stable/release/${{ matrix.plugin }}
-        run: scripts/ci/forge.sh test --release --locked -p forge-tool --test cache_doctor --test worktree_seed --target-dir target-plugin
-
-      # `-Zthreads` on stable: only the units Forge compiles (they have
-      # RUSTC_BOOTSTRAP=1 for the backend already), never `--llvm`'s.
-      - name: Stable frontend threads (1.100.1)
-        if: matrix.stable_version == '1.100.1'
-        env:
-          FORGE_STABLE_TOOLCHAIN: "1.100.1"
-          FORGE_STABLE_BACKEND: ${{ github.workspace }}/target-plugin-stable/release/${{ matrix.plugin }}
-        run: scripts/ci/forge.sh test --release --locked -p forge-tool --test stable_frontend_threads --target-dir target-plugin
-
-      # The `core::arch` of rustc 1.99 and 1.100 builds `_mm*_mulhi_ep*16`
-      # and `_mm*_avg_ep*` from generic SIMD operations on lanes twice as
-      # wide, where the nightly's calls LLVM intrinsics (#1249).
-      - name: Test x86-64 high multiplies and unsigned averages on stable ${{ matrix.stable_version }}
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: |
-          set -eu
-          FORGE_TOOLCHAIN="${{ matrix.stable_version }}" PLUGIN="$PWD/target-plugin-stable/release/${{ matrix.plugin }}" tests/run_x86_mulhi_avg.sh
-
-      # `#[no_mangle]` and other attributes reach the backend differently in
-      # rustc 1.100, so the whole-program step needs its own stable run.
-      - name: Whole-program checks on stable 1.100.1
-        if: matrix.stable_version == '1.100.1'
-        env:
-          RUSTC_BOOTSTRAP: "1"
-          FORGE_TOOLCHAIN: "1.100.1"
-        run: tests/run_forge_lto_cli.sh "$PWD/target-plugin-stable/release/${{ matrix.plugin }}"
-
-      - uses: ./.github/actions/save-ci-forge-store
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
->>>>>>> upstream/main
         with:
           name: backend-1109-${{ matrix.target }}
           path: target-plugin-1109/release

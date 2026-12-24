@@ -313,18 +313,8 @@ ones of its slots: a build that crashes or is killed releases them when its
 last compiler ends, and its directory is removed by the next build after
 that. A build stopped with `^Z` is not waited for. Only compilers are
 scheduled: build scripts, the C code they compile, rustdoc and tests are
-<<<<<<< HEAD
 bounded by cargo alone. Extra threads need macOS or Linux; elsewhere
 only the number of rustc processes is shared. Under an inherited jobserver
-||||||| 81cc71ec
-bounded by cargo alone. Extra threads need macOS, Linux or Android; elsewhere
-only the number of rustc processes is shared. Under an inherited jobserver
-=======
-bounded by cargo alone. Scheduler-issued FIFO tokens for extra threads need
-macOS, Linux or Android; on Windows only the number of rustc processes is
-shared by the scheduler, while extra threads inside rustc come from Cargo's or
-make's named-semaphore jobserver. Under an inherited jobserver
->>>>>>> upstream/main
 (`make -j`) that is the case too: rustc's threads are the ones make has tokens
 for. `FORGE_SCHEDULER=0` turns all of it off.
 
@@ -365,13 +355,9 @@ something else changes its handler mid-run, the pool stops signaling and
 returns rather than hang, and the helper reads no more after its current
 read. On macOS a `SIGUSR1` handler Forge did not install (rustc's is
 vouched for by the backend) is not used, so there is then one thread per
-rustc. On Windows, under a named-semaphore jobserver (`--jobserver-auth=<name>`
-from Cargo or GNU make), each extra thread takes a token with a non-blocking
-`WaitForSingleObject` and releases it on drop (also on panic), holding none
-between pools; no helper thread or signal is needed.
-`FORGE_NO_JOBSERVER_THREADS=1` brings back one thread per rustc under pipe and
-Windows semaphore jobservers. Under any other jobserver there is one thread per
-rustc. Everywhere
+rustc.
+`FORGE_NO_JOBSERVER_THREADS=1` brings back one thread per rustc there. Under
+any other jobserver there is one thread per rustc. Everywhere
 `FORGE_CODEGEN_THREADS=<n>` is the most threads one rustc's pools use. Reading
 the dependencies' modules ahead of a link counts as one of them. A rustc
 started without any jobserver uses every core.
@@ -476,9 +462,7 @@ LLVM's, more than the unwind tables a `panic = "abort"` std saves) and take
 about 3% more cycles (`__rdl_alloc` gets a frame, `memchr`, `fmt::write`).
 The sysroot crates are compiled at -O2: Forge's -O3 made them larger still
 (binaries +5-6%) and no faster.
-The target's `proc_macro`, which cargo builds with std, stays on LLVM there
-(its `Literal::f16_suffixed` takes an `f16`, which the Wasm backend
-does not support). The sources are remapped to
+The target's `proc_macro`, which cargo builds with std, is Forge's too. The sources are remapped to
 `/rustc/<commit>`, as in the prebuilt std: no home directory in panic
 locations, and the store shares the crates between users.
 **Whole-program mode** (Forge's fat LTO) is what `forge` does for the
@@ -889,36 +873,6 @@ replaced by placeholders in keys, dep-info and diagnostics, and the
 `OUT_DIR` of dependencies is remapped (`--remap-path-prefix`), which is what
 lets a registry crate with a build script be shared between projects.
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-On MSVC, two more things would hold the target directory. The CodeView debug
-info of an object names the object file by its full path (`S_OBJNAME`), in
-the unit's output directory: that directory is remapped too, to
-`/forge-objects`. And the linker always writes a PDB, which names every
-object and archive it read; the DLL or executable carries the PDB's
-signature and the time of the link, so it also changes from one link to the
-next, and with it the key of every crate built against a proc-macro. A build
-script or a proc-macro that cargo builds without debug info
-(`-C strip=debuginfo`, the default) is linked with `/DEBUG:NONE /Brepro`: no
-PDB, and a timestamp derived from the content, so it links to the same bytes
-in every target directory. (A proc-macro whose dependencies are built with
-debug info is not stripped by cargo, keeps its PDB and is not stored.)
-
-=======
-On MSVC, two more things would hold the target directory. The CodeView debug
-info LLVM writes names the object file by its full path (`S_OBJNAME`), in
-the unit's output directory: for a unit with debug info, that directory is
-remapped too, to `/forge-objects`. Forge leaves the name empty. And the linker always writes a PDB, which names every
-object and archive it read; the DLL or executable carries the PDB's
-signature and the time of the link, so it also changes from one link to the
-next, and with it the key of every crate built against a proc-macro. A build
-script or a proc-macro that cargo builds without debug info
-(`-C strip=debuginfo`, the default) is linked with `/DEBUG:NONE /Brepro`: no
-PDB, and a timestamp derived from the content, so it links to the same bytes
-in every target directory. (A proc-macro whose dependencies are built with
-debug info is not stripped by cargo, keeps its PDB and is not stored.)
-
->>>>>>> upstream/main
 **`check` and `clippy`.** A unit that only writes metadata is stored even
 when cargo asks for incremental compilation: with an empty `target/`, a
 second `forge check` or `forge clippy` takes the workspace crates from the
@@ -985,8 +939,7 @@ build would compile everything again). Outside CI (when no standard CI
 environment variable is set and `incr_max_size > 0`), portable zstd
 incremental session caching is ON by default for eligible workspace crates on
 nightly toolchains or when Forge's plugin already sets `RUSTC_BOOTSTRAP=1`
-(respecting `RUSTC_BOOTSTRAP=-1`; ordinary stable `--llvm` builds never enable
-`RUSTC_BOOTSTRAP=1`). In CI, both warming and pack caching stay OFF by default
+(respecting `RUSTC_BOOTSTRAP=-1`). In CI, both warming and pack caching stay OFF by default
 so CI pays zero extra compression or storage overhead. Setting
 `FORGE_STORE_INCREMENTAL=0` (or `false`, `no`, `off`) disables warming and pack
 caching everywhere; setting `FORGE_STORE_INCREMENTAL=1` (or `true`, `yes`,
@@ -997,64 +950,13 @@ wrapper leaves Cargo's incremental flag alone when `CARGO_INCREMENTAL` is set,
 when the rustflags name an incremental directory, or when a custom build or
 target directory layout cannot be resolved.
 
-<<<<<<< HEAD
-With opt-in `FORGE_STORE_INCREMENTAL=1` (off by default; also accepts `true`,
-`yes`, `on`), eligible workspace crates whose `--out-dir` is workspace-relative
-are compiled with `-Zremap-cwd-prefix=/forge-workspace` and a relative
-`--out-dir` on nightly toolchains (respecting `RUSTC_BOOTSTRAP=-1`). On a cold
-miss, `rustc` runs in an
-isolated temporary incremental directory and stores the finalized session
-separately under `v2/incr/<ab>/<k1>/<k2>` referencing blobs in `v2/blobs/`
-(leaving `v2/units/` manifests unchanged). On a store hit in another worktree,
-restore is lazy: Forge writes only a small pointer under
-`<incremental>/.forge-pending/<crate>-<extra>.ptr` and materializes the cached
-session right before `rustc` runs on the first warm edit of that crate (never
-clobbering an existing local finalized session, and degrading gracefully if any
-optional incremental blob is missing). `forge store verify` checks `v2/incr/`
-independently and quarantines only a broken incremental record while leaving
-the compiled unit in `v2/units/` intact; `forge store gc` evicts `v2/incr/`
-records alongside their parent units so no orphan blobs remain.
-When `CARGO_TARGET_DIR` lies outside the workspace, `--out-dir` cannot be made
-workspace-relative and the session would name the checkout: a cold miss still
-runs `rustc` in a fresh incremental directory and installs the session in the
-checkout's own `<incremental>/`, so the first edit there is incremental, but
-nothing goes to `v2/incr/` and store hits stage no pointer. Warm edits there
-get the cold build's `--remap-path-prefix` mapping of the workspace, which
-`rustc` requires to keep the session.
-||||||| 81cc71ec
-With opt-in `FORGE_STORE_INCREMENTAL=1` (off by default; also accepts `true`,
-`yes`, `on`), eligible workspace crates whose `--out-dir` is workspace-relative
-are compiled with `-Zremap-cwd-prefix=/forge-workspace` and a relative
-`--out-dir` on nightly toolchains (or when Forge's plugin already sets
-`RUSTC_BOOTSTRAP=1`, respecting `RUSTC_BOOTSTRAP=-1`; ordinary stable `--llvm`
-builds never enable `RUSTC_BOOTSTRAP=1`). On a cold miss, `rustc` runs in an
-isolated temporary incremental directory and stores the finalized session
-separately under `v2/incr/<ab>/<k1>/<k2>` referencing blobs in `v2/blobs/`
-(leaving `v2/units/` manifests unchanged). On a store hit in another worktree,
-restore is lazy: Forge writes only a small pointer under
-`<incremental>/.forge-pending/<crate>-<extra>.ptr` and materializes the cached
-session right before `rustc` runs on the first warm edit of that crate (never
-clobbering an existing local finalized session, and degrading gracefully if any
-optional incremental blob is missing). `forge store verify` checks `v2/incr/`
-independently and quarantines only a broken incremental record while leaving
-the compiled unit in `v2/units/` intact; `forge store gc` evicts `v2/incr/`
-records alongside their parent units so no orphan blobs remain.
-When `CARGO_TARGET_DIR` lies outside the workspace, `--out-dir` cannot be made
-workspace-relative and the session would name the checkout: a cold miss still
-runs `rustc` in a fresh incremental directory and installs the session in the
-checkout's own `<incremental>/`, so the first edit there is incremental, but
-nothing goes to `v2/incr/` and store hits stage no pointer. Warm edits there
-get the cold build's `--remap-path-prefix` mapping of the workspace, which
-`rustc` requires to keep the session.
-=======
 Eligible workspace crates are compiled with `-Zremap-cwd-prefix=.`, and on Unix
 with a relative `--out-dir` when it is in the workspace. Registry dependencies
 never pass `-C incremental` and never enter `v2/incr/` or `v2/incr-packs/`. On
 a cold miss, `rustc` runs in an isolated temporary incremental directory. After
 leak scanning (any file naming the workspace, the target directory, the unit's
 output directory or the session's own, as spelled or canonical, keeps the
-session local, as does a directory that cannot be resolved; on Windows in any case, with either slash, with escaped
-backslashes and in UTF-16), the finalized session is streamed outside all locks through
+session local, as does a directory that cannot be resolved), the finalized session is streamed outside all locks through
 BLAKE3 and zstd level 1 into a deterministic `FINCR002` pack in `v2/tmp/`, then
 published under a non-blocking shared `v2/incr.lock`. The record lives under
 `v2/incr/<ab>/<k1>/<k2>`. The unit keys, manifests and blobs are unchanged.
@@ -1266,8 +1168,7 @@ leaving compiled units intact; `forge store gc` acquires `v2/gc.lock` then
 `v2/incr.lock`, enforces `incr_max_size`, sheds optional incremental packs
 before evicting compiled units when `store.max_size` is tight, and sweeps
 orphan records and packs.
-When `CARGO_TARGET_DIR` lies outside the workspace, and always on Windows,
-`--out-dir` stays absolute. The session does not name it: `rustc` only hashes
+When `CARGO_TARGET_DIR` lies outside the workspace, `--out-dir` stays absolute. The session does not name it: `rustc` only hashes
 it, as an input of the queries that use it. A session restored for another
 output directory is therefore sound. Forge compiles only the edited codegen
 units from it. LLVM's units read the output directory, so LLVM compiles them
@@ -1275,35 +1176,13 @@ again the first time, and reuses them when the directory is the same.
 
 A session stays local when a path mapping names the target directory, since
 `rustc` discards a session whose mappings changed: the `OUT_DIR` of a crate
-with a build script, and the objects of a crate LLVM compiles for MSVC with
-debug info. A cold miss still installs such a session in the checkout's own
+with a build script. A cold miss still installs such a session in the checkout's own
 `<incremental>/`, so the first edit there is incremental, but nothing goes to
 `v2/incr/` or `v2/incr-packs/`. `FORGE_VERBOSE=1` prints an `incr-pack` line for
 each pack stored, restored or skipped, with the reason, and a build with it or
 under `forge timings` ends with the count for each reason.
->>>>>>> upstream/main
 
 `FORGE_RELOCATE_WORKSPACE=0` turns all of this off (the next build compiles
-<<<<<<< HEAD
-the workspace's crates again). A debugger needs to be
-told where the sources of a shared crate are (LLDB: `settings set
-target.source-map /forge-workspace $PWD`), until it is compiled
-incrementally without `FORGE_STORE_INCREMENTAL=1`, which maps nothing (when
-`FORGE_STORE_INCREMENTAL=1` is active, warm incremental edits keep
-`-Zremap-cwd-prefix=/forge-workspace` so debug paths remain mapped under
-`/forge-workspace`).
-||||||| 81cc71ec
-the workspace's crates again). A debugger needs to be
-told where the sources of a shared crate are (LLDB: `settings set
-target.source-map /forge-workspace $PWD`), until it is compiled
-incrementally without `FORGE_STORE_INCREMENTAL=1`, which maps nothing (when
-`FORGE_STORE_INCREMENTAL=1` is active, warm incremental edits keep
-`-Zremap-cwd-prefix=/forge-workspace`, or the cold build's
-`--remap-path-prefix` with the target directory outside the workspace, so debug
-paths remain mapped under `/forge-workspace`, except when checkout-specific
-remaps such as `build.rs` `OUT_DIR` or MSVC `/forge-objects` disable portable
-incremental). Not on Windows hosts.
-=======
 the workspace's crates again). Because `DW_AT_comp_dir` is `.` and cacheable
 macOS in-workspace links strip the workspace root with `-Wl,-oso_prefix,.`
 (leaving `target/debug/deps/...` in `N_OSO` stabs, while warm incremental
@@ -1319,9 +1198,7 @@ workspace member in a dev build) would keep it out of the store. While
 incremental warming is active (default for local Forge dev builds outside CI,
 or with `FORGE_STORE_INCREMENTAL=1`), warm edits retain the cold session's `.`
 path mapping across warm edits (set `FORGE_STORE_INCREMENTAL=0` to revert warm
-edits to unmapped local paths). On Windows, portable `v2/incr-packs/` cover the
-MSVC targets only.
->>>>>>> upstream/main
+edits to unmapped local paths).
 
 For a local release library, rustc regenerates checkout-specific metadata.
 If its lowered IR, target, compiler and code-generation options match, the
@@ -1624,10 +1501,7 @@ missing; `gc`.
   proc-macro directly or transitively bypass shared-store reads and writes
   while pure proc-macros (including read-only manifest readers and macros that
   spawn read-only subprocesses, even under forwarded third-party `cargo-*`
-  plugins) and unrelated crates continue hitting the store. Note that stripped
-  Windows MSVC proc-macros that write files solely outside `target/` via
-  `std::fs::write` without network or directory-mutation imports are not
-  statically distinguishable from `libstd` imports.
+  plugins) and unrelated crates continue hitting the store.
 * The system linker, the SDK and system libraries are identified by path
   and by the SDK variables, not by content.
 * Build scripts are compiled once and shared, but run again in each
@@ -2516,200 +2390,6 @@ build (`avx,avx2,fma,avx512` masks the extensions instead).
 code with the same program output, which tells a wrong instruction from a
 wrong dispatch path when triaging.
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-From a native Windows GNU PowerShell, select the same nightly for the DLL and
-its clients. The November 13 nightly was used for these tests.
-
-```powershell
-$tc = 'nightly-2026-11-13-x86_64-pc-windows-gnu'
-rustup toolchain install $tc --profile minimal --component rustc-dev,rust-src,llvm-tools
-$env:RUSTUP_TOOLCHAIN = $tc
-$bin = Split-Path (rustup which --toolchain $tc rustc)
-$env:PATH = "$bin;$env:PATH"
-$env:FORGE_EXPERIMENTAL_WINDOWS = '1'
-cargo build -p rustc_codegen_forge -p forge-tool -j 16
-$env:FORGE_BACKEND = (Resolve-Path target/debug/rustc_codegen_forge.dll).Path
-.\target\debug\forge.exe "+$tc" build --manifest-path bench/realworld/Cargo.toml --release -j 16
-```
-
-For release builds, package the GNU driver and backend with detached debug
-symbols. Forge fingerprints the entire backend DLL on each Cargo invocation.
-Keeping DWARF beside the DLL reduces that read. The package includes both
-debug files and their GNU debug links for GDB. Choose a fresh output directory.
-Running `forge setup` from the package also installs both debug files.
-An MSVC build (`x86_64-pc-windows-msvc` host) needs no `objcopy`: its linker
-already keeps the debug information in `forge.pdb` and
-`rustc_codegen_forge.pdb`, which the script copies beside the two images.
-
-```powershell
-cargo build --release -p rustc_codegen_forge -p forge-tool
-.\scripts\windows\package-release.ps1 -Destination .\target\forge-dist
-$env:FORGE_BACKEND = (Resolve-Path .\target\forge-dist\rustc_codegen_forge.dll).Path
-.\target\forge-dist\forge.exe "+$tc" build --release --manifest-path bench/realworld/Cargo.toml --target x86_64-pc-windows-gnu
-```
-
-Use these commands from the checkout for differential testing. The Rust suite
-checks stdout, stderr and expected exit codes at O0 and O3. Panic messages
-normalize thread IDs and the deliberately failing libtest harness also normalizes
-elapsed time. The FFI suites link
-LLVM and Forge producers and consumers in both directions.
-
-```powershell
-.\scripts\windows\test-x64.ps1 -Suite All
-.\scripts\windows\test-x64-ffi.ps1
-.\scripts\windows\test-x64-rust-abi.ps1
-.\scripts\windows\test-x64-workloads.ps1
-```
-
-`test-x64.ps1` and `test-x64-workloads.ps1` target the host of the `rustc` on
-`PATH` (`-Target` picks one). With an MSVC toolchain they compare
-`x86_64-pc-windows-msvc` code and need no MinGW: `test-x64.ps1` skips the
-unwind suite, and the workloads build with `panic=abort` on both sides so
-Forge, not the LLVM fallback, compiles them. `test-x64-rust-abi.ps1` runs on
-either host; `test-x64-ffi.ps1` still links with GCC.
-
-To compile and test the workspace with Cargo invoking the backend directly,
-keep the bootstrap DLL in its original directory and use a separate target
-directory. The C/C++ test drivers use GCC and G++.
-
-```powershell
-$env:FORGE_TEST_TRIPLE = 'x86_64-pc-windows-gnu'
-$env:FORGE_TEST_CC = 'gcc'
-$env:FORGE_TEST_CXX = 'g++'
-$env:CARGO_ENCODED_RUSTFLAGS = "-Zcodegen-backend=$env:FORGE_BACKEND"
-cargo build --workspace --target-dir target/forge-native -j 16
-cargo test --workspace --target-dir target/forge-native -j 16
-Remove-Item Env:CARGO_ENCODED_RUSTFLAGS
-```
-
-These checks use the nightly's precompiled standard library. The optional
-`FORGE_BUILD_STD=1` build also ran an arithmetic executable on Windows. The
-frontend routes `compiler_builtins` through LLVM, and retries `proc_macro`
-with LLVM because Forge lacks scalar f16 support.
-
-### Windows x64 MSVC
-
-`x86_64-pc-windows-msvc` shares the Win64 ABI and AMD64 COFF writer (COMDAT
-sections, `.pdata` / `.xdata` unwind records, `.tls$` + `_tls_index` PE TLS,
-DLL data imports via `__imp_*`, and Win64 `i128` / `f128` / `cmpxchg16b`
-lowering) and remains opt-in with `FORGE_EXPERIMENTAL_WINDOWS=1`.
-
-Differences from `x86_64-pc-windows-gnu`:
-
-* Large fixed stack frames probe with MSVC's `__chkstk` instead of MinGW's
-  `___chkstk_ms`.
-* Framed functions emit standard `.pdata` / `.xdata` unwind info for stack
-  unwinding. `panic=unwind` uses MSVC C++ EH, as rustc+LLVM do:
-  `forge_codegen::wineh` outlines the cleanup code and catch handlers of a
-  function with unwind edges into funclets that share its frame, and the
-  x86-64 backend lays them out with a `.pdata` range each and
-  `__CxxFrameHandler3`'s `FuncInfo`. `rustc_codegen_forge` makes terminate
-  pads `catch (...)` and gives calls in cleanup code none (an exception
-  leaving a cleanup funclet terminates in the CRT), and `catch_unwind`
-  catches `rust_panic&` through a copy of std's type descriptor
-  (`__forge_eh_catch_typeinfo`).
-* When cross-linking `x86_64-pc-windows-msvc` from a non-Windows host without
-  an explicit `-Clinker`, `forge` passes `-Clinker=rust-lld` (`lld-link`
-  flavor).
-
-=======
-From a native Windows GNU PowerShell, select the same nightly for the DLL and
-its clients. The November 13 nightly was used for these tests.
-
-```powershell
-$tc = 'nightly-2026-11-13-x86_64-pc-windows-gnu'
-rustup toolchain install $tc --profile minimal --component rustc-dev,rust-src,llvm-tools
-$env:RUSTUP_TOOLCHAIN = $tc
-$bin = Split-Path (rustup which --toolchain $tc rustc)
-$env:PATH = "$bin;$env:PATH"
-$env:FORGE_EXPERIMENTAL_WINDOWS = '1'
-cargo build -p rustc_codegen_forge -p forge-tool -j 16
-$env:FORGE_BACKEND = (Resolve-Path target/debug/rustc_codegen_forge.dll).Path
-.\target\debug\forge.exe "+$tc" build --manifest-path bench/realworld/Cargo.toml --release -j 16
-```
-
-For release builds, package the GNU driver and backend with detached debug
-symbols. Forge hashes the backend DLL on first use and when its file identity
-changes, is unavailable, or is not yet settled. Keeping DWARF beside the DLL reduces that read. The package includes both
-debug files and their GNU debug links for GDB. Choose a fresh output directory.
-Running `forge setup` from the package also installs both debug files.
-An MSVC build (`x86_64-pc-windows-msvc` host) needs no `objcopy`: its linker
-already keeps the debug information in `forge.pdb` and
-`rustc_codegen_forge.pdb`, which the script copies beside the two images.
-
-```powershell
-cargo build --release -p rustc_codegen_forge -p forge-tool
-.\scripts\windows\package-release.ps1 -Destination .\target\forge-dist
-$env:FORGE_BACKEND = (Resolve-Path .\target\forge-dist\rustc_codegen_forge.dll).Path
-.\target\forge-dist\forge.exe "+$tc" build --release --manifest-path bench/realworld/Cargo.toml --target x86_64-pc-windows-gnu
-```
-
-Use these commands from the checkout for differential testing. The Rust suite
-checks stdout, stderr and expected exit codes at O0 and O3. Panic messages
-normalize thread IDs and the deliberately failing libtest harness also normalizes
-elapsed time. The FFI suites link
-LLVM and Forge producers and consumers in both directions.
-
-```powershell
-.\scripts\windows\test-x64.ps1 -Suite All
-.\scripts\windows\test-x64-ffi.ps1
-.\scripts\windows\test-x64-rust-abi.ps1
-.\scripts\windows\test-x64-workloads.ps1
-```
-
-`test-x64.ps1` and `test-x64-workloads.ps1` target the host of the `rustc` on
-`PATH` (`-Target` picks one). With an MSVC toolchain they compare
-`x86_64-pc-windows-msvc` code and need no MinGW: `test-x64.ps1` skips the
-unwind suite, and the workloads build with `panic=abort` on both sides so
-Forge, not the LLVM fallback, compiles them. `test-x64-rust-abi.ps1` runs on
-either host; `test-x64-ffi.ps1` still links with GCC.
-
-To compile and test the workspace with Cargo invoking the backend directly,
-keep the bootstrap DLL in its original directory and use a separate target
-directory. The C/C++ test drivers use GCC and G++.
-
-```powershell
-$env:FORGE_TEST_TRIPLE = 'x86_64-pc-windows-gnu'
-$env:FORGE_TEST_CC = 'gcc'
-$env:FORGE_TEST_CXX = 'g++'
-$env:CARGO_ENCODED_RUSTFLAGS = "-Zcodegen-backend=$env:FORGE_BACKEND"
-cargo build --workspace --target-dir target/forge-native -j 16
-cargo test --workspace --target-dir target/forge-native -j 16
-Remove-Item Env:CARGO_ENCODED_RUSTFLAGS
-```
-
-These checks use the nightly's precompiled standard library. The optional
-`FORGE_BUILD_STD=1` build also ran an arithmetic executable on Windows. The
-frontend routes `compiler_builtins` through LLVM, and retries `proc_macro`
-with LLVM because Forge lacks scalar f16 support.
-
-### Windows x64 MSVC
-
-`x86_64-pc-windows-msvc` shares the Win64 ABI and AMD64 COFF writer (COMDAT
-sections, `.pdata` / `.xdata` unwind records, `.tls$` + `_tls_index` PE TLS,
-DLL data imports via `__imp_*`, and Win64 `i128` / `f128` / `cmpxchg16b`
-lowering) and remains opt-in with `FORGE_EXPERIMENTAL_WINDOWS=1`.
-
-Differences from `x86_64-pc-windows-gnu`:
-
-* Large fixed stack frames probe with MSVC's `__chkstk` instead of MinGW's
-  `___chkstk_ms`.
-* Framed functions emit standard `.pdata` / `.xdata` unwind info for stack
-  unwinding. `panic=unwind` uses MSVC C++ EH, as rustc+LLVM do:
-  `forge_codegen::wineh` outlines the cleanup code and catch handlers of a
-  function with unwind edges into funclets that share its frame, and the
-  x86-64 backend lays them out with a `.pdata` range each and
-  `__CxxFrameHandler3`'s `FuncInfo`. `rustc_codegen_forge` makes terminate
-  pads `catch (...)` and gives calls in cleanup code none (an exception
-  leaving a cleanup funclet terminates in the CRT), and `catch_unwind`
-  catches `rust_panic&` through a copy of std's type descriptor
-  (`__forge_eh_catch_typeinfo`).
-* When cross-linking `x86_64-pc-windows-msvc` from a non-Windows host without
-  an explicit `-Clinker`, `forge` passes `-Clinker=rust-lld` (`lld-link`
-  flavor).
-
->>>>>>> upstream/main
 ## Unwinding
 
 `panic=unwind` works on aarch64-apple-darwin,
@@ -2997,18 +2677,8 @@ constant without a name, whose data each codegen unit names for itself.
   or inlined-function records.
 * Half SIMD arithmetic. Scalar f16 and f128 arithmetic, casts, and ABI are
   supported on AArch64 and x86-64 (direct `q`/`xmm` registers on AAPCS64
-<<<<<<< HEAD
   and SysV x86-64). On x86-64, half SIMD
-  shuffles, half-to-f32 casts, and the F16C f32-to-half intrinsics are supported.
-  Apple AArch64 and System V x86-64 (Linux) support C-variadic definitions, including passing and copying a `va_list`; on System V x86-64 the definition spills the free argument registers to a register save area and `va_arg` follows the AMD64 ABI for integers, pointers, `f64`, `i128` and `f128`. Other targets (AArch64 Linux) support calls to variadic functions only. `extern "sysv64"` variadic functions can be called on every x86-64 target. `--emit=llvm-ir` writes the Forge IR of each codegen unit. LTO is Forge's own
-||||||| 81cc71ec
-  and SysV x86-64, indirect/sret on Win64). On x86-64, half SIMD
-  shuffles, half-to-f32 casts, and the F16C f32-to-half intrinsics are supported.
-  Apple and Windows AArch64, Windows x64 GNU and System V x86-64 (Linux, macOS) support C-variadic definitions, including passing and copying a `va_list`; on System V x86-64 the definition spills the free argument registers to a register save area and `va_arg` follows the AMD64 ABI for integers, pointers, `f64`, `i128` and `f128`. Other targets (AArch64 Linux) support calls to variadic functions only. `extern "sysv64"` and `extern "win64"` variadic functions can be called on every x86-64 target. `--emit=llvm-ir` writes the Forge IR of each codegen unit. LTO is Forge's own
-=======
-  and SysV x86-64, indirect/sret on Win64). On x86-64, half SIMD
   shuffles, half-to-f32 casts, the F16C f32-to-half intrinsics, and f32-to-half casts in functions with F16C are supported.
-  Apple and Windows AArch64, Windows x64 GNU and System V x86-64 (Linux, macOS) support C-variadic definitions, including passing and copying a `va_list`; on System V x86-64 the definition spills the free argument registers to a register save area and `va_arg` follows the AMD64 ABI for integers, pointers, `f64`, `i128` and `f128`. Other targets (AArch64 Linux) support calls to variadic functions only. `extern "sysv64"` and `extern "win64"` variadic functions can be called on every x86-64 target. `--emit=llvm-ir` writes the Forge IR of each codegen unit. LTO is Forge's own
->>>>>>> upstream/main
+  Apple AArch64 and System V x86-64 (Linux) support C-variadic definitions, including passing and copying a `va_list`; on System V x86-64 the definition spills the free argument registers to a register save area and `va_arg` follows the AMD64 ABI for integers, pointers, `f64`, `i128` and `f128`. Other targets (AArch64 Linux) support calls to variadic functions only. `extern "sysv64"` variadic functions can be called on every x86-64 target. `--emit=llvm-ir` writes the Forge IR of each codegen unit. LTO is Forge's own
   whole-program mode (the default of `forge` for release executables,
   `FORGE_LTO=1` elsewhere).
