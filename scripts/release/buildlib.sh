@@ -102,7 +102,7 @@ static=
 case "$target" in
     *-linux-musl)
         remap="-C target-feature=-crt-static $remap"
-        static="-C target-feature=+crt-static"
+        static=-Ctarget-feature=+crt-static
         ;;
 esac
 RUSTFLAGS=$remap
@@ -110,8 +110,7 @@ CARGO_UNSTABLE_FEATURE_UNIFICATION=true
 CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
 export RUSTFLAGS CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION
 cargo build --locked --release -p rustc_codegen_forge --target-dir "$work/build"
-# shellcheck disable=SC2086 # two words, or none
-cargo rustc --locked --release -p forge-tool --bin forge --target-dir "$work/build" -- $static
+cargo rustc --locked --release -p forge-tool --bin forge --target-dir "$work/build" -- ${static:+"$static"}
 unset RUSTFLAGS CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION
 case "$target" in
     *-linux-musl)
@@ -172,7 +171,8 @@ chmod 755 "$stage/bin/forge" "$stage/lib/$plugin"
 (cd "$work/stage" && "$tar" --sort=name --format=posix \
     --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
     --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-    -cf - "$name") | xz -9e -T4 --block-size=16MiB >"$out/$name.tar.xz"
+    -cf "$work/$name.tar" "$name")
+xz -9e -T4 --block-size=16MiB <"$work/$name.tar" >"$out/$name.tar.xz"
 
 files=$(cd "$stage" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | while read -r f; do
     printf '    "%s": "%s",\n' "$f" "$(sha256 "$stage/$f")"
