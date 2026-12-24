@@ -38,6 +38,7 @@ fn main() {
         pgo: Default::default(),
         compiler_builtins: false,
         fast_o0: false,
+        relocatable_jump_tables: false,
     };
     let (mut wall, mut cpu) = (f64::MAX, f64::MAX);
     let mut object = Vec::new();

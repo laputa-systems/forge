@@ -7,6 +7,31 @@ use forge_ir::analysis::{Cfg, DomTree, LoopInfo, reverse_postorder};
 use forge_ir::*;
 use smallvec::SmallVec;
 
+/// Combines `(opt_cap, opt_size)` across source functions for a shared helper
+/// or canonical merged body.
+///
+/// Picks the least size-restricted `opt_size` (`None < Size < MinSize`) and
+/// the highest optimization level (`0` = uncapped, otherwise `max(opt_cap)`),
+/// so a helper shared only by `-Oz` callers stays `-Oz` while a helper shared
+/// with an `-O2`/`-O3` caller is not degraded to size optimization.
+pub(crate) fn combine_opt_meta<'a>(funcs: impl IntoIterator<Item = &'a Function>) -> (u8, OptSize) {
+    let mut cap: Option<u8> = None;
+    let mut size: Option<OptSize> = None;
+    for f in funcs {
+        cap = Some(match cap {
+            None => f.opt_cap,
+            Some(0) => 0,
+            Some(_) if f.opt_cap == 0 => 0,
+            Some(c) => c.max(f.opt_cap),
+        });
+        size = Some(match size {
+            None => f.opt_size,
+            Some(s) => s.min(f.opt_size),
+        });
+    }
+    (cap.unwrap_or(0), size.unwrap_or(OptSize::None))
+}
+
 /// Whether `callee` is an in-place x86-64 inline assembly call
 /// (`forge_ir::x86_intrinsic::X86_ASM_PREFIX`), which can depend on its
 /// frame/`[rip]` position and requires literal `SymbolAddr` operands for `sym`
@@ -22,7 +47,7 @@ pub(crate) fn is_inline_asm_call(decls: &ModuleDecls, callee: FuncId) -> bool {
 #[inline]
 pub(crate) fn is_pure_backend_intrinsic(d: &FuncDecl) -> bool {
     d.linkage == Linkage::Import
-        && forge_ir::x86_intrinsic::is_pure_x86_intrinsic(&d.name)
+        && (forge_ir::x86_intrinsic::is_pure_x86_intrinsic(&d.name) || forge_ir::a64_intrinsic::is_pure(&d.name))
 }
 
 /// Whether `callee` is a standard C99/libm deterministic floating-point math
@@ -162,8 +187,9 @@ pub(crate) fn is_fp_env_or_errno_call(decls: &ModuleDecls, callee: FuncId) -> bo
 #[inline]
 pub(crate) fn is_backend_intrinsic(d: &FuncDecl) -> bool {
     d.linkage == Linkage::Import
-        && forge_ir::x86_intrinsic::lookup_x86_intrinsic(&d.name)
+        && (forge_ir::x86_intrinsic::lookup_x86_intrinsic(&d.name)
             .is_some_and(|(s, _)| s.kind != forge_ir::x86_intrinsic::X86IntrinsicKind::RawCall)
+            || forge_ir::a64_intrinsic::is_intrinsic(&d.name))
 }
 
 thread_local! {
@@ -282,6 +308,29 @@ pub fn inst_const_bits(d: &InstData) -> Option<(Type, u128)> {
         }
         _ => None,
     }
+}
+
+/// [`known_nonzero`] for a fold that makes a use of `v` run where it did
+/// not: true only if `v` is nonzero wherever it is computed. A `nonnull` is
+/// no proof of that. It is pure, so `licm`, `hoist` and `jump_thread` move
+/// it above the check that guards it, and `cse` reuses the moved value;
+/// only its operand counts. Neither is a sum that a load's `bool` range
+/// keeps from wrapping, for the same reason.
+pub fn nonzero_anywhere(f: &Function, decls: &ModuleDecls, v: Value) -> bool {
+    fn go(f: &Function, decls: &ModuleDecls, v: Value, d: u32) -> bool {
+        let v = f.resolve(v);
+        if let ValueDef::Param(b, idx) = f.values[v.index()].def {
+            return f.entry_block() == Some(b) && f.deref_args.iter().chain(&f.ro_args).any(|&(i, _)| i == u32::from(idx));
+        }
+        match f.value_inst_data(v) {
+            Some(&InstData::Unary { op: UnaryOp::NonNull | UnaryOp::Uext | UnaryOp::Sext, arg, .. }) => d < 4 && go(f, decls, arg, d + 1),
+            Some(&InstData::Select { args: [a, b], .. }) => d < 4 && go(f, decls, a, d + 1) && go(f, decls, b, d + 1),
+            Some(&InstData::Binary { op: BinaryOp::Bor, args: [a, b] }) => d < 4 && (go(f, decls, a, d + 1) || go(f, decls, b, d + 1)),
+            Some(InstData::Iconst { .. } | InstData::StackAddr { .. } | InstData::TlsAddr { .. } | InstData::SymbolAddr { .. }) => known_nonzero(f, decls, v),
+            _ => false,
+        }
+    }
+    go(f, decls, v, 0)
 }
 
 /// True if `v` is provably nonzero (`nonnull` markers, stack/symbol
@@ -1585,11 +1634,12 @@ pub fn mark_ro_arg_loads(f: &mut Function) -> bool {
 
 /// Loads that now run on paths where they did not (hoisted out of a branch
 /// or out of a loop that may not reach them): a `bool` load only promises
-/// 0 or 1 where the program read a `bool`, so the promise goes.
+/// 0 or 1 where the program read a `bool`, and `align16` may only hold under
+/// the skipped branch condition, so both promises go.
 pub(crate) fn drop_speculation_unsafe_flags(f: &mut Function, insts: &[Inst]) {
     for &i in insts {
         if let InstData::Load { flags, .. } = &mut f.insts[i.index()] {
-            *flags = flags.without(MemFlags::BOOL);
+            *flags = flags.without(MemFlags::BOOL).without(MemFlags::ALIGN16);
         }
     }
 }
@@ -1740,7 +1790,7 @@ block2: cold
         let flags = Some(crate::FuncFlags::compute(&f, &cx));
         assert!(!requirement.met(&f, &cx, flags));
         let mut unguarded = f.clone();
-        assert!(crate::run_pass_at(idx, &mut unguarded, &cx, opts, true, true, true));
+        assert!(crate::run_pass_at(idx, &mut unguarded, &cx, opts, Some(crate::PASSES[idx].run), true, true));
         crate::run_passes(&["sroa"], &mut f, &cx);
         assert!(!forge_ir::unwind::has_invoke_tail(&f));
         assert_eq!(format!("{f:?}"), format!("{unguarded:?}"));
@@ -1829,6 +1879,52 @@ block2: cold
         for sym in ["__forge_x86_asm_90", "__forge_x86_cmpps_8", "__forge_x86_sha1rnds4_4", "__forge_x86_avx2_bogus"] {
             let id = decls.declare_func(sym, Signature::new(&[], &[]), Linkage::Import);
             assert!(!is_pure_backend_intrinsic(decls.func(id)), "`{sym}` must not be pure");
+        }
+    }
+
+    #[test]
+    fn pure_backend_intrinsic_agrees_with_a64_registry() {
+        use forge_ir::a64_intrinsic::{A64_INTRINSIC_PREFIX, A64_INTRINSICS};
+
+        let mut decls = ModuleDecls::default();
+        for entry in A64_INTRINSICS {
+            let sym = format!("{A64_INTRINSIC_PREFIX}{}", entry.name);
+            let id = decls.declare_func(&sym, Signature::new(&[], &[]), Linkage::Import);
+            assert_eq!(is_pure_backend_intrinsic(decls.func(id)), entry.pure, "purity mismatch for `{sym}`");
+            assert!(is_backend_intrinsic(decls.func(id)), "`{sym}`");
+            let local_id = decls.declare_func(&format!("{sym}_local"), Signature::new(&[], &[]), Linkage::Local);
+            assert!(!is_pure_backend_intrinsic(decls.func(local_id)));
+        }
+        let exported = decls.declare_func("__forge_a64_sha256h", Signature::new(&[], &[]), Linkage::Export);
+        assert!(!is_pure_backend_intrinsic(decls.func(exported)) && !is_backend_intrinsic(decls.func(exported)));
+
+        for (sym, pure) in [
+            ("__forge_a64_xar_13", true),
+            ("__forge_a64_raw_1f000000_dnma_f32f32f32f32", true),
+            ("__forge_a64_raw_4e200c00_dnm_v128v128v128", true),
+            ("__forge_a64_raw_7f415400_dnt_f64f64f64", true),
+            ("__forge_a64_raw_6e408400_dnmt_v128v128v128v128", true),
+            ("__forge_a64_ldst_4c407000", false),
+            ("__forge_a64_raw_f9400000_dn", false),
+            ("__forge_a64_raw_d503201f_x", false),
+            ("__forge_a64_raw_d53b4200_dn", false),
+        ] {
+            let id = decls.declare_func(sym, Signature::new(&[], &[]), Linkage::Import);
+            assert_eq!(is_pure_backend_intrinsic(decls.func(id)), pure, "`{sym}`");
+            assert!(is_backend_intrinsic(decls.func(id)), "`{sym}` is a backend intrinsic");
+        }
+
+        for sym in [
+            "__forge_a64_asm_1f000000_dnma_f32f32f32f32",
+            "__forge_a64_xar_00",
+            "__forge_a64_xar_64",
+            "__forge_a64_raw_1f000000",
+            "__forge_a64_ldst_4c40000",
+            "__forge_a64_unknown",
+        ] {
+            let id = decls.declare_func(sym, Signature::new(&[], &[]), Linkage::Import);
+            assert!(!is_pure_backend_intrinsic(decls.func(id)), "`{sym}`");
+            assert!(!is_backend_intrinsic(decls.func(id)), "`{sym}`");
         }
     }
 

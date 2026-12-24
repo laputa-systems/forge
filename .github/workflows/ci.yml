@@ -201,7 +201,7 @@ jobs:
       - name: Run LTO end-to-end tests with the release backend
         env:
           FORGE_BACKEND: ${{ github.workspace }}/target-plugin/release/librustc_codegen_forge.so
-        run: 'scripts/ci/check.sh lto-lib -- cargo test --locked -p rustc_codegen_forge --lib -- lto::'
+        run: 'scripts/ci/check.sh lto-lib -- cargo test --locked -p rustc_codegen_forge --lib -- lto:: source_tests::per_cgu_body_cache source_tests::whole_program_cache_verify driver::verify_mismatch'
 
       - name: Run the LTO command line tests with the release backend
         if: ${{ !cancelled() }}

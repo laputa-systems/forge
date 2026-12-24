@@ -11,7 +11,7 @@
 use forge_codegen::{Edit, Loc, OperandKind, PReg, PRegSet, Reg};
 
 use super::{Frame, NONE};
-use crate::inst::{AMode, AluOp, CallInfo, MInst, Sz};
+use crate::inst::{AMode, AluOp, CallInfo, MInst, PermuteSrc, Sz};
 use crate::lower::LowerCtx;
 use crate::regs::{self, RBP, RSP};
 
@@ -143,6 +143,7 @@ fn rewrite_pre_inst(
         | MInst::Trap { .. } => return false,
         MInst::AluMem { mem, .. }
         | MInst::AluMemImm { mem, .. }
+        | MInst::BitMemImm { mem, .. }
         | MInst::AluMemReg { mem, .. }
         | MInst::ImulMemImm { mem, .. }
         | MInst::CmpMemImm { mem, .. }
@@ -158,10 +159,17 @@ fn rewrite_pre_inst(
         | MInst::VConcatMem { mem, .. }
         | MInst::VHalfHiStore { mem, .. }
         | MInst::VexAluMem256 { mem, .. }
+        | MInst::VexUnMem256 { mem, .. }
+        | MInst::VUnMem { mem, .. }
         | MInst::VexBroadcastMem { mem, .. }
         | MInst::VexMaskLoad { mem, .. }
         | MInst::VexMaskStore { mem, .. }
+        | MInst::VpermbZeroConst { source: PermuteSrc::Mem(mem), .. }
         | MInst::EvexTernMem { mem, .. }
+        | MInst::EvexUnMem { mem, .. }
+        | MInst::EvexBinMem { mem, .. }
+        | MInst::EvexMaskLoad { mem, .. }
+        | MInst::EvexMaskStore { mem, .. }
         | MInst::LockCmpxchg { mem, .. }
         | MInst::LockXadd { mem, .. }
         | MInst::Xchg { mem, .. }
@@ -581,6 +589,7 @@ fn block_ret_candidate(lc: &LowerCtx, li: usize, edits: &[Edit], remat_def: &[u3
             | MInst::Trap { .. } => return false,
             MInst::AluMem { mem, .. }
             | MInst::AluMemImm { mem, .. }
+            | MInst::BitMemImm { mem, .. }
             | MInst::AluMemReg { mem, .. }
             | MInst::ImulMemImm { mem, .. }
             | MInst::CmpMemImm { mem, .. }
@@ -596,10 +605,17 @@ fn block_ret_candidate(lc: &LowerCtx, li: usize, edits: &[Edit], remat_def: &[u3
             | MInst::VConcatMem { mem, .. }
             | MInst::VHalfHiStore { mem, .. }
             | MInst::VexAluMem256 { mem, .. }
+            | MInst::VexUnMem256 { mem, .. }
+            | MInst::VUnMem { mem, .. }
             | MInst::VexBroadcastMem { mem, .. }
             | MInst::VexMaskLoad { mem, .. }
             | MInst::VexMaskStore { mem, .. }
+            | MInst::VpermbZeroConst { source: PermuteSrc::Mem(mem), .. }
             | MInst::EvexTernMem { mem, .. }
+            | MInst::EvexUnMem { mem, .. }
+            | MInst::EvexBinMem { mem, .. }
+            | MInst::EvexMaskLoad { mem, .. }
+            | MInst::EvexMaskStore { mem, .. }
             | MInst::LockCmpxchg { mem, .. }
             | MInst::LockXadd { mem, .. }
             | MInst::Xchg { mem, .. }
@@ -662,6 +678,11 @@ pub(super) fn plan(
     if !enabled() || !frame.needs_frame || lc.canary_slot.is_some() || live.len() < 2 {
         return None;
     }
+    // `rbp` is deliberately absent here even when a frameless function
+    // allocates it as callee-saved: `is_forbidden_reg` rejects every guard
+    // instruction/edit touching physical `rbp`, so shrink-wrapping declines
+    // rather than treating it as a movable frame register.
+    debug_assert!(!regs::callee_saved().contains(RBP));
     let callee_saved = regs::callee_saved();
     // Zero-allocation fast reject: the entry block must not immediately execute
     // a call, stack-slot access, jump table, or trap, and there must be at
@@ -687,6 +708,7 @@ pub(super) fn plan(
                 | MInst::Ret { .. } => return None,
                 MInst::AluMem { mem, .. }
                 | MInst::AluMemImm { mem, .. }
+                | MInst::BitMemImm { mem, .. }
                 | MInst::AluMemReg { mem, .. }
                 | MInst::ImulMemImm { mem, .. }
                 | MInst::CmpMemImm { mem, .. }
@@ -702,10 +724,17 @@ pub(super) fn plan(
                 | MInst::VConcatMem { mem, .. }
                 | MInst::VHalfHiStore { mem, .. }
                 | MInst::VexAluMem256 { mem, .. }
+                | MInst::VexUnMem256 { mem, .. }
+                | MInst::VUnMem { mem, .. }
                 | MInst::VexBroadcastMem { mem, .. }
                 | MInst::VexMaskLoad { mem, .. }
                 | MInst::VexMaskStore { mem, .. }
+                | MInst::VpermbZeroConst { source: PermuteSrc::Mem(mem), .. }
                 | MInst::EvexTernMem { mem, .. }
+                | MInst::EvexUnMem { mem, .. }
+                | MInst::EvexBinMem { mem, .. }
+                | MInst::EvexMaskLoad { mem, .. }
+                | MInst::EvexMaskStore { mem, .. }
                 | MInst::LockCmpxchg { mem, .. }
                 | MInst::LockXadd { mem, .. }
                 | MInst::Xchg { mem, .. }

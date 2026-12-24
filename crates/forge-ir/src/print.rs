@@ -155,6 +155,9 @@ fn write_decls(out: &mut String, d: &ModuleDecls, has_body: impl Fn(FuncId) -> b
     if d.commute_float_nans {
         writeln!(out, "commute_float_nans")?;
     }
+    if d.unordered_float_zeros {
+        writeln!(out, "unordered_float_zeros")?;
+    }
     if d.whole_program {
         writeln!(out, "whole_program")?;
     }
@@ -170,7 +173,13 @@ fn write_decls(out: &mut String, d: &ModuleDecls, has_body: impl Fn(FuncId) -> b
     }
     if let Some(dbg) = &d.debug {
         let esc = |s: &str| escape_bytes(s.as_bytes());
-        writeln!(out, "debug {} {} {}", esc(&dbg.producer), esc(&dbg.name), esc(&dbg.comp_dir))?;
+        write!(out, "debug {} {} {}", esc(&dbg.producer), esc(&dbg.name), esc(&dbg.comp_dir))?;
+        match dbg.level {
+            crate::DebugLevel::Full => {}
+            crate::DebugLevel::Limited => write!(out, " limited")?,
+            crate::DebugLevel::LineTablesOnly => write!(out, " line_tables_only")?,
+        }
+        writeln!(out)?;
         for f in &dbg.files {
             writeln!(out, "dfile {}", esc(f))?;
         }
@@ -248,6 +257,9 @@ fn write_func_attrs(s: &mut String, f: &FuncDecl) {
     if let Some(tf) = &f.target_features {
         s.push_str(" target_features ");
         write_bytes(s, tf.as_slice().join(",").as_bytes());
+    }
+    if f.explicit_target_features {
+        s.push_str(" explicit_target_features");
     }
     if f.align != 0 {
         let _ = write!(s, " align {}", f.align);
@@ -336,6 +348,9 @@ pub fn write_function(out: &mut String, f: &Function, decls: Option<&ModuleDecls
         out.push(':');
         if f.blocks[b.index()].cold {
             out.push_str(" cold");
+        }
+        if f.blocks[b.index()].aside {
+            out.push_str(" aside");
         }
         out.push('\n');
         for &inst in f.block_insts(b) {

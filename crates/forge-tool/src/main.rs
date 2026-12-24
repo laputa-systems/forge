@@ -9,6 +9,7 @@
 //! forge watch [-x CMD]... [-w PATH]  # run forge commands again when sources change
 //! forge test --fast [-j N] ...       # every test in its own process, in parallel
 //! forge store status | gc | verify | explain | path | config  # the shared build store
+//! forge cache doctor                 # local incremental sessions and shared store disk usage
 //! forge worktree seed [FROM]         # reuse another worktree's target dir
 //! forge du [DIR]                     # real disk use of a target dir
 //! forge setup [--backend PATH]       # install plugin + binary in ~/.forge
@@ -37,8 +38,10 @@
 
 mod audit;
 mod build_info;
+mod cache_disk;
 mod child;
 mod deps;
+mod dev_dylib;
 mod doctor;
 mod explain;
 mod file_lock;
@@ -49,8 +52,10 @@ mod front;
 mod fuzz;
 mod hash;
 mod install;
+mod macro_scan;
 mod native_cache;
 mod native_objects;
+mod noop_seal;
 mod power;
 mod private_tmp;
 mod scheduler;
@@ -60,6 +65,7 @@ mod size;
 mod store;
 mod test_runner;
 mod timings;
+mod toolchain_id;
 mod trust;
 mod watch;
 mod worktree;
@@ -116,8 +122,8 @@ fn usage_text() -> &'static str {
          \x20                  build for this machine (cargo's default, and tests) every unit but a\n\
          \x20                  proc-macro, build scripts included, is target code: Forge's either way.\n\
          \x20                  Elsewhere (musl Linux) LLVM compiles them whatever the option says\n\
-         \x20     --no-llvm-fallback  fail instead of compiling target code with LLVM (also\n\
-         \x20                  FORGE_NO_LLVM_FALLBACK=1; for CI and release gates)\n\
+         \x20     --no-llvm-fallback  fail instead of falling back to LLVM for target code, proc-macros\n\
+         \x20                  or host libraries (also FORGE_NO_LLVM_FALLBACK=1; for CI and release gates)\n\
          \x20     --power auto|eco|max  how much of the machine to use (also FORGE_POWER): auto leaves up to\n\
          \x20                  4 cores free on AC, and is eco on battery: half the P-cores, low clocks\n\
          \x20 forge <any other cargo command>   (passed to cargo unchanged)\n\
@@ -135,6 +141,7 @@ fn usage_text() -> &'static str {
          \x20 forge store config [set [--project [DIR]] PATH | unset [--project [DIR]]]\n\
          \x20 forge store config set --max-size N[K|M|G] | unset --max-size   collect the store after builds\n\
          \x20 forge du [DIR]                     real disk use of a target dir\n\
+         \x20 forge cache doctor [OPTIONS]       local incremental usage and optional disk budgets (Linux/macOS)\n\
          \x20 forge worktree seed [FROM] [--force]   clone another worktree's dependencies into target (Unix)\n\
          \x20 forge setup [--backend PATH]       install the plugin and forge under ~/.forge\n\
          \x20 forge doctor                       check the installation (exits with 1 if it is broken)\n\
@@ -157,9 +164,16 @@ fn usage_text() -> &'static str {
          environment: FORGE_STORE (overrides $FORGE_HOME/config.toml; default ~/.forge/store), FORGE_HOME, FORGE_BACKEND, FORGE_THREADS,\n\
          \x20 FORGE_JOBS (cargo's -j), FORGE_CODEGEN_THREADS (per rustc), FORGE_SCHEDULER=0 (do not\n\
          \x20 share the CPU budget with the other builds of the machine),\n\
-         \x20 FORGE_BUILD_STD=1 (build and run: compile std with Forge too, once per toolchain and flags)\n\
+         \x20 FORGE_BUILD_STD=1 (build and run, nightly with rust-src: compile std with Forge too, once per toolchain and flags),\n\
+         \x20 FORGE_PGO_GEN=<dir> (the program writes .fprof profiles there when it runs), FORGE_PGO_USE=<file|dir> (optimize with them),\n\
          \x20 FORGE_NATIVE_CACHE=0 (do not cache C/C++ objects; 1: use the built-in cache even when ccache is installed),\n\
          \x20 FORGE_STORE_VERIFY=1 (quarantine store entries that fail verification, and say so),\n\
+         \x20 FORGE_TURBO=true|1 (enable preview speedups: FORGE_FAST_NOOP=1, FORGE_CGU_CACHE=1, FORGE_LINKER=auto; explicit flags override),\n\
+         \x20 FORGE_FAST_NOOP=1|shadow|0 (skip spawning cargo on provably clean build/check no-ops; shadow logs disagreements),\n\
+         \x20 FORGE_CGU_CACHE=1|verify|0 (per-CGU function opt/codegen cache at O1+; verify checks byte parity),\n\
+         \x20 FORGE_LINKER=auto|wild|mold|lld|system (select linker on Linux GNU; also [build] linker in config.toml),\n\
+         \x20 FORGE_DEV_DYLIB=1 (Linux GNU and macOS dev bin/test links: bundle third-party deps into a cached dylib),\n\
+         \x20 FORGE_TRACE=front (print front-end startup timing spans to stderr),\n\
          \x20 FORGE_ALLOW_UNTRUSTED_BACKEND=1 (load a plugin that other users could have replaced)\n\n\
          IR tools (`-` as the output: stdout):\n  forge compile in.fir [-o out.o] [-O0..-O3] [--verify] [--target T] [-j N]\n\
          \x20 forge disasm in.fir [-O0..-O3] [--verify] [--target T] [-j N]\n  forge opt in.fir [-O0..-O3]   (print optimized IR)\n\
@@ -741,10 +755,33 @@ fn rustc_like(arg: &str) -> bool {
     matches!(name, "rustc" | "clippy-driver")
 }
 
+/// Whether Cargo runs us as a `RUSTC_WRAPPER`, with or without a
+/// `RUSTC_WORKSPACE_WRAPPER` in front of the compiler.
+fn wrapped_invocation(argv: &[String]) -> bool {
+    argv.first().is_some_and(|arg| rustc_like(arg)) || wrapper::is_wrapper_invocation(argv)
+}
+
 #[test]
 fn wrapper_recognizes_native_compiler_names() {
     assert!(rustc_like("bin/rustc"));
     assert!(!rustc_like("bin/rustc.bak"));
+}
+
+#[test]
+fn wrapper_recognizes_workspace_wrappers_with_any_name() {
+    let args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    let exe = std::env::consts::EXE_SUFFIX;
+    let rustc = format!("/tc/bin/rustc{exe}");
+    assert!(wrapped_invocation(&args(&[&rustc, "--crate-name", "x"])));
+    assert!(wrapped_invocation(&args(&["clippy-driver", &rustc, "--crate-name", "x"])));
+    assert!(wrapped_invocation(&args(&["/w/my-wrapper", &rustc, "--crate-name", "x"])));
+    assert!(wrapped_invocation(&args(&["/w/my-wrapper", &rustc, "@args"])));
+    assert!(wrapped_invocation(&args(&["/w/rustc", &rustc, "-vV"])));
+    // Not a cargo subcommand or a malformed wrapper line.
+    assert!(!wrapped_invocation(&args(&["build", "--release"])));
+    assert!(!wrapped_invocation(&[]));
+    assert!(!wrapped_invocation(&args(&["/w/my-wrapper", &rustc])));
+    assert!(!wrapped_invocation(&args(&["/w/my-wrapper", &rustc, "src/lib.rs"])));
 }
 
 fn child_exit_code(code: i32) -> ExitCode {
@@ -882,12 +919,15 @@ fn main() -> ExitCode {
         let status = Command::new(compiler.as_deref().unwrap_or(std::ffi::OsStr::new("cargo"))).args(args).status();
         return child_exit_code(status.ok().and_then(|s| s.code()).unwrap_or(1));
     };
-    // Cargo runs us as `forge <rustc> <args>` during a `forge build`.
-    if std::env::var_os("__FORGE_WRAPPER").is_some() && argv.first().is_some_and(|arg| rustc_like(arg)) {
+    // Cargo runs us as `forge <rustc> <args>` or
+    // `forge <workspace-wrapper> <rustc> <args>` during a `forge build`.
+    if std::env::var_os("__FORGE_WRAPPER").is_some() && wrapped_invocation(&argv) {
         return child_exit_code(wrapper::run(&argv));
     }
     let argv = help_for_forge_command(&argv).unwrap_or(argv);
-    if let Some(verbose) = version_request(&argv) {
+    if !front::from_plugin()
+        && let Some(verbose) = version_request(&argv)
+    {
         return version(&argv, verbose);
     }
     if argv.is_empty() {
@@ -907,10 +947,17 @@ fn main() -> ExitCode {
         // but not after `--`, which hands the rest to Cargo.
         Some("bench") if tc_name.is_none() && argv.iter().skip(1).take_while(|a| *a != "--").any(|a| a.ends_with(".fir")) => {}
         Some("store") => return child_exit_code(front::store_cmd(&rest[1..])),
+        Some("cache") if rest.get(1).is_some_and(|s| s == "doctor") => return child_exit_code(cache_disk::cmd(&rest[1..])),
         Some("worktree") => return child_exit_code(worktree::cmd(&rest[1..])),
         // Not cargo's either: cargo would only say it has no such command.
         Some("du") => return child_exit_code(front::du_cmd(&rest[1..])),
-        Some("doctor") => return child_exit_code(doctor::run_with_toolchain(tc_name, &rest[1..])),
+        Some("doctor") => {
+            let code = doctor::run_with_toolchain(tc_name, &rest[1..]);
+            if rest[1..].is_empty() {
+                noop_seal::print_doctor_shadow_status(&store::forge_home());
+            }
+            return child_exit_code(code);
+        }
         Some("audit") => return child_exit_code(audit::run(&rest[1..])),
         Some("unused") => return child_exit_code(deps::unused_cmd(&rest[1..])),
         Some("outdated") => return child_exit_code(deps::outdated_cmd(&rest[1..])),

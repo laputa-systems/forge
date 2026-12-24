@@ -29,6 +29,7 @@ use crate::regs::*;
 mod asm;
 mod evex;
 mod ops;
+mod shuffle;
 mod switch;
 mod v512;
 mod vec;
@@ -71,6 +72,7 @@ impl LowerCtx {
         self.avx = features.avx;
         self.avx2 = features.avx2;
         self.fma = features.fma;
+        self.f16c = features.f16c;
         self.vpclmulqdq = features.vpclmulqdq;
         self.ymm = ymm;
         self.zmm = zmm;
@@ -87,6 +89,8 @@ pub struct LowerCtx {
     pub avx2: bool,
     /// Function target features enable FMA3 (`+fma`, or `+avx512f` which implies it).
     pub fma: bool,
+    /// Function target features enable F16C (`+f16c`, or `+avx512f` which implies it).
+    pub f16c: bool,
     /// Function target features enable VPCLMULQDQ (`+vpclmulqdq`).
     pub vpclmulqdq: bool,
     /// Function uses 256-bit `ymm` values (`avx && func.uses_v256()`).
@@ -112,6 +116,12 @@ pub struct LowerCtx {
     /// An inline asm block uses the stack or names the frame pointer: the
     /// function keeps its frame record.
     pub asm_stack: bool,
+    /// The function omits its frame record and may allocate rbp as a
+    /// callee-saved GPR.
+    pub allow_rbp: bool,
+    /// The function could omit its frame record as for `allow_rbp`, but makes
+    /// no call in a loop: it only allocates rbp if a loop spills without it.
+    pub rbp_on_loop_spill: bool,
     // per value
     vreg_of: Vec<u32>,
     uses: Vec<u32>,
@@ -129,6 +139,10 @@ pub struct LowerCtx {
     /// Uses through a register alias (`nonnull`, `trunc`) are the constant's.
     mask_uses: Vec<u32>,
     non_mask_uses: Vec<u32>,
+    /// Per value: the block (`last_read_block`) and 1 + the position in it of
+    /// its last reader, filled for one block at a time on demand.
+    last_read: Vec<(u32, u32)>,
+    last_read_block: u32,
     /// The `iconst` each value is through value aliases (`ValueDef::Alias`)
     /// and register aliases (`nonnull`, `trunc`), or NONE: `iconst_root` of
     /// every value, found in one linear pass before lowering
@@ -136,23 +150,41 @@ pub struct LowerCtx {
     const_root: Vec<u32>,
     /// Float value properties (`F_NON_NAN`, `F_NOT_NEG_ZERO`, ...).
     fprop: Vec<u8>,
+    /// Per-value flag: non-entry narrow integer block parameter whose incoming
+    /// arguments are all known zero-extended in their 64-bit registers.
+    param_zext: Vec<bool>,
     alias: Vec<u32>,
     // per inst
     fused: Vec<bool>,
     inst_block: Vec<u32>,
     inst_color: Vec<u32>,
+    /// Per stack-slot mask of 8-byte granules written by narrower (<16B) stores
+    /// anywhere in the function (bit 63 covers offsets < 0 or >= 504).
+    slot_narrow_mask: Vec<u64>,
     /// Payload masks that can read a rotate emitted by their sole predecessor.
     rotated_payloads: rustc_hash::FxHashMap<Inst, Reg>,
+    /// Logical right shifts whose consumers observe only a low truncated
+    /// field. Their low bits can be produced by a non-destructive RORX.
+    rotate_truncated: BitSet,
     // per block
     in_edges: Vec<u32>,
     last_pred: Vec<Block>,
     pub(crate) mblock_of: Vec<u32>,
     hoist_to: Vec<u32>,
     hoisted: Vec<Vec<Inst>>,
+    /// Per-IR-inst flag: `SymbolAddr` used on a call-free fast cycle of a loop
+    /// that also contains a side-call; keeps its vreg eligible for a
+    /// callee-saved register across calls while remaining rematerializable.
+    pub(crate) keep_sym_inst: Vec<bool>,
+    /// Vreg indices of `keep_sym_inst` definitions populated during lowering.
+    pub(crate) remat_keep_across_call: Vec<u32>,
     reachable: Vec<bool>,
     order: Vec<Block>,
     /// Vreg holding the incoming struct-return pointer (returned in rax).
     sret: Option<Reg>,
+    /// Virtual YMM register holding the duplicated-u16 `vpshufb` mask loaded
+    /// once at entry, when pre-scanned for a matching shift chain.
+    pub(super) pshufb_mask: Option<Reg>,
     // output
     pub insts: Vec<MInst>,
     pub mblocks: Vec<MBlock>,
@@ -173,6 +205,8 @@ pub struct LowerCtx {
     pub(crate) pgo_entry_count: Option<u64>,
     /// Optimize code size (`-C opt-level=s` / `z`).
     pub(crate) opt_size: bool,
+    /// Skip optional function and loop fetch padding: size-optimized.
+    pub(crate) skip_fetch_padding: bool,
     /// Per-IR-block PGO execution counts (`empty` without PGO).
     pub(crate) pgo_block_counts: Vec<u64>,
     /// Whether the function supplied a preferred emission order (`emit_order`).
@@ -548,6 +582,115 @@ fn root_of(root: &[u32], v: Value) -> Option<Value> {
     (r != NONE).then_some(Value(r))
 }
 
+/// True when `lower_memop` lowers this constant-length `MemOp` directly to
+/// `MInst::Load`/`MInst::Store` using folded `AMode` operands.
+pub(super) fn memop_uses_amode(kind: MemOpKind, len: u64, chunk: u64) -> bool {
+    match kind {
+        MemOpKind::Copy => len > 0 && len <= 8 * chunk,
+        MemOpKind::Move => (16..=64).contains(&len),
+        MemOpKind::Set => false,
+    }
+}
+
+fn mark_slot_narrow(mask: &mut [u64], slot: u32, off: i64, len: i64) {
+    let Some(m) = mask.get_mut(slot as usize) else { return };
+    if len <= 0 {
+        return;
+    }
+    let hi = off.saturating_add(len);
+    if off < 0 || hi > 63 * 8 {
+        *m |= 1u64 << 63;
+    }
+    if off < 63 * 8 && hi > 0 {
+        let g0 = (off.max(0) / 8).min(62) as u32;
+        let g1 = ((hi - 1).max(0) / 8).min(62) as u32;
+        for g in g0..=g1 {
+            *m |= 1u64 << g;
+        }
+    }
+}
+
+fn find_base_stack_slot(f: &Function, mut v: Value, depth: u8) -> Option<u32> {
+    for _ in 0..depth {
+        v = f.resolve(v);
+        match *f.value_inst_data(v)? {
+            InstData::StackAddr { slot, .. } => return Some(slot.0),
+            InstData::Unary { op: UnaryOp::NonNull, arg, .. } => v = arg,
+            InstData::Binary { op: BinaryOp::Iadd | BinaryOp::Isub, args: [a, b] }
+                if f.value_type(v) == Type::I64 =>
+            {
+                if let Some(s) = find_base_stack_slot(f, a, depth - 1) {
+                    return Some(s);
+                }
+                return find_base_stack_slot(f, b, depth - 1);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn record_slot_narrow_store(
+    f: &Function,
+    const_root: &[u32],
+    mask: &mut [u64],
+    mut addr: Value,
+    offset: i32,
+    len: i32,
+) {
+    let mut off = i64::from(offset);
+    let iconst = |v: Value| -> Option<i64> {
+        let k = root_of(const_root, v)?;
+        let InstData::Iconst { imm, .. } = *f.value_inst_data(k)? else { return None };
+        Some((imm as u64 & f.value_type(k).mask() & f.value_type(v).mask()) as i64)
+    };
+    for _ in 0..4 {
+        addr = f.resolve(addr);
+        match f.value_inst_data(addr) {
+            Some(&InstData::StackAddr { slot, offset: slot_off }) => {
+                mark_slot_narrow(mask, slot.0, i64::from(slot_off).saturating_add(off), i64::from(len));
+                return;
+            }
+            Some(&InstData::Unary { op: UnaryOp::NonNull, arg, .. }) => addr = arg,
+            Some(&InstData::Binary { op: BinaryOp::Iadd, args }) if f.value_type(addr) == Type::I64 => {
+                if let Some(c) = iconst(args[1]) {
+                    off = off.saturating_add(c);
+                    addr = args[0];
+                } else if let Some(c) = iconst(args[0]) {
+                    off = off.saturating_add(c);
+                    addr = args[1];
+                } else {
+                    if let Some(slot) = find_base_stack_slot(f, addr, 4)
+                        && let Some(m) = mask.get_mut(slot as usize)
+                    {
+                        *m = !0u64;
+                    }
+                    return;
+                }
+            }
+            Some(&InstData::Binary { op: BinaryOp::Isub, args: [a, b] }) if f.value_type(addr) == Type::I64 => {
+                if let Some(c) = iconst(b) {
+                    off = off.saturating_sub(c);
+                    addr = a;
+                } else {
+                    if let Some(slot) = find_base_stack_slot(f, a, 4)
+                        && let Some(m) = mask.get_mut(slot as usize)
+                    {
+                        *m = !0u64;
+                    }
+                    return;
+                }
+            }
+            _ => return,
+        }
+    }
+    if let Some(slot) = find_base_stack_slot(f, addr, 2)
+        && let Some(m) = mask.get_mut(slot as usize)
+    {
+        *m = !0u64;
+    }
+}
+
 pub(crate) fn load_op(ty: Type) -> LoadOp {
     match ty {
         Type::I8 => LoadOp::U8,
@@ -621,7 +764,11 @@ impl<'a> Lower<'a> {
         c.mask_uses.resize(nv, 0);
         c.non_mask_uses.clear();
         c.non_mask_uses.resize(nv, 0);
+        c.last_read.clear();
+        c.last_read.resize(nv, (NONE, 0));
+        c.last_read_block = NONE;
         c.fprop.clear();
+        c.param_zext.clear();
         c.alias.clear();
         c.alias.resize(nv, NONE);
         c.fused.clear();
@@ -630,7 +777,10 @@ impl<'a> Lower<'a> {
         c.inst_block.resize(ni, NONE);
         c.inst_color.clear();
         c.inst_color.resize(ni, 0);
+        c.slot_narrow_mask.clear();
+        c.slot_narrow_mask.resize(f.slots.len(), 0);
         c.rotated_payloads.clear();
+        c.rotate_truncated.reset(if c.features.bmi2 && !c.fast && f.opt_size == OptSize::None { nv } else { 0 });
         c.in_edges.clear();
         c.in_edges.resize(nb, 0);
         c.last_pred.clear();
@@ -641,6 +791,8 @@ impl<'a> Lower<'a> {
         c.reachable.resize(nb, false);
         c.hoist_to.clear();
         c.hoist_to.resize(ni, NONE);
+        c.keep_sym_inst.clear();
+        c.remat_keep_across_call.clear();
         for h in &mut c.hoisted {
             h.clear();
         }
@@ -654,6 +806,7 @@ impl<'a> Lower<'a> {
         c.loop_pgo.clear();
         c.pgo_entry_count = f.pgo_entry_count;
         c.opt_size = f.opt_size != forge_ir::OptSize::None;
+        c.skip_fetch_padding = c.opt_size;
         c.pgo_block_counts.clear();
         if !f.pgo_block_counts.is_empty() {
             c.pgo_block_counts.extend_from_slice(&f.pgo_block_counts);
@@ -683,6 +836,7 @@ impl<'a> Lower<'a> {
         c.has_v512_call_ret = false;
         c.consts512.clear();
         c.consts256.clear();
+        c.pshufb_mask = None;
         c.tail_call = None;
         c.invoke_call = None;
         c.sret = None;
@@ -756,11 +910,66 @@ impl<'a> Lower<'a> {
                 .is_some_and(|decl| decl.linkage == Linkage::Import && crate::is_pure_x86_intrinsic(&decl.name)),
             _ => false,
         };
+        let memop_chunk = u64::from(crate::emit::copy_chunk(c.ymm, c.zmm));
+        let const_val = |v: Value| -> Option<u64> {
+            let k = root_of(&c.const_root, v)?;
+            let InstData::Iconst { imm, .. } = *f.value_inst_data(k)? else { return None };
+            Some(imm as u64 & f.value_type(k).mask() & f.value_type(v).mask())
+        };
+        let mut has_i32x8_shl = false;
         for &b in &c.order {
             let mut color = 0u32;
             for &inst in f.block_insts(b) {
                 c.inst_block[inst.index()] = b.0;
                 let d = f.inst(inst);
+                // Record stack-slot byte ranges written by narrower (<16B)
+                // stores so `pair_copy` does not widen a reload spanning them
+                // into a 16-byte `movups` (which triggers STLF stalls on Zen 4).
+                match *d {
+                    InstData::Store { value, addr, offset, .. } if f.value_type(value).bytes() < 16 => {
+                        record_slot_narrow_store(
+                            f,
+                            &c.const_root,
+                            &mut c.slot_narrow_mask,
+                            addr,
+                            offset,
+                            f.value_type(value).bytes() as i32,
+                        );
+                    }
+                    InstData::AtomicStore { value, addr, .. }
+                    | InstData::AtomicRmw { value, addr, .. }
+                    | InstData::AtomicCas { replacement: value, addr, .. }
+                        if f.value_type(value).bytes() < 16 =>
+                    {
+                        record_slot_narrow_store(
+                            f,
+                            &c.const_root,
+                            &mut c.slot_narrow_mask,
+                            addr,
+                            0,
+                            f.value_type(value).bytes() as i32,
+                        );
+                    }
+                    InstData::MemOp { kind, args: [dst, _, len] } => {
+                        if let Some(n) = const_val(len) {
+                            if n > 0 && n < 16 {
+                                record_slot_narrow_store(f, &c.const_root, &mut c.slot_narrow_mask, dst, 0, n as i32);
+                            } else if n >= 16
+                                && matches!(kind, MemOpKind::Copy | MemOpKind::Move)
+                                && matches!(n % 16, 1 | 2 | 4 | 8)
+                            {
+                                let rem = (n % 16) as i32;
+                                if let Ok(tail_off) = i32::try_from(n - u64::from(rem as u32)) {
+                                    record_slot_narrow_store(f, &c.const_root, &mut c.slot_narrow_mask, dst, tail_off, rem);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if matches!(d, InstData::VBinary { op: BinaryOp::Ishl, shape: VecShape::I32x8, .. }) {
+                    has_i32x8_shl = true;
+                }
                 // A lifetime marker emits nothing: loads fold across it. A
                 // sync barrier (an acquire/seqcst load, an atomic write or a
                 // fence) starts a new epoch: loads must not fold across it.
@@ -788,11 +997,37 @@ impl<'a> Lower<'a> {
                     if f.value_inst(a).is_some_and(|di| c.inst_block[di.index()] == b.0) {
                         c.other_uses[a.index()] -= 1;
                     }
+                } else if let InstData::MemOp { kind, args: [dst, src, len] } = *d
+                    && const_val(len).is_some_and(|n| memop_uses_amode(kind, n, memop_chunk))
+                {
+                    for addr in [dst, src] {
+                        let a = f.resolve(addr);
+                        if f.value_inst(a).is_some_and(|di| {
+                            c.inst_block[di.index()] == b.0
+                                && matches!(f.inst(di), InstData::Binary { op: BinaryOp::Iadd, .. })
+                        }) {
+                            c.other_uses[a.index()] -= 1;
+                        }
+                    }
                 }
                 if let InstData::Binary { op: BinaryOp::Iadd, args: [x, y] } = *d
                     && f.value_type(f.first_result(inst)) == Type::I64
                 {
                     let (rx, ry) = (f.resolve(x), f.resolve(y));
+                    // A wide constant that cannot be encoded as a signed
+                    // disp32 is a register base too. All users of a power-of-two
+                    // scaled index can fold the scale in LEA or a memory SIB,
+                    // including users in different blocks. Keep ordinary small
+                    // add-immediates and odd-scale multiplication unchanged.
+                    if rx != ry {
+                        for (v, other) in [(rx, ry), (ry, rx)] {
+                            if const_val(other).is_some_and(|k| i32::try_from(k as i64).is_err())
+                                && is_pow2_scale_def(f, v)
+                            {
+                                c.non_scale_uses[v.index()] += 1;
+                            }
+                        }
+                    }
                     if rx != ry && root_of(&c.const_root, rx).is_none() && root_of(&c.const_root, ry).is_none() {
                         let sx = is_pow2_scale_def(f, rx) || odd_shift_scale_def(f, rx).is_some();
                         let sy = is_pow2_scale_def(f, ry) || odd_shift_scale_def(f, ry).is_some();
@@ -890,12 +1125,29 @@ impl<'a> Lower<'a> {
         // Multi-use narrow integer loads already zero-extend to 64 bits via
         // `movzbl`/`movzwl`/`movl` and cannot fuse into a single `uext`.
         // Alias their `uext` directly to the load's vreg to avoid a copy.
+        // Integer lane extracts also define the entire GPR (PEXTRB/W/D
+        // or MOVD), and can always share the register with a zero extension.
         for &b in &f.layout {
             for &inst in f.block_insts(b) {
+                if c.features.bmi2 && !c.fast && !c.opt_size
+                    && let InstData::Unary { op: UnaryOp::Trunc, ty, arg } = *f.inst(inst)
+                    && ty.is_int()
+                    && let Some(InstData::Binary { op: BinaryOp::Ushr, args: [raw, amt] }) = f.value_inst_data(arg)
+                    && c.uses[f.resolve(*raw).index()] > 1
+                    && matches!(f.value_type(*raw), Type::I32 | Type::I64)
+                    && let Some(n) = const_val(*amt)
+                    && n > 0 && n % 8 == 0 && n < u64::from(f.value_type(*raw).bits())
+                    && n + u64::from(ty.bits()) <= u64::from(f.value_type(*raw).bits())
+                {
+                    c.rotate_truncated.insert(f.resolve(arg).index());
+                }
                 if let InstData::Unary { op: UnaryOp::Uext, arg, .. } = *f.inst(inst) {
                     let ra = f.resolve(arg);
-                    if c.uses[ra.index()] > 1
-                        && matches!(f.value_inst_data(ra), Some(InstData::Load { ty, .. }) if ty.is_int() && ty.bits() <= 32)
+                    if (c.uses[ra.index()] > 1
+                        && matches!(f.value_inst_data(ra), Some(InstData::Load { ty, .. }) if ty.is_int() && ty.bits() <= 32))
+                        || (f.value_type(ra).is_int()
+                            && f.value_type(ra).bits() <= 32
+                            && matches!(f.value_inst_data(ra), Some(InstData::ExtractLane { .. })))
                     {
                         let r = f.first_result(inst);
                         if c.alias[r.index()] == NONE {
@@ -903,6 +1155,31 @@ impl<'a> Lower<'a> {
                         }
                     }
                 }
+            }
+        }
+        // A candidate may have additional users (including block arguments).
+        // Inspect the original IR, not the lowering-adjusted use counts, so
+        // no full-width use or too-wide truncation can see rotated-in bits.
+        if !c.rotate_truncated.is_empty() {
+            for (_, inst) in f.layout_insts() {
+                let narrow = match *f.inst(inst) {
+                    InstData::Unary { op: UnaryOp::Trunc, ty, arg } if ty.is_int() => {
+                        let v = f.resolve(arg);
+                        if c.rotate_truncated.contains(v.index())
+                            && let Some(InstData::Binary { args: [raw, amt], .. }) = f.value_inst_data(v)
+                            && const_val(*amt).is_some_and(|n| n + u64::from(ty.bits()) <= u64::from(f.value_type(*raw).bits()))
+                        {
+                            Some(v)
+                        } else { None }
+                    }
+                    _ => None,
+                };
+                f.for_each_arg(inst, |arg| {
+                    let v = f.resolve(arg);
+                    if Some(v) != narrow && c.rotate_truncated.contains(v.index()) {
+                        c.rotate_truncated.remove(v.index());
+                    }
+                });
             }
         }
         for v in &f.values {
@@ -920,6 +1197,7 @@ impl<'a> Lower<'a> {
         }
         if !self.c.fast {
             self.compute_fprop(entry);
+            self.compute_param_zext(entry);
 
             let has_loop = self.c.order.iter().any(|&b| {
                 let p = self.c.mblock_of[b.index()];
@@ -934,7 +1212,7 @@ impl<'a> Lower<'a> {
                 if !f.pgo_block_counts.is_empty() {
                     self.c.loop_pgo.extend(li.loops.iter().map(|l| f.pgo_block_counts.get(l.header.index()).copied().unwrap_or(0)));
                 }
-                self.plan_constant_hoisting(&dt, &li);
+                self.plan_constant_hoisting(&cfg, &dt, &li);
                 self.keep_looped_masks(&li);
             } else if self.c.has_emit_order {
                 self.c.loop_of.resize(f.blocks.len(), NONE);
@@ -943,9 +1221,34 @@ impl<'a> Lower<'a> {
             self.c.loop_of.resize(f.blocks.len(), NONE);
         }
 
+        let pre_scan_mask = !self.c.fast && self.c.avx2 && has_i32x8_shl;
+        if pre_scan_mask {
+            let mut found = false;
+            'scan: for idx in 0..self.c.order.len() {
+                let b = self.c.order[idx];
+                for &i in self.f.block_insts(b) {
+                    if matches!(
+                        self.f.inst(i),
+                        InstData::VBinary { op: BinaryOp::Ishl, shape: VecShape::I32x8, .. }
+                    ) && self.matches_duplicated_u16_shift_256(i)
+                    {
+                        found = true;
+                        break 'scan;
+                    }
+                }
+            }
+            if found {
+                let mask = self.new_vec();
+                self.c.pshufb_mask = Some(mask);
+            }
+        }
+
         for k in 0..self.c.order.len() {
             let b = self.c.order[k];
             self.lower_block(b, b == entry)?;
+        }
+        if !self.c.fast {
+            sink_edge_insts(self.c);
         }
         self.plan_emission(entry);
         Ok(())
@@ -1059,42 +1362,169 @@ impl<'a> Lower<'a> {
     /// Loop-invariant constant hoisting (forge-opt leaves constants in
     /// place): every constant defined inside a loop is materialized at the
     /// end of the preheader of the outermost enclosing loop without calls.
-    /// Under register pressure the allocator rematerializes them.
-    fn plan_constant_hoisting(&mut self, dt: &forge_ir::analysis::DomTree, li: &forge_ir::analysis::LoopInfo) {
+    /// Loop-invariant `SymbolAddr` values (e.g. lookup tables) are also
+    /// hoisted out of small/medium loops (up to `MAX_HOISTED_SYMS` per loop)
+    /// when the loop is call-free or the defining/using block lies on a
+    /// call-free fast cycle through the loop header. Under register pressure
+    /// the allocator rematerializes them instead of spilling.
+    fn plan_constant_hoisting(
+        &mut self,
+        cfg: &forge_ir::analysis::Cfg,
+        dt: &forge_ir::analysis::DomTree,
+        li: &forge_ir::analysis::LoopInfo,
+    ) {
+        const MAX_HOISTED_SYMS: u8 = 2;
+        const MAX_SYM_LOOP_BLOCKS: usize = 16;
+        const MAX_SYM_LOOP_INSTS: usize = 64;
+
         let f = self.f;
         if li.loops.is_empty() {
             return;
         }
+        let block_has_call: Vec<bool> = f
+            .blocks
+            .iter()
+            .map(|blk| {
+                !blk.cold
+                    && blk.insts.iter().any(|&i| match f.inst(i) {
+                        InstData::Call { .. } | InstData::CallIndirect { .. } | InstData::Invoke { .. } => true,
+                        InstData::MemOp { args, .. } => {
+                            f.value_inst_data(args[2]).is_none_or(|d| !matches!(d, InstData::Iconst { .. }))
+                        }
+                        _ => false,
+                    })
+            })
+            .collect();
         let has_call: Vec<bool> = li
             .loops
             .iter()
+            .map(|lp| lp.blocks.iter().any(|&b| block_has_call[b.index()]))
+            .collect();
+        let loop_small_enough: Vec<bool> = li
+            .loops
+            .iter()
             .map(|lp| {
-                lp.blocks.iter().any(|&b| {
-                    !f.blocks[b.index()].cold
-                        && f.block_insts(b).iter().any(|&i| match f.inst(i) {
-                            InstData::Call { .. } | InstData::CallIndirect { .. } | InstData::Invoke { .. } => true,
-                            InstData::MemOp { args, .. } => f.value_inst_data(args[2]).is_none_or(|d| !matches!(d, InstData::Iconst { .. })),
-                            _ => false,
-                        })
-                })
+                lp.blocks.len() <= MAX_SYM_LOOP_BLOCKS
+                    && lp
+                        .blocks
+                        .iter()
+                        .filter(|&&b| !f.blocks[b.index()].cold)
+                        .map(|&b| f.block_insts(b).len())
+                        .sum::<usize>()
+                        <= MAX_SYM_LOOP_INSTS
             })
             .collect();
-        for &b in &self.c.order {
-            let Some(mut l) = li.block_loop[b.index()] else { continue };
-            if has_call[l as usize] {
-                continue;
-            }
-            while let Some(p) = li.loops[l as usize].parent {
-                if has_call[p as usize] {
-                    break;
+        // For loops that contain a call on a side branch, identify blocks on a
+        // call-free cycle through the loop header (e.g. a byte-scan fast path
+        // that only calls out on a match/escape).
+        let mut on_call_free_cycle = vec![false; f.blocks.len()];
+        if !self.c.opt_size {
+            let mut in_lp = vec![false; f.blocks.len()];
+            let mut fwd = vec![false; f.blocks.len()];
+            let mut bwd = vec![false; f.blocks.len()];
+            let mut work: Vec<Block> = Vec::new();
+            for (li_idx, lp) in li.loops.iter().enumerate() {
+                if !has_call[li_idx] || !loop_small_enough[li_idx] {
+                    continue;
                 }
-                l = p;
+                let h = lp.header;
+                if f.blocks[h.index()].cold || block_has_call[h.index()] {
+                    continue;
+                }
+                for &b in &lp.blocks {
+                    in_lp[b.index()] = true;
+                }
+                // Forward reachability from `h` avoiding calls/cold blocks.
+                fwd[h.index()] = true;
+                work.push(h);
+                while let Some(u) = work.pop() {
+                    for &s in cfg.succs(u) {
+                        let si = s.index();
+                        if in_lp[si] && !fwd[si] && !f.blocks[si].cold && !block_has_call[si] {
+                            fwd[si] = true;
+                            work.push(s);
+                        }
+                    }
+                }
+                // Backward reachability to `h` from in-loop preds avoiding calls/cold blocks.
+                for &p in cfg.preds(h) {
+                    let pi = p.index();
+                    if in_lp[pi] && !bwd[pi] && !f.blocks[pi].cold && !block_has_call[pi] {
+                        bwd[pi] = true;
+                        work.push(p);
+                    }
+                }
+                while let Some(u) = work.pop() {
+                    for &p in cfg.preds(u) {
+                        let pi = p.index();
+                        if in_lp[pi] && !bwd[pi] && !f.blocks[pi].cold && !block_has_call[pi] {
+                            bwd[pi] = true;
+                            work.push(p);
+                        }
+                    }
+                }
+                for &b in &lp.blocks {
+                    let bi = b.index();
+                    if fwd[bi] && bwd[bi] {
+                        on_call_free_cycle[bi] = true;
+                    }
+                    in_lp[bi] = false;
+                    fwd[bi] = false;
+                    bwd[bi] = false;
+                }
             }
-            let Some(pre) = dt.idom(li.loops[l as usize].header) else { continue };
-            if !self.c.reachable[pre.index()] {
-                continue;
-            }
+        }
+
+        let mut hoisted_syms = vec![0u8; li.loops.len()];
+        for &b in &self.c.order {
+            let Some(l0) = li.block_loop[b.index()] else { continue };
+            let call_free_pre = if has_call[l0 as usize] {
+                None
+            } else {
+                let mut l = l0;
+                while let Some(p) = li.loops[l as usize].parent {
+                    if has_call[p as usize] {
+                        break;
+                    }
+                    l = p;
+                }
+                dt.idom(li.loops[l as usize].header).filter(|pre| self.c.reachable[pre.index()])
+            };
+            let sym_pre = if let Some(pre) = call_free_pre {
+                loop_small_enough[l0 as usize].then_some((pre, false))
+            } else if on_call_free_cycle[b.index()] {
+                dt.idom(li.loops[l0 as usize].header)
+                    .filter(|pre| self.c.reachable[pre.index()])
+                    .map(|pre| (pre, true))
+            } else {
+                None
+            };
+            let b_cold = f.blocks[b.index()].cold;
             for &inst in f.block_insts(b) {
+                if let InstData::SymbolAddr { sym, .. } = *f.inst(inst) {
+                    // Skip GOT-indirect symbols: GOT loads cannot be
+                    // rematerialized on x86-64 and would spill under pressure.
+                    if !b_cold
+                        && let Some((pre, across_call)) = sym_pre
+                        && hoisted_syms[l0 as usize] < MAX_HOISTED_SYMS
+                        && matches!(self.symbol_target(sym), Ok((_, false)))
+                    {
+                        let r = f.first_result(inst);
+                        if self.c.other_uses[r.index()] > 0 {
+                            self.c.hoist_to[inst.index()] = pre.0;
+                            self.c.hoisted[pre.index()].push(inst);
+                            hoisted_syms[l0 as usize] += 1;
+                            if across_call {
+                                if self.c.keep_sym_inst.is_empty() {
+                                    self.c.keep_sym_inst.resize(f.insts.len(), false);
+                                }
+                                self.c.keep_sym_inst[inst.index()] = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let Some(pre) = call_free_pre else { continue };
                 // Only constants that cost a register anyway: floats and
                 // vectors (integer constants fold into immediates), such as
                 // a `splat` of an integer constant, the vector constant of
@@ -1303,6 +1733,77 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// Propagates [`Self::known_zext`] through non-entry narrow integer block
+    /// parameters via an optimistic fixpoint: a parameter is known zero-extended
+    /// when every incoming block argument is known zero-extended.
+    fn compute_param_zext(&mut self, entry: Block) {
+        let f = self.f;
+        let mut has_param = false;
+        for &b in &self.c.order {
+            if b != entry && self.c.in_edges[b.index()] > 0 {
+                for &p in f.block_params(b) {
+                    let ty = f.value_type(p);
+                    if ty.is_int() && ty.bits() <= 32 {
+                        has_param = true;
+                        break;
+                    }
+                }
+                if has_param {
+                    break;
+                }
+            }
+        }
+        if !has_param {
+            return;
+        }
+        self.c.param_zext.resize(f.values.len(), false);
+        for &b in &self.c.order {
+            if b != entry && self.c.in_edges[b.index()] > 0 {
+                for &p in f.block_params(b) {
+                    let ty = f.value_type(p);
+                    if ty.is_int() && ty.bits() <= 32 {
+                        self.c.param_zext[p.index()] = true;
+                    }
+                }
+            }
+        }
+        // Value switches bypass their IR arms and may fill narrow (`i8`/`i16`)
+        // join parameters with a sign-extending table load (e.g. `LoadOp::S8L`),
+        // leaving bits above the parameter type set. Clear them before the
+        // fixpoint so downstream parameters also inherit `false`.
+        for vs in &self.c.value_switches {
+            for par in vs.narrow_table_join_params(f) {
+                self.c.param_zext[par.index()] = false;
+            }
+        }
+        let mut converged = false;
+        for _ in 0..16 {
+            let mut changed = false;
+            // Iterate `f.layout` (not `self.c.order`) so value switches whose
+            // arms bypass directly to a join block still check all incoming args.
+            for &b in &f.layout {
+                let Some(t) = f.terminator(b) else { continue };
+                f.for_each_dest(t, |bc| {
+                    let params = f.block_params(bc.block);
+                    let args = f.list(bc.args);
+                    for (&par, &arg) in params.iter().zip(args) {
+                        if self.c.param_zext[par.index()] && !self.known_zext(arg) {
+                            self.c.param_zext[par.index()] = false;
+                            changed = true;
+                        }
+                    }
+                });
+            }
+            if !changed {
+                converged = true;
+                break;
+            }
+        }
+        if !converged {
+            self.c.param_zext.fill(false);
+        }
+    }
+
     // ------------------------------------------------------------ helpers
 
     #[inline]
@@ -1508,7 +2009,7 @@ impl<'a> Lower<'a> {
         if let Some(&InstData::StackAddr { slot, offset }) = self.f.value_inst_data(v) {
             self.consume(v);
             let r = self.new_int();
-            self.emit(MInst::StackAddr { rd: r, slot: slot.0, off: offset });
+            self.stack_addr(r, slot, offset);
             return r;
         }
         if let Some(wide) = self.low_half_source(v) {
@@ -1566,13 +2067,48 @@ impl<'a> Lower<'a> {
         matches!(self.f.value_inst_data(v), Some(InstData::VHalf { .. }))
     }
 
+    /// Frame layout can add up to X86_FRAME_MAX (2 GiB minus 64 KiB)
+    /// in either direction. Reserve half the remaining space for stack
+    /// adjustments and offsets within a multiword access.
+    fn fits_slot_disp(off: i32) -> bool {
+        i16::try_from(off).is_ok()
+    }
 
+    fn stack_addr(&mut self, rd: Reg, slot: forge_ir::StackSlot, off: i32) {
+        if Self::fits_slot_disp(off) {
+            self.emit(MInst::StackAddr { rd, slot: slot.0, off });
+            return;
+        }
+        let base = self.new_int();
+        self.emit(MInst::StackAddr { rd: base, slot: slot.0, off: 0 });
+        self.emit(MInst::Lea { sz: Sz::Q, rd, mem: AMode::Base { base, disp: off } });
+    }
 
     #[inline]
     fn consume(&mut self, v: Value) {
         let v = self.f.resolve(v);
         let u = &mut self.c.uses[v.index()];
         *u = u.saturating_sub(1);
+    }
+
+    /// `v` is read again after `inst`, the instruction being lowered, in its block.
+    fn used_later_in_block(&mut self, v: Value, inst: Inst) -> bool {
+        let f = self.f;
+        let b = self.cur_block;
+        let insts = f.block_insts(Block::new(b as usize));
+        let at = self.cur_pos;
+        if insts.get(at) != Some(&inst) {
+            return false;
+        }
+        if self.c.last_read_block != b {
+            self.c.last_read_block = b;
+            for (k, &i) in insts.iter().enumerate() {
+                let last_read = &mut self.c.last_read;
+                f.for_each_arg(i, |a| last_read[f.resolve(a).index()] = (b, k as u32 + 1));
+            }
+        }
+        let (rb, k) = self.c.last_read[f.resolve(v).index()];
+        rb == b && k as usize > at + 1
     }
 
     /// If `v` is defined by an instruction that may be folded into `user`
@@ -1629,6 +2165,9 @@ impl<'a> Lower<'a> {
         match self.f.value_def(v) {
             ValueDef::Result(i, n) => match self.f.inst(i) {
                 InstData::Load { ty, .. } => ty.is_int(),
+                // PEXTRB/W/D and MOVD write the entire 32-bit GPR,
+                // zeroing its unused bits and the high half.
+                InstData::ExtractLane { .. } => ty.is_int(),
                 InstData::Icmp { .. } | InstData::Fcmp { .. } | InstData::VBitmask { .. } => true,
                 InstData::Unary { op: UnaryOp::Ctz | UnaryOp::Clz | UnaryOp::Popcnt, .. } => true,
                 // Each instruction selecting these i32 operations writes a
@@ -1643,6 +2182,7 @@ impl<'a> Lower<'a> {
                 }
                 _ => false,
             },
+            ValueDef::Param(..) => self.c.param_zext.get(v.index()).copied().unwrap_or(false),
             _ => false,
         }
     }
@@ -1764,7 +2304,12 @@ impl<'a> Lower<'a> {
                 }
                 last
             }));
-            if let Some(k) = locs.iter().position(|&l| l != 0) {
+            // In the entry block, leading loc == 0 instructions are prelude
+            // argument spills (before the first body statement) and stay on
+            // the function's own line so `prologue_end` lands after them.
+            if !is_entry
+                && let Some(k) = locs.iter().position(|&l| l != 0)
+            {
                 let first = locs[k];
                 locs[..k].fill(first);
             }
@@ -1825,6 +2370,9 @@ impl<'a> Lower<'a> {
         if is_entry {
             self.c.cur.clear();
             self.lower_params()?;
+            if let Some(mask) = self.c.pshufb_mask {
+                self.emit(MInst::VConst256 { rd: mask, bits: shuffle::duplicated_u16_shift_mask_qwords() });
+            }
             let cur = std::mem::take(&mut self.c.cur);
             self.c.rev.extend(cur.iter().rev());
             self.c.cur = cur;
@@ -2005,7 +2553,7 @@ impl<'a> Lower<'a> {
             InstData::Brif { cond, then_dest, else_dest } => {
                 let t = self.edge_target(then_dest);
                 let e = self.edge_target(else_dest);
-                let cc = self.lower_cond(cond, inst);
+                let cc = self.lower_store_zero_branch(cond, inst).unwrap_or_else(|| self.lower_cond(cond, inst));
                 self.emit(MInst::CondBr { cc, taken: t, not_taken: e });
                 Ok(none)
             }
@@ -2385,11 +2933,183 @@ impl<'a> Lower<'a> {
         Some(zero)
     }
 
+    /// A logical right shift compared to zero tests only the input's high
+    /// bits, not the shifted value itself. For a foldable NOTRAP load use
+    /// the smallest naturally sized upper slice; for register operands
+    /// only fold masks with a single-instruction test.
+    fn shifted_zero(&mut self, value: Value, user: Inst, at: Inst) -> Option<Cc> {
+        let ty = self.ty(value);
+        if !matches!(ty, Type::I32 | Type::I64) { return None; }
+        let d = self.fusable(value, user)?;
+        let InstData::Binary { op: BinaryOp::Ushr, args: [mut src, count] } = *self.f.inst(d) else { return None; };
+        let n = self.iconst(count)? % u64::from(ty.bits());
+        if n == 0 { return None; }
+
+        // A zero-extended dword has no set bits past bit 31. In particular
+        // comparisons of a 28-bit packed field can test a dword immediate.
+        let ext = self.fusable(src, d).filter(|&i| {
+            matches!(*self.f.inst(i), InstData::Unary { op: UnaryOp::Uext, arg, .. } if self.ty(arg) == Type::I32)
+        });
+        if let Some(i) = ext
+            && let InstData::Unary { arg, .. } = *self.f.inst(i)
+        {
+            src = arg;
+        }
+        let width = self.ty(src).bits();
+        if n >= u64::from(width) { return None; }
+        let bits = self.ty(src).mask() & (u64::MAX << n);
+        let full_sz = nat_sz(self.ty(src));
+        let imm = if width == 32 || bits as i64 == i64::from(bits as i32) {
+            Some(bits as i32)
+        } else {
+            None
+        };
+        if let Some(ld) = self.fusable(src, ext.unwrap_or(d))
+            && let InstData::Load { ty: lty, addr, offset, flags } = *self.f.inst(ld)
+            && lty == self.ty(src)
+            && self.c.inst_color[ld.index()] == self.c.inst_color[at.index()]
+        {
+            let remaining = width - n as u32;
+            let bytes = width / 8;
+            let narrow = if remaining <= 8 { Sz::B } else if remaining <= 16 { Sz::W } else if remaining <= 32 { Sz::L } else { Sz::Q };
+            let (sz, byte, imm) = if flags.contains(MemFlags::NOTRAP) && narrow.bits() < width {
+                let byte = bytes - narrow.bytes();
+                (narrow, byte, (bits >> (byte * 8)) as i32)
+            } else if let Some(imm) = imm {
+                (full_sz, 0, imm)
+            } else {
+                // A trapping load cannot be narrowed. The full-width sign
+                // comparison is still safe if exactly the sign bit is tested.
+                if n != u64::from(width - 1) { return None; }
+                self.fuse(d);
+                if let Some(i) = ext { self.fuse(i); }
+                self.fuse(ld);
+                self.consume(count);
+                let mem = self.amode(addr, i64::from(offset), ld);
+                self.emit(MInst::CmpMemImm { sz: full_sz, mem, imm: 0 });
+                return Some(Cc::S);
+            };
+            self.fuse(d);
+            if let Some(i) = ext { self.fuse(i); }
+            self.fuse(ld);
+            self.consume(count);
+            let mem = self.amode(addr, i64::from(offset) + i64::from(byte), ld);
+            self.emit(MInst::TestMemImm { sz, mem, imm });
+            return Some(Cc::Ne);
+        }
+        let sign = n == u64::from(width - 1);
+        if !sign && imm.is_none() { return None; }
+        self.fuse(d);
+        if let Some(i) = ext { self.fuse(i); }
+        self.consume(count);
+        let rn = self.reg(src);
+        if sign {
+            self.emit(MInst::Test { sz: full_sz, rn, rm: rn });
+            Some(Cc::S)
+        } else {
+            self.emit(MInst::TestImm { sz: full_sz, rn, imm: imm.unwrap() });
+            Some(Cc::Ne)
+        }
+    }
+
     /// Set flags for a nonzero bitwise AND. A wide single-bit mask fits in
     /// BT's imm8 even when the mask itself would need a MOVABS.
+    /// For a single-use logical right shift tested through a constant mask,
+    /// move the mask back onto the original value. E.g. testing bit 1 of
+    /// `x >> 62` is just a sign-bit test of x, not a shift plus test.
+    /// When a foldable load supplies the bits, a byte-local mask can test
+    /// that byte directly without loading the entire value into a register.
+    fn shifted_mask_nonzero(&mut self, x: Value, m: Value, mask: Inst, at: Inst) -> Option<Cc> {
+        let ty = self.ty(x);
+        if !ty.is_int() || ty.bits() > 64 { return None; }
+        let sd = self.fusable(x, mask)?;
+        let InstData::Binary { op: BinaryOp::Ushr, args: [v, shift] } = *self.f.inst(sd) else { return None; };
+        let n = self.iconst(shift)? % u64::from(ty.bits());
+        if n == 0 { return None; }
+        let moved = (self.iconst(m)? << n) & ty.mask();
+        if moved == 0 { return None; }
+        let low_bit = moved.trailing_zeros();
+        let byte = low_bit / 8;
+        let byte_mask = moved >> (byte * 8);
+
+        // A byte test may narrow a nonvolatile, known-nontrapping load. For
+        // a potentially trapping load, retain its original width: a comparison
+        // with zero still tests the sign bit without shifting or narrowing.
+        if let Some(ld) = self.fusable(v, sd)
+            && let InstData::Load { ty: lty, flags, addr, offset } = *self.f.inst(ld)
+            && lty == ty
+            && self.c.inst_color[ld.index()] == self.c.inst_color[at.index()]
+            && ((byte_mask <= 255 && flags.contains(MemFlags::NOTRAP))
+                || moved == 1u64 << (ty.bits() - 1))
+        {
+            self.fuse(sd);
+            self.fuse(ld);
+            self.consume(shift);
+            self.consume(m);
+            if byte_mask <= 255 && flags.contains(MemFlags::NOTRAP) {
+                let mem = self.amode(addr, i64::from(offset) + i64::from(byte), ld);
+                self.emit(MInst::TestMemImm { sz: Sz::B, mem, imm: byte_mask as i32 });
+                return Some(Cc::Ne);
+            }
+            let mem = self.amode(addr, i64::from(offset), ld);
+            self.emit(MInst::CmpMemImm { sz: nat_sz(ty), mem, imm: 0 });
+            return Some(Cc::S);
+        }
+
+        let imm = if moved <= 255 {
+            Some((Sz::B, moved as i32))
+        } else if moved <= u64::from(u32::MAX) && ty.bits() >= 32 {
+            Some((Sz::L, moved as i32))
+        } else if ty.bits() <= 32 || (moved as i64) == (moved as i32 as i64) {
+            Some((nat_sz(ty), moved as i32))
+        } else {
+            None
+        };
+        // Do not replace a shift+test with movabs+test.
+        if imm.is_none() && !moved.is_power_of_two() { return None; }
+        self.fuse(sd);
+        self.consume(shift);
+        self.consume(m);
+        let rn = self.reg(v);
+        if moved.is_power_of_two() && matches!(low_bit, 7 | 15 | 31 | 63) {
+            self.emit(MInst::Test { sz: Sz::from_bits(low_bit + 1), rn, rm: rn });
+            return Some(Cc::S);
+        }
+        if let Some((sz, imm)) = imm {
+            self.emit(MInst::TestImm { sz, rn, imm });
+            return Some(Cc::Ne);
+        }
+        self.emit(MInst::BtImm { rn, bit: low_bit as u8 });
+        Some(Cc::B)
+    }
+
     fn masked_nonzero(&mut self, args: [Value; 2], mask: Option<Inst>, at: Inst) -> Cc {
         let (x, m) = if self.iconst(args[0]).is_some() { (args[1], args[0]) } else { (args[0], args[1]) };
         let ty = self.ty(x);
+        if let Some(mask) = mask
+            && let Some(cc) = self.shifted_mask_nonzero(x, m, mask, at)
+        {
+            return cc;
+        }
+        if matches!(ty, Type::I32 | Type::I64)
+            && let Some(mask) = mask
+        {
+            for (base, shifted) in [(x, m), (m, x)] {
+                if let Some(d) = self.fusable(shifted, mask)
+                    && let InstData::Binary { op: BinaryOp::Ishl, args: [one, count] } = *self.f.inst(d)
+                    && self.iconst(one) == Some(1)
+                    && self.iconst(count).is_none()
+                {
+                    self.fuse(d);
+                    self.consume(one);
+                    let count = self.shift_count(count, d, ty.bits());
+                    let rn = self.reg(base);
+                    let rm = self.reg(count);
+                    self.emit(MInst::Bt { sz: nat_sz(ty), rn, rm });
+                    return Cc::B;
+                }
+            }
+        }
         if let Some(bits) = self.iconst(m) {
             let test = if bits <= 255 {
                 Some((Sz::B, bits as i32))
@@ -2570,6 +3290,12 @@ impl<'a> Lower<'a> {
                     let set = self.masked_nonzero(args, Some(d), at);
                     return if cc == IntCC::Eq { set.invert() } else { set };
                 }
+                if let Some(u) = user
+                    && let Some(set) = self.shifted_zero(a, u, at)
+                {
+                    self.consume(b);
+                    return if cc == IntCC::Eq { set.invert() } else { set };
+                }
                 // (x ^ y) ==/!= 0 and (x - y) ==/!= 0: cmp x, y
                 if let Some(u) = user
                     && let Some(d) = self.fusable(a, u)
@@ -2688,6 +3414,45 @@ impl<'a> Lower<'a> {
 
     /// `ucomis` for `a cc b`; returns the condition.
     fn emit_fcmp(&mut self, cc: FloatCC, a: Value, b: Value, user: Option<Inst>, at: Inst) -> Cc {
+        // `abs(x) < +inf` is exactly the IEEE finiteness predicate. Dropping
+        // the sign bit (by doubling modulo 2^32) and comparing against
+        // the doubled first infinite encoding rejects both infinities and
+        // every NaN payload.
+        // This avoids materializing the absolute-value mask and infinity
+        // constant. PEXTRD is available with AVX2.
+        if self.c.avx2 && let Some(u) = user {
+            let pair = match cc {
+                FloatCC::Lt => Some((a, b)),
+                FloatCC::Gt => Some((b, a)),
+                _ => None,
+            };
+            if let Some((abs, inf)) = pair
+                && let Some(d) = self.fusable(abs, u)
+                && let InstData::Unary { op: UnaryOp::Fabs, ty, arg } = *self.f.inst(d)
+                // A computed floating result can have a long dependency
+                // chain ending here; keep it in the FP domain. The integer
+                // classification pays for itself on incoming/loaded data.
+                && (matches!(self.f.value_def(self.f.resolve(arg)), ValueDef::Param(_, _))
+                    || matches!(self.f.value_inst_data(arg), Some(InstData::Load { .. })))
+                && let Some((bits, _)) = self.fconst_bits(inf)
+                && matches!((ty, bits), (Type::F32, 0x7f80_0000) | (Type::F64, 0x7ff0_0000_0000_0000))
+            {
+                self.fuse(d);
+                self.consume(inf);
+                let x = self.reg(arg);
+                let hi = self.new_int();
+                if ty == Type::F64 {
+                    self.emit(MInst::VExtr { size: 2, rd: hi, rn: x, lane: 1 });
+                } else {
+                    self.emit(MInst::XmmToGpr { sz: Sz::L, rd: hi, rn: x });
+                }
+                let signless = self.new_int();
+                self.emit(MInst::Alu { op: AluOp::Add, sz: Sz::L, flags: false, rd: signless, rn: hi, rm: hi });
+                let bound = if ty == Type::F64 { 0xffe0_0000u32 } else { 0xff00_0000u32 };
+                self.emit(MInst::CmpImm { sz: Sz::L, rn: signless, imm: bound as i32 });
+                return Cc::B;
+            }
+        }
         // `x == x` / `x != x` only test for NaN (`PF`): one `jnp`/`jp` or
         // `setnp`/`setp` instead of the two-flag `FEq`/`FNe` sequences.
         let cc = if self.f.resolve(a) == self.f.resolve(b) {
@@ -2946,8 +3711,10 @@ impl<'a> Lower<'a> {
 ///
 /// Work backwards through straight-line vector code and flag-dead adds.
 /// Only the final load's base and index are candidates, and only one
-/// dependency check scans the suffix. Never move a flag producer across
-/// its consumer or change the order of memory accesses.
+/// dependency check scans the suffix. The listed vector ALU ops, pool
+/// shuffles and stores between the add and the final load do not block sinking
+/// the add; flag producers are never moved across their consumers, and the
+/// relative order of memory accesses is unchanged.
 fn sink_vector_updates(insts: &mut [MInst], locs: &mut [u64]) {
     let end = match insts {
         [body @ .., MInst::Jump { .. }] => body.len(),
@@ -2960,11 +3727,17 @@ fn sink_vector_updates(insts: &mut [MInst], locs: &mut [u64]) {
             MInst::Load { op: LoadOp::V128 | LoadOp::V256 | LoadOp::V512, mem, .. }
             | MInst::VAluMem { mem, .. }
             | MInst::VexAluMem256 { mem, .. }
+            | MInst::VexUnMem256 { mem, .. }
+            | MInst::VUnMem { mem, .. }
+            | MInst::VpermbZeroConst { source: PermuteSrc::Mem(mem), .. }
+            | MInst::EvexUnMem { mem, .. }
+            | MInst::EvexBinMem { mem, .. }
             | MInst::EvexTernMem { mem, .. } => {
                 last.get_or_insert((i, mem));
             }
             MInst::VAlu { .. } | MInst::VUnImm { .. } | MInst::VAluImm { .. }
-            | MInst::VexAlu256 { .. } | MInst::Evex { .. } | MInst::EvexTern { .. } => {}
+            | MInst::VexAlu256 { .. } | MInst::VexAluPool256 { .. } | MInst::Evex { .. } | MInst::EvexTern { .. }
+            | MInst::Store { .. } | MInst::StoreImm { .. } => {}
             MInst::AluImm { op: AluOp::Add, sz: Sz::Q, flags: false, rd, rn, .. }
                 if rd.is_virtual() && rn.is_virtual() => {
                 let Some((j, mem)) = last else { continue };
@@ -2997,6 +3770,376 @@ fn sink_vector_updates(insts: &mut [MInst], locs: &mut [u64]) {
             }
             _ => break,
         }
+    }
+}
+
+fn is_sinkable_pure(mi: &MInst) -> Option<VReg> {
+    match *mi {
+        MInst::Alu { op, flags: false, rd, rn, rm, .. }
+            if !matches!(op, AluOp::Adc | AluOp::Sbb) && rn.is_virtual() && rm.is_virtual() =>
+        {
+            rd.as_vreg()
+        }
+        MInst::AluImm { op, flags: false, rd, rn, .. }
+            if !matches!(op, AluOp::Adc | AluOp::Sbb) && rn.is_virtual() =>
+        {
+            rd.as_vreg()
+        }
+        MInst::ShiftImm { rd, rn, .. } | MInst::Un { rd, rn, .. } | MInst::Ext { rd, rn, .. }
+            if rn.is_virtual() =>
+        {
+            rd.as_vreg()
+        }
+        MInst::Mov { rd, rm } if rm.is_virtual() => rd.as_vreg(),
+        MInst::Lea { rd, mem, .. } => {
+            let ok = match mem {
+                AMode::Base { base, .. } => base.is_virtual(),
+                AMode::Index { base, index, .. } => base.is_virtual() && index.is_virtual(),
+                AMode::Slot { .. } => true,
+                AMode::SlotIndex { index, .. } => index.is_virtual(),
+                _ => false,
+            };
+            ok.then(|| rd.as_vreg()).flatten()
+        }
+        _ => None,
+    }
+}
+
+fn has_live_in_flags(insts: &[MInst]) -> bool {
+    for mi in insts {
+        if mi.reads_flags() {
+            return true;
+        }
+        if !mi.keeps_flags() {
+            return false;
+        }
+    }
+    false
+}
+
+/// Sink pure single-def register instructions from a conditional-branch block
+/// into a single-predecessor successor when their result is only used there.
+///
+/// Moving such instructions past the branch avoids executing them on the other
+/// path, shrinks their live ranges in the branching block, and lets two-address
+/// operations (like pointer increments or shifts) update operands in place once
+/// those operands are dead along the target edge.
+fn sink_edge_insts(c: &mut LowerCtx) {
+    let nb = c.mblocks.len();
+    if nb < 2 || c.insts.is_empty() {
+        return;
+    }
+    let mut id_to_idx = vec![NONE; c.num_mblock_ids as usize];
+    for (li, mb) in c.mblocks.iter().enumerate() {
+        id_to_idx[mb.id as usize] = li as u32;
+    }
+    let mut pred_count = vec![0u32; nb];
+    pred_count[0] = 1;
+    let mut has_candidate = false;
+    for mb in &c.mblocks {
+        if mb.start == mb.end {
+            continue;
+        }
+        match c.insts[mb.end as usize - 1] {
+            MInst::Jump { target } => {
+                let s = id_to_idx[target as usize];
+                if s != NONE {
+                    pred_count[s as usize] += 1;
+                }
+            }
+            MInst::CondBr { taken, not_taken, .. } => {
+                for t in [taken, not_taken] {
+                    let s = id_to_idx[t as usize];
+                    if s != NONE {
+                        pred_count[s as usize] += 1;
+                    }
+                }
+                if taken != not_taken && mb.end - mb.start >= 2 {
+                    has_candidate = true;
+                }
+            }
+            MInst::CmpBr3 { eq, lt, gt } => {
+                for t in [eq, lt, gt] {
+                    let s = id_to_idx[t as usize];
+                    if s != NONE {
+                        pred_count[s as usize] += 1;
+                    }
+                }
+            }
+            MInst::Invoke { normal, pad, .. } => {
+                for t in [normal, pad] {
+                    let s = id_to_idx[t as usize];
+                    if s != NONE {
+                        pred_count[s as usize] += 1;
+                    }
+                }
+            }
+            MInst::JumpTable { start, len, .. } => {
+                for &t in &c.jt_targets[start as usize..(start + len) as usize] {
+                    let s = id_to_idx[t as usize];
+                    if s != NONE {
+                        pred_count[s as usize] += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !has_candidate {
+        return;
+    }
+
+    let nv = c.vreg_class.len();
+    let mut total_uses = vec![0u32; nv];
+    let mut def_count = vec![0u32; nv];
+    for mb in &c.mblocks {
+        for &p in &c.params_pool[mb.params.0 as usize..mb.params.1 as usize] {
+            def_count[p.index()] += 1;
+        }
+        for i in mb.start as usize..mb.end as usize {
+            c.insts[i].visit_operands(&c.call_infos, &mut |r, k| {
+                if let Some(v) = r.as_vreg() {
+                    match k {
+                        forge_codegen::OperandKind::Use => total_uses[v.index()] += 1,
+                        forge_codegen::OperandKind::Def | forge_codegen::OperandKind::EarlyDef => {
+                            def_count[v.index()] += 1;
+                        }
+                    }
+                }
+            });
+        }
+        for &a in &c.args_pool[mb.args.0 as usize..mb.args.1 as usize] {
+            total_uses[a.index()] += 1;
+        }
+    }
+
+    let mut uses_in_p = vec![0u32; nv];
+    let mut uses_in_p_after = vec![0u32; nv];
+    let mut succ_uses = [vec![0u32; nv], vec![0u32; nv]];
+    let mut p_written = vec![false; nv];
+    let mut touched_mark = vec![false; nv];
+    let mut touched: Vec<u32> = Vec::new();
+    let mut removed = vec![false; c.insts.len()];
+    let mut prepend: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    let mut any_sunk = false;
+
+    for p_li in 0..nb {
+        if !prepend[p_li].is_empty() {
+            continue;
+        }
+        let (p_start, p_end, p_args) = {
+            let p_mb = &c.mblocks[p_li];
+            (p_mb.start as usize, p_mb.end as usize, p_mb.args)
+        };
+        if p_end - p_start < 2 {
+            continue;
+        }
+        let MInst::CondBr { taken, not_taken, .. } = c.insts[p_end - 1] else {
+            continue;
+        };
+        if taken == not_taken {
+            continue;
+        }
+        let targets = [taken, not_taken];
+        let mut s_idx = [usize::MAX; 2];
+        let mut eligible = [false; 2];
+        let mut s_empty = [false; 2];
+        let mut s_cold = [false; 2];
+        for t in 0..2 {
+            let si = id_to_idx[targets[t] as usize];
+            if si == NONE {
+                continue;
+            }
+            let si = si as usize;
+            let smb = &c.mblocks[si];
+            if si != p_li
+                && pred_count[si] == 1
+                && smb.params.0 == smb.params.1
+                && !has_live_in_flags(&c.insts[smb.start as usize..smb.end as usize])
+            {
+                s_idx[t] = si;
+                eligible[t] = true;
+                s_empty[t] = smb.end - smb.start == 1;
+                s_cold[t] = smb.cold;
+            }
+        }
+        if !eligible[0] && !eligible[1] {
+            continue;
+        }
+
+        touched.clear();
+        let mark = |v: VReg, touched_mark: &mut [bool], touched: &mut Vec<u32>| {
+            let idx = v.index();
+            if !touched_mark[idx] {
+                touched_mark[idx] = true;
+                touched.push(v.0);
+            }
+        };
+        for i in p_start..p_end {
+            c.insts[i].visit_operands(&c.call_infos, &mut |r, k| {
+                if k == forge_codegen::OperandKind::Use
+                    && let Some(v) = r.as_vreg()
+                {
+                    mark(v, &mut touched_mark, &mut touched);
+                    uses_in_p[v.index()] += 1;
+                }
+            });
+        }
+        for &a in &c.args_pool[p_args.0 as usize..p_args.1 as usize] {
+            mark(a, &mut touched_mark, &mut touched);
+            uses_in_p[a.index()] += 1;
+            uses_in_p_after[a.index()] += 1;
+        }
+        c.insts[p_end - 1].visit_operands(&c.call_infos, &mut |r, k| {
+            if k == forge_codegen::OperandKind::Use
+                && let Some(v) = r.as_vreg()
+            {
+                mark(v, &mut touched_mark, &mut touched);
+                uses_in_p_after[v.index()] += 1;
+            }
+        });
+        for t in 0..2 {
+            if !eligible[t] {
+                continue;
+            }
+            let (s_start, s_end, s_args) = {
+                let smb = &c.mblocks[s_idx[t]];
+                (smb.start as usize, smb.end as usize, smb.args)
+            };
+            for i in s_start..s_end {
+                c.insts[i].visit_operands(&c.call_infos, &mut |r, k| {
+                    if k == forge_codegen::OperandKind::Use
+                        && let Some(v) = r.as_vreg()
+                    {
+                        mark(v, &mut touched_mark, &mut touched);
+                        succ_uses[t][v.index()] += 1;
+                    }
+                });
+            }
+            for &a in &c.args_pool[s_args.0 as usize..s_args.1 as usize] {
+                mark(a, &mut touched_mark, &mut touched);
+                succ_uses[t][a.index()] += 1;
+            }
+        }
+
+        let mut sunk_for: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+        let mut inputs: SmallVec<[VReg; 4]> = SmallVec::new();
+        let mut distinct: SmallVec<[VReg; 4]> = SmallVec::new();
+        for i in (p_start..p_end - 1).rev() {
+            let mut sunk_target = None;
+            if let Some(rd) = is_sinkable_pure(&c.insts[i])
+                && def_count[rd.index()] == 1
+                && total_uses[rd.index()] > 0
+            {
+                let target = if eligible[0] && total_uses[rd.index()] == succ_uses[0][rd.index()] {
+                    Some(0)
+                } else if eligible[1] && total_uses[rd.index()] == succ_uses[1][rd.index()] {
+                    Some(1)
+                } else {
+                    None
+                };
+                if let Some(t) = target {
+                    inputs.clear();
+                    distinct.clear();
+                    c.insts[i].visit_operands(&c.call_infos, &mut |r, k| {
+                        if k == forge_codegen::OperandKind::Use
+                            && let Some(v) = r.as_vreg()
+                        {
+                            inputs.push(v);
+                            if !distinct.contains(&v) {
+                                distinct.push(v);
+                            }
+                        }
+                    });
+                    if distinct.iter().all(|v| !p_written[v.index()]) {
+                        let mut new_live = 0u32;
+                        let mut breaks_interference = false;
+                        for &u in &distinct {
+                            let idx = u.index();
+                            if total_uses[idx] == uses_in_p[idx] {
+                                new_live += 1;
+                            }
+                            if uses_in_p_after[idx] > 0 || total_uses[idx] > uses_in_p[idx] + succ_uses[t][idx] {
+                                breaks_interference = true;
+                            }
+                        }
+                        if new_live <= 1
+                            && (!s_empty[t] || s_cold[t] || !sunk_for[t].is_empty() || breaks_interference)
+                        {
+                            sunk_target = Some(t);
+                        }
+                    }
+                }
+            }
+            if let Some(t) = sunk_target {
+                removed[i] = true;
+                sunk_for[t].push(i);
+                any_sunk = true;
+                for &u in &inputs {
+                    let idx = u.index();
+                    mark(u, &mut touched_mark, &mut touched);
+                    uses_in_p[idx] -= 1;
+                    succ_uses[t][idx] += 1;
+                }
+            } else {
+                c.insts[i].visit_operands(&c.call_infos, &mut |r, k| {
+                    if let Some(v) = r.as_vreg() {
+                        mark(v, &mut touched_mark, &mut touched);
+                        match k {
+                            forge_codegen::OperandKind::Use => uses_in_p_after[v.index()] += 1,
+                            forge_codegen::OperandKind::Def | forge_codegen::OperandKind::EarlyDef => {
+                                p_written[v.index()] = true;
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        for t in 0..2 {
+            if !sunk_for[t].is_empty() {
+                prepend[s_idx[t]] = std::mem::take(&mut sunk_for[t]);
+            }
+        }
+        for &v in &touched {
+            let idx = v as usize;
+            touched_mark[idx] = false;
+            uses_in_p[idx] = 0;
+            uses_in_p_after[idx] = 0;
+            succ_uses[0][idx] = 0;
+            succ_uses[1][idx] = 0;
+            p_written[idx] = false;
+        }
+    }
+
+    if !any_sunk {
+        return;
+    }
+
+    let dbg = !c.inst_locs.is_empty();
+    let mut new_insts = Vec::with_capacity(c.insts.len());
+    let mut new_locs = if dbg { Vec::with_capacity(c.inst_locs.len()) } else { Vec::new() };
+    for (li, mb) in c.mblocks.iter_mut().enumerate() {
+        let new_start = new_insts.len() as u32;
+        for &src_i in prepend[li].iter().rev() {
+            new_insts.push(c.insts[src_i]);
+            if dbg {
+                new_locs.push(c.inst_locs[src_i]);
+            }
+        }
+        for i in mb.start as usize..mb.end as usize {
+            if !removed[i] {
+                new_insts.push(c.insts[i]);
+                if dbg {
+                    new_locs.push(c.inst_locs[i]);
+                }
+            }
+        }
+        mb.start = new_start;
+        mb.end = new_insts.len() as u32;
+    }
+    c.insts = new_insts;
+    if dbg {
+        c.inst_locs = new_locs;
     }
 }
 
