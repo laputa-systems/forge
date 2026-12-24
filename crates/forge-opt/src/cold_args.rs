@@ -37,15 +37,9 @@ fn thunk(m: &mut Module, callee: FuncId, fixed: &[(u8, InstData)], cold: bool, o
     while m.decls.func_by_name(&name).is_some() || m.decls.data_by_name(&name).is_some() {
         name.push('_');
     }
-<<<<<<< HEAD
     let mut f = Function::new(&name, sig.clone());
-||||||| 81cc71ec
-    let mut f = Function::new_with_ptr(&name, sig.clone(), m.decls.ptr_32);
-=======
-    let mut f = Function::new_with_ptr(&name, sig.clone(), m.decls.ptr_32);
     f.opt_cap = opt_cap;
     f.opt_size = opt_size;
->>>>>>> upstream/main
     let entry = f.append_block();
     let dyn_params: SmallVec<[Value; 8]> = sig.params.iter().map(|p| f.append_block_param(entry, p.ty)).collect();
     let mut dyn_iter = dyn_params.into_iter();

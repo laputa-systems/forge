@@ -990,8 +990,7 @@ fn try_lower_switch_like(
 
     // Lazily build module-wide `DataRefInfo` only when this switch actually has
     // a poolable `SymTable` candidate, avoiding full-module scans otherwise.
-    let has_pool_candidate = !decls.ptr_32
-        && (0..arity).any(|c| matches!(plans[c], ColPlan::SymTable) && col_may_pool(&cols[c], decls));
+    let has_pool_candidate = (0..arity).any(|c| matches!(plans[c], ColPlan::SymTable) && col_may_pool(&cols[c], decls));
     if has_pool_candidate && data_refs.is_none() {
         *data_refs = Some(DataRefInfo::build(decls, other_bodies, f));
     }
@@ -1326,7 +1325,7 @@ fn inspect_field_arm(f: &Function, bc: BlockCall) -> Option<FieldArm> {
     let (&load, rest) = body.split_first()?;
     let InstData::Load { ty, addr, offset, flags } = *f.inst(load) else { return None };
     if flags.contains(MemFlags::VOLATILE) || flags.contains(MemFlags::STACK)
-        || !ty.is_int() || ty.bits() > 64 || f.value_type(addr) != f.ptr_ty()
+        || !ty.is_int() || ty.bits() > 64 || f.value_type(addr) != Type::I64
     {
         return None;
     }
@@ -1366,7 +1365,7 @@ fn try_lower_field_switch(
     decls: &mut ModuleDecls, data_refs: &mut Option<DataRefInfo>,
 ) -> bool {
     const MIN_FIELDS: usize = 8;
-    if !decls.x86_64 || decls.ptr_32 || f.has_invoke() || sw.cases.len() < MIN_FIELDS {
+    if !decls.x86_64 || f.has_invoke() || sw.cases.len() < MIN_FIELDS {
         return false;
     }
     let tag_ty = f.value_type(arg);
@@ -1447,7 +1446,7 @@ fn try_lower_field_switch(
     }
     let data = define_lut_data(decls, store_ty.bytes(), bytes, Vec::new());
     if let Some(dr) = data_refs.as_mut() { dr.inc(data); }
-    let ptr_ty = f.ptr_ty();
+    let ptr_ty = Type::I64;
     let old_term = f.terminator(b).unwrap();
     let mut head_seq = Vec::new();
     let mut table_seq = Vec::new();

@@ -504,7 +504,7 @@ fn memset_pointer_walk(f: &mut Function, h: Block, b: Block, p: Value, end: Valu
             }
         }
     }
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     f.blocks[h.index()].insts.clear();
     let m = f.create_block();
     let (ci, cv) = make1(f, InstData::Icmp { cc: IntCC::Ne, args: [p, end] }, Type::I8);
@@ -654,15 +654,7 @@ fn try_memset(f: &mut Function, h: Block, b: Block, x86_64: bool) -> bool {
     let ok_ty = matches!(vty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
         || (x86_64 && matches!(vty, Type::F32 | Type::F64));
     if flags.contains(MemFlags::VOLATILE)
-<<<<<<< HEAD
-        || !matches!(vty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
-||||||| 81cc71ec
-        || (f.ptr_32 && !flags.contains(MemFlags::NOTRAP))
-        || !matches!(vty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
-=======
-        || (f.ptr_32 && !flags.contains(MemFlags::NOTRAP))
         || !ok_ty
->>>>>>> upstream/main
         || vty.bytes() != 1 << shift
     {
         return false;
@@ -1050,43 +1042,6 @@ block3:
         assert_eq!(vm.call("fill", &[Val::ptr(base), Val::u64(7)]).unwrap()[0].as_u64(), 8);
         assert_eq!(vm.mem.slice(base, 9).unwrap(), &[0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0]);
     }
-<<<<<<< HEAD
-||||||| 81cc71ec
-}
-
-#[cfg(test)]
-mod fill_tests_32 {
-    use super::*;
-
-    const FILL_32: &str = "ptr32
-func @fill(i32, i32, i32) export {
-block0(base: i32, start: i32, end: i32):
-  zero = iconst.i32 0
-  one = iconst.i32 1
-  k = iconst.i16 0x0707
-  jump block1(start)
-block1(i: i32):
-  more = icmp ult i, end
-  brif more, block2, block3
-block2:
-  two = iconst.i32 1
-  idx = ishl i, two
-  addr = iadd base, idx
-  store notrap k, addr-2
-  next = iadd i, one
-  jump block1(next)
-block3:
-  return
-}";
-
-    fn pass(src: &str) -> (bool, Module) {
-        let mut m = forge_ir::parse::parse_module(src).unwrap();
-        let f = m.bodies[0].as_mut().unwrap();
-        let changed = run(f, &PassCtx { decls: &m.decls, level: crate::OptLevel::O3, attrs: None });
-        forge_ir::verify::verify_module(&m).unwrap();
-        (changed, m)
-    }
-=======
 
     #[test]
     fn pointer_walk_and_float_zero_fills_are_x86_64_only_and_reject_unsound_cases() {
@@ -1106,7 +1061,7 @@ block2:
 block3:
   return
 }";
-        // Non-x86-64 (AArch64 / wasm32) keeps inline vector fill loops intact.
+        // AArch64 keeps inline vector fill loops intact.
         fill_pass_target(ptr_walk_f32, false, false);
         let m = fill_pass_target(ptr_walk_f32, true, true);
         let f = m.bodies[0].as_ref().unwrap();
@@ -1264,41 +1219,6 @@ block3:
             }
         }
     }
-}
-
-#[cfg(test)]
-mod fill_tests_32 {
-    use super::*;
-
-    const FILL_32: &str = "ptr32
-func @fill(i32, i32, i32) export {
-block0(base: i32, start: i32, end: i32):
-  zero = iconst.i32 0
-  one = iconst.i32 1
-  k = iconst.i16 0x0707
-  jump block1(start)
-block1(i: i32):
-  more = icmp ult i, end
-  brif more, block2, block3
-block2:
-  two = iconst.i32 1
-  idx = ishl i, two
-  addr = iadd base, idx
-  store notrap k, addr-2
-  next = iadd i, one
-  jump block1(next)
-block3:
-  return
-}";
-
-    fn pass(src: &str) -> (bool, Module) {
-        let mut m = forge_ir::parse::parse_module(src).unwrap();
-        let f = m.bodies[0].as_mut().unwrap();
-        let changed = run(f, &PassCtx { decls: &m.decls, level: crate::OptLevel::O3, attrs: None });
-        forge_ir::verify::verify_module(&m).unwrap();
-        (changed, m)
-    }
->>>>>>> upstream/main
 
     #[test]
     fn countdown_fills_step_down_by_an_added_minus_one() {
@@ -1323,27 +1243,6 @@ block3:
         let m = fill_pass(src, true);
         let f = m.bodies[0].as_ref().unwrap();
         assert!(f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::MemOp { kind: MemOpKind::Set, .. })), "{f}");
-    }
-
-    #[test]
-    fn ptr32_pointer_walk_is_declined_on_non_x86_64() {
-        let src = "ptr32
-func @fill(i32, i32) export {
-block0(p0: i32, end: i32):
-  jump block1(p0)
-block1(p: i32):
-  more = icmp ne p, end
-  brif more, block2, block3
-block2:
-  z = fconst.f32 0x0
-  store notrap z, p-4
-  step = iconst.i32 4
-  next = iadd p, step
-  jump block1(next)
-block3:
-  return
-}";
-        assert!(!pass(src).0);
     }
 }
 

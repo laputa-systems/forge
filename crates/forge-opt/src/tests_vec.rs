@@ -4372,7 +4372,7 @@ block9:
 #[test]
 fn triple_structural_gate_and_non_vacuous_refinement() {
     for (label, src) in [("split", triple_split_source()), ("merge", triple_merge_source())] {
-        for (arch, expect) in [("aarch64", true), ("x86_64", false), ("wasm", false)] {
+        for (arch, expect) in [("aarch64", true), ("x86_64", false), ("", false)] {
             let (orig, opt, changed) = run_loop_vec_for_arch(&src, arch, OptLevel::O3);
             assert_eq!(changed, expect, "{label} {arch}");
             let f = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
@@ -5180,83 +5180,6 @@ fn wide_record_loads_keep_only_the_flags_they_can() {
     let (_, opt, changed) = run_loop_vec_for_target(&src, true, OptLevel::O3);
     assert!(changed);
     assert!(v128_load_flags(kernel_of(&opt)).iter().all(|&flags| flags == MemFlags::default()));
-}
-
-#[test]
-fn wasm32_record_loops_bound_the_checked_length() {
-    // `dst` may overlap `src`: the guard compares lengths of `12 * K` bytes,
-    // which must not wrap 32 bits.
-    let src = r#"
-ptr32
-wasm_simd
-data @buf local data align 16 zero 1024
-func @kernel(i32, i32, i32) local {
-block0(dst: i32, src: i32, n: i32):
-  z = iconst.i32 0
-  one = iconst.i32 1
-  size = iconst.i32 4
-  record = iconst.i32 12
-  jump block1(z)
-block1(i: i32):
-  go = icmp ult i, n
-  brif go, block2, block3
-block2:
-  off = imul i, record
-  p = iadd src, off
-  f0 = load.f32 notrap aligned p
-  f1 = load.f32 notrap aligned p+4
-  a = fmul f0, f1
-  r = fadd a, f1
-  q4 = imul i, size
-  q = iadd dst, q4
-  store notrap aligned r, q
-  ni = iadd i, one
-  jump block1(ni)
-block3:
-  return
-}
-func @drive(i32, i32) export {
-block0(n: i32, d: i32):
-  z = iconst.i32 0
-  one = iconst.i32 1
-  size = iconst.i32 4
-  elems = iconst.i32 256
-  mid = iconst.i32 256
-  buf = symbol_addr @buf
-  jump block1(z)
-block1(i: i32):
-  go = icmp ult i, elems
-  brif go, block2, block3
-block2:
-  v = utof.f32 i
-  off = imul i, size
-  q = iadd buf, off
-  store v, q
-  ni = iadd i, one
-  jump block1(ni)
-block3:
-  src = iadd buf, mid
-  dst = iadd src, d
-  call @kernel(dst, src, n)
-  return
-}
-"#;
-    let (orig, opt, changed) = run_loop_vec_for_target(src, false, OptLevel::O3);
-    assert!(changed);
-    let f = kernel_of(&opt);
-    assert_eq!(v128_load_flags(f).len(), 6, "{f}");
-    let is_limit = |d: &InstData| matches!(*d, InstData::Iconst { imm, .. } if imm as u32 == u32::MAX / 12);
-    assert_eq!(count(f, is_limit), 1, "{f}");
-    assert!(f.layout_insts().all(|(_, i)| crate::vectorize::wasm_simd_ok(f.inst(i))), "{f}");
-    let drv = orig.decls.func_by_name("drive").unwrap();
-    for n in [0, 1, 8, 9, 16, 17, 20] {
-        for d in (-96..=256).step_by(4) {
-            let args = [Val::i32(n), Val::i32(d)];
-            let before = run_outcome(&orig, drv, &args, 50_000);
-            assert!(before.result.is_ok(), "n={n} d={d}: {:?}", before.result);
-            check_refines(&before, &run_outcome(&opt, drv, &args, 50_000)).unwrap_or_else(|e| panic!("n={n} d={d}: {e}\n{f}"));
-        }
-    }
 }
 
 #[test]

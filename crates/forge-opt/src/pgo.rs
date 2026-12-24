@@ -1127,23 +1127,6 @@ pub fn instrument_module(
     output_path: &str,
     atomic: bool,
 ) -> PgoInstrumentStats {
-<<<<<<< HEAD
-    // Collect MSTs and metadata records before mutating any functions.
-    let mut plan: Vec<(FuncId, CfgMst, u32)> = Vec::new();
-    let mut records: Vec<FuncMetaRecord> = Vec::new();
-||||||| 81cc71ec
-    if module.decls.ptr_32 {
-        return PgoInstrumentStats::default();
-    }
-
-    // Collect MSTs and metadata records before mutating any functions.
-    let mut plan: Vec<(FuncId, CfgMst, u32)> = Vec::new();
-    let mut records: Vec<FuncMetaRecord> = Vec::new();
-=======
-    if module.decls.ptr_32 {
-        return PgoInstrumentStats::default();
-    }
-
     // Pass 1: collect lightweight per-function summaries in parallel without
     // retaining full `CfgMst` structures across the module.
     let mut candidates: Vec<usize> = module
@@ -1201,7 +1184,6 @@ pub fn instrument_module(
     // Deterministic prefix sum for counter offsets and metadata records in exact FuncId order.
     let mut records: Vec<FuncMetaRecord> = Vec::with_capacity(summaries.len());
     let mut plan: Vec<(FuncId, u32, u32)> = Vec::with_capacity(summaries.len());
->>>>>>> upstream/main
     let mut total_counters: u32 = 0;
 
     for summary in summaries {

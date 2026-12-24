@@ -52,24 +52,9 @@ const MAX_DEPTH: u32 = 32;
 const MAX_HSEEDS: usize = 128;
 
 pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
-<<<<<<< HEAD
-    let packed = slp(f);
-    packed | (avx2(cx, f) && wide_pairs(f))
-||||||| 81cc71ec
-    // wasm32 without `simd128`: no v128 at all.
-    if f.ptr_32 && !cx.decls.wasm_simd() {
-        return false;
-    }
-    let packed = slp(f);
-    packed | (avx2(cx, f) && wide_pairs(f))
-=======
-    // wasm32 without `simd128`: no v128 at all.
-    if f.ptr_32 && !cx.decls.wasm_simd() {
-        return false;
-    }
     // Narrow 8/16-bit store packing relies on native NEON lane operations.
     // Keep it AArch64-only, including when a module has no target flags set.
-    let aarch64 = cx.decls.aarch64 && !cx.decls.x86_64 && !f.ptr_32;
+    let aarch64 = cx.decls.aarch64 && !cx.decls.x86_64;
     let mut touched = SmallVec::<[Block; 4]>::new();
     let has_avx2 = avx2(cx, f);
     let reduce_at_root = cx.level == crate::OptLevel::O3 && f.opt_size == OptSize::None;
@@ -205,7 +190,6 @@ fn hoist_invariant_vec_builds(f: &mut Function, touched: &[Block]) -> bool {
         }
     }
     changed
->>>>>>> upstream/main
 }
 
 /// Whether `f` may use 256-bit integer operations: an x86-64 function
@@ -722,22 +706,8 @@ fn pair_wide(
     }
 }
 
-<<<<<<< HEAD
-pub fn run_pairs(f: &mut Function, _cx: &PassCtx) -> bool {
-    slp_pairs(f)
-||||||| 81cc71ec
 pub fn run_pairs(f: &mut Function, cx: &PassCtx) -> bool {
-    if f.ptr_32 && !cx.decls.wasm_simd() {
-        return false;
-    }
-    slp_pairs(f)
-=======
-pub fn run_pairs(f: &mut Function, cx: &PassCtx) -> bool {
-    if f.ptr_32 && !cx.decls.wasm_simd() {
-        return false;
-    }
     slp_pairs_inner(f, cx.decls.x86_64)
->>>>>>> upstream/main
 }
 
 pub fn slp(f: &mut Function) -> bool {
@@ -1543,19 +1513,7 @@ impl<'a> Graph<'a> {
                     None
                 }
                 InstData::Binary { op, .. } => {
-<<<<<<< HEAD
-                    vbinary_ok(op, shape)?;
-||||||| 81cc71ec
-                    vbinary_ok(op, shape)?;
-                    if f.ptr_32 && !wasm_simd_ok(&InstData::VBinary { op, shape, args: [Value::INVALID; 2] }) {
-                        return None;
-                    }
-=======
                     vbinary_ok(op, shape, self.x86_64)?;
-                    if f.ptr_32 && !wasm_simd_ok(&InstData::VBinary { op, shape, args: [Value::INVALID; 2] }) {
-                        return None;
-                    }
->>>>>>> upstream/main
                     let (mut a, mut b) = (Lanes::new(), Lanes::new());
                     for &i in &insts {
                         match *f.inst(i) {
@@ -1745,10 +1703,7 @@ impl<'a> Graph<'a> {
                     if !cty.is_int() || cty.bits() != lane_bits {
                         return None;
                     }
-                    let cshape = VecShape::from_lane(cty)?;
-                    if f.ptr_32 && !wasm_simd_ok(&InstData::VIcmp { cc, shape: cshape, args: [Value::INVALID; 2] }) {
-                        return None;
-                    }
+                    VecShape::from_lane(cty)?;
                     let (mut a, mut b) = (Lanes::new(), Lanes::new());
                     for &i in &insts {
                         match *f.inst(i) {
@@ -1776,10 +1731,7 @@ impl<'a> Graph<'a> {
                     if !cty.is_float() || cty.bits() != lane_bits {
                         return None;
                     }
-                    let cshape = VecShape::from_lane(cty)?;
-                    if f.ptr_32 && !wasm_simd_ok(&InstData::VFcmp { cc, shape: cshape, args: [Value::INVALID; 2] }) {
-                        return None;
-                    }
+                    VecShape::from_lane(cty)?;
                     let (mut a, mut b) = (Lanes::new(), Lanes::new());
                     for &i in &insts {
                         match *f.inst(i) {
@@ -3070,8 +3022,8 @@ struct StoreSeed {
 }
 
 #[inline]
-fn is_hreduce_op(f: &Function, op: BinaryOp, ty: Type, x86_64: bool, minpos: bool) -> bool {
-    let ok = match ty {
+fn is_hreduce_op(op: BinaryOp, ty: Type, x86_64: bool, minpos: bool) -> bool {
+    match ty {
         Type::I16 => minpos && op == BinaryOp::Umin,
         Type::F32 | Type::F64 => matches!(op, BinaryOp::Fadd | BinaryOp::Fmin | BinaryOp::Fmax),
         Type::I32 => matches!(op, BinaryOp::Iadd | BinaryOp::Smin | BinaryOp::Smax | BinaryOp::Umin | BinaryOp::Umax),
@@ -3080,8 +3032,7 @@ fn is_hreduce_op(f: &Function, op: BinaryOp, ty: Type, x86_64: bool, minpos: boo
                 || (!x86_64 && matches!(op, BinaryOp::Smin | BinaryOp::Smax | BinaryOp::Umin | BinaryOp::Umax))
         }
         _ => false,
-    };
-    ok && (!f.ptr_32 || VecShape::from_lane(ty).is_some_and(|shape| wasm_simd_ok(&InstData::VReduce { op, shape, arg: Value::INVALID })))
+    }
 }
 
 /// Matches a 2-lane, 4-lane, or eight-word straight-line
@@ -3098,7 +3049,7 @@ fn match_hreduce(
 ) -> Option<(BinaryOp, Lanes, SmallVec<[Inst; 3]>)> {
     let InstData::Binary { op, args: [x, y] } = *f.inst(root) else { return None };
     let ty = f.value_type(x);
-    if !is_hreduce_op(f, op, ty, x86_64, minpos) {
+    if !is_hreduce_op(op, ty, x86_64, minpos) {
         return None;
     }
     let (x, y) = (f.resolve(x), f.resolve(y));
@@ -3252,7 +3203,7 @@ fn slp_stores(f: &mut Function, x86_64: bool, aarch64: bool, minpos: bool, mut t
                 {
                     has_insert = true;
                 }
-                InstData::Binary { op, args: [x, _] } if !has_h && is_hreduce_op(f, op, f.value_type(x), x86_64, minpos) => {
+                InstData::Binary { op, args: [x, _] } if !has_h && is_hreduce_op(op, f.value_type(x), x86_64, minpos) => {
                     has_h = true;
                 }
                 InstData::Unary { op: UnaryOp::Bitcast, ty: Type::I32 | Type::I64, arg }
@@ -3951,10 +3902,7 @@ fn slp_loops(f: &mut Function, x86_64: bool) -> bool {
 /// `dce`. The scalar operations SLP leaves dead are gone by then and no
 /// longer count as uses of the carried lanes; a lane with any other use
 /// stays scalar.
-pub fn run_carry_lanes(f: &mut Function, cx: &PassCtx) -> bool {
-    if f.ptr_32 && !cx.decls.wasm_simd() {
-        return false;
-    }
+pub fn run_carry_lanes(f: &mut Function, _cx: &PassCtx) -> bool {
     let mut changed = false;
     for (h, b) in crate::vectorize::two_block_loops(f) {
         changed |= carry_lanes(f, h, b);

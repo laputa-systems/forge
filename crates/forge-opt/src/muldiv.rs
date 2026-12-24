@@ -222,7 +222,7 @@ fn rewrite(f: &mut Function, c: Candidate) -> bool {
 
 pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
     // Size-focused pipelines already have the compact magic-division form.
-    if f.opt_size.level() != 0 || cx.decls.ptr_32 || !(cx.decls.x86_64 || cx.decls.aarch64) {
+    if f.opt_size.level() != 0 || !(cx.decls.x86_64 || cx.decls.aarch64) {
         return false;
     }
     let mut uses: Option<Vec<u32>> = None;
@@ -410,7 +410,7 @@ block0(x: i64):
     }
 
     #[test]
-    fn skips_other_targets_ptr32_size_and_extra_uses() {
+    fn skips_other_targets_size_and_extra_uses() {
         let mut m = parse(TTF);
         m.decls.x86_64 = false;
         assert!(!apply(&mut m)); // non-x86/aarch64
@@ -419,14 +419,6 @@ block0(x: i64):
         m.decls.aarch64 = true;
         m.decls.x86_64 = false;
         assert!(apply(&mut m)); // AArch64 is in scope
-
-        let mut m = parse(TTF);
-        m.decls.x86_64 = true;
-        m.decls.ptr_32 = true;
-        for b in m.bodies.iter_mut().flatten() {
-            b.ptr_32 = true;
-        }
-        assert!(!apply(&mut m));
 
         let mut m = parse(TTF);
         m.decls.x86_64 = true;

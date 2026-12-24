@@ -427,7 +427,6 @@ fn transform(f: &mut Function, r: Ramp, wide: bool) {
 
 pub(super) fn run(f: &mut Function, wide: bool) -> bool {
     if f.opt_size != OptSize::None
-        || f.ptr_32
         || !f.layout.iter().any(|&b| {
             let params = f.block_params(b);
             params.len() == 2

@@ -2014,8 +2014,8 @@ pub fn hot_mask_pairs(f: &mut Function, cx: &PassCtx) -> bool {
     // branch's critical path. With a strongly biased input this can lose
     // to the two original tests, even if training predicted both branches
     // poorly. Limit fusion to register-fed predicates in the entry block:
-    // the first four ordinary integer args are register-passed on both
-    // SysV and Win64. Check the cheap shape before building CFG/use data.
+    // the first four ordinary integer args are register-passed.
+    // Check the cheap shape before building CFG/use data.
     let ValueDef::Param(source, index) = f.value_def(x) else { return false };
     let index = usize::from(index);
     if source != head || index >= 4

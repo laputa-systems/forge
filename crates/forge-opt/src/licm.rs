@@ -426,7 +426,7 @@ pub fn licm(f: &mut Function, cx: &PassCtx) -> bool {
         // large conditional loop with calls makes the results compete for
         // the few callee-saved registers throughout the loop. Recompute
         // cheap expressions only on paths that actually use them instead.
-        let pressure_sensitive = (cx.decls.x86_64 || (cx.decls.aarch64 && !f.ptr_32))
+        let pressure_sensitive = (cx.decls.x86_64 || cx.decls.aarch64)
             && cx.level == crate::OptLevel::O3
             && f.opt_size == OptSize::None
             && has_call
