@@ -18,9 +18,8 @@
 //! * Under `InlinePolicy::Size`/`MinSize` (`-Copt-level=s`/`z`, at O2),
 //!   callees shared by more than `SIZE_FEW_SITES` call sites have a
 //!   threshold about the size of their call (`SIZE_THRESHOLD`,
-//!   `MIN_SIZE_THRESHOLD`), and on native targets a callee with one call site
-//!   moves in up to `SIZE_SINGLE_SITE_THRESHOLD` only (wasm32 keeps the O2
-//!   single-site budget).
+//!   `MIN_SIZE_THRESHOLD`), and a callee with one call site
+//!   moves in up to `SIZE_SINGLE_SITE_THRESHOLD` only.
 //! * At O3, a call site estimated to run in at most one call of its
 //!   function out of eight (`rare_blocks`) gets the O2 threshold.
 //! * At O3, large callers have tighter limits outside loops (`BIG_CALLER`).
@@ -2984,203 +2983,6 @@ fn inline_late_calls<'a>(m: &mut Module, lates: &[(FuncId, SmallVec<[FuncId; 2]>
     }
 }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// With MSVC C++ EH ([`ModuleDecls::msvc_eh`]), a body that catches is not
-/// copied into code that only an unwind edge reaches: inside cleanup code,
-/// its catch would need a catch funclet within a cleanup funclet, which
-/// `forge_codegen::wineh` does not build. Its own frame catches there.
-fn catches_in_pad(f: &Function, b: Block, body: &Function, decls: &ModuleDecls) -> bool {
-    decls.msvc_eh && forge_ir::unwind::catches(body) && forge_ir::unwind::cleanup_blocks(f).get(b.index()).copied().unwrap_or(false)
-}
-
-=======
-/// With MSVC C++ EH ([`ModuleDecls::msvc_eh`]), a body that catches is not
-/// copied into code that only an unwind edge reaches: inside cleanup code,
-/// its catch would need a catch funclet within a cleanup funclet, which
-/// `forge_codegen::wineh` does not build. Its own frame catches there.
-fn catches_in_pad(f: &Function, b: Block, body: &Function, decls: &ModuleDecls) -> bool {
-    decls.msvc_eh && forge_ir::unwind::catches(body) && forge_ir::unwind::cleanup_blocks(f).get(b.index()).copied().unwrap_or(false)
-}
-
-/// Does code read the exception that the landing pad `pad` produces (as
-/// `catch_unwind` does), directly or through the block parameters it is
-/// passed to? An unknown pad (one without a `landingpad`) is treated as
-/// reading it.
-fn reads_exception(f: &Function, pad: Block) -> bool {
-    let Some(e) = f.block_insts(pad).iter().find(|&&i| matches!(*f.inst(i), InstData::LandingPad)).map(|&i| f.first_result(i)) else {
-        return true;
-    };
-    // Every use of `e` (or a block parameter it flows into) is dominated by its
-    // definition, so it must be reachable from `pad`.
-    let mut reach = Vec::new();
-    let mut seen = FxHashSet::default();
-    let mut stack = vec![pad];
-    while let Some(b) = stack.pop() {
-        if seen.insert(b) {
-            reach.push(b);
-            stack.extend(f.successors(b));
-        }
-    }
-    let mut held = vec![e];
-    let mut k = 0;
-    while k < held.len() {
-        let v = held[k];
-        k += 1;
-        for &b in &reach {
-            for &i in f.block_insts(b) {
-                let mut args: SmallVec<[Value; 4]> = SmallVec::new();
-                f.for_each_arg(i, |a| args.push(f.resolve(a)));
-                f.for_each_dest(i, |d| {
-                    for (&p, &a) in f.block_params(d.block).iter().zip(f.list(d.args)) {
-                        let a = f.resolve(a);
-                        if let Some(j) = args.iter().position(|&x| x == a) {
-                            args.swap_remove(j);
-                        }
-                        if a == v && !held.contains(&p) {
-                            held.push(p);
-                        }
-                    }
-                });
-                if args.contains(&v) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-fn is_resume(f: &Function, decls: &ModuleDecls, inst: Inst) -> bool {
-    matches!(*f.inst(inst), InstData::Call { callee, .. } if decls.func(callee).name == "_Unwind_Resume")
-}
-
-fn normal_successors(f: &Function, b: Block) -> SmallVec<[Block; 2]> {
-    match f.terminator(b).map(|t| *f.inst(t)) {
-        Some(InstData::Invoke { normal, .. }) => smallvec::smallvec![normal.block],
-        _ => f.successors(b),
-    }
-}
-
-/// If the handler of catch pad `pad` cannot continue (it neither returns,
-/// resumes, nor joins non-dead-end code reached from outside the handler),
-/// returns the blocks normally reachable from `pad`. Mirrors
-/// `forge_codegen::wineh::handler_continues` after `split_unwind_edges`:
-/// sibling unwind edges into `pad` become joins into `pad` (minus its
-/// `landingpad`) unless every block reachable from `pad` is a dead end.
-fn handler_region_if_not_continuing(f: &Function, decls: &ModuleDecls, pad: Block) -> Option<FxHashSet<Block>> {
-    let mut seen = FxHashSet::default();
-    let mut stack = vec![pad];
-    while let Some(b) = stack.pop() {
-        if !seen.insert(b) {
-            continue;
-        }
-        // Every block reachable from `pad` must be a dead end (no return,
-        // invoke, resume, or nested landingpad, and must have a terminator):
-        // once `split_unwind_edges` splits `pad`, sibling unwind edges jump to
-        // `pad` minus its `landingpad`, which `wineh::handler_continues` counts
-        // as a join unless `pad` itself is a dead end (and dead ends are closed
-        // under successors).
-        if f.terminator(b).is_none()
-            || f.block_insts(b).iter().any(|&i| {
-                matches!(*f.inst(i), InstData::Return { .. } | InstData::Invoke { .. })
-                    || (b != pad && matches!(*f.inst(i), InstData::LandingPad))
-                    || is_resume(f, decls, i)
-            })
-        {
-            return None;
-        }
-        stack.extend(f.successors(b));
-    }
-    Some(seen)
-}
-
-/// Per-function cache for MSVC terminate-pad checks during inlining.
-#[derive(Default)]
-struct TerminatePadCache {
-    pads: FxHashMap<Block, Option<Vec<Block>>>,
-    /// Blocks in the normal-reachable region of any cached terminate pad;
-    /// inlining into one of them invalidates the cache.
-    watched: FxHashSet<Block>,
-    /// Handler region blocks of any terminate pad already committed to keep an
-    /// inlined cleanup unpromoted; inlining into these cold blocks is refused
-    /// for the rest of the function so a later inline cannot retroactively
-    /// break the committed IR.
-    committed: FxHashSet<Block>,
-}
-
-impl TerminatePadCache {
-    /// Seeds `committed` with the handler region of any terminate pad already
-    /// targeted by a non-resume catching invoke in cleanup code (e.g. left by
-    /// an earlier inlining pass before `inline_tiny`).
-    fn for_function(f: &Function, decls: &ModuleDecls) -> Self {
-        let mut cache = Self::default();
-        if !decls.msvc_eh || !f.has_invoke() {
-            return cache;
-        }
-        let mut cleanup = FxHashSet::default();
-        let mut stack: Vec<Block> = f
-            .layout
-            .iter()
-            .filter_map(|&b| match f.terminator(b).map(|t| *f.inst(t)) {
-                Some(InstData::Invoke { unwind, catch: false, .. }) => Some(unwind.block),
-                _ => None,
-            })
-            .collect();
-        while let Some(b) = stack.pop() {
-            if cleanup.insert(b) {
-                stack.extend(normal_successors(f, b));
-            }
-        }
-        for &b in &cleanup {
-            let Some(t) = f.terminator(b) else { continue };
-            let InstData::Invoke { unwind, catch: true, .. } = *f.inst(t) else { continue };
-            if f.invoking_call(b).is_some_and(|c| is_resume(f, decls, c)) {
-                continue;
-            }
-            if let Some(region) = handler_region_if_not_continuing(f, decls, unwind.block) {
-                cache.committed.extend(region);
-            }
-        }
-        cache
-    }
-
-    fn is_committed(&self, b: Block) -> bool {
-        self.committed.contains(&b)
-    }
-
-    fn on_inline(&mut self, b: Block) {
-        if !self.watched.is_empty() && self.watched.contains(&b) {
-            self.pads.clear();
-            self.watched.clear();
-        }
-    }
-
-    /// With MSVC C++ EH, is `pad` a terminate pad (`catch (...)` that neither
-    /// reads the exception nor can continue)? Matches `forge_codegen::wineh`.
-    fn is_terminate_pad(&mut self, f: &Function, decls: &ModuleDecls, pad: Block) -> bool {
-        if let Some(entry) = self.pads.get(&pad) {
-            return entry.is_some();
-        }
-        let region = handler_region_if_not_continuing(f, decls, pad)
-            .filter(|_| !reads_exception(f, pad))
-            .map(|seen| {
-                self.watched.extend(seen.iter().copied());
-                seen.into_iter().collect::<Vec<_>>()
-            });
-        let res = region.is_some();
-        self.pads.insert(pad, region);
-        res
-    }
-
-    fn commit(&mut self, pad: Block) {
-        if let Some(Some(region)) = self.pads.get(&pad) {
-            self.committed.extend(region.iter().copied());
-        }
-    }
-}
-
->>>>>>> upstream/main
 /// Inlines every call in `f` of a function `body_of` gives a body for (and,
 /// up to `max_depth` levels, such calls in the inlined bodies), except in
 /// cold blocks when `skip_cold` and in blocks whose profile count is below
@@ -3215,15 +3017,11 @@ fn inline_calls_of<'a>(
         Vec::new()
     };
     let mut after: FxHashMap<Block, SmallVec<[Block; 4]>> = FxHashMap::default();
-    let mut terminate_pads = TerminatePadCache::for_function(f, decls);
     let mut work: Vec<(Block, u8)> = f.layout.iter().rev().map(|&b| (b, 0)).collect();
     let mut count = 0usize;
     while let Some((b, depth)) = work.pop() {
         if max_caller_size.is_some_and(|limit| caller_size >= limit) {
             break;
-        }
-        if terminate_pads.is_committed(b) {
-            continue;
         }
         if skip_cold
             && (is_cold_block(f, b, decls)
@@ -3257,7 +3055,7 @@ fn inline_calls_of<'a>(
         });
         let Some((pos, call, body)) = pick else { continue };
         let body_cost = if max_caller_size.is_some() { inline_cost(body) } else { 0 };
-        let (mut blocks, cont) = inline_call_ex(f, b, pos, call, body, None, Some(decls), Some(&mut terminate_pads));
+        let (mut blocks, cont) = inline_call_ex(f, b, pos, call, body, None, Some(decls));
         if max_caller_size.is_some() {
             caller_size = caller_size.saturating_add(body_cost);
         }
@@ -3372,14 +3170,6 @@ pub fn inline_always(m: &mut Module) -> bool {
             // Unoptimized code keeps every variable in a place of its own,
             // as without inlining (rustc gives `-O0` no lifetime markers).
             crate::util::drop_lifetimes_where(&mut f, |_| true);
-            // With MSVC C++ EH, inlining a cleanup under a non-terminate catch
-            // pad promotes the cleanup to a catch handler whose `_Unwind_Resume`
-            // targets the outer pad; `wineh` rejects a catch handler that
-            // resumes, so chain those resumes into jumps even at O0.
-            if m.decls.msvc_eh && m.decls.unwind {
-                let cx = PassCtx { decls: &m.decls, level: OptLevel::O0, attrs: None };
-                crate::cfg_simplify::chain_resumes(&mut f, &cx);
-            }
             inlined = true;
         }
         m.bodies[i] = Some(f);
@@ -4047,11 +3837,6 @@ fn should_inline(
     let single_site = d.linkage == Linkage::Local
         && info.call_sites[callee.index()] == 1
         && !info.addr_taken.contains(callee.index());
-<<<<<<< HEAD
-    if cold_site || d.cold || d.noreturn {
-||||||| 81cc71ec
-    if cold_site || d.cold || d.noreturn || (decls.ptr_32 && level >= OptLevel::O3 && cd.cold_return && !single_site && (cd.has_loop || cd.cost > SIZE_THRESHOLD)) {
-=======
     if pgo_site.is_cold() {
         if level == OptLevel::O0 || pruned_only || cold_site || d.cold || d.noreturn {
             return None;
@@ -4091,8 +3876,7 @@ fn should_inline(
         }
         return None;
     }
-    if cold_site || d.cold || d.noreturn || (decls.ptr_32 && level >= OptLevel::O3 && cd.cold_return && !single_site && (cd.has_loop || cd.cost > SIZE_THRESHOLD)) {
->>>>>>> upstream/main
+    if cold_site || d.cold || d.noreturn {
         return None;
     }
     let in_loop_caller = loop_depth > 0 || info.loop_called.contains(caller.index()) || pgo_site.is_hot();
@@ -5084,7 +4868,6 @@ fn inline_into(
     };
     let mut in_pad: Vec<bool> = if decls.unwind { forge_ir::unwind::cleanup_blocks(f) } else { Vec::new() };
     let mut after: FxHashMap<Block, SmallVec<[Block; 4]>> = FxHashMap::default();
-    let mut terminate_pads = TerminatePadCache::for_function(f, decls);
     // Visit hotter blocks before rare/conditional switch arms so caller growth
     // and `REPEAT_MAX` budgets go to hot sites first. Within each tier, keep
     // layout order.
@@ -5230,26 +5013,10 @@ fn inline_into(
     let mut copies = 0usize;
     // What the footprint budget has been charged (see `FOOTPRINT_MIN`).
     let mut footprint_copies = 0usize;
-<<<<<<< HEAD
-||||||| 81cc71ec
-    let cold_wasm_o3 = decls.ptr_32 && level >= OptLevel::O3;
-    let is_cold_callee = |g: FuncId| {
-        let gd = decls.func(g);
-        gd.cold || gd.noreturn || (cold_wasm_o3 && callees.get(g).is_some_and(|d| d.cold_return))
-    };
-    let cold_caller = cold_wasm_o3 && (decls.func(fid).cold || returns_through_cold_with(f, decls, &is_cold_callee));
-=======
     // Extra cost and per-callee copy counts spent past `max_size` for small
     // acyclic leaves in explicit `#[target_feature]` callers.
     let mut feature_caller_leaf_cost = 0usize;
     let mut feature_caller_leaf_copies: FxHashMap<FuncId, u32> = FxHashMap::default();
-    let cold_wasm_o3 = decls.ptr_32 && level >= OptLevel::O3;
-    let is_cold_callee = |g: FuncId| {
-        let gd = decls.func(g);
-        gd.cold || gd.noreturn || (cold_wasm_o3 && callees.get(g).is_some_and(|d| d.cold_return))
-    };
-    let cold_caller = cold_wasm_o3 && (decls.func(fid).cold || returns_through_cold_with(f, decls, &is_cold_callee));
->>>>>>> upstream/main
     // Error blocks (see `error_blocks`); the blocks inlined there are
     // error blocks too.
     let mut errs: Vec<bool> = if caller_size == 0 && info.benefit { error_blocks(f, decls) } else { Vec::new() };
@@ -5280,7 +5047,7 @@ fn inline_into(
             work.extend(all.into_iter().rev());
             continue;
         };
-        if !live[b.index()] || terminate_pads.is_committed(b) {
+        if !live[b.index()] {
             continue;
         }
         let pgo_site = classify_pgo_site(f, b, info);
@@ -5314,21 +5081,14 @@ fn inline_into(
                 if ponly && consts.is_empty() {
                     continue;
                 }
-                let cold = cold_block;
                 let resolved_callback = resolves_callback(f, f.list(args), &dn.specializes);
-                let mut choice = if only { None } else { should_inline(fid, callee, decls, info, dn, level, caller_size, orig_size, cold && !pad, lvl_depth, nconst, &consts, ponly, false, pgo_site, resolved_callback) };
+                let mut choice = if only { None } else { should_inline(fid, callee, decls, info, dn, level, caller_size, orig_size, cold_block && !pad, lvl_depth, nconst, &consts, ponly, false, pgo_site, resolved_callback) };
                 // Whether `choice` takes a SIMD feature leaf: judged by what
                 // this site keeps of the body (see `Done::is_simd_feature_leaf_at`).
                 let feature_leaf_site = |choice: Option<(usize, bool)>| choice.is_some_and(|(cost, partial)| dn.is_simd_feature_leaf_site(d, cost, partial));
                 // The partial plan in `choice` is the callee's `cold_tail`.
                 let mut cold_tail = false;
-<<<<<<< HEAD
-                if choice.is_none() && pgo_site != PgoSite::Cold && !only && !ponly && lvl_depth == 0 && nonhot_few && !cold_block && !pad
-||||||| 81cc71ec
-                if choice.is_none() && pgo_site != PgoSite::Cold && !only && !ponly && lvl_depth == 0 && nonhot_few && !cold && !pad
-=======
-                if choice.is_none() && !pgo_site.is_cold() && !only && !ponly && lvl_depth == 0 && nonhot_few && !cold && !pad
->>>>>>> upstream/main
+                if choice.is_none() && !pgo_site.is_cold() && !only && !ponly && lvl_depth == 0 && nonhot_few && !cold_block && !pad
                     && !d.cold && !d.noreturn
                     && dn.partial.is_none()
                     && (!xcrate(callee) || dn.cost <= COLD_TAIL_MAX)
@@ -5540,13 +5300,7 @@ fn inline_into(
                             pgo_xcrate_hot()
                         } else if xoverride.is_none() && lvl_depth != 0 && loop_key_predicate(f, args, &dn.body, &depth, lvl_depth, &mut key_home) {
                             O2_THRESHOLD + O2_THRESHOLD / 2
-<<<<<<< HEAD
-                        } else if xoverride.is_none() && level >= OptLevel::O3 && pgo_site != PgoSite::Cold {
-||||||| 81cc71ec
-                        } else if xoverride.is_none() && level >= OptLevel::O3 && !decls.ptr_32 && pgo_site != PgoSite::Cold {
-=======
-                        } else if xoverride.is_none() && level >= OptLevel::O3 && !decls.ptr_32 && !pgo_site.is_cold() {
->>>>>>> upstream/main
+                        } else if xoverride.is_none() && level >= OptLevel::O3 && !pgo_site.is_cold() {
                             if lvl_depth != 0 {
                                 if dn.is_leaf() && !dn.has_loop {
                                     if d.inline == InlineHint::Hint { 72 } else { 48 }
@@ -5557,7 +5311,7 @@ fn inline_into(
                                 } else {
                                     16
                                 }
-                            } else if !cold && !pad && !is_rare {
+                            } else if !cold_block && !pad && !is_rare {
                                 let hot_caller = info.loop_called.contains(fid.index());
                                 if !dn.has_loop {
                                     if dn.is_leaf() {
@@ -5589,17 +5343,11 @@ fn inline_into(
                         } else {
                             xlimit
                         };
-<<<<<<< HEAD
-                        let xfast = if xoverride.is_none() && level >= OptLevel::O3 && pgo_site != PgoSite::Cold && !cold && !pad && !is_rare && !dn.has_loop {
-||||||| 81cc71ec
-                        let xfast = if xoverride.is_none() && level >= OptLevel::O3 && !decls.ptr_32 && pgo_site != PgoSite::Cold && !cold && !pad && !is_rare && !dn.has_loop {
-=======
                         let xlimit = if xoverride.is_none()
                             && caller_size == 0
                             && level >= OptLevel::O2
-                            && !decls.ptr_32
                             && !pgo_site.is_cold()
-                            && !cold
+                            && !cold_block
                             && !pad
                             && decls.func(fid).explicit_target_features
                             && dn.is_leaf()
@@ -5615,8 +5363,7 @@ fn inline_into(
                         } else {
                             xlimit
                         };
-                        let xfast = if xoverride.is_none() && level >= OptLevel::O3 && !decls.ptr_32 && !pgo_site.is_cold() && !cold && !pad && !is_rare && !dn.has_loop {
->>>>>>> upstream/main
+                        let xfast = if xoverride.is_none() && level >= OptLevel::O3 && !pgo_site.is_cold() && !cold_block && !pad && !is_rare && !dn.has_loop {
                             xlimit.max(16)
                         } else {
                             xlimit
@@ -5625,16 +5372,8 @@ fn inline_into(
                             Some((cost, false)) if cost > xlimit => {
                                 let pruned = if xoverride.is_none()
                                     && level >= OptLevel::O3
-<<<<<<< HEAD
-                                    && pgo_site != PgoSite::Cold
-||||||| 81cc71ec
-                                    && !decls.ptr_32
-                                    && pgo_site != PgoSite::Cold
-=======
-                                    && !decls.ptr_32
                                     && !pgo_site.is_cold()
->>>>>>> upstream/main
-                                    && !cold
+                                    && !cold_block
                                     && !pad
                                     && !is_rare
                                     && !consts.is_empty()
@@ -5898,17 +5637,11 @@ fn inline_into(
                 // (A call that `SHARED_THRESHOLD` or a benefit gate cut down to
                 // its fast side still takes the whole body of a result that is
                 // dropped at once.)
-<<<<<<< HEAD
-                if (choice.is_none() || capped || gated) && choice.is_none_or(|(_, partial)| partial) && pgo_site != PgoSite::Cold && !ponly && level >= OptLevel::O2 && caller_size == 0 && !cold_block && fits && f.list(args).iter().any(|&a| slot_of(f, a).is_some()) {
-||||||| 81cc71ec
-                if (choice.is_none() || capped || gated) && choice.is_none_or(|(_, partial)| partial) && pgo_site != PgoSite::Cold && !ponly && level >= OptLevel::O2 && caller_size == 0 && !cold && fits && f.list(args).iter().any(|&a| slot_of(f, a).is_some()) {
-=======
-                if (choice.is_none() || capped || gated) && choice.is_none_or(|(_, partial)| partial) && !pgo_site.is_cold() && !ponly && level >= OptLevel::O2 && caller_size == 0 && !cold && fits && f.list(args).iter().any(|&a| slot_of(f, a).is_some()) {
->>>>>>> upstream/main
+                if (choice.is_none() || capped || gated) && choice.is_none_or(|(_, partial)| partial) && !pgo_site.is_cold() && !ponly && level >= OptLevel::O2 && caller_size == 0 && !cold_block && fits && f.list(args).iter().any(|&a| slot_of(f, a).is_some()) {
                     let di = dinfo.get_or_insert_with(|| drop_info(f, decls));
                     let hit = dropped_at_once(f, decls, di, b, pos, i);
                     if hit {
-                        let whole = should_inline(fid, callee, decls, info, dn, level, caller_size, orig_size, cold, lvl_depth, nconst, &consts, false, true, pgo_site, resolved_callback).filter(|&(_, partial)| !partial);
+                        let whole = should_inline(fid, callee, decls, info, dn, level, caller_size, orig_size, cold_block, lvl_depth, nconst, &consts, false, true, pgo_site, resolved_callback).filter(|&(_, partial)| !partial);
                         dropped = whole.is_some();
                         if dropped {
                             choice = whole;
@@ -5925,10 +5658,9 @@ fn inline_into(
                     let counted = cost > rep_cost && !dropped && !feature_leaf && decls.func(callee).inline != InlineHint::Always;
                     let hinted_o3_loop = level == OptLevel::O3
                         && caller_size == 0
-                        && !decls.ptr_32
                         && lvl_depth > 0
                         && lrtier == 0
-                        && !cold
+                        && !cold_block
                         && !pad
                         && decls.func(callee).inline == InlineHint::Hint
                         && cost <= REPEAT_HINT_LOOP_COST
@@ -5973,9 +5705,8 @@ fn inline_into(
                     let by_feature_caller_leaf = !fits_normal
                         && caller_size == 0
                         && level >= OptLevel::O2
-                        && !decls.ptr_32
                         && !pgo_site.is_cold()
-                        && !cold
+                        && !cold_block
                         && !pad
                         && !partial
                         && decls.func(fid).explicit_target_features
@@ -6003,7 +5734,7 @@ fn inline_into(
                             && orig_size >= LARGE_CALLER
                             && lvl_depth == 0
                             && !pgo_hot
-                            && !cold
+                            && !cold_block
                             && !pad
                             && !only
                             && !ponly
@@ -6059,7 +5790,7 @@ fn inline_into(
                 run_copies.push(run);
             }
         }
-        let (mut blocks, cont) = inline_call_ex(f, b, pos, call, body, slow, Some(decls), Some(&mut terminate_pads));
+        let (mut blocks, cont) = inline_call_ex(f, b, pos, call, body, slow, Some(decls));
         // What follows the call runs when the call returns.
         runs.insert(cont, run_of(&runs, b));
         // The calls of the body that are waiting for `inline_late_calls`
@@ -6250,7 +5981,7 @@ fn inlined_pgo_trust(callee: &Function, cb: Block, site: u64) -> PgoTrust {
 /// Inlines `callee` at `call` (the `pos`-th instruction of `b`). Returns the
 /// cloned blocks (in callee layout order) and the continuation block.
 pub fn inline_call(f: &mut Function, b: Block, pos: usize, call: Inst, callee: &Function) -> (SmallVec<[Block; 4]>, Block) {
-    inline_call_ex(f, b, pos, call, callee, None, None, None)
+    inline_call_ex(f, b, pos, call, callee, None, None)
 }
 
 #[derive(Default)]
@@ -6281,11 +6012,7 @@ fn inline_call_ex(
     callee: &Function,
     partial: Option<(&Partial, FuncId)>,
     decls: Option<&ModuleDecls>,
-    mut terminate_pads: Option<&mut TerminatePadCache>,
 ) -> (SmallVec<[Block; 4]>, Block) {
-    if let Some(cache) = terminate_pads.as_mut() {
-        cache.on_inline(b);
-    }
     let InstData::Call { args, .. } = *f.inst(call) else { unreachable!() };
     let skip = |cb: Block| partial.is_some_and(|(p, _)| p.region[cb.index()]);
     let args: SmallVec<[Value; 8]> = f.list(args).iter().map(|&v| f.resolve(v)).collect();
@@ -6621,24 +6348,6 @@ fn inline_call_ex(
         && f.invoking_call(cont).is_none()
     {
         f.insts[t.index()] = InstData::Jump { dest: normal };
-        // With MSVC C++ EH a pad that neither reads the exception nor can
-        // continue is `catch (...)` alone: a terminate pad (a function that
-        // cannot unwind). Its try block covers the states of the body's
-        // cleanups, so the CRT finds it without them catching, and a catch
-        // handler that resumes is not something `forge_codegen::wineh` can
-        // build. A catch-all pad that continues (swallows the exception) is
-        // not a terminate pad, so cleanups inlined under it must still be
-        // promoted.
-        let is_term = catch
-            && decls.is_some_and(|d| {
-                d.msvc_eh
-                    && match terminate_pads.as_mut() {
-                        Some(cache) => cache.is_terminate_pad(f, d, unwind.block),
-                        None => TerminatePadCache::default().is_terminate_pad(f, d, unwind.block),
-                    }
-            });
-        let promote = catch && !is_term;
-        let mut kept_cleanup = false;
         let mut k = 0;
         while k < blocks.len() {
             let nb = blocks[k];
@@ -6647,14 +6356,11 @@ fn inline_call_ex(
             // under a catching call, the body's own cleanups (which end by
             // resuming, to that pad) must stop the search themselves, or it
             // walks past the frame that catches.
-            if let Some(&last) = f.blocks[nb.index()].insts.last()
+            if catch
+                && let Some(&last) = f.blocks[nb.index()].insts.last()
                 && let InstData::Invoke { catch: inner, .. } = &mut f.insts[last.index()]
             {
-                if promote {
-                    *inner = true;
-                } else if is_term && !*inner {
-                    kept_cleanup = true;
-                }
+                *inner = true;
             }
             let own = f.invoking_call(nb);
             let insts = &f.blocks[nb.index()].insts;
@@ -6683,11 +6389,6 @@ fn inline_call_ex(
             );
             f.append_inst(nb, inv);
             blocks.insert(k, rest);
-        }
-        if kept_cleanup
-            && let Some(cache) = terminate_pads.as_mut()
-        {
-            cache.commit(unwind.block);
         }
     }
     if [bmap.capacity(), vmap.capacity(), smap.capacity(), sigmap.capacity()].into_iter().all(|cap| cap <= 1 << 16) {
@@ -7301,14 +7002,6 @@ block0(x: i64):
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-<<<<<<< HEAD
-    /// A `__udivti3(i128, i128) -> i128` call can meet a definition with an
-    /// `sret` pointer: the call stays, and the inliner does not read
-||||||| 81cc71ec
-    /// On wasm32, 128-bit division lowers to `__udivti3(i128, i128) -> i128`
-    /// while compiler_builtins defines it with an `sret` pointer: the call
-    /// stays (the linker matches the two), and the inliner does not read
-=======
     /// A function added elsewhere that takes the address of `@g` hides its
     /// summary from the bottom-up phase: `attr_changed` then holds for `@g`,
     /// and its caller `@f` reruns the passes that read summaries in the late
@@ -7363,14 +7056,12 @@ block0(x: i64):
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// On wasm32, 128-bit division lowers to `__udivti3(i128, i128) -> i128`
-    /// while compiler_builtins defines it with an `sret` pointer: the call
-    /// stays (the linker matches the two), and the inliner does not read
->>>>>>> upstream/main
+    /// A `__udivti3(i128, i128) -> i128` call can meet a definition with an
+    /// `sret` pointer: the call stays, and the inliner does not read
     /// parameters it is not passed.
     #[test]
     fn a_call_that_does_not_match_the_body_signature_is_not_inlined() {
-        let mut m = parse_module(r#"ptr32
+        let mut m = parse_module(r#"
 func @div(i64, i64) -> i64 local {
 block0(a: i64, b: i64):
   q = udiv a, b
@@ -7382,10 +7073,10 @@ block0(a: i64, b: i64):
   return r
 }
 "#).unwrap();
-        // A definition using the wasm32 ABI meets a call using the IR signature.
-        let mut def = parse_module(r#"ptr32
-func @div(i32 sret, i64, i64) local {
-block0(p: i32, a: i64, b: i64):
+        // A definition with an `sret` pointer meets a call using the IR signature.
+        let mut def = parse_module(r#"
+func @div(i64 sret, i64, i64) local {
+block0(p: i64, a: i64, b: i64):
   q = udiv a, b
   store q, p
   return
@@ -13621,9 +13312,6 @@ block1:
         let info = drop_info(f, &m.decls);
         assert!(info.flows.is_empty());
     }
-<<<<<<< HEAD
-||||||| 81cc71ec
-=======
 
     #[test]
     fn target_feature_subset_implications_inline_and_soundness() {
@@ -13778,8 +13466,7 @@ block0(x: i64):
         // neon inlines into aes/sm4/dotprod/sha2/sha3; sha2 inlines into sha3.
         // Negative (SOUNDNESS): aes/dotprod/sha2/sha3 MUST NOT inline into
         // baseline or neon-only callers; sha3 MUST NOT inline into sha2-only;
-        // neon MUST NOT inline into bf16-only or i8mm-only callers; on wasm32
-        // (unknown target_arch) aes/sm4 MUST NOT imply neon.
+        // neon MUST NOT inline into bf16-only or i8mm-only callers.
         let src = r#"
 func @base_fn(i64) -> i64 local alwaysinline {
 block0(x: i64):
@@ -13921,19 +13608,6 @@ block0(x: i64):
             assert!(!calls(&opt, "caller_sha3", "neon_fn"));
             assert!(!calls(&opt, "caller_sha3", "sha2_fn"));
         }
-
-        // On wasm32 (target_arch == None), shared names `aes`/`sm4` do not imply `neon`.
-        let mut wasm = orig.clone();
-        crate::optimize_module_hooked_for_target(
-            &mut wasm,
-            OptLevel::O2,
-            None,
-            "wasm32-unknown-unknown",
-            InlinePolicy::Default,
-        );
-        verify_module(&wasm).unwrap();
-        assert!(calls(&wasm, "caller_aes", "neon_fn"), "aes must NOT imply neon on wasm32");
-        assert!(calls(&wasm, "caller_sm4", "neon_fn"), "sm4 must NOT imply neon on wasm32");
     }
 
     #[test]
@@ -14607,10 +14281,10 @@ block0(v0: i64):
         assert!(text.contains("call @work"), "{text}");
     }
 
-    /// At O3 on native targets, a compact small-stack `#[inline]` helper
+    /// At O3, a compact small-stack `#[inline]` helper
     /// called in separate non-rare blocks of a loop gets `REPEAT_MAX + 2`
     /// copies (covering repeated `str::find(char)` / `SplitInternal::next`
-    /// loops in #1408), while non-loop callers, O2, and wasm32 keep
+    /// loops in #1408), while non-loop callers and O2 keep
     /// `REPEAT_MAX`.
     #[test]
     fn o3_hinted_loop_helper_gets_extra_repeat_budget_only_in_hot_loops() {
@@ -14737,20 +14411,6 @@ block6(a6: i64):
             count_calls(&o2, "loop_caller", "hint_helper"),
             5 - REPEAT_MAX as usize,
             "loop caller must keep REPEAT_MAX at O2:\n{o2}"
-        );
-
-        // wasm32 O3: loop caller stays capped at REPEAT_MAX = 2 of 5 sites (3 left).
-        let mut wasm = orig.clone();
-        wasm.decls.ptr_32 = true;
-        for f in wasm.bodies.iter_mut().flatten() {
-            f.ptr_32 = true;
-        }
-        optimize_module_with_inlining(&mut wasm, OptLevel::O3);
-        verify_module(&wasm).unwrap();
-        assert_eq!(
-            count_calls(&wasm, "loop_caller", "hint_helper"),
-            5 - REPEAT_MAX as usize,
-            "wasm32 loop caller must keep REPEAT_MAX at O3:\n{wasm}"
         );
     }
 
@@ -15428,5 +15088,4 @@ block2:
         }
         println!("digest {:?}", first.unwrap());
     }
->>>>>>> upstream/main
 }

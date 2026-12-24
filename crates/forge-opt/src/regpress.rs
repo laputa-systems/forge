@@ -873,7 +873,7 @@ block0(a: i64, b: i64, c: i64, d: i64):
     #[test]
     fn target_budget_gates_pass() {
         let src = crc_slicing16_ir();
-        // Neither x86_64 nor aarch64 set (e.g. wasm/interpreter): no-op.
+        // Neither x86_64 nor aarch64 set (e.g. the interpreter): no-op.
         let mut m_none = parse_module(&src).unwrap();
         let id = m_none.decls.func_by_name("f").unwrap();
         let before = forge_ir::print::function_to_string(m_none.body(id).unwrap(), Some(&m_none.decls));

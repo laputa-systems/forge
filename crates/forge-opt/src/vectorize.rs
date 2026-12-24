@@ -140,42 +140,10 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
         changed |= crate::run_pass("instcombine", f, cx);
         changed |= crate::run_pass("dce", f, cx);
     }
-<<<<<<< HEAD
-    let o3 = cx.level == crate::OptLevel::O3;
-    let avx2 = has_avx2(f, cx);
-    let x86_64 = cx.decls.x86_64 || avx2;
-    let target = Target {
-        x86_64,
-        avx2,
-        widen_loads: x86_64 && o3,
-        wide_uf: o3,
-        quick_uf2: x86_64,
-        stream_stores: x86_64 && o3,
-        max_uf: !x86_64 && o3,
-        psadbw_widen: x86_64,
-    };
-    let (vectorized, counted) = vectorize_loops(f, target);
-||||||| 81cc71ec
-    let o3 = cx.level == crate::OptLevel::O3;
-    let avx2 = has_avx2(f, cx);
-    let x86_64 = cx.decls.x86_64 || avx2;
-    let target = Target {
-        x86_64,
-        avx2,
-        widen_loads: (x86_64 || cx.decls.wasm_simd()) && o3,
-        wide_uf: !f.ptr_32 && o3,
-        quick_uf2: x86_64,
-        stream_stores: x86_64 && o3,
-        max_uf: !f.ptr_32 && !x86_64 && o3,
-        psadbw_widen: x86_64,
-    };
-    let (vectorized, counted) = vectorize_loops(f, target);
-=======
     if cx.decls.x86_64 {
         changed |= ramp::run(f, has_avx2(f, cx));
     }
     let (vectorized, counted) = vectorize_loops(f, target_of(f, cx));
->>>>>>> upstream/main
     // A vector loop with a known trip count (`for i in 0..64` over a block)
     // runs a few trips and never its scalar rest: fold its guard and unroll
     // it whole, so the copies into and out of the block's temporaries become
@@ -242,25 +210,24 @@ fn target_of_with(f: &Function, cx: &PassCtx, disable_v512: bool) -> Target {
     // packed qword min/max. Plain AVX2 has no corresponding instructions,
     // and FORGE_NO_V512 disables EVEX lowering altogether.
     let qword_minmax = x86_64
-        && !f.ptr_32
         && !disable_v512
         && cx.decls.func_by_name(&f.name).is_some_and(|id| {
             cx.decls.func(id).target_features().iter().any(|t| t == "avx512vl")
         });
     Target {
         x86_64,
-        aarch64: cx.decls.aarch64 && !f.ptr_32 && !x86_64,
-        conditional_stores: o3 && cx.decls.aarch64 && !f.ptr_32 && !x86_64,
+        aarch64: cx.decls.aarch64 && !x86_64,
+        conditional_stores: o3 && cx.decls.aarch64 && !x86_64,
         avx2,
         qword_minmax,
         zmm_qword_minmax: qword_minmax && o3 && experimental_qred_zmm(),
-        widen_loads: (x86_64 || cx.decls.wasm_simd()) && o3,
-        wide_uf: !f.ptr_32 && o3,
+        widen_loads: x86_64 && o3,
+        wide_uf: o3,
         quick_uf2: x86_64,
         stream_stores: x86_64 && o3,
-        max_uf: !f.ptr_32 && !x86_64 && o3,
+        max_uf: !x86_64 && o3,
         psadbw_widen: x86_64,
-        dot_sad: cx.decls.aarch64 && cx.decls.dot_product && !f.ptr_32 && !x86_64 && o3,
+        dot_sad: cx.decls.aarch64 && cx.decls.dot_product && !x86_64 && o3,
     }
 }
 
@@ -1851,43 +1818,7 @@ fn unsigned_dword(f: &Function, v: Value) -> bool {
         || matches!(f.value_inst_data(f.resolve(v)), Some(InstData::Unary { op: UnaryOp::Uext, arg, .. }) if f.value_type(*arg) == Type::I32)
 }
 
-<<<<<<< HEAD
-fn vbinary_ok(op: BinaryOp, shape: VecShape) -> Option<()> {
-||||||| 81cc71ec
-fn vector_intcc(f: &Function, cc: IntCC, args: [Value; 2]) -> IntCC {
-    // Both dwords have a clear sign bit after widening to i64.
-    if f.ptr_32 && f.value_type(args[0]) == Type::I64 && args.iter().all(|&v| unsigned_dword(f, v)) {
-        match cc {
-            IntCC::Ult => IntCC::Slt,
-            IntCC::Ule => IntCC::Sle,
-            IntCC::Ugt => IntCC::Sgt,
-            IntCC::Uge => IntCC::Sge,
-            _ => cc,
-        }
-    } else {
-        cc
-    }
-}
-
-fn vbinary_ok(op: BinaryOp, shape: VecShape) -> Option<()> {
-=======
-fn vector_intcc(f: &Function, cc: IntCC, args: [Value; 2]) -> IntCC {
-    // Both dwords have a clear sign bit after widening to i64.
-    if f.ptr_32 && f.value_type(args[0]) == Type::I64 && args.iter().all(|&v| unsigned_dword(f, v)) {
-        match cc {
-            IntCC::Ult => IntCC::Slt,
-            IntCC::Ule => IntCC::Sle,
-            IntCC::Ugt => IntCC::Sgt,
-            IntCC::Uge => IntCC::Sge,
-            _ => cc,
-        }
-    } else {
-        cc
-    }
-}
-
 fn vbinary_ok(op: BinaryOp, shape: VecShape, target: Target) -> Option<()> {
->>>>>>> upstream/main
     use BinaryOp::*;
     let ok = if shape.is_float() {
         matches!(op, Fadd | Fsub | Fmul | Fdiv | Fmin | Fmax | Fcopysign)
@@ -1905,252 +1836,6 @@ fn vbinary_ok(op: BinaryOp, shape: VecShape, target: Target) -> Option<()> {
     ok.then_some(())
 }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// Whether `forge-wasm` lowers this SIMD op to SIMD128. The vectorizers
-/// emit only these on wasm32 (`ptr_32`): the backend rejects the rest
-/// (lane shifts, `i8x16` multiply, `i64x2` min/max and unsigned compares,
-/// `copysign`, `round`, 64-bit int/float conversions, unordered compares,
-/// and horizontal reductions other than sums). Non-SIMD-op data is `true`.
-pub fn wasm_simd_ok(d: &InstData) -> bool {
-    use VecShape::*;
-    match *d {
-        InstData::VBinary { op, shape, .. } => {
-            use BinaryOp::*;
-            match op {
-                Band | Bor | Bxor => true,
-                Swizzle => shape == I8x16,
-                Iadd | Isub => !shape.is_float(),
-                Imul => matches!(shape, I16x8 | I32x4 | I64x2),
-                Smin | Smax | Umin | Umax => matches!(shape, I8x16 | I16x8 | I32x4),
-                Sqrdmulh => shape == I16x8,
-                Fadd | Fsub | Fmul | Fdiv | Fmin | Fmax => shape.is_float(),
-                _ => false,
-            }
-        }
-        InstData::VUnary { op, shape, .. } => {
-            use UnaryOp::*;
-            match op {
-                Bnot => true,
-                Ineg => !shape.is_float(),
-                Popcnt => shape == I8x16,
-                Fabs | Fneg | Sqrt | Ceil | Floor | FTrunc | Nearest => shape.is_float(),
-                SToF | UToF => shape == F32x4,
-                FToSSat | FToUSat => shape == I32x4,
-                _ => false,
-            }
-        }
-        InstData::VIcmp { cc, shape, .. } => {
-            !shape.is_float() && (shape != I64x2 || matches!(cc, IntCC::Eq | IntCC::Ne | IntCC::Slt | IntCC::Sgt | IntCC::Sle | IntCC::Sge))
-        }
-        InstData::VFcmp { cc, shape, .. } => {
-            shape.is_float() && matches!(cc, FloatCC::Eq | FloatCC::Ne | FloatCC::Lt | FloatCC::Gt | FloatCC::Le | FloatCC::Ge)
-        }
-        InstData::VReduce { op, shape, .. } => match op {
-            BinaryOp::Iadd => !shape.is_float(),
-            BinaryOp::Fadd => shape.is_float(),
-            _ => false,
-        },
-        _ => true,
-    }
-}
-
-/// The vector op `emit_vec_inst` makes of the scalar body instruction `d`
-/// (operands left invalid): for [`wasm_simd_ok`].
-fn vector_form(f: &Function, d: &InstData, ty: Type) -> Option<InstData> {
-    let z = Value::INVALID;
-    let shape_of = |t: Type| VecShape::from_lane(t);
-    Some(match *d {
-        InstData::Binary { op, .. } => InstData::VBinary { op, shape: shape_of(ty)?, args: [z, z] },
-        InstData::Unary { op: UnaryOp::NonNull | UnaryOp::Bitcast | UnaryOp::Uext | UnaryOp::Sext | UnaryOp::Trunc, .. } => return None,
-        InstData::Unary { op: op @ (UnaryOp::FToSSat | UnaryOp::FToUSat), arg, .. } => {
-            let from_int = Type::int(f.value_type(arg).bits())?;
-            InstData::VUnary { op, shape: shape_of(from_int)?, arg: z }
-        }
-        InstData::Unary { op, ty: rt, .. } => InstData::VUnary { op, shape: shape_of(rt)?, arg: z },
-        InstData::Icmp { cc, args } => InstData::VIcmp { cc: vector_intcc(f, cc, args), shape: shape_of(f.value_type(args[0]))?, args: [z, z] },
-        InstData::Fcmp { cc, args: [a, _] } => InstData::VFcmp { cc, shape: shape_of(f.value_type(a))?, args: [z, z] },
-        InstData::Select { cond, args: [a, b] } if match_usub_sat(f, cond, a, b).is_some() => {
-            InstData::VBinary { op: BinaryOp::Umax, shape: shape_of(ty)?, args: [z, z] }
-        }
-        _ => return None,
-    })
-}
-
-/// On wasm32, every vector op the plan would emit lowers to SIMD128.
-fn wasm_plan_ok(f: &Function, plan: &Plan) -> bool {
-    if let Some(gp) = &plan.grouped {
-        let z = Value::INVALID;
-        return gp.exprs.iter().all(|e| match *e {
-            GroupExpr::Inv(_) | GroupExpr::Load { .. } | GroupExpr::Select { .. } => true,
-            GroupExpr::Binary { op, shape, .. } => wasm_simd_ok(&InstData::VBinary { op, shape, args: [z, z] }),
-            GroupExpr::Unary { op: UnaryOp::NonNull | UnaryOp::Bitcast, .. } => true,
-            GroupExpr::Unary { op, shape, .. } => wasm_simd_ok(&InstData::VUnary { op, shape, arg: z }),
-            GroupExpr::Icmp { cc, shape, .. } => wasm_simd_ok(&InstData::VIcmp { cc, shape, args: [z, z] }),
-            GroupExpr::Fcmp { cc, shape, .. } => wasm_simd_ok(&InstData::VFcmp { cc, shape, args: [z, z] }),
-        });
-    }
-    let body_ok = plan.kinds.iter().all(|(&v, k)| {
-        if !matches!(k, Kind::Vec | Kind::Mask) {
-            return true;
-        }
-        let ValueDef::Result(i, _) = f.value_def(v) else { return true };
-        if let InstData::Unary { op: UnaryOp::Uext, arg, .. } = *f.inst(i)
-            && matches!(plan.kinds.get(&f.resolve(arg)), Some(Kind::Mask | Kind::PackedDwords))
-        {
-            return true;
-        }
-        if let InstData::Select { cond, args: [a, b] } = *f.inst(i)
-            && match_usub_sat(f, cond, a, b).is_none()
-            && plan.kinds.get(&f.resolve(cond)) == Some(&Kind::Vec)
-        {
-            let Some(shape) = VecShape::from_lane(f.value_type(cond)) else { return false };
-            if !wasm_simd_ok(&InstData::VIcmp { cc: IntCC::Ne, shape, args: [Value::INVALID; 2] }) {
-                return false;
-            }
-        }
-        vector_form(f, f.inst(i), f.value_type(v)).is_none_or(|d| wasm_simd_ok(&d))
-    });
-    body_ok
-        && plan.params.iter().all(|pk| match *pk {
-            ParamKind::Red { op, upd, .. } => {
-                let Some(shape) = VecShape::from_lane(f.value_type(upd)) else { return false };
-                let comb = if op == BinaryOp::Isub { BinaryOp::Iadd } else { op };
-                let z = Value::INVALID;
-                wasm_simd_ok(&InstData::VBinary { op, shape, args: [z, z] })
-                    && wasm_simd_ok(&InstData::VBinary { op: comb, shape, args: [z, z] })
-                    && wasm_simd_ok(&InstData::VReduce { op: comb, shape, arg: z })
-            }
-            ParamKind::ZeroRed { .. } => false,
-            _ => true,
-        })
-}
-
-=======
-/// Whether `forge-wasm` lowers this SIMD op to SIMD128. The vectorizers
-/// emit only these on wasm32 (`ptr_32`): the backend rejects the rest
-/// (lane shifts, `i8x16` multiply, `i64x2` min/max and unsigned compares,
-/// `copysign`, `round`, 64-bit int/float conversions, unordered compares,
-/// and horizontal reductions other than sums). Non-SIMD-op data is `true`.
-pub fn wasm_simd_ok(d: &InstData) -> bool {
-    use VecShape::*;
-    match *d {
-        InstData::VBinary { op, shape, .. } => {
-            use BinaryOp::*;
-            match op {
-                Band | Bor | Bxor => true,
-                Swizzle => shape == I8x16,
-                Iadd | Isub => !shape.is_float(),
-                Imul => matches!(shape, I16x8 | I32x4 | I64x2),
-                Smin | Smax | Umin | Umax => matches!(shape, I8x16 | I16x8 | I32x4),
-                Sqrdmulh => shape == I16x8,
-                Fadd | Fsub | Fmul | Fdiv | Fmin | Fmax => shape.is_float(),
-                _ => false,
-            }
-        }
-        InstData::VUnary { op, shape, .. } => {
-            use UnaryOp::*;
-            match op {
-                Bnot => true,
-                Ineg => !shape.is_float(),
-                Popcnt => shape == I8x16,
-                Fabs | Fneg | Sqrt | Ceil | Floor | FTrunc | Nearest => shape.is_float(),
-                SToF | UToF => shape == F32x4,
-                FToSSat | FToUSat => shape == I32x4,
-                _ => false,
-            }
-        }
-        InstData::VIcmp { cc, shape, .. } => {
-            !shape.is_float() && (shape != I64x2 || matches!(cc, IntCC::Eq | IntCC::Ne | IntCC::Slt | IntCC::Sgt | IntCC::Sle | IntCC::Sge))
-        }
-        InstData::VFcmp { cc, shape, .. } => {
-            shape.is_float() && matches!(cc, FloatCC::Eq | FloatCC::Ne | FloatCC::Lt | FloatCC::Gt | FloatCC::Le | FloatCC::Ge)
-        }
-        InstData::VReduce { op, shape, .. } => match op {
-            BinaryOp::Iadd => !shape.is_float(),
-            BinaryOp::Fadd => shape.is_float(),
-            _ => false,
-        },
-        _ => true,
-    }
-}
-
-/// The vector op `emit_vec_inst` makes of the scalar body instruction `d`
-/// (operands left invalid): for [`wasm_simd_ok`].
-fn vector_form(f: &Function, d: &InstData, ty: Type) -> Option<InstData> {
-    let z = Value::INVALID;
-    let shape_of = |t: Type| VecShape::from_lane(t);
-    Some(match *d {
-        InstData::Binary { op, .. } => InstData::VBinary { op, shape: shape_of(ty)?, args: [z, z] },
-        InstData::Unary { op: UnaryOp::NonNull | UnaryOp::Bitcast | UnaryOp::Uext | UnaryOp::Sext | UnaryOp::Trunc, .. } => return None,
-        InstData::Unary { op: op @ (UnaryOp::FToSSat | UnaryOp::FToUSat), arg, .. } => {
-            let from_int = Type::int(f.value_type(arg).bits())?;
-            InstData::VUnary { op, shape: shape_of(from_int)?, arg: z }
-        }
-        InstData::Unary { op, ty: rt, .. } => InstData::VUnary { op, shape: shape_of(rt)?, arg: z },
-        InstData::Icmp { cc, args } => InstData::VIcmp { cc: vector_intcc(f, cc, args), shape: shape_of(f.value_type(args[0]))?, args: [z, z] },
-        InstData::Fcmp { cc, args: [a, _] } => InstData::VFcmp { cc, shape: shape_of(f.value_type(a))?, args: [z, z] },
-        InstData::Select { cond, args: [a, b] } if match_usub_sat(f, cond, a, b).is_some() => {
-            InstData::VBinary { op: BinaryOp::Umax, shape: shape_of(ty)?, args: [z, z] }
-        }
-        _ => return None,
-    })
-}
-
-/// On wasm32, every vector op the plan would emit lowers to SIMD128.
-fn wasm_plan_ok(f: &Function, plan: &Plan) -> bool {
-    if plan.widen.iter().any(|w| matches!(w, Some(Widen::Product { .. } | Widen::WordSquare { .. }))) {
-        return false;
-    }
-    if let Some(gp) = &plan.grouped {
-        let z = Value::INVALID;
-        return gp.exprs.iter().all(|e| match *e {
-            GroupExpr::Inv(_) | GroupExpr::Load { .. } | GroupExpr::Select { .. } => true,
-            GroupExpr::Binary { op, shape, .. } => wasm_simd_ok(&InstData::VBinary { op, shape, args: [z, z] }),
-            GroupExpr::Unary { op: UnaryOp::NonNull | UnaryOp::Bitcast, .. } => true,
-            GroupExpr::Unary { op, shape, .. } => wasm_simd_ok(&InstData::VUnary { op, shape, arg: z }),
-            GroupExpr::Icmp { cc, shape, .. } => wasm_simd_ok(&InstData::VIcmp { cc, shape, args: [z, z] }),
-            GroupExpr::Fcmp { cc, shape, .. } => wasm_simd_ok(&InstData::VFcmp { cc, shape, args: [z, z] }),
-        });
-    }
-    let body_ok = plan.kinds.iter().all(|(&v, k)| {
-        if !matches!(k, Kind::Vec | Kind::Mask(_)) {
-            return true;
-        }
-        let ValueDef::Result(i, _) = f.value_def(v) else { return true };
-        if let InstData::Unary { op: UnaryOp::Uext | UnaryOp::Sext, arg, .. } = *f.inst(i)
-            && matches!(plan.kinds.get(&f.resolve(arg)), Some(Kind::Mask(_) | Kind::PackedDwords))
-        {
-            return true;
-        }
-        if let InstData::Select { cond, args: [a, b] } = *f.inst(i)
-            && match_usub_sat(f, cond, a, b).is_none()
-            && plan.kinds.get(&f.resolve(cond)) == Some(&Kind::Vec)
-        {
-            let Some(shape) = VecShape::from_lane(f.value_type(cond)) else { return false };
-            if !wasm_simd_ok(&InstData::VIcmp { cc: IntCC::Ne, shape, args: [Value::INVALID; 2] }) {
-                return false;
-            }
-        }
-        vector_form(f, f.inst(i), f.value_type(v)).is_none_or(|d| wasm_simd_ok(&d))
-    });
-    body_ok
-        && plan.params.iter().all(|pk| match *pk {
-            ParamKind::Red { op, upd, .. } => {
-                let Some(shape) = VecShape::from_lane(f.value_type(upd)) else { return false };
-                let comb = if op == BinaryOp::Isub { BinaryOp::Iadd } else { op };
-                let z = Value::INVALID;
-                wasm_simd_ok(&InstData::VBinary { op, shape, args: [z, z] })
-                    && wasm_simd_ok(&InstData::VBinary { op: comb, shape, args: [z, z] })
-                    && wasm_simd_ok(&InstData::VReduce { op: comb, shape, arg: z })
-            }
-            ParamKind::ZeroRed { .. } => false,
-            ParamKind::OrderedFpRed { .. } => true,
-            _ => true,
-        })
-}
-
->>>>>>> upstream/main
 /// Whether every 256-bit vector op in a candidate plan lowers natively on AVX2
 /// without splitting into scalarized lane-by-lane loops.
 fn avx2_v256_ok(
@@ -2773,7 +2458,7 @@ fn match_triple(
     uses: &FxHashMap<Value, u32>,
     an: &mut Analyzer,
 ) -> Option<TriplePlan> {
-    if f.ptr_32 || !matches!(params.get(iv), Some(&ParamKind::Ind { step: 1 })) {
+    if !matches!(params.get(iv), Some(&ParamKind::Ind { step: 1 })) {
         return None;
     }
     // Only the canonical induction may change; no carried reductions.
@@ -3375,13 +3060,6 @@ fn analyze(f: &Function, cfg: &Cfg, chain: &[Block], target: Target) -> Option<P
                 // 32-bit loads feeding 64-bit lanes are `PackedDwords` where those are made.
                 let packs = an.target.widen_loads;
                 let packed = |src, signed: bool| packs && sum == Type::I64 && f.value_type(src) == Type::I32 && !signed;
-<<<<<<< HEAD
-                if let Some((src, signed)) = widening(f, op, x, sum)
-                    .filter(|&(v, s)| !packed(v, s) && an.max_w.is_none_or(|mw| mw == f.value_type(v).bits()) && an.stride2_loads.is_empty())
-||||||| 81cc71ec
-                if let Some((src, signed)) = widening(f, op, x, sum)
-                    .filter(|&(v, s)| !f.ptr_32 && !packed(v, s) && an.max_w.is_none_or(|mw| mw == f.value_type(v).bits()) && an.stride2_loads.is_empty())
-=======
                 let mut handled = false;
                 // Try the byte-domain pattern before classifying the i32
                 // abs-diff's scalar expression as an ordinary vector tree.
@@ -3405,8 +3083,7 @@ fn analyze(f: &Function, cfg: &Cfg, chain: &[Block], target: Target) -> Option<P
                     && let Some((cand, invert)) = mask_count_arg(f, x)
                     && let Some(Kind::Mask(mw)) = an.cls(cand, 0)
                 {
-                    if !f.ptr_32
-                        && mw < sum.bits()
+                    if mw < sum.bits()
                         && matches!(sum, Type::I16 | Type::I32 | Type::I64)
                         && an.max_w.is_none_or(|w| w == mw)
                         && an.no_interleaved_loads()
@@ -3422,7 +3099,6 @@ fn analyze(f: &Function, cfg: &Cfg, chain: &[Block], target: Target) -> Option<P
                 }
                 if !handled
                     && matches!(op, BinaryOp::Iadd | BinaryOp::Isub)
-                    && !f.ptr_32
                     && an.no_interleaved_loads()
                     && stride2_stores.is_empty()
                     && let Some((cond, src, signed, invert)) = widening_masked_src(f, x, sum)
@@ -3430,7 +3106,6 @@ fn analyze(f: &Function, cfg: &Cfg, chain: &[Block], target: Target) -> Option<P
                     && mw == f.value_type(src).bits()
                     && an.max_w.is_none_or(|w| w == mw)
                     && an.cls(src, 0).is_some_and(|k| matches!(k, Kind::Vec | Kind::Uni { .. }))
->>>>>>> upstream/main
                 {
                     an.record_width(f.value_type(src))?;
                     an.vec_operand(src, 0)?;
@@ -3469,8 +3144,7 @@ fn analyze(f: &Function, cfg: &Cfg, chain: &[Block], target: Target) -> Option<P
                         an.vec_operand(src, 0)?;
                         widen[k] = Some(Widen::WordSquare { src });
                     } else if let Some((src, signed)) = widening(f, op, x, sum).filter(|&(v, s)| {
-                        !f.ptr_32
-                            && !packed(v, s)
+                        !packed(v, s)
                             && !matches!(an.kinds.get(&v), Some(Kind::Mask(_)))
                             && an.max_w.is_none_or(|mw| mw == f.value_type(v).bits())
                             && an.no_interleaved_loads()
@@ -3927,13 +3601,6 @@ fn analyze(f: &Function, cfg: &Cfg, chain: &[Block], target: Target) -> Option<P
     } else if vec_bits == 256 {
         // Keep YMM register pressure below 16 registers and avoid skipping
         // short/medium loops when a single 256-bit vector already carries >= 16 lanes.
-<<<<<<< HEAD
-        if vf <= 8 && an.nvec <= 12 && live(2) <= 14 && stride2_pairs.is_empty() { 2 } else { 1 }
-    } else if an.nvec <= MAX_VEC_FOR_UF2 {
-||||||| 81cc71ec
-        if vf <= 8 && an.nvec <= 12 && live(2) <= 14 && stride2_pairs.is_empty() { 2 } else { 1 }
-    } else if an.nvec <= MAX_VEC_FOR_UF2 && !many_wasm_accumulators {
-=======
         if nstores == 1
             && accesses.len() <= 2
             && nred == 0
@@ -3958,8 +3625,7 @@ fn analyze(f: &Function, cfg: &Cfg, chain: &[Block], target: Target) -> Option<P
         } else {
             1
         }
-    } else if an.nvec <= MAX_VEC_FOR_UF2 && !many_wasm_accumulators {
->>>>>>> upstream/main
+    } else if an.nvec <= MAX_VEC_FOR_UF2 {
         2
     } else {
         1
@@ -4234,21 +3900,9 @@ fn analyze(f: &Function, cfg: &Cfg, chain: &[Block], target: Target) -> Option<P
         aarch64: target.aarch64,
         dot_sad: target.dot_sad,
     };
-<<<<<<< HEAD
-||||||| 81cc71ec
-    // wasm32: only what the SIMD128 lowering supports.
-    if f.ptr_32 && !wasm_plan_ok(f, &plan) {
-        return None;
-    }
-=======
     if target.aarch64 && vf == 2 && uf == 2 && nstores == 1 && nred == 0 && n_ordered_fp_red == 0 {
         plan.narrow = narrow::plan(f, &plan, &uses);
     }
-    // wasm32: only what the SIMD128 lowering supports.
-    if f.ptr_32 && !wasm_plan_ok(f, &plan) {
-        return None;
-    }
->>>>>>> upstream/main
     Some(plan)
 }
 
@@ -4823,6 +4477,7 @@ fn analyze_grouped(
 struct Emitter<'p> {
     plan: &'p Plan,
     /// Parts of this vector loop (the plan's, or 1 in the loop after a wide one).
+    uf: u32,
     /// Header params' values in the guard block.
     gparams: Vec<Value>,
     /// Vector loop params for inductions (by header param index).
@@ -6446,6 +6101,7 @@ fn vector_loop(
     }
     let mut em = Emitter {
         plan,
+        uf,
         gparams,
         vparams,
         g_insts: Vec::new(),
@@ -6603,45 +6259,21 @@ fn vector_loop(
             .map(|i| plan.access_bytes_per_iter(f, i))
             .max()
             .unwrap_or(1);
-<<<<<<< HEAD
-        let k64 = if ivt == pt {
-            kv
-        } else if ivt.bits() < pt.bits() {
-            push(f, &mut em.g_insts, InstData::Unary { op: UnaryOp::Uext, ty: pt, arg: kv }, pt)
-||||||| 81cc71ec
-        let k64 = if ivt == pt {
-            if f.ptr_32 && max_bpi > 1 {
-                // `K << esz` must not wrap the 32-bit pointer type either.
-                let lim = konst(f, &mut em.g_insts, ivt, (u32::MAX >> max_bpi.trailing_zeros()) as u128);
-                let fits = push(f, &mut em.g_insts, InstData::Icmp { cc: IntCC::Ule, args: [kv, lim] }, Type::I8);
-                guard = push(f, &mut em.g_insts, InstData::Binary { op: BinaryOp::Band, args: [guard, fits] }, Type::I8);
-            }
-            kv
-        } else if ivt.bits() < pt.bits() {
-            push(f, &mut em.g_insts, InstData::Unary { op: UnaryOp::Uext, ty: pt, arg: kv }, pt)
-=======
         let k64 = if ivt.bits() <= pt.bits() {
             // `K * bpi` must not wrap the pointer type. In 64 bits it cannot if
             // the loop runs `K` iterations, all within objects; but it may run
             // fewer where a store changes a load the guard made ([`InvLoad`]).
             let lim = mask(pt, u128::MAX) / max_bpi as u128;
-            if (f.ptr_32 || !plan.inv_checks.is_empty()) && lim < mask(ivt, u128::MAX) {
+            if !plan.inv_checks.is_empty() && lim < mask(ivt, u128::MAX) {
                 let lim = konst(f, &mut em.g_insts, ivt, lim);
                 let fits = push(f, &mut em.g_insts, InstData::Icmp { cc: IntCC::Ule, args: [kv, lim] }, Type::I8);
                 and(f, &mut em, &mut guard, fits);
             }
             if ivt == pt { kv } else { push(f, &mut em.g_insts, InstData::Unary { op: UnaryOp::Uext, ty: pt, arg: kv }, pt) }
->>>>>>> upstream/main
         } else {
             // A wider count: the byte length must fit
             // the pointer type, or the overlap tests below would wrap.
-<<<<<<< HEAD
-            let lim = konst(f, &mut em.g_insts, ivt, (u64::MAX >> max_bpi.trailing_zeros()) as u128);
-||||||| 81cc71ec
-            let lim = konst(f, &mut em.g_insts, ivt, (u32::MAX >> max_bpi.trailing_zeros()) as u128);
-=======
-            let lim = konst(f, &mut em.g_insts, ivt, (u32::MAX / max_bpi) as u128);
->>>>>>> upstream/main
+            let lim = konst(f, &mut em.g_insts, ivt, (u64::MAX / u64::from(max_bpi)) as u128);
             let fits = push(f, &mut em.g_insts, InstData::Icmp { cc: IntCC::Ule, args: [kv, lim] }, Type::I8);
             and(f, &mut em, &mut guard, fits);
             push(f, &mut em.g_insts, InstData::Unary { op: UnaryOp::Trunc, ty: pt, arg: kv }, pt)
@@ -7179,7 +6811,7 @@ fn vector_loop(
         && plan.stride2_store_pairs.is_empty()
         && plan.params.iter().filter(|pk| matches!(pk, ParamKind::Ind { .. })).count() == 1
         && step == 1
-        && ivt == f.ptr_ty();
+        && ivt == Type::I64;
     if multi_eligible {
         let iv_param = em.vparams[plan.iv];
         let in_vb = |f: &Function, insts: &[Inst], v: Value| -> bool {
@@ -10204,8 +9836,6 @@ block0(skip: i64, n: i64):
                 }
             }
         }
-        let wasm = wasm32_kernel("iadd", "iadd").replace("y = iadd x, k", "y = bswap.i32 x");
-        assert!(!vectorize_kernel(&wasm).2);
     }
 
     #[test]
@@ -10976,8 +10606,6 @@ block0(skip: i64, n: i64):
             .replace("next = iadd acc, x", "y = bitrev.i32 x\n  next = iadd acc, y")
             .replacen(" export {", " export target_features \"avx2\" {", 1);
         assert!(!vectorize_kernel_flags(&avx2, crate::OptLevel::O3, false, true).2, "avx2");
-        let wasm = wasm32_kernel("iadd", "iadd").replace("y = iadd x, k", "y = bitrev.i32 x");
-        assert!(!vectorize_kernel(&wasm).2, "wasm32");
 
         let i64_src = fold_kernel(Type::I64, "iadd", 7).replace("next = iadd acc, x", "y = bitrev.i64 x\n  next = iadd acc, y");
         for level in [crate::OptLevel::O2, crate::OptLevel::O3] {
@@ -11052,8 +10680,6 @@ block3:
                 }
             }
         }
-        let wasm = wasm32_kernel("iadd", "iadd").replace("y = iadd x, k", "y = popcnt.i32 x");
-        assert!(!vectorize_kernel(&wasm).2);
     }
 
     #[test]
@@ -12212,7 +11838,7 @@ block0(na: i64, nb: i64, init_bits: i32):
 
     /// Ordered `f64` reductions (`fadd` with accumulator on RHS and `fsub` with
     /// accumulator on LHS), bottom-tested loop shape, mixed-width `f64` store +
-    /// `f32` ordered reduction, and target coverage (x86-64 AVX2 and wasm32 SIMD128).
+    /// `f32` ordered reduction, and target coverage (x86-64 AVX2).
     #[test]
     fn ordered_fp_reductions_cover_f64_sub_rhs_mixed_width_and_targets() {
         let a64: Vec<f64> = (0..20)
@@ -12357,43 +11983,6 @@ block0(n: i64):
                 .unwrap_or_else(|e| panic!("mixed n={n}: {e}"));
         }
 
-        // wasm32 SIMD128 and x86-64 AVX2 both verify cleanly.
-        let wasm_dot = r#"
-ptr32
-wasm_simd
-func @dot(i32, i32, i32) -> f32 export {
-block0(pa: i32, pb: i32, n: i32):
-  z = iconst.i32 0
-  s0 = fconst.f32 0x0
-  jump block1(z, s0)
-block1(i: i32, s: f32):
-  go = icmp ult i, n
-  brif go, block2, block3
-block2:
-  two = iconst.i32 2
-  off = ishl i, two
-  xa = iadd pa, off
-  xb = iadd pb, off
-  x = load.f32 notrap xa
-  y = load.f32 notrap xb
-  p = fmul x, y
-  s2 = fadd s, p
-  one = iconst.i32 1
-  inext = iadd i, one
-  jump block1(inext, s2)
-block3:
-  return s
-}
-"#;
-        let mut wm = parse_module(wasm_dot).unwrap();
-        crate::optimize_module(&mut wm, crate::OptLevel::O3);
-        verify_module(&wm).unwrap();
-        let wf = wm.body(wm.decls.func_by_name("dot").unwrap()).unwrap();
-        assert!(wf.layout_insts().any(|(_, i)| matches!(*wf.inst(i), InstData::VBinary { op: BinaryOp::Fmul, shape: VecShape::F32x4, .. })));
-        for (_, i) in wf.layout_insts() {
-            assert!(wasm_simd_ok(wf.inst(i)), "{:?} unsupported on wasm32:\n{wf}", wf.inst(i));
-        }
-
         let avx2_dot = r#"
 func @dot(i64, i64, i64) -> f32 export target_features "avx2" {
 block0(pa: i64, pb: i64, n: i64):
@@ -12494,42 +12083,6 @@ block3:
             assert!(
                 af.layout_insts().any(|(_, i)| matches!(*af.inst(i), InstData::VReduce { op: r, shape: VecShape::I8x16, .. } if r == expected_red)),
                 "expected AArch64 {expected_red:?} VReduce for {op} init={init}:\n{af}"
-            );
-
-            // Verify wasm32 with simd128 does not emit unsupported VReduce on i8x16.
-            let wasm_src = format!(
-                r#"ptr32
-func @scan_u8_w(i32, i32) -> i8 export {{
-block0(p: i32, n: i32):
-  z = iconst.i32 0
-  init = iconst.i8 {init}
-  jump block1(z, init)
-block1(i: i32, acc: i8):
-  go = icmp ult i, n
-  brif go, block2, block3
-block2:
-  at = iadd p, i
-  x = load.i8 notrap at
-  k = iconst.i8 {rhs}
-  cond = icmp {cc} x, k
-  next_acc = {op} acc, cond
-  one = iconst.i32 1
-  inext = iadd i, one
-  jump block1(inext, next_acc)
-block3:
-  return acc
-}}
-"#
-            );
-            let mut wm = parse_module(&wasm_src).unwrap();
-            wm.decls.wasm_features.insert(forge_ir::WasmFeatures::SIMD128);
-            let wcx = PassCtx { decls: &wm.decls, level: crate::OptLevel::O3, attrs: None };
-            let _ = run(wm.bodies[0].as_mut().unwrap(), &wcx);
-            verify_module(&wm).unwrap();
-            let wf = wm.bodies[0].as_ref().unwrap();
-            assert!(
-                !wf.layout_insts().any(|(_, i)| matches!(wf.inst(i), InstData::VReduce { .. })),
-                "wasm32 must not emit unsupported VReduce:\n{wf}"
             );
 
             // Check semantics for 0-trip, short, exact-vector, and scalar-tail lengths.
@@ -13113,36 +12666,6 @@ block0(skip: i64, n: i64, init_bits: {bt}):
     }
 
     #[test]
-    fn float_minmax_wasm_stays_scalar() {
-        let source = r#"
-ptr32
-wasm_simd
-data @mem local rodata align 16 zero 256
-func @kernel(i32, i32) -> f32 export {
-block0(pa: i32, n: i32):
-  zero = iconst.i32 0
-  init = fconst.f32 0xff800000
-  jump block1(pa, zero, init)
-block1(p: i32, i: i32, acc: f32):
-  go = icmp ult i, n
-  brif go, block2, block3
-block2:
-  x = load.f32 notrap p
-  acc2 = fmax acc, x
-  four = iconst.i32 4
-  p2 = iadd p, four
-  one = iconst.i32 1
-  i2 = iadd i, one
-  jump block1(p2, i2, acc2)
-block3:
-  return acc
-}
-"#;
-        let (_, optimized, changed) = vectorize_kernel(source);
-        assert!(!changed, "float min/max reductions must stay scalar on wasm32 for now:\n{optimized:#?}");
-    }
-
-    #[test]
     fn float_minmax_mixed_width_store_and_reduction_refines() {
         let a_bits = float_minmax_edge_bits(Type::F32);
         let b_bits = float_minmax_edge_bits(Type::F64);
@@ -13626,14 +13149,12 @@ block0(off: i64, n: i64, l: i32, q: i32):
     fn narrow_halves_keep_unpaired_consumers_and_other_targets_unchanged() {
         let src = narrow_source();
         let simple = src.replace("result = bxor bit, m", "result = iadd m, one");
-        let wasm = simple.replace("i64", "i32").replace("load.i32", "load.i64");
         for (variant, arm, x86) in [
             (simple.replace("store notrap aligned", "store aligned"), true, false),
             (simple.replace("next = iadd", "store notrap m, to+128\n  next = iadd"), true, false),
             // Two shifts and their setup would only break even for this bare bit.
             (src.replace("aligned result, to", "aligned bit, to"), true, false),
             (simple, false, true),
-            (format!("ptr32\nwasm_simd\n{wasm}"), false, false),
         ] {
             let (_, optimized, changed) = vectorize_kernel_flags(&variant, crate::OptLevel::O3, arm, x86);
             assert!(changed, "{variant}");
@@ -14211,7 +13732,7 @@ block3:
     }
 
     #[test]
-    fn aarch64_widening_product_target_gating_and_x86_wasm_paths() {
+    fn aarch64_widening_product_target_gating_and_x86_path() {
         let unsigned_dot = product_kernel(false, false, true, 0);
         let signed_dot = product_kernel(true, false, true, 0);
         // No target: generic/zero flag gating leaves the loop scalar.
@@ -14253,44 +13774,6 @@ block3:
             )),
             "x86 product path must not take the AArch64 signed pattern:\n{f}"
         );
-
-        // wasm32 + simd128 keeps the existing unsigned path too.
-        let data_a = fold_data(Type::I32, &product_values(160));
-        let data_b = fold_data(Type::I32, &product_values_b(160));
-        let wasm_src = format!(
-            "ptr32\nwasm_simd\ndata @mem local rodata align 16 = \"{data_a}\"\ndata @other local rodata align 16 = \"{data_b}\"\nfunc @kernel(i32, i32, i32) -> i64 export {{\nblock0(pa: i32, pb: i32, n: i32):\n  zero = iconst.i32 0\n  init = iconst.i64 0\n  jump block1(zero, init)\nblock1(i: i32, acc: i64):\n  go = icmp ult i, n\n  brif go, block2, block3\nblock2:\n  sh = iconst.i32 2\n  off = ishl i, sh\n  aa = iadd pa, off\n  bb = iadd pb, off\n  x = load.i32 notrap aa\n  y = load.i32 notrap bb\n  wx = uext.i64 x\n  wy = uext.i64 y\n  prod = imul wx, wy\n  next = iadd acc, prod\n  one = iconst.i32 1\n  i2 = iadd i, one\n  jump block1(i2, next)\nblock3:\n  return acc\n}}\n"
-        );
-        let (_, wasm, changed) =
-            vectorize_kernel_flags(&wasm_src, crate::OptLevel::O3, false, false);
-        assert!(
-            changed,
-            "wasm32 simd128 unsigned dot should still vectorize"
-        );
-        let f = wasm
-            .body(wasm.decls.func_by_name("kernel").unwrap())
-            .unwrap();
-        assert!(
-            f.layout_insts().any(|(_, i)| matches!(
-                *f.inst(i),
-                InstData::VBinary {
-                    op: BinaryOp::Imul,
-                    shape: VecShape::I64x2,
-                    ..
-                }
-            )),
-            "{f}"
-        );
-        assert!(
-            !f.layout_insts().any(|(_, i)| matches!(
-                *f.inst(i),
-                InstData::VBinary {
-                    op: BinaryOp::Sshr,
-                    shape: VecShape::I64x2,
-                    ..
-                }
-            )),
-            "{f}"
-        );
     }
 
     fn multi_data(ty: Type, count: usize, seed: u64) -> String {
@@ -14309,7 +13792,7 @@ block3:
     }
 
     fn pointer_param_count(f: &Function, b: Block) -> usize {
-        f.block_params(b).iter().filter(|&&p| f.value_type(p) == f.ptr_ty()).count()
+        f.block_params(b).iter().filter(|&&p| f.value_type(p) == Type::I64).count()
     }
 
     fn scalar_shift_count(f: &Function, b: Block) -> usize {
@@ -15111,45 +14594,6 @@ block0(n: i64):
         assert!(changed);
         let f = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
         assert_pointer_iv(f, 2);
-
-        // wasm32 SIMD128 stays indexed too.
-        let wasm_src = format!(
-            r#"
-ptr32
-wasm_simd
-data @a local rodata align 16 = "{da}"
-data @b local rodata align 16 = "{db}"
-func @kernel(i32, i32, i32) -> i32 export {{
-block0(pa: i32, pb: i32, n_raw: i32):
-  mask = iconst.i32 255
-  n = band n_raw, mask
-  zero = iconst.i32 0
-  zacc = iconst.i32 0
-  jump block1(zero, zacc)
-block1(i: i32, acc: i32):
-  go = icmp ult i, n
-  brif go, block2, block3
-block2:
-  two = iconst.i32 2
-  off = ishl i, two
-  from = iadd pa, off
-  other = iadd pb, off
-  x = load.i32 notrap from
-  y = load.i32 notrap other
-  z = bxor x, y
-  acc2 = iadd acc, z
-  one = iconst.i32 1
-  next = iadd i, one
-  jump block1(next, acc2)
-block3:
-  return acc
-}}
-"#
-        );
-        let (_, opt, changed) = vectorize_kernel_flags(&wasm_src, crate::OptLevel::O3, false, false);
-        assert!(changed, "wasm32 SIMD128 should still vectorize:\n{wasm_src}");
-        let f = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
-        assert_no_pointer_iv(f);
     }
 
 

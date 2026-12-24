@@ -47,15 +47,7 @@ pub(crate) fn is_inline_asm_call(decls: &ModuleDecls, callee: FuncId) -> bool {
 #[inline]
 pub(crate) fn is_pure_backend_intrinsic(d: &FuncDecl) -> bool {
     d.linkage == Linkage::Import
-<<<<<<< HEAD
-        && forge_ir::x86_intrinsic::is_pure_x86_intrinsic(&d.name)
-||||||| 81cc71ec
-        && (forge_ir::x86_intrinsic::is_pure_x86_intrinsic(&d.name) || forge_ir::wasm_intrinsic::is_pure(&d.name))
-=======
-        && (forge_ir::x86_intrinsic::is_pure_x86_intrinsic(&d.name)
-            || forge_ir::wasm_intrinsic::is_pure(&d.name)
-            || forge_ir::a64_intrinsic::is_pure(&d.name))
->>>>>>> upstream/main
+        && (forge_ir::x86_intrinsic::is_pure_x86_intrinsic(&d.name) || forge_ir::a64_intrinsic::is_pure(&d.name))
 }
 
 /// Whether `callee` is a standard C99/libm deterministic floating-point math
@@ -195,15 +187,9 @@ pub(crate) fn is_fp_env_or_errno_call(decls: &ModuleDecls, callee: FuncId) -> bo
 #[inline]
 pub(crate) fn is_backend_intrinsic(d: &FuncDecl) -> bool {
     d.linkage == Linkage::Import
-        && forge_ir::x86_intrinsic::lookup_x86_intrinsic(&d.name)
+        && (forge_ir::x86_intrinsic::lookup_x86_intrinsic(&d.name)
             .is_some_and(|(s, _)| s.kind != forge_ir::x86_intrinsic::X86IntrinsicKind::RawCall)
-<<<<<<< HEAD
-||||||| 81cc71ec
-            || forge_ir::wasm_intrinsic::is_pure(&d.name))
-=======
-            || forge_ir::wasm_intrinsic::is_pure(&d.name)
             || forge_ir::a64_intrinsic::is_intrinsic(&d.name))
->>>>>>> upstream/main
 }
 
 thread_local! {
@@ -1897,69 +1883,6 @@ block2: cold
     }
 
     #[test]
-<<<<<<< HEAD
-||||||| 81cc71ec
-    fn pure_backend_intrinsic_agrees_with_wasm_registry() {
-        use forge_ir::wasm_intrinsic::{WASM_INTRINSIC_PREFIX, WASM_INTRINSICS};
-
-        let mut relaxed = 0;
-        for entry in WASM_INTRINSICS {
-            let sym = format!("{WASM_INTRINSIC_PREFIX}{}", entry.name);
-            let mut decls = ModuleDecls::default();
-            let id = decls.declare_func(&sym, Signature::new(&[], &[]), Linkage::Import);
-            assert_eq!(is_pure_backend_intrinsic(decls.func(id)), entry.pure, "purity mismatch for `{sym}`");
-            // Only the pure ones count as one instruction for the inliner:
-            // `memory.size`/`memory.grow` keep the cost of the calls they were.
-            assert_eq!(is_backend_intrinsic(decls.func(id)), entry.pure, "`{sym}`");
-            relaxed += usize::from(entry.name.starts_with("relaxed_") && entry.pure);
-
-            // A definition with the same name is not the instruction.
-            let local_id = decls.declare_func(&format!("{sym}_local"), Signature::new(&[], &[]), Linkage::Local);
-            assert!(!is_pure_backend_intrinsic(decls.func(local_id)));
-        }
-        assert_eq!(relaxed, 20, "the relaxed SIMD instructions are pure");
-
-        let mut decls = ModuleDecls::default();
-        let exported = decls.declare_func("__forge_wasm_relaxed_swizzle", Signature::new(&[], &[]), Linkage::Export);
-        assert!(!is_pure_backend_intrinsic(decls.func(exported)) && !is_backend_intrinsic(decls.func(exported)));
-        for sym in ["__forge_wasm_memory_grow", "__forge_wasm_relaxed_bogus", "__forge_wasm_"] {
-            let id = decls.declare_func(sym, Signature::new(&[], &[]), Linkage::Import);
-            assert!(!is_pure_backend_intrinsic(decls.func(id)), "`{sym}` must not be pure");
-        }
-    }
-
-    #[test]
-=======
-    fn pure_backend_intrinsic_agrees_with_wasm_registry() {
-        use forge_ir::wasm_intrinsic::{WASM_INTRINSIC_PREFIX, WASM_INTRINSICS};
-
-        let mut relaxed = 0;
-        for entry in WASM_INTRINSICS {
-            let sym = format!("{WASM_INTRINSIC_PREFIX}{}", entry.name);
-            let mut decls = ModuleDecls::default();
-            let id = decls.declare_func(&sym, Signature::new(&[], &[]), Linkage::Import);
-            assert_eq!(is_pure_backend_intrinsic(decls.func(id)), entry.pure, "purity mismatch for `{sym}`");
-            // Only the pure ones count as one instruction for the inliner:
-            // `memory.size`/`memory.grow` keep the cost of the calls they were.
-            assert_eq!(is_backend_intrinsic(decls.func(id)), entry.pure, "`{sym}`");
-            relaxed += usize::from(entry.name.starts_with("relaxed_") && entry.pure);
-
-            // A definition with the same name is not the instruction.
-            let local_id = decls.declare_func(&format!("{sym}_local"), Signature::new(&[], &[]), Linkage::Local);
-            assert!(!is_pure_backend_intrinsic(decls.func(local_id)));
-        }
-        assert_eq!(relaxed, 20, "the relaxed SIMD instructions are pure");
-
-        let mut decls = ModuleDecls::default();
-        let exported = decls.declare_func("__forge_wasm_relaxed_swizzle", Signature::new(&[], &[]), Linkage::Export);
-        assert!(!is_pure_backend_intrinsic(decls.func(exported)) && !is_backend_intrinsic(decls.func(exported)));
-        for sym in ["__forge_wasm_memory_grow", "__forge_wasm_relaxed_bogus", "__forge_wasm_"] {
-            let id = decls.declare_func(sym, Signature::new(&[], &[]), Linkage::Import);
-            assert!(!is_pure_backend_intrinsic(decls.func(id)), "`{sym}` must not be pure");
-        }
-    }
-
-    #[test]
     fn pure_backend_intrinsic_agrees_with_a64_registry() {
         use forge_ir::a64_intrinsic::{A64_INTRINSIC_PREFIX, A64_INTRINSICS};
 
@@ -2006,7 +1929,6 @@ block2: cold
     }
 
     #[test]
->>>>>>> upstream/main
     fn adaptive_pipeline_preserves_semantics_on_generated_ir() {
         use forge_interp::progen::{GenConfig, generate};
         use forge_interp::{check_refines, run_outcome};

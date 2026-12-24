@@ -535,7 +535,6 @@ fn guards_stay_implied_only_by_those_of_their_stage() {
 /// as a bound), `cell` that of the stores (and of `*s` as a flag).
 #[derive(Copy, Clone, Debug)]
 struct RawFill {
-    ptr32: bool,
     iv: &'static str,
     cell: &'static str,
     value: u8,
@@ -558,8 +557,8 @@ impl RawFill {
 
     /// `drive(stop, at, n)` fills the buffer with cells of `value ^ 1`, then runs the loop with `*s = stop` at `p + at`.
     fn source(&self) -> String {
-        let RawFill { ptr32, iv, cell, value, flag } = *self;
-        let pt = if ptr32 { "i32" } else { "i64" };
+        let RawFill { iv, cell, value, flag } = *self;
+        let pt = "i64";
         let size = Self::size(cell);
         let cast = |to: &str, v: &str| if to == "i64" { format!("iadd {v}, zero") } else { format!("trunc.{to} {v}") };
         let test = if flag {
@@ -575,7 +574,7 @@ impl RawFill {
         };
         format!(
             r#"
-{target}data @arena local data align 16 zero {RAW}
+data @arena local data align 16 zero {RAW}
 func @kernel({pt}, {pt}, {iv}) local {{
 block0(p: {pt}, s: {pt}, n: {iv}):
   zero = iconst.{iv} 0
@@ -622,7 +621,6 @@ block3:
   return
 }}
 "#,
-            target = if ptr32 { "ptr32\nwasm_simd\n" } else { "" },
             init = if extra.is_empty() { "" } else { ", p" },
             extra = extra.replace("PT", pt),
             cells = RAW / size,
@@ -659,38 +657,28 @@ block3:
 fn a_loop_that_overwrites_its_huge_bound_or_its_flag_stops_there() {
     // The guard sees the bound or the flag of the first iteration, so a count of iterations that
     // never run: the bytes they would store may wrap around the address space.
-    let fill = |ptr32, iv, cell, value| RawFill { ptr32, iv, cell, value, flag: false };
-    let flag = |ptr32, iv, cell| RawFill { ptr32, iv, cell, value: 1, flag: true };
+    let fill = |iv, cell, value| RawFill { iv, cell, value, flag: false };
+    let flag = |iv, cell| RawFill { iv, cell, value: 1, flag: true };
     let cases: &[(RawFill, &[i64])] = &[
-        (fill(false, "i64", "i64", 1), &[-1, i64::MAX, 1 << 61, 1 << 60, 1 << 62]),
-        (fill(false, "i64", "i32", 0), &[-1, i64::MAX, 1 << 62]),
-        (fill(false, "i64", "i16", 0), &[-1, i64::MAX, 1 << 62]),
+        (fill("i64", "i64", 1), &[-1, i64::MAX, 1 << 61, 1 << 60, 1 << 62]),
+        (fill("i64", "i32", 0), &[-1, i64::MAX, 1 << 62]),
+        (fill("i64", "i16", 0), &[-1, i64::MAX, 1 << 62]),
         // The length fits a pointer here, the end of the range does not.
-        (fill(false, "i64", "i8", 0), &[-1, i64::MAX]),
-        (flag(false, "i64", "i64"), &[0]),
-        (flag(false, "i64", "i32"), &[0]),
-        (flag(false, "i64", "i8"), &[0]),
+        (fill("i64", "i8", 0), &[-1, i64::MAX]),
+        (flag("i64", "i64"), &[0]),
+        (flag("i64", "i32"), &[0]),
+        (flag("i64", "i8"), &[0]),
         // Counts narrower than a pointer.
-        (fill(false, "i32", "i64", 1), &[-1, 1 << 29]),
-        (fill(false, "i32", "i8", 0), &[-1]),
-        (flag(false, "i32", "i64"), &[0]),
-        // 32-bit pointers, with counts as wide and then wider.
-        (fill(true, "i32", "i64", 1), &[0x1fff_ffff, -1, 1 << 29]),
-        (fill(true, "i32", "i32", 1), &[0x3fff_ffff, -1, 1 << 30]),
-        (fill(true, "i32", "i8", 0), &[-1, i32::MAX as i64]),
-        (flag(true, "i32", "i64"), &[0]),
-        (flag(true, "i32", "i8"), &[0]),
-        (fill(true, "i64", "i64", 1), &[0x1fff_ffff, -1, 1 << 29, 1 << 61]),
-        (fill(true, "i64", "i8", 0), &[0xffff_ffff, -1]),
-        (flag(true, "i64", "i64"), &[0]),
-        (flag(true, "i64", "i8"), &[0]),
+        (fill("i32", "i64", 1), &[-1, 1 << 29]),
+        (fill("i32", "i8", 0), &[-1]),
+        (flag("i32", "i64"), &[0]),
     ];
     for &(k, stops) in cases {
         let src = k.source();
         // `n` as an argument, and as the constant `usize::MAX`: the pass also simplifies the latter.
         let constant = src.replace("icmp ult i, n\n", "icmp ult i, top\n");
         for (src, n_is_max) in [(src, false), (constant, true)].iter().take(1 + usize::from(k.flag)) {
-            for arch in if k.ptr32 { &ARCHS[..1] } else { &ARCHS[..] } {
+            for arch in &ARCHS {
                 let (orig, opt, changed) = vectorize(src, arch, &[]);
                 assert!(changed, "{k:?} {arch}");
                 let size = RawFill::size(k.cell);

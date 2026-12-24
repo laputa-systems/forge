@@ -11,76 +11,13 @@
 //! wrappers that bind that callee to an extra pointer argument. Bodies that
 //! differ in a few constants or symbol addresses share one that takes them as
 //! arguments. `FORGE_NO_PARAM_MERGE=1` turns off both kinds of shared body.
-<<<<<<< HEAD
-||||||| 81cc71ec
-//! A function that leaves with a guaranteed tail call keeps its body
-//! ([`MustTail`]).
-=======
-//! A function that leaves with a guaranteed tail call keeps its body
-//! ([`MustTail`]), and so does one of an `opt-level=1` crate
-//! ([`keeps_identity`]).
->>>>>>> upstream/main
+//! A function of an `opt-level=1` crate keeps its body ([`keeps_identity`]).
 use std::hash::{Hash, Hasher};
 use std::sync::{OnceLock, atomic::{AtomicUsize, Ordering}};
 
 use forge_ir::*;
 use rustc_hash::{FxHashMap, FxHasher};
 use smallvec::SmallVec;
-
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// The marker of a guaranteed WebAssembly tail call (Rust's `become`,
-/// `forge_ir::wasm_intrinsic::MUSTTAIL`), to find the functions that leave
-/// with one.
-///
-/// No entry point may stand in for such a function: a forwarding thunk, or
-/// one that binds the constants and callees of a shared body, is a call and
-/// a `return`, which keeps a frame where the `become` was to free one, once
-/// for every round of a cycle of them. (Only a module with `tail-call` makes
-/// that call a tail call too; a function may enable the feature for itself,
-/// or be linked into a module without it.) So these functions keep their
-/// bodies, and a shared body never holds a marker, whose callee stays the
-/// literal `symbol_addr` the backend needs for a `return_call`.
-#[derive(Clone, Copy)]
-struct MustTail(Option<FuncId>);
-
-impl MustTail {
-    fn new(decls: &ModuleDecls) -> Self {
-        Self(decls.func_by_name(forge_ir::wasm_intrinsic::MUSTTAIL).filter(|&id| decls.func(id).linkage == Linkage::Import))
-    }
-
-    /// Whether `f` holds a guaranteed tail call.
-    fn in_body(self, f: &Function) -> bool {
-        self.0.is_some_and(|marker| f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Call { callee, .. } if callee == marker)))
-    }
-}
-
-=======
-/// The marker of a guaranteed WebAssembly tail call (Rust's `become`,
-/// `forge_ir::wasm_intrinsic::MUSTTAIL`), to find the functions that leave
-/// with one.
-///
-/// No entry point may stand in for such a function: a forwarding thunk, or
-/// one that binds the constants and callees of a shared body, is a call and
-/// a `return`, which keeps a frame where the `become` was to free one, once
-/// for every round of a cycle of them. (Only a module with `tail-call` makes
-/// that call a tail call too; a function may enable the feature for itself,
-/// or be linked into a module without it.) So these functions keep their
-/// bodies, and a shared body never holds a marker, whose callee stays the
-/// literal `symbol_addr` the backend needs for a `return_call`.
-#[derive(Clone, Copy)]
-struct MustTail(Option<FuncId>);
-
-impl MustTail {
-    fn new(decls: &ModuleDecls) -> Self {
-        Self(decls.func_by_name(forge_ir::wasm_intrinsic::MUSTTAIL).filter(|&id| decls.func(id).linkage == Linkage::Import))
-    }
-
-    /// Whether `f` holds a guaranteed tail call.
-    fn in_body(self, f: &Function) -> bool {
-        self.0.is_some_and(|marker| f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Call { callee, .. } if callee == marker)))
-    }
-}
 
 /// Whether `f` comes from an `opt-level=1` crate that LTO put in a module
 /// optimized at a higher level (no function is merged in an O1 module).
@@ -90,7 +27,6 @@ fn keeps_identity(f: &Function) -> bool {
     f.opt_cap == 1
 }
 
->>>>>>> upstream/main
 /// Deduplicate identical local anonymous read-only data allocations
 /// (`__forge_alloc.*`) across crates in a whole-program module before
 /// `cold_outline`, `merge_funcs`, and `cold_args` run. Two crates that
@@ -218,7 +154,7 @@ fn same_pre_late_facts(f: &Function, g: &Function) -> bool {
 
 /// Keeps in `f` only the argument facts `g` has too: a body the callers of
 /// both share may not rely on what only the callers of one promise. Later
-/// passes (`sret_promote`'s cleanup on wasm32) and the backends read them.
+/// passes and the backends read them.
 fn keep_shared_arg_facts(f: &mut Function, g: &Function) {
     let keep = |facts: &mut Vec<(u32, u32)>, other: &[(u32, u32)]| {
         facts.retain_mut(|(arg, bytes)| {
@@ -1361,30 +1297,10 @@ fn merge_direct_duplicates_impl(m: &mut Module, pre_late: bool, mut dispatch: Op
             canonical[dup.index()] = rep;
             if !address_taken.contains(dup.index()) {
                 m.bodies[dup.index()] = None;
-<<<<<<< HEAD
-            } else if let Some(f) = m.body(dup)
-                && f.num_live_insts() > 10
-                && f.sig.variadic_from.is_none()
-                && f.sig.call_conv == CallConv::default()
-                && !f.sig.params.iter().any(|p| matches!(p.purpose, ArgPurpose::ByVal { .. }))
-||||||| 81cc71ec
-            } else if let Some(f) = m.body(dup)
-                && f.num_live_insts() > 10
-                && f.sig.variadic_from.is_none()
-                && f.sig.call_conv == CallConv::default()
-                && !f.sig.params.iter().any(|p| matches!(p.purpose, ArgPurpose::ByVal { .. }))
-                // Named by its address, a duplicate that leaves with a
-                // guaranteed tail call keeps its body.
-                && !musttail.in_body(f)
-=======
             } else if dup_body.num_live_insts() > 10
                 && dup_body.sig.variadic_from.is_none()
                 && dup_body.sig.call_conv == CallConv::default()
                 && !dup_body.sig.params.iter().any(|p| matches!(p.purpose, ArgPurpose::ByVal { .. }))
-                // Named by its address, a duplicate that leaves with a
-                // guaranteed tail call keeps its body.
-                && !musttail.in_body(dup_body)
->>>>>>> upstream/main
             {
                 thunks.push((dup, rep));
             }
@@ -1527,15 +1443,7 @@ fn merge_parameterized(m: &mut Module) -> bool {
 /// direct calls inside non-cold loops into `call_indirect`.
 fn merge_shared_callees_with_uses(m: &mut Module, cached_uses: Option<Uses>, allow_warm: bool) {
     let uses = cached_uses.unwrap_or_else(|| Uses::new(m));
-<<<<<<< HEAD
-    let candidates: Vec<(FuncId, &Function, &FuncDecl)> = m
-||||||| 81cc71ec
-    let musttail = MustTail::new(&m.decls);
-    let candidates: Vec<(FuncId, &Function, &FuncDecl)> = m
-=======
-    let musttail = MustTail::new(&m.decls);
     let candidates: Vec<(FuncId, &Function, &FuncDecl, bool)> = m
->>>>>>> upstream/main
         .defined_funcs()
         .filter_map(|(id, f)| {
             let decl = m.decls.func(id);
@@ -1571,15 +1479,7 @@ fn merge_shared_callees_with_uses(m: &mut Module, cached_uses: Option<Uses>, all
                 || f.sig.params.len() >= 7
                 || f.sig.params.iter().any(|p| matches!(p.purpose, ArgPurpose::ByVal { .. }))
                 || decl.linkage != Linkage::Local
-<<<<<<< HEAD
-||||||| 81cc71ec
-                // Every member becomes a thunk.
-                || musttail.in_body(f)
-=======
                 || keeps_identity(f)
-                // Every member becomes a thunk.
-                || musttail.in_body(f)
->>>>>>> upstream/main
             {
                 return None;
             }
@@ -2513,15 +2413,7 @@ fn merge_parameterized_with_uses(m: &mut Module, allow_warm: bool) -> (bool, Use
                 || f.sig.call_conv != CallConv::default()
                 || f.sig.params.len() >= MAX_REG_ARGS
                 || f.entry_block().is_none()
-<<<<<<< HEAD
-||||||| 81cc71ec
-                // A member whose address escapes becomes a thunk.
-                || musttail.in_body(f)
-=======
                 || keeps_identity(f)
-                // A member whose address escapes becomes a thunk.
-                || musttail.in_body(f)
->>>>>>> upstream/main
             {
                 return None;
             }
@@ -3844,83 +3736,6 @@ block0(x: i64, y: i64, z: i64):
             // Zero bytes still says that the argument is never zero.
             assert_eq!(sorted(&kept[0].deref_args), [(0, 4), (2, 0)], "{order:?}\n{m}");
             assert_eq!(kept[0].noalias_args, [2], "{order:?}\n{m}");
-        }
-    }
-
-    /// `x != null && x == p`, with a first store to the result between the
-    /// two tests, for a `p` declared nonzero (`@by_ref`) and one that is not
-    /// (`@by_ptr`). The final merge shares one body. On wasm32,
-    /// `sret_promote` then removes the store and `cfg_simplify` runs again:
-    /// it must not drop the zero test, which `@by_ptr(0, 0)` needs.
-    #[test]
-    fn a_merged_body_keeps_the_zero_test_that_one_member_needs() {
-        let body = |name: &str, facts: &str| format!(r#"
-func @{name}(i32 sret, i32, i32) local noinline {{
-{facts}
-block0(out: i32, x: i32, p: i32):
-  brif x, block1, block2
-block1:
-  one = iconst.i32 1
-  store notrap aligned one, out
-  c = icmp eq x, p
-  brif c, block3, block2
-block2:
-  two = iconst.i32 2
-  store notrap aligned two, out
-  three = iconst.i32 3
-  store notrap aligned three, out+4
-  five = iconst.i32 5
-  store notrap aligned five, out+8
-  return
-block3:
-  zero = iconst.i32 0
-  store notrap aligned zero, out+4
-  store notrap aligned zero, out+8
-  return
-}}
-"#);
-        let by_ref = body("by_ref", "  ro_args 2 4\n  deref_args 0 12 2 4\n  noalias_args 0 2");
-        let by_ptr = body("by_ptr", "  deref_args 0 12\n  noalias_args 0");
-        let entry = |name: &str| format!(r#"
-func @call_{name}(i32, i32) -> i32 export {{
-  ss0 = slot 12 align 4
-block0(x: i32, p: i32):
-  out = stack_addr ss0
-  call @{name}(out, x, p)
-  tag = load.i32 notrap stack out
-  a = load.i32 notrap stack out+4
-  b = load.i32 notrap stack out+8
-  ten = iconst.i32 10
-  t = imul tag, ten
-  u = iadd t, a
-  v = imul u, ten
-  w = iadd v, b
-  return w
-}}
-"#);
-        for bodies in [[&by_ref, &by_ptr], [&by_ptr, &by_ref]] {
-            let src = format!("ptr32\n{}{}{}{}", bodies[0], bodies[1], entry("by_ref"), entry("by_ptr"));
-            for level in [crate::OptLevel::O2, crate::OptLevel::O3] {
-                let mut m = forge_ir::parse::parse_module(&src).unwrap();
-                m.decls.whole_program = true;
-                crate::optimize_module(&mut m, level);
-                forge_ir::verify::verify_module(&m).unwrap();
-                let kept: Vec<_> = m.defined_funcs().filter(|(_, f)| f.name.starts_with("by_")).map(|(_, f)| f).collect();
-                assert_eq!(kept.len(), 1, "the two bodies no longer merge\n{m}");
-                assert_eq!(kept[0].sig.returns.len(), 3, "the result is no longer promoted\n{m}");
-                // (`@by_ref` is never called with a zero `p`.)
-                for (name, x, p, want) in [
-                    ("call_by_ptr", 0, 0, 235),
-                    ("call_by_ptr", 0, 64, 235),
-                    ("call_by_ptr", 64, 0, 235),
-                    ("call_by_ptr", 64, 64, 100),
-                    ("call_by_ref", 0, 64, 235),
-                    ("call_by_ref", 64, 64, 100),
-                ] {
-                    let got = Interpreter::new(&m).call(name, &[Val::i32(x), Val::i32(p)]).unwrap();
-                    assert_eq!(got, [Val::i32(want)], "{level:?}: {name}({x}, {p})\n{m}");
-                }
-            }
         }
     }
 
@@ -5989,8 +5804,8 @@ block0(x: i64):
         let feat_id = fid(&m, "diff_features");
         m.decls.funcs[feat_id.index()].target_features = TargetFeatures::new(vec!["avx2".into()]);
         let abi_id = fid(&m, "diff_abi");
-        m.decls.funcs[abi_id.index()].sig.call_conv = CallConv::Win64;
-        m.bodies[abi_id.index()].as_mut().unwrap().sig.call_conv = CallConv::Win64;
+        m.decls.funcs[abi_id.index()].sig.call_conv = CallConv::Cold;
+        m.bodies[abi_id.index()].as_mut().unwrap().sig.call_conv = CallConv::Cold;
         let align_id = fid(&m, "diff_align");
         m.decls.funcs[align_id.index()].align = 64;
 

@@ -18,16 +18,8 @@ use crate::{
     BlockData, CallConv, DataAlias, DataDecl, DataId, DataKind, DataReloc, DebugFunc, DebugInfo, DebugLevel,
     DebugTypeKind, DebugVar, FloatCC,
     FuncDecl, FuncId, Function, InlineHint, Inst, InstData, IntCC, LifetimeKind, Linkage, MemFlags, MemOpKind,
-<<<<<<< HEAD
-    ModuleDecls, OverflowOp, Results, SigRef, Signature, StackSlot, StackSlotData, SwitchData,
-    SwitchRef, Symbol, TrapCode, Type, UnaryOp, Value, ValueData, ValueDef, ValueList, VecShape,
-||||||| 81cc71ec
-    ModuleDecls, OverflowOp, Results, SigRef, Signature, StackSlot, StackSlotData, SwitchData,
-    SwitchRef, Symbol, TrapCode, Type, UnaryOp, Value, ValueData, ValueDef, ValueList, VecShape, WasmFeatures,
-=======
     ModuleDecls, OverflowOp, PgoTrust, Results, SigRef, Signature, StackSlot, StackSlotData, SwitchData,
-    SwitchRef, Symbol, TrapCode, Type, UnaryOp, Value, ValueData, ValueDef, ValueList, VecShape, WasmFeatures,
->>>>>>> upstream/main
+    SwitchRef, Symbol, TrapCode, Type, UnaryOp, Value, ValueData, ValueDef, ValueList, VecShape,
 };
 
 #[inline]
@@ -1269,23 +1261,9 @@ pub(crate) fn read_func_decl(r: &mut Reader<'_>) -> io::Result<FuncDecl> {
     } else {
         None
     };
-<<<<<<< HEAD
-||||||| 81cc71ec
-    let wasm_import = if flags & 0x80 != 0 {
-        Some(Box::new(crate::WasmImport { module: r.string()?, name: r.string()? }))
-    } else {
-        None
-    };
-=======
     if explicit_target_features && target_features.is_none() {
         return Err(invalid());
     }
-    let wasm_import = if flags & 0x80 != 0 {
-        Some(Box::new(crate::WasmImport { module: r.string()?, name: r.string()? }))
-    } else {
-        None
-    };
->>>>>>> upstream/main
     let align = if has_align {
         let a = r.varu32()?;
         if a == 0 || !a.is_power_of_two() || a > (1 << 29) {
@@ -1377,31 +1355,13 @@ pub(crate) fn write_module_decls<const COUNT: bool>(w: &mut Writer<'_, COUNT>, d
         | ((decls.personality.is_some() as u8) << 4)
         | ((decls.debug.is_some() as u8) << 5);
     w.u8(flags);
-<<<<<<< HEAD
-||||||| 81cc71ec
-    // `simd128` is bit 7 above, as it was before the other wasm features
-    // existed: a module without them encodes as it always did.
-    let wasm_ext = decls.wasm_features.bits() & !WasmFeatures::SIMD128.bits();
-=======
-    // `simd128` is bit 7 above, as it was before the other wasm features
-    // existed: a module without them encodes as it always did.
-    let wasm_ext = decls.wasm_features.bits() & !WasmFeatures::SIMD128.bits();
     let has_debug_vars = decls.debug.as_ref().is_some_and(|d| !d.vars.is_empty());
     let has_debug_level = decls.debug.as_ref().is_some_and(|d| d.level != DebugLevel::default());
->>>>>>> upstream/main
     let flags2 = (decls.commute_float_nans as u8)
-<<<<<<< HEAD
-        | ((!decls.data_aliases.is_empty() as u8) << 1);
-||||||| 81cc71ec
         | ((!decls.data_aliases.is_empty() as u8) << 1)
-        | (((wasm_ext != 0) as u8) << 2);
-=======
-        | ((!decls.data_aliases.is_empty() as u8) << 1)
-        | (((wasm_ext != 0) as u8) << 2)
         | ((has_debug_vars as u8) << 3)
         | ((has_debug_level as u8) << 4)
         | ((decls.unordered_float_zeros as u8) << 5);
->>>>>>> upstream/main
     w.u8(flags2);
     if !decls.data_aliases.is_empty() {
         w.len(decls.data_aliases.len());
@@ -1466,18 +1426,12 @@ pub(crate) fn read_module_decls(r: &mut Reader<'_>) -> io::Result<ModuleDecls> {
     }
     let flags = r.u8()?;
     let flags2 = r.u8()?;
-<<<<<<< HEAD
-    if flags & !0x3F != 0 || flags2 & !0x03 != 0 {
-||||||| 81cc71ec
-    if flags2 & !0x07 != 0 {
-=======
-    if flags2 & !0x3f != 0 {
+    if flags & !0x3f != 0 || flags2 & !0x3b != 0 {
         return Err(invalid());
     }
     let has_debug_vars = (flags2 & 0x08) != 0;
     let has_debug_level = (flags2 & 0x10) != 0;
     if (has_debug_vars || has_debug_level) && (flags & 0x20) == 0 {
->>>>>>> upstream/main
         return Err(invalid());
     }
     let data_aliases = if (flags2 & 0x02) != 0 {

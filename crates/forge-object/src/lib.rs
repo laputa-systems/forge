@@ -12,15 +12,7 @@
 use forge_codegen::{BinaryFormat, CompiledFunction, RelocKind, RelocTarget, Triple};
 use forge_ir::{FuncId, ModuleDecls};
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-mod codeview;
-mod coff;
-=======
-mod codeview;
 mod constants;
-mod coff;
->>>>>>> upstream/main
 mod dwarf;
 mod elf;
 pub use elf::neutralize_unlinked_addrsig as neutralize_unlinked_elf_addrsig;
@@ -139,32 +131,13 @@ fn validate_object_inputs(
     decls: &ModuleDecls,
     funcs: &[(FuncId, CompiledFunction)],
 ) -> Result<(), ObjectError> {
-    if !matches!(triple.format, BinaryFormat::Elf | BinaryFormat::Wasm)
+    if triple.format != BinaryFormat::Elf
         && (decls.funcs.iter().any(|f| f.linkage == forge_ir::Linkage::WeakImport)
             || decls.datas.iter().any(|d| d.linkage == forge_ir::Linkage::WeakImport))
     {
-        return Err(ObjectError(format!("weak imports require ELF or Wasm (target format {:?})", triple.format)));
+        return Err(ObjectError(format!("weak imports require ELF (target format {:?})", triple.format)));
     }
-    if triple.format != BinaryFormat::Wasm {
-        check_bounds(triple, decls, funcs)?;
-    }
-    Ok(())
-}
-
-fn write_wasm(
-    triple: &Triple,
-    decls: &ModuleDecls,
-    funcs: &[(FuncId, CompiledFunction)],
-    opts: &ObjectOptions,
-) -> Result<Vec<u8>, ObjectError> {
-    let (fcanon, dcanon) = if opts.fold_identical {
-        let tags = forge_wasm::object::func_type_tags(decls, funcs).map_err(ObjectError)?;
-        fold::fold_identical_tagged(decls, funcs, true, opts.keep_functions, &tags)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    let folding = opts.fold_identical.then_some(forge_wasm::object::Folding { funcs: &fcanon, datas: &dcanon });
-    forge_wasm::object::write(triple, decls, funcs, folding).map_err(ObjectError)
+    check_bounds(triple, decls, funcs)
 }
 
 /// Writes an object file for `triple` containing the compiled `funcs` and
@@ -177,46 +150,10 @@ pub fn write_object(
     funcs: &[(FuncId, CompiledFunction)],
     opts: &ObjectOptions,
 ) -> Result<Vec<u8>, ObjectError> {
-<<<<<<< HEAD
-    if triple.format != BinaryFormat::Elf
-        && (decls.funcs.iter().any(|f| f.linkage == forge_ir::Linkage::WeakImport)
-            || decls.datas.iter().any(|d| d.linkage == forge_ir::Linkage::WeakImport))
-    {
-        return Err(ObjectError(format!("weak imports require ELF (target format {:?})", triple.format)));
-    }
-    check_bounds(decls, funcs)?;
-||||||| 81cc71ec
-    if !matches!(triple.format, BinaryFormat::Elf | BinaryFormat::Wasm)
-        && (decls.funcs.iter().any(|f| f.linkage == forge_ir::Linkage::WeakImport)
-            || decls.datas.iter().any(|d| d.linkage == forge_ir::Linkage::WeakImport))
-    {
-        return Err(ObjectError(format!("weak imports require ELF or Wasm (target format {:?})", triple.format)));
-    }
-    if triple.format != BinaryFormat::Wasm {
-        check_bounds(decls, funcs)?;
-    }
-=======
     validate_object_inputs(triple, decls, funcs)?;
->>>>>>> upstream/main
     match triple.format {
         BinaryFormat::MachO => macho::write(triple, decls, funcs, opts),
         BinaryFormat::Elf => elf::write(triple, decls, funcs, opts),
-<<<<<<< HEAD
-||||||| 81cc71ec
-        BinaryFormat::Coff => coff::write(triple, decls, funcs, opts),
-        BinaryFormat::Wasm => {
-            let (fcanon, dcanon) = if opts.fold_identical {
-                let tags = forge_wasm::object::func_type_tags(decls, funcs).map_err(ObjectError)?;
-                fold::fold_identical_tagged(decls, funcs, true, &tags)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            let folding = opts.fold_identical.then_some(forge_wasm::object::Folding { funcs: &fcanon, datas: &dcanon });
-            forge_wasm::object::write(triple, decls, funcs, folding).map_err(ObjectError)
-        }
-=======
-        BinaryFormat::Coff => coff::write(triple, decls, funcs, opts),
-        BinaryFormat::Wasm => write_wasm(triple, decls, funcs, opts),
     }
 }
 
@@ -237,12 +174,6 @@ pub fn write_object_to<W: std::io::Write>(
     match triple.format {
         BinaryFormat::MachO => macho::write_to(triple, decls, funcs, opts, writer),
         BinaryFormat::Elf => elf::write_to(triple, decls, funcs, opts, writer),
-        BinaryFormat::Coff => coff::write_to(triple, decls, funcs, opts, writer),
-        BinaryFormat::Wasm => {
-            let bytes = write_wasm(triple, decls, funcs, opts)?;
-            writer.write_all(&bytes).map_err(|e| ObjectError(e.to_string()))
-        }
->>>>>>> upstream/main
     }
 }
 
@@ -313,213 +244,6 @@ fn check_bounds(triple: &Triple, decls: &ModuleDecls, funcs: &[(FuncId, Compiled
         }
     }
     Ok(())
-}
-<<<<<<< HEAD
-||||||| 81cc71ec
-
-#[cfg(test)]
-mod wasm_tests {
-    use super::*;
-
-    /// (section id, payload) of every section of a Wasm module.
-    fn sections(b: &[u8]) -> Vec<(u8, &[u8])> {
-        let uleb = |i: &mut usize| {
-            let (mut v, mut shift) = (0u32, 0);
-            loop {
-                let byte = b[*i];
-                *i += 1;
-                v |= u32::from(byte & 0x7F) << shift;
-                if byte & 0x80 == 0 {
-                    return v as usize;
-                }
-                shift += 7;
-            }
-        };
-        let mut out = Vec::new();
-        let mut i = 8;
-        while i < b.len() {
-            let id = b[i];
-            i += 1;
-            let n = uleb(&mut i);
-            out.push((id, &b[i..i + n]));
-            i += n;
-        }
-        out
-    }
-
-    fn count(b: &[u8], id: u8) -> u8 {
-        sections(b).iter().find(|s| s.0 == id).map_or(0, |s| s.1[0])
-    }
-
-    #[test]
-    fn wasm_identical_functions_and_constants_fold() {
-        let ir = r#"ptr32
-data @__forge_alloc.0 local rodata align 1 = "hi\00"
-data @__forge_alloc.1 local rodata align 1 = "hi\00"
-func @a(i32) -> i32 local noinline {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.0
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  return r
-}
-func @b(i32) -> i32 local noinline {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.1
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  return r
-}
-func @c(i32) -> i32 export {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.1
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  return r
-}
-func @wide(i32) -> i64 local noinline {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.0
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  w = uext.i64 r
-  return w
-}
-func @main(i32) -> i32 export {
-block0(x: i32):
-  y = call @a(x)
-  z = call @b(y)
-  w = call @c(z)
-  v = call @wide(w)
-  t = trunc.i32 v
-  return t
-}
-"#;
-        let m = forge_ir::parse::parse_module(ir).unwrap();
-        let triple = Triple::parse("wasm32-unknown-unknown").unwrap();
-        let funcs: Vec<_> = m.defined_funcs().map(|(id, f)| (id, forge_wasm::lower::compile_function(&m.decls, f).unwrap())).collect();
-        let write = |fold| write_object(&triple, &m.decls, &funcs, &ObjectOptions { unwind_info: false, fold_identical: fold, ..Default::default() }).unwrap();
-        let (plain, folded) = (write(false), write(true));
-        // `a`, `b` and `c` are one body (`c` an alias symbol of it), and
-        // the two constants one segment; `wide` differs by its type only.
-        assert_eq!((count(&plain, 10), count(&plain, 11)), (5, 2));
-        assert_eq!((count(&folded, 10), count(&folded, 11)), (3, 1));
-        assert!(folded.len() < plain.len());
-        // The exported alias keeps its name.
-        assert!(folded.windows(2).any(|w| w == [1, b'c']));
-    }
-}
-=======
-
-#[cfg(test)]
-mod wasm_tests {
-    use super::*;
-
-    /// (section id, payload) of every section of a Wasm module.
-    fn sections(b: &[u8]) -> Vec<(u8, &[u8])> {
-        let uleb = |i: &mut usize| {
-            let (mut v, mut shift) = (0u32, 0);
-            loop {
-                let byte = b[*i];
-                *i += 1;
-                v |= u32::from(byte & 0x7F) << shift;
-                if byte & 0x80 == 0 {
-                    return v as usize;
-                }
-                shift += 7;
-            }
-        };
-        let mut out = Vec::new();
-        let mut i = 8;
-        while i < b.len() {
-            let id = b[i];
-            i += 1;
-            let n = uleb(&mut i);
-            out.push((id, &b[i..i + n]));
-            i += n;
-        }
-        out
-    }
-
-    fn count(b: &[u8], id: u8) -> u8 {
-        sections(b).iter().find(|s| s.0 == id).map_or(0, |s| s.1[0])
-    }
-
-    #[test]
-    fn wasm_identical_functions_and_constants_fold() {
-        let ir = r#"ptr32
-data @__forge_alloc.0 local rodata align 1 = "hi\00"
-data @__forge_alloc.1 local rodata align 1 = "hi\00"
-func @a(i32) -> i32 local noinline {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.0
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  return r
-}
-func @b(i32) -> i32 local noinline {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.1
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  return r
-}
-func @c(i32) -> i32 export {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.1
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  return r
-}
-func @wide(i32) -> i64 local noinline {
-block0(x: i32):
-  p = symbol_addr @__forge_alloc.0
-  c = load.i8 p
-  d = uext.i32 c
-  r = iadd x, d
-  w = uext.i64 r
-  return w
-}
-func @main(i32) -> i32 export {
-block0(x: i32):
-  y = call @a(x)
-  z = call @b(y)
-  w = call @c(z)
-  v = call @wide(w)
-  t = trunc.i32 v
-  return t
-}
-"#;
-        let m = forge_ir::parse::parse_module(ir).unwrap();
-        let triple = Triple::parse("wasm32-unknown-unknown").unwrap();
-        let funcs: Vec<_> = m.defined_funcs().map(|(id, f)| (id, forge_wasm::lower::compile_function(&m.decls, f).unwrap())).collect();
-        let write = |fold| write_object(&triple, &m.decls, &funcs, &ObjectOptions { unwind_info: false, fold_identical: fold, ..Default::default() }).unwrap();
-        let (plain, folded) = (write(false), write(true));
-        // `a`, `b` and `c` are one body (`c` an alias symbol of it), and
-        // the two constants one segment; `wide` differs by its type only.
-        assert_eq!((count(&plain, 10), count(&plain, 11)), (5, 2));
-        assert_eq!((count(&folded, 10), count(&folded, 11)), (3, 1));
-        assert!(folded.len() < plain.len());
-        // The exported alias keeps its name.
-        assert!(folded.windows(2).any(|w| w == [1, b'c']));
-        let mut streamed = Vec::new();
-        write_object_to(
-            &triple,
-            &m.decls,
-            &funcs,
-            &ObjectOptions { unwind_info: false, fold_identical: true, ..Default::default() },
-            &mut streamed,
-        )
-        .unwrap();
-        assert_eq!(streamed, folded);
-    }
 }
 
 #[cfg(test)]
@@ -628,15 +352,7 @@ mod streaming_tests {
                 let code = vec![0x55, 0x48, 0x89, 0xe5, 0xe8, 0, 0, 0, 0, 0x5d, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90];
                 let cold_code = vec![0x55, 0x48, 0x89, 0xe5, 0x5d, 0xc3, 0x90, 0x90];
                 let r = Reloc { offset: 5, kind: RelocKind::X86CallPc32, target: RelocTarget::Func(f_ext), addend: 0 };
-                let u = if triple.format == BinaryFormat::Coff {
-                    UnwindInfo::None
-                } else if triple.format == BinaryFormat::MachO && include_lsda {
-                    // Forces x86-64 Mach-O `__TEXT,__eh_frame` emission so
-                    // `MachoEhFrameStream` patches both `pc_begin` and `lsda`.
-                    UnwindInfo::DwarfCfi(vec![0x41, 0x0e, 0x10, 0x86, 0x02])
-                } else {
-                    UnwindInfo::CompactUnwind(0x0100_0000)
-                };
+                let u = UnwindInfo::DwarfCfi(vec![0x41, 0x0e, 0x10, 0x86, 0x02]);
                 (code, cold_code, vec![r], u.clone(), u)
             }
             forge_codegen::Arch::Aarch64 => {
@@ -646,17 +362,12 @@ mod streaming_tests {
                 code.extend_from_slice(&0xd65f_03c0u32.to_le_bytes());
                 let cold_code = 0xd65f_03c0u32.to_le_bytes().to_vec();
                 let r = Reloc { offset: 0, kind: RelocKind::Arm64Call26, target: RelocTarget::Func(f_ext), addend: 0 };
-                let u = if triple.format == BinaryFormat::Coff {
-                    UnwindInfo::None
-                } else {
-                    UnwindInfo::CompactUnwind(0x0200_0000)
-                };
+                let u = UnwindInfo::CompactUnwind(0x0200_0000);
                 (code, cold_code, vec![r], u.clone(), u)
             }
-            _ => unreachable!(),
         };
 
-        let lsda = if include_lsda && triple.format != BinaryFormat::Coff {
+        let lsda = if include_lsda {
             // Minimal valid cleanup-only LSDA header.
             vec![0xff, 0xff, 0x01, 0x00]
         } else {
@@ -704,7 +415,7 @@ mod streaming_tests {
     }
 
     #[test]
-    fn write_object_to_matches_write_object_for_elf_macho_and_coff() {
+    fn write_object_to_matches_write_object_for_elf_and_macho() {
         let cases = [
             ("x86_64-unknown-linux-gnu", true, true, true, 0, true),
             ("x86_64-unknown-linux-gnu", true, true, true, 1, true),
@@ -712,13 +423,7 @@ mod streaming_tests {
             ("x86_64-unknown-linux-gnu", false, false, false, 2, false),
             ("aarch64-unknown-linux-gnu", true, true, true, 2, true),
             ("aarch64-unknown-linux-gnu", false, false, false, 0, false),
-            ("x86_64-apple-darwin", true, true, true, 2, true),
-            ("x86_64-apple-darwin", false, false, false, 0, false),
             ("aarch64-apple-darwin", true, true, true, 2, true),
-            ("x86_64-pc-windows-msvc", true, true, false, 2, true),
-            ("x86_64-pc-windows-msvc", false, false, false, 0, false),
-            ("x86_64-pc-windows-gnu", true, true, false, 0, true),
-            ("aarch64-pc-windows-msvc", true, true, false, 0, true),
         ];
 
         for (triple_str, include_weak, include_addrsig, include_lsda, debug_funcs, function_sections) in cases {
@@ -754,10 +459,7 @@ mod streaming_tests {
     fn write_object_to_propagates_io_errors() {
         let targets = [
             ("x86_64-unknown-linux-gnu", true, true, true),
-            ("x86_64-apple-darwin", false, false, true),
             ("aarch64-apple-darwin", false, false, false),
-            ("x86_64-pc-windows-msvc", true, false, false),
-            ("x86_64-pc-windows-msvc", false, false, false),
         ];
         for (triple_str, include_weak, include_addrsig, include_lsda) in targets {
             let triple = Triple::parse(triple_str).unwrap();
@@ -776,22 +478,17 @@ mod streaming_tests {
     }
 
     #[test]
-    fn write_object_to_matches_write_object_for_align1_on_elf_macho_and_coff() {
+    fn write_object_to_matches_write_object_for_align1_on_elf_and_macho() {
         let targets = [
             ("x86_64-unknown-linux-gnu", true),
             ("x86_64-unknown-linux-gnu", false),
             ("aarch64-unknown-linux-gnu", true),
-            ("x86_64-apple-darwin", true),
             ("aarch64-apple-darwin", true),
-            ("x86_64-pc-windows-msvc", true),
-            ("x86_64-pc-windows-msvc", false),
-            ("x86_64-pc-windows-gnu", true),
-            ("aarch64-pc-windows-msvc", true),
         ];
 
         for (triple_str, function_sections) in targets {
             let triple = Triple::parse(triple_str).unwrap();
-            let (decls, mut funcs) = sample_module(&triple, true, true, triple.format != BinaryFormat::Coff, 2);
+            let (decls, mut funcs) = sample_module(&triple, true, true, true, 2);
             for (idx, (_, cf)) in funcs.iter_mut().enumerate() {
                 cf.align = 1;
                 if triple.arch == forge_codegen::Arch::X86_64 {
@@ -826,4 +523,3 @@ mod streaming_tests {
         }
     }
 }
->>>>>>> upstream/main

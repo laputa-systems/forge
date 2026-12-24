@@ -250,8 +250,7 @@ const START: Run = Run { cap: 40, len: 0, n: 0, dst: 32, src: 520, growths: 3 };
 /// (the interpreter found nothing undefined in it).
 fn same(orig: &Module, new: &Module, r: Run) -> (bool, bool) {
     let id = orig.decls.func_by_name("run").unwrap();
-    let word = if orig.decls.ptr_32 { |x| Val::i32(x as i32) } else { Val::i64 };
-    let args = [r.cap, r.len, r.n, r.dst, r.src, r.growths].map(word);
+    let args = [r.cap, r.len, r.n, r.dst, r.src, r.growths].map(Val::i64);
     let (a, b) = (run_outcome(orig, id, &args, 100_000), run_outcome(new, id, &args, 100_000));
     check_refines(&a, &b).unwrap_or_else(|e| panic!("{r:?}: {e}\n{new}"));
     let steps = |m: &Module| {
@@ -486,67 +485,6 @@ fn the_whole_pipeline_keeps_the_append() {
                     same(&orig, &new, Run { n, dst: 100, src, ..START });
                 }
             }
-        }
-    }
-}
-
-/// `src` with 32-bit addresses and words.
-fn narrow(src: &str) -> String {
-    src.replace("i64", "i32")
-        .replace("h+8", "h+4")
-        .replace("h+16", "h+8")
-        .replace("h+24", "h+12")
-        .replace("mem+8", "mem+4")
-        .replace("mem+16", "mem+8")
-        .replace("mem+24", "mem+12")
-}
-
-#[test]
-fn addresses_of_32_bits() {
-    for (src, _) in LOOPS {
-        let orig = parse(&format!("ptr32\n{}", narrow(&format!("{RUNTIME}{src}"))));
-        let new = batch(&orig);
-        assert!(extend_text(&new).contains("memcpy"));
-        for n in [0, 1, 8, 9, 24] {
-            for cap in [0, 4, 4 + n, 60] {
-                assert!(same(&orig, &new, Run { cap, len: 4, n, ..START }).1);
-            }
-            for src in 70..130 {
-                assert!(same(&orig, &new, Run { len: 4, n, dst: 100, src, ..START }).1);
-            }
-        }
-    }
-}
-
-#[test]
-fn fields_on_both_sides_of_the_largest_32_bit_offset() {
-    // `@extend` gets an address `below` bytes under the header. The offset
-    // of the length is the largest one that fits, or wraps to the smallest:
-    // from there to the end of the data field are 2^32 bytes, a size of 0.
-    for (below, batches) in [(i32::MAX - 11, true), (i32::MAX - 7, false)] {
-        let runtime = narrow(RUNTIME).replace(
-            "  call @extend(mem, from, n)\n",
-            &format!("  below = iconst.i32 {below}\n  h = isub mem, below\n  call @extend(h, from, n)\n"),
-        );
-        let at = |field: i32| format!("h{:+}", below.wrapping_add(field));
-        for (src, _) in LOOPS {
-            let src = narrow(src)
-                .replace("h+4", &at(4))
-                .replace("h+8", &at(8))
-                .replace("load.i32 h\n", &format!("load.i32 {}\n", at(0)))
-                .replace("  call @grow(h)\n", &format!("  below = iconst.i32 {below}\n  header = iadd h, below\n  call @grow(header)\n"));
-            let orig = parse(&format!("ptr32\n{runtime}{src}"));
-            let new = batch(&orig);
-            for n in [9, 12, 20, 24] {
-                assert!(same(&orig, &new, Run { n, ..START }).1);
-                for at in 0..32 {
-                    // The input, then the data, in the header.
-                    assert!(same(&orig, &new, Run { n, dst: 200, src: at, ..START }).1);
-                    same(&orig, &new, Run { n, dst: at, ..START });
-                }
-            }
-            let t = extend_text(&new);
-            assert_eq!(t.contains("memcpy"), batches, "{t}");
         }
     }
 }

@@ -181,7 +181,7 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
                             if !later.is_empty() {
                                 let ls = loc(f, src, 0, size);
                                 if ls.base != Base::Unknown {
-                                    later.retain(|k| !(k.base == ls.base && k.overlaps(&ls, f.ptr_32)));
+                                    later.retain(|k| !(k.base == ls.base && k.overlaps(&ls)));
                                 }
                             }
                         }
@@ -198,7 +198,7 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
                             if !later.is_empty() {
                                 let l = loc(f, addr, i64::from(offset), ty.bytes() as u64);
                                 if l.base != Base::Unknown {
-                                    later.retain(|k| !(k.base == l.base && k.overlaps(&l, f.ptr_32)));
+                                    later.retain(|k| !(k.base == l.base && k.overlaps(&l)));
                                 }
                             }
                         }
@@ -220,7 +220,7 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
                             if !later.is_empty() {
                                 let l = loc(f, addr, 0, ty.bytes() as u64);
                                 if l.base != Base::Unknown {
-                                    later.retain(|k| !(k.base == l.base && k.overlaps(&l, f.ptr_32)));
+                                    later.retain(|k| !(k.base == l.base && k.overlaps(&l)));
                                 }
                             }
                         }
@@ -415,7 +415,7 @@ fn remove_checked_store_backs(f: &mut Function) -> bool {
         let preserves = |i: Inst| match *f.inst(i) {
             InstData::Store { flags, addr, offset, value } => {
                 let w = loc(f, addr, i64::from(offset), f.value_type(value).bytes() as u64);
-                !flags.contains(MemFlags::VOLATILE) && w.base == l.base && !w.overlaps(&l, f.ptr_32)
+                !flags.contains(MemFlags::VOLATILE) && w.base == l.base && !w.overlaps(&l)
             }
             ref d => !d.writes_memory() && !d.is_sync_barrier(),
         };

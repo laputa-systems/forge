@@ -762,7 +762,7 @@ fn analyze(
     };
     let params = f.block_params(h);
     if params.is_empty() {
-        if !lim.stack_cursor || !decls.aarch64 || decls.x86_64 || f.ptr_32 || f.blocks[h.index()].cold {
+        if !lim.stack_cursor || !decls.aarch64 || decls.x86_64 || f.blocks[h.index()].cold {
             return None;
         }
         let (load, trips) = stack_cursor(f, cfg, dt, l, &in_loop, outside[0], init_args, exit_edge, size, lim, aliases)?;

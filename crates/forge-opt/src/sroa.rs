@@ -260,16 +260,15 @@ fn analyze_inner<const RESOLVED: bool>(f: &Function, rpo: &[Block], mut derived:
                 InstData::Binary { op: op @ (BinaryOp::Iadd | BinaryOp::Isub), args: [x, y] } => {
                     let r = f.first_result(i);
                     let (dx, dy) = (a.derived_of::<RESOLVED>(f, x), a.derived_of::<RESOLVED>(f, y));
-                    let norm = |off: i64| if f.ptr_32 { i64::from(off as i32) } else { off };
                     match (dx, dy) {
                         (None, None) => {}
                         (Some((s, o)), None) if let Some((_, k)) = iconst_of(f, y) => {
                             let k = k as u64 as i64;
                             let off = if op == BinaryOp::Iadd { o.wrapping_add(k) } else { o.wrapping_sub(k) };
-                            a.derived[r.index()] = (s, norm(off));
+                            a.derived[r.index()] = (s, off);
                         }
                         (None, Some((s, o))) if op == BinaryOp::Iadd && let Some((_, k)) = iconst_of(f, x) => {
-                            a.derived[r.index()] = (s, norm(o.wrapping_add(k as u64 as i64)));
+                            a.derived[r.index()] = (s, o.wrapping_add(k as u64 as i64));
                         }
                         _ => {
                             for (s, _) in [dx, dy].into_iter().flatten() {
@@ -729,7 +728,7 @@ fn prefilter_hopeless_syncs(f: &Function, an: &mut Analysis) {
         // calls) that `filter_unprofitable_syncs` immediately demotes later.
         let max_chunk: u64 = if an.v256_slots.contains(si) {
             32
-        } else if !f.ptr_32 && rw_syncs == 0 {
+        } else if rw_syncs == 0 {
             16
         } else {
             8
@@ -1049,25 +1048,7 @@ fn sroa_inner(f: &mut Function, cx: Option<&PassCtx>) -> bool {
 
 /// Expands small constant-length memory operations touching promotable slots
 /// into loads and stores.
-<<<<<<< HEAD
-fn expand_memops(f: &mut Function, an: &Analysis) -> bool {
-||||||| 81cc71ec
-///
-/// On wasm32 (32-bit addresses) `memory.copy` and `memory.fill` are one
-/// instruction each, where the expansion is a load and a store per word: a
-/// copy longer than [`WASM_MEMOP_INLINE`] bytes is expanded only for a slot
-/// whose fields are read or written one by one, which promotion then turns
-/// into values. A slot only ever copied in and out keeps its bulk copies.
-fn expand_memops(f: &mut Function, an: &Analysis) -> bool {
-=======
-///
-/// On wasm32 (32-bit addresses) `memory.copy` and `memory.fill` are one
-/// instruction each, where the expansion is a load and a store per word: a
-/// copy longer than [`WASM_MEMOP_INLINE`] bytes is expanded only for a slot
-/// whose fields are read or written one by one, which promotion then turns
-/// into values. A slot only ever copied in and out keeps its bulk copies.
 fn expand_memops(f: &mut Function, an: &Analysis, x86_64: bool) -> bool {
->>>>>>> upstream/main
     let mut todo = BitSet::new(f.insts.len());
     for su in &an.slots {
         if !su.bad {
@@ -1183,14 +1164,8 @@ fn expand_memops(f: &mut Function, an: &Analysis, x86_64: bool) -> bool {
                     // Starts of the vector ranges a slot accesses as one vector.
                     let mut vecs: SmallVec<[(i64, Type); 2]> = SmallVec::new();
                     let mut allow_v256 = false;
-<<<<<<< HEAD
-                    let mut allow_v128 = len >= 32 && (kind != MemOpKind::Set || set_const.is_some());
-||||||| 81cc71ec
-                    let mut allow_v128 = !f.ptr_32 && len >= 32 && (kind != MemOpKind::Set || set_const.is_some());
-=======
                     let min_v128 = if x86_64 { 16 } else { 32 };
-                    let mut allow_v128 = !f.ptr_32 && len >= min_v128 && (kind != MemOpKind::Set || set_const.is_some());
->>>>>>> upstream/main
+                    let mut allow_v128 = len >= min_v128 && (kind != MemOpKind::Set || set_const.is_some());
                     let mut add_cuts = |v: Value| {
                         if let Some((s, o)) = an.derived(f, v) {
                             // A slot that stays in memory here (not
@@ -1488,11 +1463,9 @@ fn coalesce_wide_copies(f: &mut Function, an: &Analysis, vt: Type) -> bool {
         Val(Value),
     }
 
-    let ptr_32 = f.ptr_32;
-    let norm_off = |off: i64| if ptr_32 { i64::from(off as i32) } else { off };
     let norm_addr = |f: &Function, addr: Value, offset: i32| -> (AddrBase, i64) {
         if let Some((slot, off)) = an.derived(f, addr) {
-            return (AddrBase::Slot(slot), norm_off(off.wrapping_add(i64::from(offset))));
+            return (AddrBase::Slot(slot), off.wrapping_add(i64::from(offset)));
         }
         let mut cur = f.resolve(addr);
         let mut off = i64::from(offset);
@@ -1521,17 +1494,14 @@ fn coalesce_wide_copies(f: &mut Function, an: &Analysis, vt: Type) -> bool {
                 _ => break,
             }
         }
-        (AddrBase::Val(cur), norm_off(off))
+        (AddrBase::Val(cur), off)
     };
 
     let ranges_disjoint = |a_off: i64, a_len: i64, b_off: i64, b_len: i64| -> bool {
         if a_len <= 0 || b_len <= 0 {
             return true;
         }
-        let distance = |from: i64, to: i64| {
-            let d = to.wrapping_sub(from);
-            if ptr_32 { u64::from(d as u32) } else { d as u64 }
-        };
+        let distance = |from: i64, to: i64| to.wrapping_sub(from) as u64;
         distance(a_off, b_off) >= a_len as u64 && distance(b_off, a_off) >= b_len as u64
     };
     let disjoint_ranges = |a_base: AddrBase, a_off: i64, a_len: i64, b_base: AddrBase, b_off: i64, b_len: i64| -> bool {
@@ -2026,16 +1996,7 @@ fn coalesce_wide_copies(f: &mut Function, an: &Analysis, vt: Type) -> bool {
             // private stack slot) so loading `src` at `store_last` reads the
             // exact same bytes.
             if any_same_block_load {
-<<<<<<< HEAD
-                let src_private = matches!(c0.src_base, AddrBase::Slot(s) if an.slots[s.index()].escapes.is_empty());
-||||||| 81cc71ec
-                let src_private = matches!(c0.src_base, AddrBase::Slot(s) if an.slots[s.index()].escapes.is_empty());
-                let src_immutable_in_b = load_flags.contains(MemFlags::READONLY)
-                    || matches!(c0.src_base, AddrBase::Slot(s) if b != entry && slot_only_written_in_entry(s));
-                if !src_immutable_in_b {
-=======
                 let src_private = matches!(c0.src_base, AddrBase::Slot(s) if an.slots[s.index()].private());
->>>>>>> upstream/main
                 let src_entry_const = matches!(c0.src_base, AddrBase::Slot(s) if b != entry && slot_only_written_in_entry(s));
                 let src_readonly = load_flags.contains(MemFlags::READONLY);
                 if !src_entry_const {
@@ -3358,7 +3319,7 @@ fn push_sync_stores(
         let a = match addr {
             Some((s, a)) if s == sf.slot => a,
             _ => {
-                let ptr_ty = f.ptr_ty();
+                let ptr_ty = Type::I64;
                 let (ai, a) = make1(f, InstData::StackAddr { slot: sf.slot, offset: 0 }, ptr_ty);
                 out.push(ai);
                 addr = Some((sf.slot, a));
@@ -3390,7 +3351,7 @@ fn push_sync_loads(
         let a = match addr {
             Some((s, a)) if s == sf.slot => a,
             _ => {
-                let ptr_ty = f.ptr_ty();
+                let ptr_ty = Type::I64;
                 let (ai, a) = make1(f, InstData::StackAddr { slot: sf.slot, offset: 0 }, ptr_ty);
                 out.push(ai);
                 addr = Some((sf.slot, a));
@@ -5510,39 +5471,6 @@ block0(v: v256, x: i64):
     /// `f(a, b)`: fields of `widths` bytes (`i64`/`i32`) of `ss0` set from
     /// `a`, the whole slot copied (`op` of `len` bytes) to `ss1` (twice, in
     /// a loop, with `in_loop`), then folded in order with `b`.
-    #[test]
-    fn wide_copy_coalesce_respects_ptr32_wrapping_overwrite() {
-        let src = r#"
-ptr32
-func @f(i32) -> v256 export {
-  ss0 = slot 32 align 32
-block0(p: i32):
-  w0 = load.i64 notrap p
-  w1 = load.i64 notrap p+8
-  w2 = load.i64 notrap p+16
-  w3 = load.i64 notrap p+24
-  c_neg8 = iconst.i32 0xfffffff8
-  c_8 = iconst.i32 8
-  q = iadd p, c_neg8
-  r = iadd q, c_8
-  poison = iconst.i64 0xdeadbeefcafebabe
-  store notrap poison, r
-  dst = stack_addr ss0
-  store notrap stack w0, dst
-  store notrap stack w1, dst+8
-  store notrap stack w2, dst+16
-  store notrap stack w3, dst+24
-  v = load.v256 notrap stack dst
-  return v
-}
-"#;
-        let mut m = forge_ir::parse::parse_module(src).unwrap();
-        forge_ir::verify::verify_module(&m).unwrap();
-        let id = m.decls.func_by_name("f").unwrap();
-        assert!(!sroa(m.bodies[id.index()].as_mut().unwrap()), "wrapped ptr32 store aliases p; must not coalesce");
-        forge_ir::verify::verify_module(&m).unwrap();
-    }
-
     fn wide_copy(widths: &[u32], op: &str, len: u32, in_loop: bool) -> String {
         let size: u32 = widths.iter().sum();
         let mut s = format!(
@@ -6375,9 +6303,6 @@ block2:
         let q = u128::from_le_bytes([171u8; 16]);
         assert_eq!(a_out.result, Ok(vec![Val::v512([q, q, q, q])]));
     }
-<<<<<<< HEAD
-||||||| 81cc71ec
-=======
 
     #[test]
     fn coalesces_v128_copies_splats_and_keeps_byte_slots_promoted() {
@@ -6950,7 +6875,7 @@ block3:
     }
 
     #[test]
-    fn sroa_uses_v128_chunks_for_112_byte_slot_with_scalar_tag_and_skips_ptr32() {
+    fn sroa_uses_v128_chunks_for_112_byte_slot_with_scalar_tag() {
         let src = r#"
 func @f(i64, i64) -> i64 export {
   ss0 = slot 112 align 8
@@ -6988,27 +6913,6 @@ block2:
         let ra = vm_a.call("f", &[Val::ptr(dst_a), Val::ptr(src_a)]).unwrap();
         assert_eq!(rb, ra);
         assert_eq!(vm_a.mem.slice(dst_a, 112).unwrap(), payload.as_slice());
-
-        // On ptr_32 (wasm32 without baseline SIMD), SROA must not emit v128 chunks.
-        let p32_src = r#"
-func @poll_copy32(i32, i32) -> i64 export {
-  ss0 = slot 112 align 8
-block0(dst: i32, src: i32):
-  p = stack_addr ss0
-  n = iconst.i32 112
-  memcpy p, src, n
-  tag = load.i64 notrap p
-  memcpy dst, p, n
-  return tag
-}
-"#;
-        let mut m32 = forge_ir::parse::parse_module(p32_src).unwrap();
-        m32.decls.ptr_32 = true;
-        m32.bodies[0].as_mut().unwrap().ptr_32 = true;
-        sroa(m32.bodies[0].as_mut().unwrap());
-        forge_ir::verify::verify_module(&m32).unwrap();
-        let f32 = m32.bodies[0].as_ref().unwrap();
-        assert_eq!(count_insts(f32, |d| matches!(d, InstData::Load { ty: Type::V128, .. })), 0, "{f32}");
     }
 
     #[test]
@@ -7338,5 +7242,4 @@ block3:
         assert!(!t.contains("stack_addr"), "{t}");
         assert!(!t.contains("udiv"), "{t}");
     }
->>>>>>> upstream/main
 }

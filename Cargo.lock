@@ -116,14 +116,8 @@ version = "0.2.3"
 dependencies = [
  "forge-codegen",
  "forge-ir",
-<<<<<<< HEAD
- "object",
-||||||| 81cc71ec
- "object 0.37.3",
-=======
  "forge-opt",
- "object 0.37.3",
->>>>>>> upstream/main
+ "object",
  "rustc-hash",
  "smallvec",
 ]
@@ -201,30 +195,6 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
-||||||| 81cc71ec
-name = "forge-wasm"
-version = "0.2.1"
-dependencies = [
- "forge-codegen",
- "forge-ir",
- "rustc-hash",
- "smallvec",
-]
-
-[[package]]
-=======
-name = "forge-wasm"
-version = "0.2.3"
-dependencies = [
- "forge-codegen",
- "forge-ir",
- "rustc-hash",
- "smallvec",
-]
-
-[[package]]
->>>>>>> upstream/main
 name = "forge-x86_64"
 version = "0.2.3"
 dependencies = [

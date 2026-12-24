@@ -446,7 +446,7 @@ fn append_path(f: &Function, b: Block) -> Option<SmallVec<[Block; MAX_PATH]>> {
 /// else. The other blocks of the loop, which grow the buffer, can do
 /// anything: the batched copy stands for turns that do not reach them.
 fn plan_append(f: &Function, path: &[Block], a: &Analyses, blocks: &[Block], alias: &AliasInfo) -> Option<Append> {
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     // One block of the path is entered from outside and has the state of
     // the loop as parameters.
     let mut heads = (0..path.len()).filter(|&k| !f.block_params(path[k]).is_empty());
@@ -574,7 +574,7 @@ fn plan_append(f: &Function, path: &[Block], a: &Analyses, blocks: &[Block], ali
         _ => None,
     };
     let ((buf, cap), (data_buf, data_field), (save_buf, save_field)) = (field(cap)?, field(data)?, field(save)?);
-    let word = i64::from(f.ptr_bytes());
+    let word = 8;
     let apart = |x: i64, y: i64| x.abs_diff(y) >= word as u64;
     if buf != data_buf
         || buf != save_buf
@@ -661,11 +661,11 @@ impl Emit<'_> {
         v
     }
     fn int(&mut self, k: i64) -> Value {
-        let ty = self.f.ptr_ty();
+        let ty = Type::I64;
         self.one(const_data(ty, k as u64 as u128).unwrap(), ty)
     }
     fn bin(&mut self, op: BinaryOp, x: Value, y: Value) -> Value {
-        let ty = self.f.ptr_ty();
+        let ty = Type::I64;
         self.one(InstData::Binary { op, args: [x, y] }, ty)
     }
     fn offset(&mut self, v: Value, k: i64) -> Value {
@@ -676,7 +676,7 @@ impl Emit<'_> {
         self.bin(BinaryOp::Iadd, v, k)
     }
     fn place(&mut self, (base, off): Place) -> Value {
-        let ty = self.f.ptr_ty();
+        let ty = Type::I64;
         match base {
             None => self.int(off),
             Some(Base::Val(v)) => self.offset(v, off),
@@ -725,7 +725,7 @@ impl Emit<'_> {
 /// state they leave. The loop does the last turn itself, and so
 /// everything that leaves it is as before.
 fn expand_append(f: &mut Function, p: &Append) {
-    let pty = f.ptr_ty();
+    let pty = Type::I64;
     let (pre, side) = p.entry;
     let enter = f.terminator(pre).expect("a terminator");
     let first: SmallVec<[Value; 4]> = SmallVec::from_slice(f.list(edge(f, enter, side).args));
@@ -785,7 +785,7 @@ fn expand_append(f: &mut Function, p: &Append) {
         let offsets = [p.cap.0, p.data.0, p.save.0];
         let (lo, hi) = offsets.iter().fold((i64::MAX, i64::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)));
         let fields = e.offset(buf, lo);
-        let size = e.int(hi - lo + i64::from(e.f.ptr_bytes()));
+        let size = e.int(hi - lo + 8);
         for (range, meets) in [(src, p.src_meets_fields), (dst, p.dst_meets_fields)] {
             if meets {
                 ok = e.and_apart(ok, (range, turns), (fields, size));

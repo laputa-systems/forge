@@ -18,21 +18,11 @@
 //! * `FORGE_NO_FNATTR=1`: no inferred function attributes ([`fnattr`]): every
 //!   call is opaque again. `FORGE_PRINT_FNATTR=1` prints the summaries.
 //! * `FORGE_NO_BOOLMASK=1`: keep every mask of a `bool` lane ([`boolmask`]).
-<<<<<<< HEAD
-||||||| 81cc71ec
-//! * `FORGE_NO_SRET_PROMOTE=1`: keep wasm32 `sret` results in memory
-//!   ([`sret_promote`]); `FORGE_SRET_RULE=all` promotes only callees all
-//!   of whose calls gain; `FORGE_PRINT_SRET=1` prints its decisions.
-=======
 //! * `FORGE_NO_ADDR_SINK=1`: keep shared address computations where they are
 //!   on x86-64 ([`addr_sink`]).
-//! * `FORGE_NO_SRET_PROMOTE=1`: keep wasm32 `sret` results in memory
-//!   ([`sret_promote`]); `FORGE_SRET_RULE=all` promotes only callees all
-//!   of whose calls gain; `FORGE_PRINT_SRET=1` prints its decisions.
 //! * `FORGE_LATE_SINK=1`: sink pure instructions to the common dominator of
 //!   their uses in whole-program bodies ([`late_sink`]); `=all` in every
 //!   module.
->>>>>>> upstream/main
 
 pub mod addr_sink;
 pub mod alias;
@@ -427,7 +417,7 @@ impl Requirement {
             Self::Loop | Self::HasLoopAndStore => f.layout.len() < 2,
             Self::HasRoArgs => f.ro_args.is_empty(),
             Self::HasUnwind => !cx.decls.unwind,
-            Self::HasDiv64 => f.opt_size.level() != 0 || cx.decls.ptr_32 || !(cx.decls.x86_64 || cx.decls.aarch64),
+            Self::HasDiv64 => f.opt_size.level() != 0 || !(cx.decls.x86_64 || cx.decls.aarch64),
             _ => false,
         }
     }
@@ -477,7 +467,6 @@ impl Requirement {
             Self::HasFpHeavy => flags.unwrap().has(FuncFlags::FP_HEAVY),
             Self::HasDiv64 => {
                 f.opt_size.level() == 0
-                    && !cx.decls.ptr_32
                     && (cx.decls.x86_64 || cx.decls.aarch64)
                     && flags.unwrap().has(FuncFlags::DIV64)
             }
@@ -1014,18 +1003,8 @@ pub(crate) fn pipeline_indices(level: OptLevel) -> (&'static [usize], &'static [
 /// cases, a branch's tail, inline compares and copies): left out of both
 /// halves of the pipeline under `-Copt-level=s`/`z`
 /// ([`InlinePolicy::size_level`] above 0), where a smaller binary is the
-<<<<<<< HEAD
 /// point.
-pub const SIZE_SKIPPED: &[&str] = &["peel", "tagsplit", "branch_dup", "slice_cmp", "small_copy", "loop_unswitch", "tail_dup"];
-||||||| 81cc71ec
-/// point (wasm32 modules most of all, whose `memcmp`/`memory.copy` are a
-/// call or one instruction).
-pub const SIZE_SKIPPED: &[&str] = &["peel", "tagsplit", "branch_dup", "slice_cmp", "small_copy", "loop_unswitch", "tail_dup"];
-=======
-/// point (wasm32 modules most of all, whose `memcmp`/`memory.copy` are a
-/// call or one instruction).
 pub const SIZE_SKIPPED: &[&str] = &["peel", "tagsplit", "branch_dup", "slice_cmp", "small_copy", "loop_unswitch", "pgo_switch_peel", "tail_dup"];
->>>>>>> upstream/main
 
 /// [`pipeline_early`] or [`pipeline_late`] for a size level: without
 /// [`SIZE_SKIPPED`] when it is above 0.
@@ -1641,13 +1620,7 @@ pub fn optimize_module_hooked(module: &mut Module, level: OptLevel, after_inline
 /// outlining a tail call.
 pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, after_inline: Option<&mut dyn FnMut(&Module)>, triple: &str, policy: InlinePolicy) {
     module.decls.x86_64 = triple.starts_with("x86_64-");
-<<<<<<< HEAD
-||||||| 81cc71ec
-    module.decls.msvc_eh = triple.ends_with("-windows-msvc");
-=======
     module.decls.aarch64 = triple.starts_with("aarch64-") || triple.starts_with("arm64-");
-    module.decls.msvc_eh = triple.ends_with("-windows-msvc");
->>>>>>> upstream/main
     if level == OptLevel::O0 {
         inline::inline_always(module);
         return;
@@ -1703,21 +1676,6 @@ pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, a
             fastpath::run(module, level);
             record("fastpath", t0);
         }
-<<<<<<< HEAD
-        let t0 = timing.then(Instant::now);
-        pgo_split::run(module);
-        record("pgo_split", t0);
-        if options().verify_each {
-            forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("pgo hot/cold splitting: {e}"));
-||||||| 81cc71ec
-        if !module.decls.ptr_32 {
-            let t0 = timing.then(Instant::now);
-            pgo_split::run(module);
-            record("pgo_split", t0);
-            if options().verify_each {
-                forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("pgo hot/cold splitting: {e}"));
-            }
-=======
         // Hot/cold splitting adds cold helper prologues, call stubs, alignment
         // padding, and FDEs. When the root policy is not `-Copt-level=z`
         // (`policy.size_level() < 2`), `pgo_split::run` enforces per-function
@@ -1726,7 +1684,7 @@ pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, a
         // for the whole module (matching `effective_size_level`).
         let mut did_direct_merge = false;
         let mut pgo_did_split = false;
-        if policy.size_level() < 2 && !module.decls.ptr_32 {
+        if policy.size_level() < 2 {
             // Fold exact duplicates (summing PGO counts) before hot/cold
             // splitting so identical monomorphizations merge into one body
             // with combined profile counts instead of splitting asymmetrically.
@@ -1747,7 +1705,6 @@ pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, a
             if options().verify_each {
                 forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("pgo hot/cold splitting: {e}"));
             }
->>>>>>> upstream/main
         }
         let t0 = timing.then(Instant::now);
         merge_funcs::run_sized_inner(module, policy.size_level(), !did_direct_merge || pgo_did_split);
@@ -1763,23 +1720,13 @@ pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, a
         let t0 = timing.then(Instant::now);
         cold_args::run(module);
         record("cold_args", t0);
-<<<<<<< HEAD
-||||||| 81cc71ec
-        let t0 = timing.then(Instant::now);
-        sret_promote_and_clean(module, level);
-        record("sret_promote", t0);
-=======
-        let t0 = timing.then(Instant::now);
-        sret_promote_and_clean(module, level);
-        record("sret_promote", t0);
         // This pass uses the x86-64 System V integer register budget.
         // Limit the default policy to the Linux ABI validated here.
-        if module.decls.x86_64 && !module.decls.ptr_32 && triple.contains("-linux-") {
+        if module.decls.x86_64 && triple.contains("-linux-") {
             let t0 = timing.then(Instant::now);
             dead_args::run(module);
             record("dead_args", t0);
         }
->>>>>>> upstream/main
         if options().verify_each {
             forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("late module optimization: {e}"));
         }

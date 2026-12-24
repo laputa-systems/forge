@@ -759,7 +759,7 @@ fn combine_inner(f: &mut Function, decls: &ModuleDecls, run_vecload: bool) -> bo
         &mut has_non_entry_int_param,
         &mut has_float_bitcast,
     );
-    let distributed = !decls.ptr_32 && has_shift.get() && distribute_shared_shifts(f, &sc.uses);
+    let distributed = has_shift.get() && distribute_shared_shifts(f, &sc.uses);
     if distributed {
         changed = true;
     }
@@ -2805,7 +2805,7 @@ const MAX_MEMOP_INLINE: u128 = 64;
 /// On x86-64, constant-length `memcpy` of 16 bytes or more from a non-data
 /// source stays a `MemOp` so `memcpyopt`, inlining/SROA, and the x86-64
 /// backend's 16-byte SSE2 `movups` lowering handle it directly without
-/// scalarizing into GPR pairs. Other targets (such as AArch64 and wasm32)
+/// scalarizing into GPR pairs. Other targets (such as AArch64)
 /// expand `memcpy` to scalar chunks, and `memmove` always expands to scalar
 /// chunks so small loop-carried arrays stay promotable to registers and avoid
 /// store-to-load forwarding stalls.
@@ -2816,7 +2816,6 @@ fn expand_memop(c: &mut Cx, kind: MemOpKind, dst: Value, src: Value, len: u64) -
         return false;
     }
     if c.decls.x86_64
-        && !c.f.ptr_32
         && kind == MemOpKind::Copy
         && len >= 16
         && !matches!(decompose(c.f, src, 0).0, Base::Sym(Symbol::Data(_)))
@@ -3821,7 +3820,7 @@ fn simplify_binary(c: &mut Cx, inst: Inst, op: BinaryOp, [a, b]: [Value; 2]) -> 
             // and its own register, and CSE no longer sees the shared sum.
             // A sum only this addition reads is merged: there is nothing to
             // share, and its one access lowers the same either way.
-            let wide_ok = !c.f.ptr_32 && !c.single_use(a);
+            let wide_ok = !c.single_use(a);
             let keeps_wide = |k1: u128| {
                 wide_ok
                     && ty == Type::I64
@@ -8879,27 +8878,6 @@ block0(dst: i64, src: i64):
                 assert!(!mv_ir.contains("v128"), "len={len} on {label} must not emit v128 for memmove:\n{mv_ir}");
             }
         }
-
-        // On ptr_32 (e.g. wasm32 without baseline SIMD), neither `memcpy` nor `memmove`
-        // keeps `MemOp` or emits `v128`.
-        let p32_src = r#"
-func @copy32(i32, i32) export {
-block0(dst: i32, src: i32):
-  n = iconst.i32 32
-  memcpy dst, src, n
-  memmove dst, src, n
-  return
-}
-"#;
-        let mut p32_m = parse_module(p32_src).unwrap();
-        p32_m.decls.ptr_32 = true;
-        p32_m.bodies[0].as_mut().unwrap().ptr_32 = true;
-        let cx32 = PassCtx { decls: &p32_m.decls, level: crate::OptLevel::O2, attrs: None };
-        crate::run_passes(&["instcombine", "dce"], p32_m.bodies[0].as_mut().unwrap(), &cx32);
-        verify_module(&p32_m).unwrap();
-        let p32_ir = forge_ir::print::function_to_string(p32_m.bodies[0].as_ref().unwrap(), None);
-        assert!(!p32_ir.contains("memcpy") && !p32_ir.contains("memmove"), "ptr_32 should expand both:\n{p32_ir}");
-        assert!(!p32_ir.contains("v128"), "ptr_32 must not emit v128:\n{p32_ir}");
     }
 
     #[test]
@@ -10796,28 +10774,26 @@ block0(h: i32):
 
     /// Where `(x + k1) + k` still becomes `x + (k1 + k)`: `k1` fits a
     /// signed 32-bit displacement, `k` does not, nothing else reads `x + k1`
-    /// (a recurrence `x' = (x + W) + 8` keeps one addition per trip), or
-    /// pointers are 32 bits. Kept apart or merged, the sum wraps to the same
-    /// value.
+    /// (a recurrence `x' = (x + W) + 8` keeps one addition per trip). Kept
+    /// apart or merged, the sum wraps to the same value.
     #[test]
     fn add_const_wide_base_boundaries() {
         use forge_interp::check_refines;
 
-        for (head, k1, k, shared, kept) in [
-            ("", 0x8000_0000_i64, 8_i64, true, true),
-            ("", -0x8000_0001, -8, true, true),
-            ("", i64::MAX - 3, 8, true, true),
-            ("", i64::MIN, -1, true, true),
-            ("", 0x8000_0000, i64::from(i32::MIN), true, true),
-            ("", 0x8000_0000, 8, false, false),
-            ("", 0x7fff_ffff, 8, true, false),
-            ("", i64::from(i32::MIN), -1, true, false),
-            ("", 0x8000_0000, 0x8000_0000, true, false),
-            ("ptr32\n", 0x8000_0000, 8, true, false),
+        for (k1, k, shared, kept) in [
+            (0x8000_0000_i64, 8_i64, true, true),
+            (-0x8000_0001, -8, true, true),
+            (i64::MAX - 3, 8, true, true),
+            (i64::MIN, -1, true, true),
+            (0x8000_0000, i64::from(i32::MIN), true, true),
+            (0x8000_0000, 8, false, false),
+            (0x7fff_ffff, 8, true, false),
+            (i64::from(i32::MIN), -1, true, false),
+            (0x8000_0000, 0x8000_0000, true, false),
         ] {
             let ret = if shared { "r = bxor q, p\n  return r" } else { "return q" };
             let src = format!(
-                "{head}func @f(i64) -> i64 export {{\nblock0(o: i64):\n  w = iconst.i64 {k1}\n  p = iadd o, w\n  e = iconst.i64 {k}\n  q = iadd p, e\n  {ret}\n}}\n"
+                "func @f(i64) -> i64 export {{\nblock0(o: i64):\n  w = iconst.i64 {k1}\n  p = iadd o, w\n  e = iconst.i64 {k}\n  q = iadd p, e\n  {ret}\n}}\n"
             );
             let orig = parse_module(&src).unwrap();
             verify_module(&orig).unwrap();

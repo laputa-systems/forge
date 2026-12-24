@@ -1331,120 +1331,10 @@ fn aarch64_cfi(enc: u32, prologue_offset: u32) -> Option<Vec<u8>> {
 const DW_X86_RSP: u8 = 7;
 const DW_X86_RA: u8 = 16;
 
-<<<<<<< HEAD
-fn pad8(out: &mut Vec<u8>, start: usize) {
-    while (out.len() - start) % 8 != 0 {
-||||||| 81cc71ec
-/// The call frame instructions of an x86-64 function, from its compact
-/// unwind encoding (`forge-x86_64/src/emit.rs`: the frames have one shape,
-/// which Mach-O's RBP_FRAME mode describes):
-///
-/// ```text
-///   push rbp                 // 1 byte
-///   mov  rbp, rsp            // 3 bytes; CFA = rbp + 16 from here on
-///   push r_0 ... push r_n-1  // callee-saved: rbx (1 byte), r12..r15 (2 bytes)
-/// ```
-///
-/// `r_j` is saved at rbp - 8(j + 1). The encoding lists the registers last
-/// pushed first. Each prologue instruction gets its own row; the epilogue
-/// is not described (as in compact unwind).
-fn x86_64_cfi(enc: u32, prologue_offset: u32) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    match enc & 0x0f00_0000 {
-        // Frameless, nothing but the return address on the stack: the
-        // CIE's `CFA = rsp + 8` holds throughout.
-        0x0200_0000 if enc & 0x00ff_ffff == 0x0001_0000 => return Some(out),
-        0x0100_0000 => {}
-        _ => return None,
-    }
-    cfa_advance_loc(&mut out, prologue_offset);
-    // After `push rbp`.
-    out.push(DW_CFA_ADVANCE_LOC | 1);
-    out.push(DW_CFA_DEF_CFA_OFFSET);
-    uleb(&mut out, 16);
-    cfa_offset(&mut out, DW_X86_RBP, 16);
-    // After `mov rbp, rsp`.
-    out.push(DW_CFA_ADVANCE_LOC | 3);
-    out.push(DW_CFA_DEF_CFA_REGISTER);
-    uleb(&mut out, DW_X86_RBP as u64);
-    let n = (enc >> 16) & 0xff;
-    if n > 5 {
-        return None;
-    }
-    for j in 0..n {
-        let (reg, push_len) = match (enc >> (3 * (n - 1 - j))) & 7 {
-            1 => (3, 1),
-            2 => (12, 2),
-            3 => (13, 2),
-            4 => (14, 2),
-            5 => (15, 2),
-            _ => return None,
-        };
-        out.push(DW_CFA_ADVANCE_LOC | push_len);
-        cfa_offset(&mut out, reg, 16 + 8 * (j + 1));
-    }
-    Some(out)
-}
-
-fn pad8(out: &mut Vec<u8>, start: usize) {
-    while (out.len() - start) % 8 != 0 {
-=======
-/// The call frame instructions of an x86-64 function, from its compact
-/// unwind encoding (`forge-x86_64/src/emit.rs`: the frames have one shape,
-/// which Mach-O's RBP_FRAME mode describes):
-///
-/// ```text
-///   push rbp                 // 1 byte
-///   mov  rbp, rsp            // 3 bytes; CFA = rbp + 16 from here on
-///   push r_0 ... push r_n-1  // callee-saved: rbx (1 byte), r12..r15 (2 bytes)
-/// ```
-///
-/// `r_j` is saved at rbp - 8(j + 1). The encoding lists the registers last
-/// pushed first. Each prologue instruction gets its own row; the epilogue
-/// is not described (as in compact unwind).
-fn x86_64_cfi(enc: u32, prologue_offset: u32) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    match enc & 0x0f00_0000 {
-        // Frameless, nothing but the return address on the stack: the
-        // CIE's `CFA = rsp + 8` holds throughout.
-        0x0200_0000 if enc & 0x00ff_ffff == 0x0001_0000 => return Some(out),
-        0x0100_0000 => {}
-        _ => return None,
-    }
-    cfa_advance_loc(&mut out, prologue_offset);
-    // After `push rbp`.
-    out.push(DW_CFA_ADVANCE_LOC | 1);
-    out.push(DW_CFA_DEF_CFA_OFFSET);
-    uleb(&mut out, 16);
-    cfa_offset(&mut out, DW_X86_RBP, 16);
-    // After `mov rbp, rsp`.
-    out.push(DW_CFA_ADVANCE_LOC | 3);
-    out.push(DW_CFA_DEF_CFA_REGISTER);
-    uleb(&mut out, DW_X86_RBP as u64);
-    let n = (enc >> 16) & 0xff;
-    if n > 5 {
-        return None;
-    }
-    for j in 0..n {
-        let (reg, push_len) = match (enc >> (3 * (n - 1 - j))) & 7 {
-            1 => (3, 1),
-            2 => (12, 2),
-            3 => (13, 2),
-            4 => (14, 2),
-            5 => (15, 2),
-            _ => return None,
-        };
-        out.push(DW_CFA_ADVANCE_LOC | push_len);
-        cfa_offset(&mut out, reg, 16 + 8 * (j + 1));
-    }
-    Some(out)
-}
-
 /// Pads `out` with `DW_CFA_NOP` until its `.eh_frame` section offset is a
 /// multiple of `align`.
 fn pad_eh_frame(out: &mut Vec<u8>, align: usize) {
     while !out.len().is_multiple_of(align) {
->>>>>>> upstream/main
         out.push(DW_CFA_NOP);
     }
 }
@@ -1659,6 +1549,9 @@ mod tests {
     use forge_codegen::{Reloc, RelocKind as K, RelocTarget, UnwindInfo};
     use object::read::elf::{ElfFile64, SectionHeader as _};
     use object::{Object as _, ObjectSection as _, ObjectSymbol as _, RelocationFlags as RF};
+
+    const DW_X86_RBP: u8 = 6;
+    const DW_CFA_DEF_CFA_REGISTER: u8 = 0x0d;
 
     const IR: &str = r#"
 decl @ext(i64) -> i64 import
@@ -3708,8 +3601,8 @@ block0:
         for (triple_str, x86) in [("x86_64-unknown-linux-gnu", true), ("aarch64-unknown-linux-gnu", false)] {
             let triple = Triple::parse(triple_str).unwrap();
             let body = if x86 { vec![0x55, 0x48, 0x89, 0xe5, 0x5d, 0xc3] } else { code(&[0xD65F_03C0, 0xD65F_03C0]) };
-            let frameless = if x86 { UnwindInfo::CompactUnwind(0x0201_0000) } else { UnwindInfo::CompactUnwind(0x0200_0000) };
-            let framed = if x86 { UnwindInfo::CompactUnwind(0x0102_000A) } else { UnwindInfo::CompactUnwind(0x0400_0101) };
+            let frameless = if x86 { UnwindInfo::DwarfCfi(Vec::new()) } else { UnwindInfo::CompactUnwind(0x0200_0000) };
+            let framed = if x86 { UnwindInfo::DwarfCfi(vec![0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x41, 0x83, 3, 0x42, 0x8c, 4]) } else { UnwindInfo::CompactUnwind(0x0400_0101) };
 
             // 1. Check 0, 1, 2, and 3 frameless FDEs: covers zero-FDE CIE-only
             // sections and final FDEs starting at both 0 mod 8 and 4 mod 8.
@@ -3868,8 +3761,8 @@ block0:
         {
             let triple = Triple::parse(triple_str).unwrap();
             let ret_body = if x86 { vec![0xC3] } else { code(&[0xD65F_03C0]) };
-            let frameless = if x86 { UnwindInfo::CompactUnwind(0x0201_0000) } else { UnwindInfo::CompactUnwind(0x0200_0000) };
-            let framed = if x86 { UnwindInfo::CompactUnwind(0x0102_000A) } else { UnwindInfo::CompactUnwind(0x0400_0101) };
+            let frameless = if x86 { UnwindInfo::DwarfCfi(Vec::new()) } else { UnwindInfo::CompactUnwind(0x0200_0000) };
+            let framed = if x86 { UnwindInfo::DwarfCfi(vec![0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x41, 0x83, 3, 0x42, 0x8c, 4]) } else { UnwindInfo::CompactUnwind(0x0400_0101) };
             let lsda = vec![0xff, 0xff, 0x01, 0x04, 0x00, 0x01, 0x00, 0x00];
 
             // Object A: entry point `_start` + `rust_eh_personality` + LSDA function + frameless leaf.
