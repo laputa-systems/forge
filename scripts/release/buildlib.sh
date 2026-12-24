@@ -95,13 +95,27 @@ export SOURCE_DATE_EPOCH
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 remap="--remap-path-prefix=$ROOT=/forge --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$work=/work"
 
-plugin_flags=$remap
-case "$target" in *-linux-musl) plugin_flags="-C target-feature=-crt-static $remap" ;; esac
-RUSTFLAGS=$plugin_flags cargo build --locked --release -p rustc_codegen_forge --target-dir "$work/plugin"
-RUSTFLAGS=$remap cargo build --locked --release -p forge-tool --target-dir "$work/cli"
+# The plugin and forge are built with the same flags and one set of dependency features,
+# so they share every library they have in common. On musl those flags turn crt-static
+# off, as a shared library needs, and only the forge executable itself turns it back on.
+static=
 case "$target" in
     *-linux-musl)
-        if readelf -l "$work/cli/release/forge" | grep -q INTERP; then
+        remap="-C target-feature=-crt-static $remap"
+        static="-C target-feature=+crt-static"
+        ;;
+esac
+RUSTFLAGS=$remap
+CARGO_UNSTABLE_FEATURE_UNIFICATION=true
+CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
+export RUSTFLAGS CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION
+cargo build --locked --release -p rustc_codegen_forge --target-dir "$work/build"
+# shellcheck disable=SC2086 # two words, or none
+cargo rustc --locked --release -p forge-tool --bin forge --target-dir "$work/build" -- $static
+unset RUSTFLAGS CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION
+case "$target" in
+    *-linux-musl)
+        if readelf -l "$work/build/release/forge" | grep -q INTERP; then
             echo "buildlib.sh: forge is not a static executable" >&2
             exit 1
         fi
@@ -113,8 +127,8 @@ version=$version.$(printf '%s' "$toolchain" | sed 's/^nightly-\([0-9]*\)-\([0-9]
 name=forge-$version-$target
 stage=$work/stage/$name
 mkdir -p "$stage/bin" "$stage/lib"
-cp "$work/cli/release/forge" "$stage/bin/forge"
-cp "$work/plugin/release/$plugin" "$stage/lib/$plugin"
+cp "$work/build/release/forge" "$stage/bin/forge"
+cp "$work/build/release/$plugin" "$stage/lib/$plugin"
 cp LICENSE-APACHE LICENSE-MIT "$stage/"
 {
     printf '# Forge %s (%s)\n\n' "$version" "$target"
@@ -150,14 +164,15 @@ RUST
 )
 
 # A reproducible archive: sorted entries owned by 0:0, stamped with the commit
-# time, compressed at one fixed xz preset.
+# time, compressed at one fixed xz preset in blocks of a fixed size, which give the same
+# bytes for any number of threads above one.
 find "$stage" -type d -exec chmod 755 {} +
 find "$stage" -type f -exec chmod 644 {} +
 chmod 755 "$stage/bin/forge" "$stage/lib/$plugin"
 (cd "$work/stage" && "$tar" --sort=name --format=posix \
     --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
     --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-    -cf - "$name") | xz -9e -T1 >"$out/$name.tar.xz"
+    -cf - "$name") | xz -9e -T4 --block-size=16MiB >"$out/$name.tar.xz"
 
 files=$(cd "$stage" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | while read -r f; do
     printf '    "%s": "%s",\n' "$f" "$(sha256 "$stage/$f")"

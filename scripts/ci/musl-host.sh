@@ -12,13 +12,11 @@
 # shared library built with crt-static off. `forge` is a static executable.
 #
 # Environment:
-#   PLUGIN_DIR  cargo target directory for the plugin (default target-musl-plugin)
-#   CLI_DIR     cargo target directory for forge (default target-musl-cli)
+#   BUILD_DIR  cargo target directory (default target-musl)
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-PLUGIN_DIR=${PLUGIN_DIR:-$ROOT/target-musl-plugin}
-CLI_DIR=${CLI_DIR:-$ROOT/target-musl-cli}
+BUILD_DIR=${BUILD_DIR:-$ROOT/target-musl}
 
 if command -v apk >/dev/null 2>&1; then
     apk add --no-cache binutils curl gcc git musl-dev
@@ -40,15 +38,20 @@ case "$host" in
 esac
 toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
 
-RUSTFLAGS="-C target-feature=-crt-static" \
-    cargo build --locked --release -p rustc_codegen_forge --target-dir "$PLUGIN_DIR"
-cargo build --locked --release -p forge-tool --target-dir "$CLI_DIR"
-if readelf -l "$CLI_DIR/release/forge" | grep -q INTERP; then
+# One build for both, as in scripts/release/buildlib.sh: the same flags and dependency
+# features, and only the forge executable itself links the C runtime statically.
+(
+    export RUSTFLAGS="-C target-feature=-crt-static"
+    export CARGO_UNSTABLE_FEATURE_UNIFICATION=true CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
+    cargo build --locked --release -p rustc_codegen_forge --target-dir "$BUILD_DIR"
+    cargo rustc --locked --release -p forge-tool --bin forge --target-dir "$BUILD_DIR" -- -C target-feature=+crt-static
+)
+if readelf -l "$BUILD_DIR/release/forge" | grep -q INTERP; then
     echo "musl-host.sh: forge is not a static executable" >&2
     exit 1
 fi
 
-"$CLI_DIR/release/forge" setup --backend "$PLUGIN_DIR/release/librustc_codegen_forge.so"
+"$BUILD_DIR/release/forge" setup --backend "$BUILD_DIR/release/librustc_codegen_forge.so"
 forge doctor
 forge doctor | grep -q "$host: native Linux host"
 
