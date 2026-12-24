@@ -1,6 +1,6 @@
 //! The constants that the code of a module reads
-//! ([`CompiledFunction::constants`]), shared by the ELF, Mach-O and AMD64
-//! COFF writers. They go to read-only data, as with LLVM: a function's
+//! ([`CompiledFunction::constants`]), for the x86-64 ELF writer.
+//! They go to read-only data, as with LLVM: a function's
 //! symbol, unwind range and section hold instructions only, which is what
 //! disassemblers and post-link optimizers (BOLT) expect.
 
@@ -61,10 +61,8 @@ mod tests {
     use crate::{ObjectOptions, write_object, write_object_to};
     use forge_codegen::{CompiledFunction, Constant, Triple};
     use forge_ir::{FuncId, ModuleDecls};
-    use object::read::coff::CoffFile;
     use object::read::elf::{ElfFile64, SectionHeader as _};
-    use object::read::macho::MachOFile64;
-    use object::{Endianness, Object, ObjectComdat, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, elf, macho, pe};
+    use object::{Endianness, Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, elf};
 
     const F64: [u8; 8] = 0.4f64.to_le_bytes();
     const F32: [u8; 4] = 1.5f32.to_le_bytes();
@@ -164,11 +162,6 @@ mod tests {
         r.addend() + 4
     }
 
-    /// Mach-O and COFF: the addend is in the displacement.
-    fn field(bytes: &[u8]) -> i64 {
-        i32::from_le_bytes(bytes[..4].try_into().unwrap()).into()
-    }
-
     #[test]
     fn elf_constants_are_mergeable_and_outside_the_functions() {
         let m = sample();
@@ -194,73 +187,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn macho_constants_are_literals_outside_the_functions() {
-        let m = sample();
-        let bytes = write("x86_64-apple-darwin", &m, &options());
-        let obj = MachOFile64::<Endianness>::parse(&*bytes).unwrap();
-        check(&obj, "_", &m.1, &m.0, |r, f| {
-            let RelocationFlags::MachO { r_type, r_pcrel, r_length } = r.flags() else { panic!() };
-            assert_eq!((r_type, r_pcrel, r_length), (macho::X86_64_RELOC_SIGNED, true, 2));
-            field(f)
-        });
-        for (name, ty, size) in
-            [("__literal4", macho::S_4BYTE_LITERALS, 4), ("__literal8", macho::S_8BYTE_LITERALS, 8), ("__literal16", macho::S_16BYTE_LITERALS, 16)]
-        {
-            let sec = obj.section_by_name(name).unwrap();
-            assert_eq!(sec.segment_name(), Ok(Some("__TEXT")));
-            assert_eq!(sec.flags(), object::SectionFlags::MachO { flags: ty });
-            assert_eq!((sec.size(), sec.align()), (size, size));
-        }
-        let mut aligns: Vec<_> = obj.sections().filter(|s| s.name() == Ok("__const")).map(|s| (s.align(), s.size())).collect();
-        aligns.sort_unstable();
-        assert_eq!(aligns, [(2, 12), (8, 40), (32, 32), (64, 64)]);
-        // Linker-private symbols: none reaches the linked symbol table.
-        assert_eq!(obj.symbols().filter(|s| s.name().is_ok_and(|n| n.starts_with("lCPI")) && s.is_local()).count(), 7);
-    }
-
-    #[test]
-    fn coff_constants_are_comdats_outside_the_functions() {
-        let m = sample();
-        let rel32 = |r: &object::Relocation, f: &[u8]| {
-            assert_eq!(r.flags(), RelocationFlags::Coff { typ: pe::IMAGE_REL_AMD64_REL32 });
-            field(f)
-        };
-        for msvc in [true, false] {
-            let triple = if msvc { "x86_64-pc-windows-msvc" } else { "x86_64-pc-windows-gnu" };
-            let bytes = write(triple, &m, &options());
-            let obj = CoffFile::<&[u8]>::parse(&*bytes).unwrap();
-            check(&obj, "", &m.1, &m.0, rel32);
-            let comdats: Vec<_> = obj.comdats().filter(|c| c.sections().any(|s| obj.section_by_index(s).unwrap().name() == Ok(".rdata"))).collect();
-            assert_eq!(comdats.len(), 7, "{triple}");
-            let hex = |bytes: &[u8]| bytes.iter().rev().map(|b| format!("{b:02x}")).collect::<String>();
-            let shared = [
-                "__real@3fc00000".to_string(),
-                "__real@3fd999999999999a".to_string(),
-                format!("__xmm@{}", hex(&pattern(16))),
-                format!("__ymm@{}", hex(&pattern(32))),
-                format!("__zmm@{}", hex(&pattern(64))),
-            ];
-            for name in shared {
-                let found = comdats.iter().find(|c| c.name() == Ok(&name));
-                assert_eq!(found.is_some(), msvc, "{triple}: {name}");
-                if let Some(c) = found {
-                    assert_eq!(c.kind(), object::ComdatKind::Any);
-                    assert!(obj.symbol_by_index(c.symbol()).unwrap().is_global());
-                }
-            }
-            let private = comdats.iter().filter(|c| c.kind() == object::ComdatKind::NoDuplicates);
-            assert!(private.clone().all(|c| obj.symbol_by_index(c.symbol()).unwrap().is_local()));
-            assert_eq!(private.count(), if msvc { 2 } else { 7 });
-
-            // One section for all of them without function sections.
-            let bytes = write(triple, &m, &ObjectOptions { function_sections: false, ..options() });
-            let obj = CoffFile::<&[u8]>::parse(&*bytes).unwrap();
-            check(&obj, "", &m.1, &m.0, rel32);
-            assert_eq!(obj.sections().filter(|s| s.name() == Ok(".rdata")).count(), 1, "{triple}");
-        }
-    }
-
     /// Functions whose code differs only by a constant have the same bytes:
     /// the constant keeps them apart. Those that read equal ones fold.
     #[test]
@@ -269,12 +195,10 @@ mod tests {
         let m = module(&[("a", reads(1.0, 0)), ("b", reads(2.0, 0)), ("same", reads(1.0, 0)), ("moved", reads(1.0, 4)), ("none", func(Vec::new()))]);
         let (canon, _) = crate::fold::fold_identical(&m.0, &m.1, true);
         assert_eq!(canon, [0, 1, 0, 3, 4]);
-        for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"] {
-            let bytes = write(triple, &m, &options());
-            let obj = object::File::parse(&*bytes).unwrap();
-            let refs: usize = obj.sections().filter(|s| s.kind() == object::SectionKind::Text).map(|s| s.relocations().count()).sum();
-            assert_eq!(refs, 3, "{triple}: one reference per body");
-        }
+        let bytes = write("x86_64-unknown-linux-gnu", &m, &options());
+        let obj = object::File::parse(&*bytes).unwrap();
+        let refs: usize = obj.sections().filter(|s| s.kind() == object::SectionKind::Text).map(|s| s.relocations().count()).sum();
+        assert_eq!(refs, 3, "one reference per body");
     }
 
     #[test]

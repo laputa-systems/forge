@@ -311,7 +311,7 @@ pub enum TargetArch {
 
 /// Direct target features implied by `feature` on the given architecture.
 /// `arch` is `Some(TargetArch::X86_64)` on x86-64, `Some(TargetArch::AArch64)`
-/// on aarch64, or `None` on wasm32/architecture-agnostic checks (only
+/// on aarch64, or `None` on architecture-agnostic checks (only
 /// unambiguous arch-specific features imply).
 fn direct_implied_target_features(feature: &str, arch: Option<TargetArch>) -> &'static [&'static str] {
     match feature {
@@ -584,7 +584,7 @@ impl DebugLevel {
 }
 
 /// Source-level debug information of a module: what the object writer
-/// turns into DWARF line tables, variable DIEs, or CodeView symbols.
+/// turns into DWARF line tables and variable DIEs.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct DebugInfo {
     pub producer: String,
@@ -651,8 +651,7 @@ pub struct DebugFunc {
     pub line: u32,
 }
 
-/// Source-level type category for debug variable emission across DWARF and
-/// CodeView.
+/// Source-level type category for debug variable emission in DWARF.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum DebugTypeKind {
@@ -809,15 +808,6 @@ pub struct ModuleDecls {
     /// Enables x86-64-specific cost decisions in the optimizer.
     #[serde(skip)]
     pub x86_64: bool,
-<<<<<<< HEAD
-||||||| 81cc71ec
-    /// Unwinding goes through MSVC C++ EH funclets (`*-windows-msvc`): the
-    /// backend runs handler and cleanup code as separate funclets
-    /// (`forge_codegen::wineh`), and the optimizer keeps to the shapes they
-    /// can express.
-    #[serde(skip)]
-    pub msvc_eh: bool,
-=======
     /// Marks an AArch64 target (used for arch-specific target-feature
     /// implications such as `aes -> neon` and `sm4 -> neon`).
     #[serde(skip)]
@@ -826,13 +816,6 @@ pub struct ModuleDecls {
     /// DotProd). Set from the target by the driver, off otherwise.
     #[serde(skip)]
     pub dot_product: bool,
-    /// Unwinding goes through MSVC C++ EH funclets (`*-windows-msvc`): the
-    /// backend runs handler and cleanup code as separate funclets
-    /// (`forge_codegen::wineh`), and the optimizer keeps to the shapes they
-    /// can express.
-    #[serde(skip)]
-    pub msvc_eh: bool,
->>>>>>> upstream/main
     /// Source-level debug information (`-Cdebuginfo`); `None` without it.
     pub debug: Option<Box<DebugInfo>>,
     #[serde(skip)]
@@ -845,37 +828,9 @@ pub struct ModuleDecls {
 pub const HOME_SHARED: u32 = u32::MAX - 1;
 
 impl ModuleDecls {
-<<<<<<< HEAD
-||||||| 81cc71ec
-    #[inline]
-    pub fn ptr_ty(&self) -> Type {
-        if self.ptr_32 { Type::I32 } else { Type::I64 }
-    }
-
-    /// wasm32: the module may use SIMD128 beyond what its source asked for
-    /// (the vectorizers run). True when `simd128` is an enabled target
-    /// feature ([`WasmFeatures::SIMD128`] of
-    /// [`wasm_features`](Self::wasm_features)), so it agrees with
-    /// `cfg(target_feature = "simd128")`.
-    #[inline]
-    pub fn wasm_simd(&self) -> bool {
-        self.wasm_features.contains(WasmFeatures::SIMD128)
-    }
-
-    #[inline]
-    pub fn ptr_bytes(&self) -> u32 {
-        if self.ptr_32 { 4 } else { 8 }
-    }
-
-=======
-    #[inline]
-    pub fn ptr_ty(&self) -> Type {
-        if self.ptr_32 { Type::I32 } else { Type::I64 }
-    }
-
     /// Target architecture for target-feature implication checks.
     /// Returns `Some(TargetArch::X86_64)` on x86-64, `Some(TargetArch::AArch64)`
-    /// on aarch64, and `None` on wasm32 or unknown targets.
+    /// on aarch64, and `None` on unknown targets.
     #[inline]
     pub fn target_arch(&self) -> Option<TargetArch> {
         if self.x86_64 {
@@ -887,22 +842,6 @@ impl ModuleDecls {
         }
     }
 
-    /// wasm32: the module may use SIMD128 beyond what its source asked for
-    /// (the vectorizers run). True when `simd128` is an enabled target
-    /// feature ([`WasmFeatures::SIMD128`] of
-    /// [`wasm_features`](Self::wasm_features)), so it agrees with
-    /// `cfg(target_feature = "simd128")`.
-    #[inline]
-    pub fn wasm_simd(&self) -> bool {
-        self.wasm_features.contains(WasmFeatures::SIMD128)
-    }
-
-    #[inline]
-    pub fn ptr_bytes(&self) -> u32 {
-        if self.ptr_32 { 4 } else { 8 }
-    }
-
->>>>>>> upstream/main
     /// In a merged module: the module that defined `caller` only had a
     /// declaration of `callee`, whose body another module brought. Nothing
     /// could inline that call before the merge.
@@ -1178,7 +1117,7 @@ fn indirect_mismatched_calls(
     body: &mut Function,
     mut target_and_sig: impl FnMut(FuncId) -> Option<(FuncId, Signature)>,
 ) {
-    let ptr_ty = body.ptr_ty();
+    let ptr_ty = Type::I64;
     for bi in 0..body.layout.len() {
         let b = body.layout[bi];
         let mut k = 0;
@@ -1320,24 +1259,8 @@ pub fn try_merge_modules(mods: Vec<Module>) -> Result<Module, String> {
     // Conservative AND: only allow commuting NaN payloads when every input
     // module opts in, so a strict module cannot lose NaN operand ordering.
     out.decls.commute_float_nans = !mods.is_empty() && mods.iter().all(|m| m.decls.commute_float_nans);
-<<<<<<< HEAD
-||||||| 81cc71ec
-    if mods.iter().any(|m| {
-        m.decls.ptr_32 != out.decls.ptr_32
-            || m.bodies.iter().flatten().any(|body| body.ptr_32 != out.decls.ptr_32)
-    }) {
-        return Err("cannot merge Forge modules with different pointer widths".into());
-    }
-=======
     // The same for the order of zeros in `fmin` and `fmax`.
     out.decls.unordered_float_zeros = !mods.is_empty() && mods.iter().all(|m| m.decls.unordered_float_zeros);
-    if mods.iter().any(|m| {
-        m.decls.ptr_32 != out.decls.ptr_32
-            || m.bodies.iter().flatten().any(|body| body.ptr_32 != out.decls.ptr_32)
-    }) {
-        return Err("cannot merge Forge modules with different pointer widths".into());
-    }
->>>>>>> upstream/main
     let mut files: FxHashMap<String, u32> = FxHashMap::default();
     let mut home: Vec<u32> = Vec::new();
     let mut func_suffix = FxHashMap::default();
@@ -1459,21 +1382,6 @@ pub fn try_merge_modules(mods: Vec<Module>) -> Result<Module, String> {
                         ed.cold |= d.cold;
                         ed.drop_glue |= d.drop_glue;
                         ed.align = ed.align.max(d.align);
-<<<<<<< HEAD
-                        if !ed.linkage.is_definition() && ed.target_features.is_none() {
-                            ed.target_features = d.target_features;
-||||||| 81cc71ec
-                        if !ed.linkage.is_definition() {
-                            if ed.target_features.is_none() {
-                                ed.target_features = d.target_features;
-                            }
-                            if let Some(import) = d.wasm_import {
-                                if ed.wasm_import.as_ref().is_some_and(|old| *old != import) {
-                                    return Err(format!("conflicting Wasm host imports for `{}`", ed.name));
-                                }
-                                ed.wasm_import = Some(import);
-                            }
-=======
                         if !ed.linkage.is_definition() {
                             if ed.target_features.is_none() {
                                 ed.target_features = d.target_features;
@@ -1481,13 +1389,6 @@ pub fn try_merge_modules(mods: Vec<Module>) -> Result<Module, String> {
                             } else if d.target_features.is_some() {
                                 ed.explicit_target_features |= d.explicit_target_features;
                             }
-                            if let Some(import) = d.wasm_import {
-                                if ed.wasm_import.as_ref().is_some_and(|old| *old != import) {
-                                    return Err(format!("conflicting Wasm host imports for `{}`", ed.name));
-                                }
-                                ed.wasm_import = Some(import);
-                            }
->>>>>>> upstream/main
                         }
                         e
                     } else if d.linkage.supersedes(el) {
