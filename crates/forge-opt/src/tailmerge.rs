@@ -2139,11 +2139,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
-    fn store_canonicalization_folds_the_address_add() {
-||||||| 81cc71ec
-    fn ptr32_store_canonicalization_folds_the_wrapping_address_add() {
-=======
     fn tailmerge_keeps_distinct_immediate_packed_field_shifts() {
         let src = r#"
 func @f(i64, i64, i64) -> i64 export {
@@ -2210,8 +2205,7 @@ block2:
     }
 
     #[test]
-    fn ptr32_store_canonicalization_folds_the_wrapping_address_add() {
->>>>>>> upstream/main
+    fn store_canonicalization_folds_the_address_add() {
         let m = parse_module(r#"
 func @f(i64, i32) export {
 block0(p: i64, x: i32):

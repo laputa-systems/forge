@@ -431,6 +431,8 @@ pub enum VecShape {
 impl VecShape {
     /// Shuffle two low i32 lanes with a zero vector to produce two i64 lanes.
     pub const WIDEN_LOW_U32: [u8; 16] = [0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 16, 17, 18, 19];
+    /// Shuffle two high i32 lanes with a zero vector to produce two i64 lanes.
+    pub const WIDEN_HIGH_U32: [u8; 16] = [8, 9, 10, 11, 16, 17, 18, 19, 12, 13, 14, 15, 16, 17, 18, 19];
 
     /// All 128-bit vector shapes.
     pub const ALL: &'static [VecShape] =

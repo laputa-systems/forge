@@ -274,7 +274,7 @@ mod tests {
     }
 
     use crate::{ObjectOptions, Triple, write_object};
-    use forge_codegen::{Arch, BinaryFormat, Reloc};
+    use forge_codegen::{Arch, Reloc};
     use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
     use std::collections::BTreeSet;
 
@@ -472,24 +472,16 @@ mod tests {
         forge_ir::parse::parse_module(&ir).unwrap()
     }
 
-    const TARGETS: [&str; 6] = [
+    const TARGETS: [&str; 3] = [
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",
-        "x86_64-apple-darwin",
         "aarch64-apple-darwin",
-        "x86_64-pc-windows-msvc",
-        "aarch64-pc-windows-msvc",
     ];
 
     #[track_caller]
     fn check(m: &Module, code: &[Code], address: Option<&str>, expected: &[&str]) {
         for target in TARGETS {
             let triple = Triple::parse(target).unwrap();
-            // No folding there.
-            if triple.format == BinaryFormat::Coff && triple.arch == Arch::Aarch64 {
-                fragments(&object(m, &triple, code, address), target);
-                continue;
-            }
             let found = fragments(&object(m, &triple, code, address), target);
             assert_eq!(found.iter().collect::<Vec<_>>(), expected, "{target}");
         }

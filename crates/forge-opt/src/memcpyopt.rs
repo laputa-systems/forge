@@ -123,7 +123,7 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
                         let sl = loc(f, s, 0, len);
                         if dl.base != Base::Unknown
                             && sl.base != Base::Unknown
-                            && !(dl.base == sl.base && dl.overlaps(&sl, f.ptr_32))
+                            && !(dl.base == sl.base && dl.overlaps(&sl))
                             && !may_forward
                         {
                             if copy_dsts.len() < 16 {
@@ -1951,7 +1951,7 @@ fn merge_into_return_slot(f: &mut Function, cx: &PassCtx, untouched: bool) -> bo
     // Two candidates could be live at once; a later run takes the next one.
     let Some(ss) = (0..cands.len()).find(|&c| free(c)).map(|c| cands[c]) else { return false };
 
-    let ptr_ty = f.ptr_ty();
+    let ptr_ty = Type::I64;
     let in_slot = |f: &Function, v: Value| alias.private_slot_of(f, v) == Ok(Some(ss));
     for b in f.layout.clone() {
         let old = std::mem::take(&mut f.blocks[b.index()].insts);

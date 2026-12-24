@@ -652,72 +652,12 @@ impl FunctionCache {
         common.update(FORMAT);
         common.update(path.file_name()?.as_encoded_bytes());
         common.update(&hash_value(&context()));
-<<<<<<< HEAD
-        let mut common_buf = Vec::with_capacity(64 + d.home.len() * 4 + d.funcs.len() * 64);
-        {
-            let mut w = crate::wire::Writer::new(&mut common_buf);
-            let flags = (d.unwind as u8)
-                | ((d.unreachable_traps as u8) << 1)
-                | ((d.no_trap_after_noreturn as u8) << 2)
-                | ((d.personality.is_some() as u8) << 3)
-                | ((d.commute_float_nans as u8) << 4);
-            w.u8(flags);
-            // A second flags byte. Bit 0: x86-64-specific cost
-            // decisions (`tagsplit` in the early pipeline, the vectorizers
-            // in the late one, both cached per function).
-            w.u8(d.x86_64 as u8);
-            if let Some(p) = d.personality {
-                w.varu32(p.0);
-            }
-            w.u32_slice(&d.home);
-            w.len(d.funcs.len());
-            for f in &d.funcs {
-                crate::wire::write_func_decl(&mut w, f);
-                w.varu32(f.nocapture);
-            }
-        }
-        common.update(blake3::hash(&common_buf).as_bytes());
-||||||| 81cc71ec
-        let mut common_buf = Vec::with_capacity(64 + d.home.len() * 4 + d.funcs.len() * 64);
-        {
-            let mut w = crate::wire::Writer::new(&mut common_buf);
-            let flags = (d.unwind as u8)
-                | ((d.unreachable_traps as u8) << 1)
-                | ((d.no_trap_after_noreturn as u8) << 2)
-                | ((d.personality.is_some() as u8) << 3)
-                | ((d.ptr_32 as u8) << 4)
-                | ((d.wasm_simd() as u8) << 5)
-                | ((d.commute_float_nans as u8) << 6)
-                | ((d.msvc_eh as u8) << 7);
-            w.u8(flags);
-            // The flags byte above is full. Bit 0: x86-64-specific cost
-            // decisions (`tagsplit` in the early pipeline, the vectorizers
-            // in the late one, both cached per function).
-            w.u8(d.x86_64 as u8);
-            if let Some(p) = d.personality {
-                w.varu32(p.0);
-            }
-            // Every wasm feature (`simd128` is also bit 5 of the flags): a
-            // body optimized for one set is not another set's.
-            w.u8(d.wasm_features.bits());
-            w.u32_slice(&d.home);
-            w.len(d.funcs.len());
-            for f in &d.funcs {
-                crate::wire::write_func_decl(&mut w, f);
-                w.varu32(f.nocapture);
-            }
-        }
-        common.update(blake3::hash(&common_buf).as_bytes());
-=======
         let flags = (d.unwind as u8)
             | ((d.unreachable_traps as u8) << 1)
             | ((d.no_trap_after_noreturn as u8) << 2)
             | ((d.personality.is_some() as u8) << 3)
-            | ((d.ptr_32 as u8) << 4)
-            | ((d.wasm_simd() as u8) << 5)
-            | ((d.commute_float_nans as u8) << 6)
-            | ((d.msvc_eh as u8) << 7);
-        // The flags byte above is full. Bit 0: x86-64-specific cost
+            | ((d.commute_float_nans as u8) << 4);
+        // A second flags byte. Bit 0: x86-64-specific cost
         // decisions (`tagsplit` in the early pipeline, the vectorizers in
         // the late one, both cached per function). Bit 1: aarch64 target
         // (arch-dependent target-feature implications). Bit 2: whole-program
@@ -730,11 +670,8 @@ impl FunctionCache {
             | ((d.unordered_float_zeros as u8) << 3)
             | ((!d.home.is_empty() as u8) << 4)
             | ((d.dot_product as u8) << 5);
-        // Every wasm feature (`simd128` is also bit 5 of the flags): a body
-        // optimized for one set is not another set's.
-        common.update(&[flags, flags2, d.wasm_features.bits()]);
+        common.update(&[flags, flags2]);
         let funcs = (0..d.funcs.len()).map(|_| OnceLock::new()).collect();
->>>>>>> upstream/main
         let data = (0..d.datas.len()).map(|_| OnceLock::new()).collect();
         let previous = match prefetched.0.take() {
             Some(h) => h.join().ok().flatten().unwrap_or_default(),
@@ -944,22 +881,10 @@ impl FunctionCache {
     /// Restore a generic bincode-serialized cache payload (e.g. `CompiledFunction`).
     /// For [`Function`] bodies, use [`Self::restore_function`] or
     /// [`Self::restore_with_function`] so fields skipped by `Function`'s legacy
-<<<<<<< HEAD
     /// serde layout (`stack_protector`, `opt_size`) are preserved.
-    pub fn restore<T: serde::de::DeserializeOwned>(&self, id: FuncId, key: Digest) -> Option<T> {
-        let saved = self.previous.get(&id)?;
-        if saved.key != key {
-||||||| 81cc71ec
-    /// serde layout (`ptr_32`, `stack_protector`, `opt_size`) are preserved.
-    pub fn restore<T: serde::de::DeserializeOwned>(&self, id: FuncId, key: Digest) -> Option<T> {
-        let saved = self.previous.get(&id)?;
-        if saved.key != key {
-=======
-    /// serde layout (`ptr_32`, `stack_protector`, `opt_size`) are preserved.
     pub fn restore<T: serde::de::DeserializeOwned + SymbolRefs>(&self, key: &BodyKey) -> Option<T> {
         let Some(saved) = self.saved(key) else {
             self.note_miss();
->>>>>>> upstream/main
             return None;
         };
         let mut slice = saved;
@@ -1448,99 +1373,9 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn function_cache_preserves_metadata() {
-        let dir = std::env::temp_dir().join(format!("forge-body-cache-metadata-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("metadata");
         let path = dir.join("unit.bodies");
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("early"));
-||||||| 81cc71ec
-    fn function_cache_key_covers_wasm_features() {
-        use crate::WasmFeatures;
-        let dir = std::env::temp_dir().join(format!("forge-body-cache-wasm-features-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("wasm32.bodies");
-        let _ = std::fs::remove_file(&path);
-
-        let mut m = Module::new();
-        m.decls.whole_program = true;
-        m.decls.ptr_32 = true;
-        for i in 0..512 {
-            let name = format!("f{i}");
-            let id = m.declare_func(&name, Signature::default(), Linkage::Local);
-            m.define_func(id, Function::new_with_ptr(name, Signature::default(), true));
-        }
-        let id = FuncId::new(0);
-        m.bodies[0].as_mut().unwrap().insts.resize(32, InstData::Trap { code: crate::TrapCode(1) });
-        let key = |m: &Module| {
-            with_body_cache(Some(path.clone()), || {
-                FunctionCache::open(m, "bodies", || 3u8).unwrap().key(m.body(id).unwrap(), &m.decls).unwrap()
-            })
-        };
-
-        let base = key(&m);
-        assert_eq!(base, key(&m));
-        let mut seen = vec![base];
-        for (feature, name, _) in WasmFeatures::ALL {
-            let mut with = m.clone();
-            with.decls.wasm_features.insert(feature);
-            let k = key(&with);
-            assert!(!seen.contains(&k), "{name} must change the body key");
-            seen.push(k);
-        }
-
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn function_cache_preserves_ptr_32_and_metadata() {
-        let dir = std::env::temp_dir().join(format!("forge-body-cache-ptr32-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("wasm32.bodies");
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("early"));
-=======
-    fn function_cache_key_covers_wasm_features() {
-        use crate::WasmFeatures;
-        let dir = scratch("wasm-features");
-        let path = dir.join("wasm32.bodies");
-
-        let mut m = Module::new();
-        m.decls.whole_program = true;
-        m.decls.ptr_32 = true;
-        for i in 0..512 {
-            let name = format!("f{i}");
-            let id = m.declare_func(&name, Signature::default(), Linkage::Local);
-            m.define_func(id, Function::new_with_ptr(name, Signature::default(), true));
-        }
-        let id = FuncId::new(0);
-        m.bodies[0].as_mut().unwrap().insts.resize(32, InstData::Trap { code: crate::TrapCode(1) });
-        let key = |m: &Module| {
-            with_body_cache(Some(path.clone()), || {
-                FunctionCache::open(m, "bodies", || 3u8).unwrap().key(id, m.body(id).unwrap(), &m.decls).unwrap().digest()
-            })
-        };
-
-        let base = key(&m);
-        assert_eq!(base, key(&m));
-        let mut seen = vec![base];
-        for (feature, name, _) in WasmFeatures::ALL {
-            let mut with = m.clone();
-            with.decls.wasm_features.insert(feature);
-            let k = key(&with);
-            assert!(!seen.contains(&k), "{name} must change the body key");
-            seen.push(k);
-        }
-
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn function_cache_preserves_ptr_32_and_metadata() {
-        let dir = scratch("ptr32");
-        let path = dir.join("wasm32.bodies");
->>>>>>> upstream/main
 
         let mut m = Module::new();
         m.decls.whole_program = true;
@@ -1574,16 +1409,8 @@ mod tests {
 
         with_body_cache(Some(path.clone()), || {
             let bodies = FunctionCache::open(&m, "bodies", || 3u8).unwrap();
-<<<<<<< HEAD
-            let restored = bodies.restore_function(id, key_bodies).unwrap();
-||||||| 81cc71ec
-            let restored = bodies.restore_function(id, key_bodies).unwrap();
-            assert!(restored.ptr_32, "ptr_32 must survive FunctionCache round-trip");
-=======
             let key_bodies = bodies.key(id, m.body(id).unwrap(), &m.decls).unwrap();
             let restored = bodies.restore_function(&key_bodies).unwrap();
-            assert!(restored.ptr_32, "ptr_32 must survive FunctionCache round-trip");
->>>>>>> upstream/main
             assert_eq!(restored.stack_protector, crate::StackProtector::Strong);
             assert_eq!(restored.opt_size, crate::OptSize::Size);
             assert_eq!(restored.opt_cap, 2);
@@ -1642,13 +1469,7 @@ mod tests {
         // on the same body: each must give the body another key, or the body
         // recorded above is restored for a module it was not optimized for.
         type Flip = (&'static str, fn(&mut Module));
-<<<<<<< HEAD
-        let flips: [Flip; 6] = [
-||||||| 81cc71ec
-        let flips: [Flip; 9] = [
-=======
-        let flips: [Flip; 13] = [
->>>>>>> upstream/main
+        let flips: [Flip; 10] = [
             ("unwind", |m| m.decls.unwind = true),
             ("unreachable_traps", |m| m.decls.unreachable_traps = true),
             ("no_trap_after_noreturn", |m| m.decls.no_trap_after_noreturn = true),
@@ -1871,15 +1692,15 @@ mod tests {
         }
 
         // Different module-level arch / feature flags must also isolate keys.
-        let mut with_wasm_simd = m.clone();
-        with_wasm_simd.decls.wasm_features.insert(crate::WasmFeatures::SIMD128);
-        let (simd_key, _) = with_body_cache_opts(Some(path.clone()), opts, || {
-            let c = FunctionCache::open(&with_wasm_simd, "codegen", || (1u8, "base-features", 0u8)).unwrap();
-            let k = c.key(id0, with_wasm_simd.body(id0).unwrap(), &with_wasm_simd.decls).unwrap();
+        let mut with_dot_product = m.clone();
+        with_dot_product.decls.dot_product = true;
+        let (dot_product_key, _) = with_body_cache_opts(Some(path.clone()), opts, || {
+            let c = FunctionCache::open(&with_dot_product, "codegen", || (1u8, "base-features", 0u8)).unwrap();
+            let k = c.key(id0, with_dot_product.body(id0).unwrap(), &with_dot_product.decls).unwrap();
             assert!(c.restore::<Vec<u8>>(&k).is_none());
             k.digest()
         });
-        assert_ne!(base_key, simd_key, "target SIMD feature change must change body key");
+        assert_ne!(base_key, dot_product_key, "target SIMD feature change must change body key");
 
         // Same config still hits cleanly.
         let (_, hit_stats) = with_body_cache_opts(Some(path.clone()), opts, || {

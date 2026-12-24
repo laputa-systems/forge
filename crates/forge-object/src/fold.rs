@@ -64,16 +64,8 @@ pub(crate) fn fold_identical(decls: &ModuleDecls, funcs: &[(FuncId, CompiledFunc
 }
 
 /// [`fold_identical`] where functions also fold only when their `tags`
-<<<<<<< HEAD
-/// are equal. An empty `tags` tags every function 0.
-||||||| 81cc71ec
-/// are equal (the WebAssembly function type, which the code does not
-/// encode). An empty `tags` tags every function 0.
-=======
-/// are equal (the WebAssembly function type, which the code does not
-/// encode). An empty `tags` tags every function 0. With `keep_functions`,
+/// are equal. An empty `tags` tags every function 0. With `keep_functions`,
 /// only constants fold (see [`crate::ObjectOptions::keep_functions`]).
->>>>>>> upstream/main
 pub(crate) fn fold_identical_tagged(
     decls: &ModuleDecls,
     funcs: &[(FuncId, CompiledFunction)],

@@ -18,7 +18,6 @@ pub(crate) fn run(m: &mut Module) -> usize {
         if f.opt_cap == 1
             || d.linkage != Linkage::Local
             || d.drop_glue
-            || d.wasm_import.is_some()
             || f.sig != *sig
             || sig.call_conv != CallConv::Default
             || sig.variadic_from.is_some()
@@ -234,8 +233,6 @@ block0(p: i64, q: i64, x: f64):
             ("x86_64-unknown-linux-gnu", OptLevel::O3, 2),
             ("x86_64-unknown-linux-gnu", OptLevel::O0, 8),
             ("x86_64-unknown-linux-gnu", OptLevel::O1, 8),
-            ("x86_64-pc-windows-msvc", OptLevel::O3, 8),
-            ("x86_64-apple-darwin", OptLevel::O3, 8),
             ("aarch64-unknown-linux-gnu", OptLevel::O3, 8),
         ] {
             let mut m = parse_module(SOURCE).unwrap();

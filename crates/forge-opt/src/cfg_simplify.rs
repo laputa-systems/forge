@@ -34,46 +34,6 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
 /// resuming a caught exception through the unwinder would enter the same
 /// cleanup again instead of reaching the handler in this frame.
 ///
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// With MSVC C++ EH ([`ModuleDecls::msvc_eh`]), a cleanup does not jump
-/// into a catch handler: the cleanup runs as a funclet of its own, which
-/// ends by resuming, and the CRT then enters the handler's funclet. (The
-/// cleanups that inlining puts under a catching call are catch handlers
-/// themselves, and still jump.)
-///
-/// With WebAssembly exception handling
-/// ([`WasmFeatures::EXCEPTION_HANDLING`]) no resume under a catching call
-/// jumps to its pad. A pad is entered there by the catch clause its code
-/// asks for, and a handler may read the address of its exception: that
-/// is `catch $__cpp_exception`, which the exceptions of the embedder (a
-/// JavaScript `Error`, another tag) go past. A cleanup that continued in
-/// such a handler would be entered as it is, and they would skip what the
-/// cleanup drops. It keeps its resume instead: `catch_all_ref`, the
-/// cleanup, `throw_ref`. A cleanup still jumps into the cleanup it
-/// resumes to under a call that does not catch: neither reads the
-/// exception, both throw it again.
-///
-=======
-/// With MSVC C++ EH ([`ModuleDecls::msvc_eh`]), a cleanup does not jump
-/// into a catch handler: the cleanup runs as a funclet of its own, which
-/// ends by resuming, and the CRT then enters the handler's funclet. (The
-/// cleanups that inlining puts under a catching call are catch handlers
-/// themselves, and still jump, unless that call's pad is a terminate pad.)
-///
-/// With WebAssembly exception handling
-/// ([`WasmFeatures::EXCEPTION_HANDLING`]) no resume under a catching call
-/// jumps to its pad. A pad is entered there by the catch clause its code
-/// asks for, and a handler may read the address of its exception: that
-/// is `catch $__cpp_exception`, which the exceptions of the embedder (a
-/// JavaScript `Error`, another tag) go past. A cleanup that continued in
-/// such a handler would be entered as it is, and they would skip what the
-/// cleanup drops. It keeps its resume instead: `catch_all_ref`, the
-/// cleanup, `throw_ref`. A cleanup still jumps into the cleanup it
-/// resumes to under a call that does not catch: neither reads the
-/// exception, both throw it again.
-///
->>>>>>> upstream/main
 /// A pass of the late pipeline only (`chain_resumes`): a body is judged
 /// for inlining with its `_Unwind_Resume` calls. Without them the bodies
 /// that hold inlined cleanups look smaller and more of them are copied

@@ -20,8 +20,7 @@
 //! and the compare must be the unsigned `end > i` test in either operand
 //! order and either branch polarity. Signed predicates, non-zero starts,
 //! shared intermediates, multiple entries/latches, additional header
-//! instructions, nested inner loops, aliases, and 64-bit loops on 32-bit
-//! pointers (where `x != 0` is two wasm ops) are left alone.
+//! instructions, nested inner loops, and aliases are left alone.
 //!
 //! Unsigned `end > i` starting at zero runs exactly `end` iterations (zero
 //! if `end == 0`, `2^bits - 1` at the maximum); decrementing from `end`
@@ -74,7 +73,7 @@ fn match_end(f: &Function, cc: IntCC, args: [Value; 2], stay_true: bool, iv: Val
     (end != iv).then_some(end)
 }
 
-pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
+pub fn run(f: &mut Function, _cx: &PassCtx) -> bool {
     if !may_have_loops(f) {
         return false;
     }
@@ -134,7 +133,7 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
             continue;
         };
         let ty = f.value_type(iv);
-        if !matches!(ty, Type::I32 | Type::I64) || (cx.decls.ptr_32 && ty == Type::I64) {
+        if !matches!(ty, Type::I32 | Type::I64) {
             continue;
         }
         let cmp_val = f.first_result(*cmp_i);
