@@ -462,14 +462,6 @@ pub struct Lease {
     scheduler_root: Option<PathBuf>,
     job: Option<JobProfile>,
     record_rss: bool,
-<<<<<<< HEAD
-||||||| 81cc71ec
-    #[cfg(windows)]
-    job_obj: Option<job::Job>,
-=======
-    #[cfg(windows)]
-    job_obj: Option<crate::child_job::Job>,
->>>>>>> upstream/main
 }
 
 impl Lease {
@@ -546,39 +538,7 @@ impl Lease {
             broker.scheduler.share_with_children();
             cmd.env("CARGO_MAKEFLAGS", format!("-j --jobserver-auth=fifo:{}", broker.fifo.display()));
         }
-<<<<<<< HEAD
-        let child = cmd.spawn()?;
-||||||| 81cc71ec
-        #[cfg(windows)]
-        let child = match job::spawn(cmd) {
-            Ok((child, job)) => {
-                self.job_obj = Some(job);
-                child
-            }
-            // Nothing would end it with this wrapper: it has no slot.
-            Err(_) => {
-                *self = Lease::default();
-                return cmd.env_remove(HELD).spawn();
-            }
-        };
-        #[cfg(not(windows))]
-        let child = cmd.spawn()?;
-=======
-        #[cfg(windows)]
-        let child = match crate::child_job::spawn(cmd) {
-            Ok((child, job)) => {
-                self.job_obj = Some(job);
-                child
-            }
-            // Nothing would end it with this wrapper: it has no slot.
-            Err(_) => {
-                *self = Lease::default();
-                return cmd.env_remove(HELD).spawn();
-            }
-        };
-        #[cfg(not(windows))]
         let child = crate::child::spawn(cmd)?;
->>>>>>> upstream/main
         permit.machine.note(child.id());
         Ok(child)
     }
@@ -1716,19 +1676,11 @@ mod mem {
             Refusal::Budget(budget) => (budget, "budget"),
             Refusal::Heavy(limit) => (limit, "heavy"),
         };
-<<<<<<< HEAD
-        let line = format!("{SESSION_KIND}\t{crate_name}\t{bytes}\t{}\t{why}\n", held.waited.as_millis());
-        if let Ok(mut f) = File::options().create(true).append(true).open(session) {
-||||||| 81cc71ec
-        let line = format!("{SESSION_KIND}\t{crate_name}\t{bytes}\t{}\t{why}\n", held.waited.as_millis());
-        if let Ok(mut f) = File::options().create(!cfg!(windows)).append(true).open(session) {
-=======
         let line = format!(
             "{SESSION_KIND}\t{crate_name}\t{value}\t{}\t{why}\n",
             held.waited.as_millis()
         );
-        if let Ok(mut f) = File::options().create(!cfg!(windows)).append(true).open(session) {
->>>>>>> upstream/main
+        if let Ok(mut f) = File::options().create(true).append(true).open(session) {
             let _ = f.write_all(line.as_bytes());
         }
     }
@@ -1737,14 +1689,6 @@ mod mem {
 /// Cargo, started by [`Build::spawn`].
 pub struct Cargo {
     pub child: Child,
-<<<<<<< HEAD
-||||||| 81cc71ec
-    #[cfg(windows)]
-    _job: Option<job::Job>,
-=======
-    #[cfg(windows)]
-    _job: Option<crate::child_job::Job>,
->>>>>>> upstream/main
 }
 
 use broker::Broker;
@@ -2037,9 +1981,7 @@ impl Build {
     fn create_build_dir(builds: &Path) -> io::Result<(PathBuf, Slot)> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let dir = builds.join(format!("{}-{nanos}", std::process::id()));
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut private = fs::DirBuilder::new();
-        #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
         private.create(&dir)?;
         let owner = Handle::new(open(&dir.join("owner"))?).lock_shared()?;
@@ -2096,31 +2038,6 @@ impl Build {
                 other_live = true;
             }
         }
-<<<<<<< HEAD
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let dir = builds.join(format!("{}-{nanos}", std::process::id()));
-        let mut private = fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-        private.create(&dir)?;
-        let owner = Handle::new(open(&dir.join("owner"))?).lock_shared()?;
-        if mem::memory_gating_enabled() {
-            mem::sweep_stale_markers(root);
-        }
-        Ok(Build { root: root.into(), dir, slots, jobs, owner: Some(owner), jobserver: false })
-||||||| 81cc71ec
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let dir = builds.join(format!("{}-{nanos}", std::process::id()));
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut private = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-        private.create(&dir)?;
-        let owner = Handle::new(open(&dir.join("owner"))?).lock_shared()?;
-        if mem::memory_gating_enabled() {
-            mem::sweep_stale_markers(root);
-        }
-        Ok(Build { root: root.into(), dir, slots, jobs, owner: Some(owner), jobserver: false })
-=======
         let (dir, owner) = Self::create_build_dir(&builds)?;
         let mem_clean = if mem::memory_gating_enabled() {
             mem::sweep_stale_markers(root)
@@ -2136,7 +2053,6 @@ impl Build {
             jobserver: false,
             write_sweep_stamp: !other_live && mem_clean,
         })
->>>>>>> upstream/main
     }
 
     /// Cargo uses a jobserver from outside, which its rustcs keep.
@@ -2162,39 +2078,9 @@ impl Build {
     /// Starts cargo. `build`: `cmd` is configured for it. Where cargo cannot
     /// hold the lock on the build's directory, it ends with this process.
     pub fn spawn(build: Option<&Build>, cmd: &mut Command) -> io::Result<Cargo> {
-<<<<<<< HEAD
-||||||| 81cc71ec
-        #[cfg(windows)]
-        if build.is_some() {
-            match job::spawn(cmd) {
-                Ok((child, job)) => return Ok(Cargo { child, _job: Some(job) }),
-                // It could outlive the lock: it does not use the directory.
-                Err(_) => disable(cmd),
-            }
-        }
-=======
-        #[cfg(windows)]
-        if build.is_some() {
-            match crate::child_job::spawn(cmd) {
-                Ok((child, job)) => return Ok(Cargo { child, _job: Some(job) }),
-                // It could outlive the lock: it does not use the directory.
-                Err(_) => disable(cmd),
-            }
-        }
->>>>>>> upstream/main
         let _ = build;
         Ok(Cargo {
-<<<<<<< HEAD
-            child: cmd.spawn()?,
-||||||| 81cc71ec
-            child: cmd.spawn()?,
-            #[cfg(windows)]
-            _job: None,
-=======
             child: crate::child::spawn(cmd)?,
-            #[cfg(windows)]
-            _job: None,
->>>>>>> upstream/main
         })
     }
 
@@ -3488,12 +3374,9 @@ Cached:          8000000 kB
         drop(Build::start(&dir, 2, 2).unwrap());
         let stamp = dir.join(SWEEP_STAMP);
         assert!(stamp.is_file(), "clean build drop should create sweep stamp");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::symlink_metadata(&stamp).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::symlink_metadata(&stamp).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
 
         // Plant a stale dead build directory while the stamp is fresh.
         let stale = dir.join("builds/stale-dead");

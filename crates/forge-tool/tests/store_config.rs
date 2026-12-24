@@ -547,7 +547,6 @@ fn manual_gc_lock_waits_for_each_store() {
     let home = tmp.path().join("forge-home");
     for name in [
         "store",
-        #[cfg(unix)]
         "native-cache",
     ] {
         let root = home.join(name);

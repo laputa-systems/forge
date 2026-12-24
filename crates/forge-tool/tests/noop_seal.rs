@@ -35,12 +35,12 @@ fn toolchain_rustc() -> PathBuf {
             return p;
         }
     }
-    let exe = if cfg!(windows) { "rustc.exe" } else { "rustc" };
+    let exe = "rustc";
     let sibling = Path::new(env!("CARGO")).parent().unwrap().join(exe);
     if sibling.is_file() { sibling } else { PathBuf::from(exe) }
 }
 
-/// Sleep briefly on filesystems with coarse timestamp ticks (Linux ext4/Windows NTFS)
+/// Sleep briefly on filesystems with coarse timestamp ticks (Linux ext4)
 /// so files written right before a build are strictly settled before `run_started`.
 fn wait_for_fs_settle() {
     if !cfg!(target_os = "macos") {
@@ -93,8 +93,7 @@ impl Sandbox {
     }
 
     fn bin_path(&self, name: &str) -> PathBuf {
-        let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
-        self.proj().join("target/debug").join(file)
+        self.proj().join("target/debug").join(name)
     }
 
     fn clean_env(cmd: &mut Command) {
@@ -411,38 +410,35 @@ fn source_edit_and_mtime_preserving_overwrite_invalidate_seal() {
 
     // 2. Re-warm to active seal, then overwrite src/main.rs preserving exact
     //    length AND exact mtime (on Unix `ctime` still advances!).
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        wait_for_fs_settle();
-        sb.warm_clean_to_active_seal(&["build"], &[]);
-        let orig_md = fs::metadata(&main_rs).unwrap();
-        let orig_atime = libc::timespec {
-            tv_sec: orig_md.atime() as libc::time_t,
-            tv_nsec: orig_md.atime_nsec() as libc::c_long,
-        };
-        let orig_mtime = libc::timespec {
-            tv_sec: orig_md.mtime() as libc::time_t,
-            tv_nsec: orig_md.mtime_nsec() as libc::c_long,
-        };
-        // Same byte length ("v2" -> "v3")
-        fs::write(&main_rs, "fn main() { println!(\"v3\"); }\n").unwrap();
-        let cpath = std::ffi::CString::new(main_rs.to_str().unwrap()).unwrap();
-        let times = [orig_atime, orig_mtime];
-        let rc = unsafe { libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0) };
-        assert_eq!(rc, 0, "utimensat failed");
-        let after_md = fs::metadata(&main_rs).unwrap();
-        assert_eq!(after_md.len(), orig_md.len());
-        assert_eq!((after_md.mtime(), after_md.mtime_nsec()), (orig_md.mtime(), orig_md.mtime_nsec()));
+    use std::os::unix::fs::MetadataExt;
+    wait_for_fs_settle();
+    sb.warm_clean_to_active_seal(&["build"], &[]);
+    let orig_md = fs::metadata(&main_rs).unwrap();
+    let orig_atime = libc::timespec {
+        tv_sec: orig_md.atime(),
+        tv_nsec: orig_md.atime_nsec() as libc::c_long,
+    };
+    let orig_mtime = libc::timespec {
+        tv_sec: orig_md.mtime(),
+        tv_nsec: orig_md.mtime_nsec() as libc::c_long,
+    };
+    // Same byte length ("v2" -> "v3")
+    fs::write(&main_rs, "fn main() { println!(\"v3\"); }\n").unwrap();
+    let cpath = std::ffi::CString::new(main_rs.to_str().unwrap()).unwrap();
+    let times = [orig_atime, orig_mtime];
+    let rc = unsafe { libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0) };
+    assert_eq!(rc, 0, "utimensat failed");
+    let after_md = fs::metadata(&main_rs).unwrap();
+    assert_eq!(after_md.len(), orig_md.len());
+    assert_eq!((after_md.mtime(), after_md.mtime_nsec()), (orig_md.mtime(), orig_md.mtime_nsec()));
 
-        let after_mtime = sb.forge(&["build"], &[("FORGE_FAST_NOOP", "1"), ("FORGE_TRACE", "front")]);
-        assert!(after_mtime.status.success());
-        assert!(
-            !is_noop_hit(&after_mtime),
-            "seal MUST miss on mtime-preserving overwrite (ctime changed):\n{}",
-            String::from_utf8_lossy(&after_mtime.stderr)
-        );
-    }
+    let after_mtime = sb.forge(&["build"], &[("FORGE_FAST_NOOP", "1"), ("FORGE_TRACE", "front")]);
+    assert!(after_mtime.status.success());
+    assert!(
+        !is_noop_hit(&after_mtime),
+        "seal MUST miss on mtime-preserving overwrite (ctime changed):\n{}",
+        String::from_utf8_lossy(&after_mtime.stderr)
+    );
 }
 
 #[test]
@@ -773,27 +769,22 @@ fn deleting_backing_binary_invalidates_seal() {
     let sb = Sandbox::new("delete-backing-bin");
     sb.warm_to_active_seal(&["build"], &[]);
 
-    let bin_name = if cfg!(windows) { "demo.exe" } else { "demo" };
     let mut removed = Vec::new();
-    // Fine-grained backing binary: `target/debug/build/demo/<hash>/out/demo[.exe]`
+    // Fine-grained backing binary: `target/debug/build/demo/<hash>/out/demo`
     if let Ok(hashes) = fs::read_dir(sb.proj().join("target/debug/build/demo")) {
         for h in hashes.flatten() {
-            let p = h.path().join("out").join(bin_name);
+            let p = h.path().join("out/demo");
             if p.is_file() {
                 fs::remove_file(&p).unwrap();
                 removed.push(p);
             }
         }
     }
-    // Classic backing binary: `target/debug/deps/demo-<hash>[.exe]`
+    // Classic backing binary: `target/debug/deps/demo-<hash>`
     if let Ok(deps) = fs::read_dir(sb.proj().join("target/debug/deps")) {
         for e in deps.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            let is_demo_bin = if cfg!(windows) {
-                name.starts_with("demo-") && name.ends_with(".exe")
-            } else {
-                name.starts_with("demo-") && !name.contains('.')
-            };
+            let is_demo_bin = name.starts_with("demo-") && !name.contains('.');
             if is_demo_bin && e.path().is_file() {
                 fs::remove_file(e.path()).unwrap();
                 removed.push(e.path());
@@ -1218,77 +1209,74 @@ fn forge_turbo_enables_fast_noop_cgu_cache_and_respects_overrides() {
 
     // 6. Verify child `rustc` receives `FORGE_CGU_CACHE=1` under `FORGE_TURBO=true`,
     //    never receives `FORGE_TURBO`, and honors explicit `FORGE_CGU_CACHE` overrides.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
-        let spy_dir = sb.root.join("spy-bin");
-        fs::create_dir_all(&spy_dir).unwrap();
-        let spy_log = sb.root.join("rustc-env.log");
-        let spy_bin = spy_dir.join("rustc");
-        let real_rustc = toolchain_rustc();
-        fs::write(
-            &spy_bin,
-            format!(
-                "#!/bin/sh\ncase \" $* \" in\n  *' --crate-name '*) printf 'TURBO=%s CGU=%s\\n' \"${{FORGE_TURBO-<unset>}}\" \"${{FORGE_CGU_CACHE-<unset>}}\" >> '{}' ;;\nesac\nexec '{}' \"$@\"\n",
-                spy_log.display(),
-                real_rustc.display(),
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&spy_bin, fs::Permissions::from_mode(0o755)).unwrap();
-        let spy_str = spy_bin.to_string_lossy().into_owned();
+    let spy_dir = sb.root.join("spy-bin");
+    fs::create_dir_all(&spy_dir).unwrap();
+    let spy_log = sb.root.join("rustc-env.log");
+    let spy_bin = spy_dir.join("rustc");
+    let real_rustc = toolchain_rustc();
+    fs::write(
+        &spy_bin,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in\n  *' --crate-name '*) printf 'TURBO=%s CGU=%s\\n' \"${{FORGE_TURBO-<unset>}}\" \"${{FORGE_CGU_CACHE-<unset>}}\" >> '{}' ;;\nesac\nexec '{}' \"$@\"\n",
+            spy_log.display(),
+            real_rustc.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&spy_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let spy_str = spy_bin.to_string_lossy().into_owned();
 
-        let run_spy = |extra: &[(&str, &str)]| -> String {
-            let _ = fs::remove_file(&spy_log);
-            let mut env = vec![("FORGE_RUSTC", spy_str.as_str()), ("FORGE_NO_PROBE_CACHE", "1")];
-            env.extend_from_slice(extra);
-            let out = sb.forge(&["check"], &env);
-            assert!(out.status.success(), "spy check failed:\n{}", String::from_utf8_lossy(&out.stderr));
-            fs::read_to_string(&spy_log).unwrap_or_default()
-        };
+    let run_spy = |extra: &[(&str, &str)]| -> String {
+        let _ = fs::remove_file(&spy_log);
+        let mut env = vec![("FORGE_RUSTC", spy_str.as_str()), ("FORGE_NO_PROBE_CACHE", "1")];
+        env.extend_from_slice(extra);
+        let out = sb.forge(&["check"], &env);
+        assert!(out.status.success(), "spy check failed:\n{}", String::from_utf8_lossy(&out.stderr));
+        fs::read_to_string(&spy_log).unwrap_or_default()
+    };
 
-        // Force a compile so Cargo invokes `rustc` (not only probe calls).
-        fs::write(sb.proj().join("src/main.rs"), "fn main() { println!(\"spy-1\"); }\n").unwrap();
-        let log_turbo = run_spy(&[("FORGE_TURBO", "true"), ("FORGE_FAST_NOOP", "0")]);
-        assert!(!log_turbo.is_empty(), "expected spy rustc invocations");
-        assert!(
-            log_turbo.lines().all(|l| l == "TURBO=<unset> CGU=1"),
-            "FORGE_TURBO=true must strip FORGE_TURBO and forward FORGE_CGU_CACHE=1:\n{log_turbo}"
-        );
+    // Force a compile so Cargo invokes `rustc` (not only probe calls).
+    fs::write(sb.proj().join("src/main.rs"), "fn main() { println!(\"spy-1\"); }\n").unwrap();
+    let log_turbo = run_spy(&[("FORGE_TURBO", "true"), ("FORGE_FAST_NOOP", "0")]);
+    assert!(!log_turbo.is_empty(), "expected spy rustc invocations");
+    assert!(
+        log_turbo.lines().all(|l| l == "TURBO=<unset> CGU=1"),
+        "FORGE_TURBO=true must strip FORGE_TURBO and forward FORGE_CGU_CACHE=1:\n{log_turbo}"
+    );
 
-        fs::write(sb.proj().join("src/main.rs"), "fn main() { println!(\"spy-2\"); }\n").unwrap();
-        let log_cgu_off = run_spy(&[
-            ("FORGE_TURBO", "true"),
-            ("FORGE_FAST_NOOP", "0"),
-            ("FORGE_CGU_CACHE", "0"),
-        ]);
-        assert!(!log_cgu_off.is_empty());
-        assert!(
-            log_cgu_off.lines().all(|l| l == "TURBO=<unset> CGU=0"),
-            "explicit FORGE_CGU_CACHE=0 must override FORGE_TURBO=true:\n{log_cgu_off}"
-        );
+    fs::write(sb.proj().join("src/main.rs"), "fn main() { println!(\"spy-2\"); }\n").unwrap();
+    let log_cgu_off = run_spy(&[
+        ("FORGE_TURBO", "true"),
+        ("FORGE_FAST_NOOP", "0"),
+        ("FORGE_CGU_CACHE", "0"),
+    ]);
+    assert!(!log_cgu_off.is_empty());
+    assert!(
+        log_cgu_off.lines().all(|l| l == "TURBO=<unset> CGU=0"),
+        "explicit FORGE_CGU_CACHE=0 must override FORGE_TURBO=true:\n{log_cgu_off}"
+    );
 
-        fs::write(sb.proj().join("src/main.rs"), "fn main() { println!(\"spy-3\"); }\n").unwrap();
-        let log_cgu_verify = run_spy(&[
-            ("FORGE_TURBO", "true"),
-            ("FORGE_FAST_NOOP", "0"),
-            ("FORGE_CGU_CACHE", "verify"),
-        ]);
-        assert!(!log_cgu_verify.is_empty());
-        assert!(
-            log_cgu_verify.lines().all(|l| l == "TURBO=<unset> CGU=verify"),
-            "explicit FORGE_CGU_CACHE=verify must override FORGE_TURBO=true:\n{log_cgu_verify}"
-        );
+    fs::write(sb.proj().join("src/main.rs"), "fn main() { println!(\"spy-3\"); }\n").unwrap();
+    let log_cgu_verify = run_spy(&[
+        ("FORGE_TURBO", "true"),
+        ("FORGE_FAST_NOOP", "0"),
+        ("FORGE_CGU_CACHE", "verify"),
+    ]);
+    assert!(!log_cgu_verify.is_empty());
+    assert!(
+        log_cgu_verify.lines().all(|l| l == "TURBO=<unset> CGU=verify"),
+        "explicit FORGE_CGU_CACHE=verify must override FORGE_TURBO=true:\n{log_cgu_verify}"
+    );
 
-        fs::write(sb.proj().join("src/main.rs"), "fn main() { println!(\"spy-4\"); }\n").unwrap();
-        let log_off = run_spy(&[("FORGE_TURBO", "0")]);
-        assert!(!log_off.is_empty());
-        assert!(
-            log_off.lines().all(|l| l == "TURBO=<unset> CGU=<unset>"),
-            "FORGE_TURBO=0 must leave FORGE_CGU_CACHE unset:\n{log_off}"
-        );
-    }
+    fs::write(sb.proj().join("src/main.rs"), "fn main() { println!(\"spy-4\"); }\n").unwrap();
+    let log_off = run_spy(&[("FORGE_TURBO", "0")]);
+    assert!(!log_off.is_empty());
+    assert!(
+        log_off.lines().all(|l| l == "TURBO=<unset> CGU=<unset>"),
+        "FORGE_TURBO=0 must leave FORGE_CGU_CACHE unset:\n{log_off}"
+    );
 }
 
 #[test]
@@ -1420,44 +1408,41 @@ fn mtime_preserving_inode_swap_and_plain_cargo_output_overwrite_invalidate_seal(
     assert_eq!(sb.run_bin("demo"), "v1");
 
     // 1. Atomic rename (inode swap) preserving exact byte length AND exact mtime.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let main_rs = sb.proj().join("src/main.rs");
-        let tmp_rs = sb.proj().join("src/.main.rs.swap");
-        let orig_md = fs::metadata(&main_rs).unwrap();
-        let orig_atime = libc::timespec {
-            tv_sec: orig_md.atime() as libc::time_t,
-            tv_nsec: orig_md.atime_nsec() as libc::c_long,
-        };
-        let orig_mtime = libc::timespec {
-            tv_sec: orig_md.mtime() as libc::time_t,
-            tv_nsec: orig_md.mtime_nsec() as libc::c_long,
-        };
-        // Exact same byte length ("v1" -> "v9").
-        fs::write(&tmp_rs, "fn main() { println!(\"v9\"); }\n").unwrap();
-        let cpath = std::ffi::CString::new(tmp_rs.to_str().unwrap()).unwrap();
-        let times = [orig_atime, orig_mtime];
-        let rc = unsafe { libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0) };
-        assert_eq!(rc, 0, "utimensat failed");
-        fs::rename(&tmp_rs, &main_rs).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    let main_rs = sb.proj().join("src/main.rs");
+    let tmp_rs = sb.proj().join("src/.main.rs.swap");
+    let orig_md = fs::metadata(&main_rs).unwrap();
+    let orig_atime = libc::timespec {
+        tv_sec: orig_md.atime(),
+        tv_nsec: orig_md.atime_nsec() as libc::c_long,
+    };
+    let orig_mtime = libc::timespec {
+        tv_sec: orig_md.mtime(),
+        tv_nsec: orig_md.mtime_nsec() as libc::c_long,
+    };
+    // Exact same byte length ("v1" -> "v9").
+    fs::write(&tmp_rs, "fn main() { println!(\"v9\"); }\n").unwrap();
+    let cpath = std::ffi::CString::new(tmp_rs.to_str().unwrap()).unwrap();
+    let times = [orig_atime, orig_mtime];
+    let rc = unsafe { libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0) };
+    assert_eq!(rc, 0, "utimensat failed");
+    fs::rename(&tmp_rs, &main_rs).unwrap();
 
-        let swapped_md = fs::metadata(&main_rs).unwrap();
-        assert_eq!(swapped_md.len(), orig_md.len());
-        assert_eq!(
-            (swapped_md.mtime(), swapped_md.mtime_nsec()),
-            (orig_md.mtime(), orig_md.mtime_nsec())
-        );
-        assert_ne!(swapped_md.ino(), orig_md.ino(), "expected new inode after atomic rename");
+    let swapped_md = fs::metadata(&main_rs).unwrap();
+    assert_eq!(swapped_md.len(), orig_md.len());
+    assert_eq!(
+        (swapped_md.mtime(), swapped_md.mtime_nsec()),
+        (orig_md.mtime(), orig_md.mtime_nsec())
+    );
+    assert_ne!(swapped_md.ino(), orig_md.ino(), "expected new inode after atomic rename");
 
-        let after_swap = sb.forge(&["build"], &[("FORGE_FAST_NOOP", "1"), ("FORGE_TRACE", "front")]);
-        assert!(after_swap.status.success());
-        assert!(
-            !is_noop_hit(&after_swap),
-            "mtime-preserving inode swap MUST invalidate seal:\n{}",
-            String::from_utf8_lossy(&after_swap.stderr)
-        );
-    }
+    let after_swap = sb.forge(&["build"], &[("FORGE_FAST_NOOP", "1"), ("FORGE_TRACE", "front")]);
+    assert!(after_swap.status.success());
+    assert!(
+        !is_noop_hit(&after_swap),
+        "mtime-preserving inode swap MUST invalidate seal:\n{}",
+        String::from_utf8_lossy(&after_swap.stderr)
+    );
 
     // 2. Concurrent/interleaved plain `cargo build` modifying output binary in target/.
     // Note: Cargo itself only tracks mtime so after the inode swap above we clear
@@ -1528,31 +1513,27 @@ fn shadow_mode_multi_crate_workspace_zero_mismatches_and_turbo_hit() {
     assert_eq!(sb.run_bin("app"), "app:seed-v2");
 
     // 3. Re-warm and verify the `FNOOPSL1` seal decoder parses all watched entries cleanly.
-    #[cfg(unix)]
-    {
-        wait_for_fs_settle();
-        let _ = fs::remove_dir_all(sb.proj().join("target/debug/.forge-noop"));
-        sb.warm_clean_to_active_seal(&["build"], &[]);
-        let seal_dir = sb.proj().join("target/debug/.forge-noop");
-        let seal_file = fs::read_dir(&seal_dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("seal"))
-            .expect("expected active seal file in .forge-noop/");
-        let (_locks, watched) = decode_seal_paths(&fs::read(&seal_file).unwrap());
-        assert!(
-            watched.iter().any(|p| p.ends_with("crates/corelib/data/seed.txt")),
-            "expected rerun-if-changed seed.txt in decoded seal entries"
-        );
-        assert!(
-            watched.iter().any(|p| p.ends_with("crates/app/src/main.rs")),
-            "expected app main.rs in decoded seal entries"
-        );
-    }
+    wait_for_fs_settle();
+    let _ = fs::remove_dir_all(sb.proj().join("target/debug/.forge-noop"));
+    sb.warm_clean_to_active_seal(&["build"], &[]);
+    let seal_dir = sb.proj().join("target/debug/.forge-noop");
+    let seal_file = fs::read_dir(&seal_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("seal"))
+        .expect("expected active seal file in .forge-noop/");
+    let (_locks, watched) = decode_seal_paths(&fs::read(&seal_file).unwrap());
+    assert!(
+        watched.iter().any(|p| p.ends_with("crates/corelib/data/seed.txt")),
+        "expected rerun-if-changed seed.txt in decoded seal entries"
+    );
+    assert!(
+        watched.iter().any(|p| p.ends_with("crates/app/src/main.rs")),
+        "expected app main.rs in decoded seal entries"
+    );
 }
 
-#[cfg(unix)]
 fn decode_seal_paths(bytes: &[u8]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;

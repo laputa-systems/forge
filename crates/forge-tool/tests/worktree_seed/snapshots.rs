@@ -93,7 +93,11 @@ fn with_forge(scenario: impl FnOnce(Option<&Path>)) {
     scenario(Some(&plugin));
 }
 
+#[cfg(not(target_env = "musl"))]
 const FLAGS: &str = "-Zquery-dep-graph --cfg=proof -Ccodegen-units=16";
+// A musl host links C statically by default, which leaves no `cdylib` crate type.
+#[cfg(target_env = "musl")]
+const FLAGS: &str = "-Zquery-dep-graph --cfg=proof -Ccodegen-units=16 -Ctarget-feature=-crt-static";
 
 fn build(f: &Fixture, tree: &str, plugin: Option<&Path>) -> Command {
     let mut cmd = default_build(f, tree);
@@ -339,7 +343,6 @@ fn next_edit(name: &str, plugin: Option<&Path>) {
 
 /// `forge cache doctor --apply` with a budget of zero in `tree`: how many
 /// finalized sessions there were, all of which it must remove.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn evict(f: &Fixture, tree: &str) -> usize {
     let sessions = || {
         let list = |dir: &Path| fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
@@ -362,13 +365,11 @@ fn evict(f: &Fixture, tree: &str) -> usize {
     before
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn the_doctor_evicts_restored_sessions_and_no_snapshot_llvm() {
     with_llvm(|plugin| evicted_sessions("doctor-llvm", plugin));
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn the_doctor_evicts_restored_sessions_and_no_snapshot_forge() {
     with_forge(|plugin| evicted_sessions("doctor-forge", plugin));
@@ -377,7 +378,6 @@ fn the_doctor_evicts_restored_sessions_and_no_snapshot_forge() {
 /// The doctor frees local sessions. A snapshot is in the store: it still
 /// seeds a worktree when the checkout it is from has no session left. What a
 /// build made of it is as removable as any other session.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn evicted_sessions(name: &str, plugin: Option<&Path>) {
     let f = Fixture::new(name);
     edit(&f, "main", 1, false);
@@ -563,6 +563,8 @@ done
         }
         if self.release {
             cmd.arg("--release").env_remove("RUSTFLAGS");
+            #[cfg(target_env = "musl")]
+            cmd.env("RUSTFLAGS", "-Ctarget-feature=-crt-static");
         }
         cmd.args(self.args)
             .env("FORGE_RUSTC", self.f.dir.join("bin/rustc"));
@@ -652,6 +654,7 @@ done
 
     /// The same crash where rustc could load a proc-macro of Forge's. It is
     /// run again before that one is blamed, and that run had no session.
+    #[cfg(any(target_os = "macos", target_env = "gnu"))]
     fn confirmed(&self, log: &str) {
         assert!(
             self.restored(log) && log.contains("nothing is blamed"),

@@ -15,7 +15,7 @@
 //! 7. Default-off guarantee: zero `.forge-graph` sidecars and zero dev dylibs
 //!    when `FORGE_DEV_DYLIB` is unset.
 
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -498,7 +498,6 @@ fn integration_two() {
     let dylib_name = dylib_path.file_name().unwrap().to_string_lossy().into_owned();
     let dylib_md_before = fs::metadata(&dylib_path).unwrap();
     let dylib_mtime_before: SystemTime = dylib_md_before.modified().unwrap();
-    #[cfg(unix)]
     let dylib_ino_before = std::os::unix::fs::MetadataExt::ino(&dylib_md_before);
 
     // Verify `local_patch` was NOT classified as third-party in its `.forge-graph`.
@@ -542,7 +541,6 @@ fn integration_two() {
     assert_eq!(dylibs_after, vec![dylib_path.clone()], "must reuse the exact same dev dylib");
     let dylib_md_after = fs::metadata(&dylib_path).unwrap();
     assert_eq!(dylib_md_after.modified().unwrap(), dylib_mtime_before, "dev dylib mtime changed (was rebuilt!)");
-    #[cfg(unix)]
     assert_eq!(
         std::os::unix::fs::MetadataExt::ino(&dylib_md_after),
         dylib_ino_before,

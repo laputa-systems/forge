@@ -1171,7 +1171,10 @@ impl<'a> Run<'a> {
                 if !group.leader_exited() {
                     return None;
                 }
-                let status = group.finish_step(STOP_GRACE);
+                // The step is over. What it left running (a server it put
+                // in the background) is stopped before the next step, and
+                // before its handle is gone: nothing would stop it later.
+                let status = group.stop(STOP_GRACE);
                 self.child = None;
                 match status {
                     Ok(status) if status.success() => self.index += 1,
@@ -1948,7 +1951,6 @@ mod tests {
     /// rather than `kill -0 $pid && ! grep ... /proc/$pid/stat`: if init reaps
     /// a zombie between `kill -0` and `grep`, `grep` fails with ENOENT and
     /// `! grep` wrongly reports `running`.
-    #[cfg(unix)]
     fn check_running_step(pid_file: &Path, seen: &Path) -> Step {
         #[cfg(target_os = "linux")]
         let script = format!(

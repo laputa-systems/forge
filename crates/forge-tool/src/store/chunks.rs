@@ -347,10 +347,6 @@ struct VerifiedBlock {
 
 /// Never follows a link, whatever the platform.
 fn open_block(path: &Path) -> io::Result<fs::File> {
-    #[cfg(not(unix))]
-    if !fs::symlink_metadata(path)?.is_file() {
-        return Err(invalid());
-    }
     open_regular(path)
 }
 
@@ -411,7 +407,6 @@ fn reuse_or_repair(store: &Store, dest: &Path, id: &str, staged: &Path) -> io::R
 /// about the entry. Skip those sessions, and a later build tries again.
 /// A device error can be either, and storing a solid pack is safe for both.
 fn may_persist(dest: &Path, e: &io::Error) -> bool {
-    #[cfg(unix)]
     if e.raw_os_error() == Some(libc::EIO) {
         return true;
     }

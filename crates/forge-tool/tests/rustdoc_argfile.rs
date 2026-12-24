@@ -145,7 +145,6 @@ fn rustdoc_argfiles_without_test_or_with_options_after_them() {
 #[test]
 fn a_backend_flag_forge_drops_from_an_argfile_goes_with_a_file_of_its_own() {
     let dir = Dir::new("edited");
-<<<<<<< HEAD
     // `RUSTC_BOOTSTRAP=-1`: rustdoc refuses `-Z` flags.
     let (argfile, args) = dir.cargo_argfile(&[MUSL_DOCTEST, &[BACKEND]].concat());
     let env = [("__FORGE_RUSTDOC_BACKEND_FLAG", BACKEND), ("RUSTC_BOOTSTRAP", "-1")];
@@ -162,55 +161,6 @@ fn a_backend_flag_forge_drops_from_an_argfile_goes_with_a_file_of_its_own() {
     // Forge's file is gone, Cargo's is as Cargo wrote it.
     assert!(!Path::new(edited).exists());
     assert_eq!(fs::read_to_string(&argfile).unwrap(), args.join("\n") + "\n");
-||||||| 81cc71ec
-    for (options, env, bootstrap) in [
-        // `RUSTC_BOOTSTRAP=-1`: rustdoc refuses `-Z` flags.
-        (MSVC_DOCTEST.to_vec(), vec![("RUSTC_BOOTSTRAP", "-1")], "-1"),
-        // Doc tests for wasm32 that unwind are LLVM's.
-        (vec!["--test", "src/lib.rs", "--target=wasm32-unknown-unknown"], vec![("__FORGE_RUSTC_BOOTSTRAP", "1")], "unset"),
-    ] {
-        let (argfile, args) = dir.cargo_argfile(&[&options[..], &[BACKEND]].concat());
-        let env = [&[("__FORGE_RUSTDOC_BACKEND_FLAG", BACKEND)][..], &env[..]].concat();
-        succeeded(&dir.forge(&[at(&argfile).as_str()], &env));
-        let log = dir.log("rustdoc").expect("rustdoc did not run");
-        let rustdoc_args = logged(&log, "arg:");
-        let edited = rustdoc_args.last().unwrap().strip_prefix('@').expect("an argfile");
-        assert_ne!(Path::new(edited), argfile);
-        let linker = options.contains(&"x86_64-pc-windows-msvc");
-        assert_eq!(rustdoc_args.len(), 1 + linker as usize, "{rustdoc_args:?}");
-        let mut expected = args.clone();
-        expected.retain(|arg| arg != BACKEND);
-        assert_eq!(logged(&log, "file:"), expected);
-        assert!(log.contains(&format!("\nRUSTC_BOOTSTRAP={bootstrap}\n")), "{log}");
-        // Forge's file is gone, Cargo's is as Cargo wrote it.
-        assert!(!Path::new(edited).exists());
-        assert_eq!(fs::read_to_string(&argfile).unwrap(), args.join("\n") + "\n");
-    }
-=======
-    for (options, env, bootstrap) in [
-        // `RUSTC_BOOTSTRAP=-1`: rustdoc refuses `-Z` flags.
-        (MSVC_DOCTEST.to_vec(), vec![("RUSTC_BOOTSTRAP", "-1")], "-1"),
-        // Doc tests for wasm32 that explicitly unwind without exception handling are LLVM's.
-        (vec!["--test", "src/lib.rs", "--target=wasm32-unknown-unknown", "-Cpanic=unwind"], vec![("__FORGE_RUSTC_BOOTSTRAP", "1")], "unset"),
-    ] {
-        let (argfile, args) = dir.cargo_argfile(&[&options[..], &[BACKEND]].concat());
-        let env = [&[("__FORGE_RUSTDOC_BACKEND_FLAG", BACKEND)][..], &env[..]].concat();
-        succeeded(&dir.forge(&[at(&argfile).as_str()], &env));
-        let log = dir.log("rustdoc").expect("rustdoc did not run");
-        let rustdoc_args = logged(&log, "arg:");
-        let edited = rustdoc_args.last().unwrap().strip_prefix('@').expect("an argfile");
-        assert_ne!(Path::new(edited), argfile);
-        let linker = options.contains(&"x86_64-pc-windows-msvc");
-        assert_eq!(rustdoc_args.len(), 1 + linker as usize, "{rustdoc_args:?}");
-        let mut expected = args.clone();
-        expected.retain(|arg| arg != BACKEND);
-        assert_eq!(logged(&log, "file:"), expected);
-        assert!(log.contains(&format!("\nRUSTC_BOOTSTRAP={bootstrap}\n")), "{log}");
-        // Forge's file is gone, Cargo's is as Cargo wrote it.
-        assert!(!Path::new(edited).exists());
-        assert_eq!(fs::read_to_string(&argfile).unwrap(), args.join("\n") + "\n");
-    }
->>>>>>> upstream/main
 }
 
 #[test]

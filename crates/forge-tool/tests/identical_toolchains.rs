@@ -45,7 +45,6 @@ impl Sandbox {
         }
         // The temporary directory of macOS is behind a link (`/var`): see
         // `a_program_that_names_the_target_directory_is_not_stored`.
-        #[cfg(unix)]
         let dir = dir.canonicalize().unwrap();
         Sandbox(dir)
     }
@@ -195,25 +194,22 @@ fn installations_with_the_same_files_share_units_and_modified_ones_do_not() {
     assert_eq!(s.build(stable, "sysroot-store", &[("RUSTFLAGS", &flags)]), (0, 3));
     assert_eq!(s.build(numeric, "sysroot-store", &[("RUSTFLAGS", &flags)]), (0, 3));
 
-    #[cfg(unix)]
-    {
-        // A script that starts the same rustc, where rustc should be.
-        let rustc = tool(numeric, "rustc");
-        let moved = numeric.join("bin/rustc-moved");
-        fs::rename(&rustc, &moved).unwrap();
-        for (target, store) in [(&moved, "own-script-store"), (&tool(stable, "rustc"), "script-store")] {
-            fs::write(&rustc, format!("#!/bin/sh\nexec '{}' \"$@\"\n", target.display())).unwrap();
-            fs::set_permissions(&rustc, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-            assert_eq!(s.build(stable, store, &[]), (0, 3));
-            assert_eq!(s.build(numeric, store, &[]), (0, 3));
-        }
-        fs::rename(&moved, &rustc).unwrap();
-        assert_eq!(s.build(numeric, "store", &[]), (3, 0));
-        // A link to an installation (`rustup toolchain link`).
-        let linked = s.0.join("toolchains/linked-test");
-        std::os::unix::fs::symlink(numeric, &linked).unwrap();
-        assert_eq!(s.build(&linked, "store", &[]), (0, 3));
+    // A script that starts the same rustc, where rustc should be.
+    let rustc = tool(numeric, "rustc");
+    let moved = numeric.join("bin/rustc-moved");
+    fs::rename(&rustc, &moved).unwrap();
+    for (target, store) in [(&moved, "own-script-store"), (&tool(stable, "rustc"), "script-store")] {
+        fs::write(&rustc, format!("#!/bin/sh\nexec '{}' \"$@\"\n", target.display())).unwrap();
+        fs::set_permissions(&rustc, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(s.build(stable, store, &[]), (0, 3));
+        assert_eq!(s.build(numeric, store, &[]), (0, 3));
     }
+    fs::rename(&moved, &rustc).unwrap();
+    assert_eq!(s.build(numeric, "store", &[]), (3, 0));
+    // A link to an installation (`rustup toolchain link`).
+    let linked = s.0.join("toolchains/linked-test");
+    std::os::unix::fs::symlink(numeric, &linked).unwrap();
+    assert_eq!(s.build(&linked, "store", &[]), (0, 3));
 }
 
 /// `--explain-misses` does not say that rustc moved when it is the files at
@@ -290,12 +286,9 @@ fn a_program_that_names_its_installation_stays_with_it() {
     assert_eq!(s.build(stable, "store", &[]), (0, 4));
     assert_eq!(s.build(numeric, "store", &[]), (3, 1));
     assert!(!contains(&fs::read(&program).unwrap(), "stable-test"));
-    // Each finds its own. Not on Windows, where a program with debug
-    // information is never stored: its PDB names the linked files in the
-    // target directory. The path of rustc has no part in it (see the end).
     let own = |units: (usize, usize)| {
-        assert_eq!(units, if cfg!(windows) { (3, 1) } else { (4, 0) }, "{}", fs::read_to_string(s.0.join("log")).unwrap());
-        assert_eq!(s.says(&["miss both ", "output embeds the target directory"]), cfg!(windows));
+        assert_eq!(units, (4, 0), "{}", fs::read_to_string(s.0.join("log")).unwrap());
+        assert!(!s.says(&["miss both ", "output embeds the target directory"]));
     };
     own(s.build(numeric, "store", &[]));
     assert!(!contains(&fs::read(&program).unwrap(), "stable-test"));
@@ -574,7 +567,6 @@ fn llvm_tools_on_one_side_keep_only_links_apart() {
     for name in ["llc", "llvm-ar", "llvm-nm", "llvm-objcopy", "llvm-strip", "opt"] {
         let tool = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         fs::write(&tool, format!("#!/bin/sh\necho {name} >> '{}'\nexit 1\n", used.display())).unwrap();
-        #[cfg(unix)]
         fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
     for file in fs::read_dir(setup.join("lib")).unwrap().flatten().filter(|f| f.file_name().to_str().unwrap().starts_with("libLLVM")) {
@@ -622,7 +614,6 @@ fn an_installation_that_changes_during_a_build_stores_nothing_more() {
 /// A unit stored under the path of an installation (by an earlier Forge, or
 /// while something else was loaded into rustc) still serves it, and no other.
 #[test]
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn units_stored_under_the_path_of_an_installation_only_serve_it() {
     let s = Sandbox::new("path");
     let Some(roots) = install(&s.0, &["stable-test", "1.0.0-test"], true) else {

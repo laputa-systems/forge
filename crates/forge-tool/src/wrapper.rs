@@ -123,7 +123,6 @@
 //! proc-macro of Forge's may have caused: that one takes the two builds
 //! above.
 
-#[cfg(unix)]
 pub(crate) mod snapshot;
 
 use std::borrow::Cow;
@@ -167,161 +166,11 @@ pub const LINUX_MUSL_TARGETS: &[&str] = &[
     "x86_64-unknown-linux-musl",
 ];
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// Accepted with `FORGE_EXPERIMENTAL_WINDOWS=1` only.
-pub const WINDOWS_GNU: &str = "x86_64-pc-windows-gnu";
-pub const WINDOWS_MSVC: &str = "x86_64-pc-windows-msvc";
-pub const WINDOWS_OPT_IN: &str = "enable the experimental x64 Windows backend with FORGE_EXPERIMENTAL_WINDOWS=1";
-
-pub fn is_experimental_windows(target: &str) -> bool {
-    matches!(target, WINDOWS_GNU | WINDOWS_MSVC)
-}
-
-pub(super) fn is_wasm32(target: &str) -> bool {
-    target.starts_with("wasm32-")
-}
-
-/// May Forge compile a unit for `target` that panics this way? wasm32 code
-/// only unwinds with WebAssembly exception handling (`wasm_eh`,
-/// [`wasm_exception_handling`]): without the feature it is LLVM's.
-pub(super) fn allows_forge_unwind(target: &str, panic_abort: bool, wasm_eh: bool) -> bool {
-    panic_abort || !is_wasm32(target) || wasm_eh
-}
-
-/// Do the `-C target-cpu` and `-C target-feature` among `args` turn the
-/// `exception-handling` feature on for wasm32? `-C target-cpu=bleeding-edge`
-/// has it; the last `+exception-handling` or `-exception-handling` wins, as
-/// with LLVM. Forge then compiles the unit's landing pads to `try_table`s.
-pub(super) fn wasm_exception_handling<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
-    let mut cpu = "generic";
-    let mut flag = None;
-    for (key, value) in codegen_options(args) {
-        match key.as_ref() {
-            "target-cpu" => cpu = value.unwrap_or_default(),
-            "target-feature" => {
-                for feature in value.unwrap_or_default().split(',') {
-                    match feature.trim() {
-                        "+exception-handling" => flag = Some(true),
-                        "-exception-handling" => flag = Some(false),
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    flag.unwrap_or(cpu == "bleeding-edge")
-}
-
-/// The WebAssembly 2.0 feature Forge's wasm32 code always uses that the
-/// `-C target-cpu` and `-C target-feature` among `args` turn off, if any
-/// (`forge::wasm_features`): `-C target-cpu=mvp`, `lime1` or a name LLVM
-/// does not know (`native`), or a `-bulk-memory`, `-sign-ext`, ... that no
-/// later `+` brings back. rustc takes the last
-/// `-C target-cpu`, and the `-C target-feature` lists in order. Such a unit
-/// asks for WebAssembly 1.0 (MVP) code, which only LLVM generates. The
-/// wasm32 targets Forge compiles are `generic` with no features of their own.
-pub(super) fn wasm1_feature<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> Option<&'static str> {
-    let mut cpu = "generic";
-    let mut features = Vec::new();
-    for (key, value) in codegen_options(args) {
-        match key.as_ref() {
-            "target-cpu" => cpu = value.unwrap_or_default(),
-            "target-feature" => features.push(value.unwrap_or_default()),
-            _ => {}
-        }
-    }
-    forge::wasm_features::resolve(cpu, features).missing()
-}
-
-=======
-/// Accepted with `FORGE_EXPERIMENTAL_WINDOWS=1` only.
-pub const WINDOWS_GNU: &str = "x86_64-pc-windows-gnu";
-pub const WINDOWS_MSVC: &str = "x86_64-pc-windows-msvc";
-pub const WINDOWS_OPT_IN: &str = "enable the experimental x64 Windows backend with FORGE_EXPERIMENTAL_WINDOWS=1";
-
-pub fn is_experimental_windows(target: &str) -> bool {
-    matches!(target, WINDOWS_GNU | WINDOWS_MSVC)
-}
-
-pub(super) fn is_wasm32(target: &str) -> bool {
-    target.starts_with("wasm32-")
-}
-
 /// Does a `-C panic=<value>` / profile `panic` strategy abort without unwinding?
 pub(super) fn is_panic_abort(value: &str) -> bool {
     matches!(value, "abort" | "immediate-abort")
 }
 
-/// Does `target` default to `panic-strategy = "abort"` in `rustc`?
-/// All four supported `wasm32-*` targets do, so Cargo omits `-C panic=abort`
-/// on default builds and `rustc` only unwinds when `-C panic=unwind` is
-/// passed explicitly.
-pub(super) fn default_panic_abort(target: &str) -> bool {
-    is_wasm32(target)
-}
-
-/// May Forge compile a unit for `target` that panics this way? wasm32
-/// targets default to `panic = "abort"` in `rustc` and only unwind when
-/// `-C panic=unwind` is passed explicitly; unwinding on wasm32 requires
-/// WebAssembly exception handling (`wasm_eh`,
-/// [`wasm_exception_handling`]), otherwise the unit goes to LLVM.
-pub(super) fn allows_forge_unwind(target: &str, explicit_panic: Option<&str>, wasm_eh: bool) -> bool {
-    let panic_abort = match explicit_panic {
-        Some(value) => is_panic_abort(value),
-        None => default_panic_abort(target),
-    };
-    panic_abort || !is_wasm32(target) || wasm_eh
-}
-
-/// Do the `-C target-cpu` and `-C target-feature` among `args` turn the
-/// `exception-handling` feature on for wasm32? `-C target-cpu=bleeding-edge`
-/// has it; the last `+exception-handling` or `-exception-handling` wins, as
-/// with LLVM. Forge then compiles the unit's landing pads to `try_table`s.
-pub(super) fn wasm_exception_handling<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
-    let mut cpu = "generic";
-    let mut flag = None;
-    for (key, value) in codegen_options(args) {
-        match key.as_ref() {
-            "target-cpu" => cpu = value.unwrap_or_default(),
-            "target-feature" => {
-                for feature in value.unwrap_or_default().split(',') {
-                    match feature.trim() {
-                        "+exception-handling" => flag = Some(true),
-                        "-exception-handling" => flag = Some(false),
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    flag.unwrap_or(cpu == "bleeding-edge")
-}
-
-/// The WebAssembly 2.0 feature Forge's wasm32 code always uses that the
-/// `-C target-cpu` and `-C target-feature` among `args` turn off, if any
-/// (`forge::wasm_features`): `-C target-cpu=mvp`, `lime1` or a name LLVM
-/// does not know (`native`), or a `-bulk-memory`, `-sign-ext`, ... that no
-/// later `+` brings back. rustc takes the last
-/// `-C target-cpu`, and the `-C target-feature` lists in order. Such a unit
-/// asks for WebAssembly 1.0 (MVP) code, which only LLVM generates. The
-/// wasm32 targets Forge compiles are `generic` with no features of their own.
-pub(super) fn wasm1_feature<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> Option<&'static str> {
-    let mut cpu = "generic";
-    let mut features = Vec::new();
-    for (key, value) in codegen_options(args) {
-        match key.as_ref() {
-            "target-cpu" => cpu = value.unwrap_or_default(),
-            "target-feature" => features.push(value.unwrap_or_default()),
-            _ => {}
-        }
-    }
-    forge::wasm_features::resolve(cpu, features).missing()
-}
-
->>>>>>> upstream/main
 /// Hosts the Forge plugin runs on: rustc for that machine loads it.
 /// macOS and glibc or musl Linux (Arm64, x64). A musl host's rustc links
 /// musl dynamically, so the plugin is a shared library there too.
@@ -351,6 +200,10 @@ pub fn is_linux_host(host: &str) -> bool {
         host,
         "aarch64-unknown-linux-gnu" | "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-musl" | "x86_64-unknown-linux-musl"
     )
+}
+
+pub fn is_linux_gnu_host(host: &str) -> bool {
+    matches!(host, "aarch64-unknown-linux-gnu" | "x86_64-unknown-linux-gnu")
 }
 
 pub fn supported_target(target: &str) -> bool {
@@ -419,9 +272,6 @@ pub struct Ctx {
     pub no_lld: NoLld,
     /// Active linker override forwarded from the front-end (`__FORGE_LINKER`).
     pub linker: ForgeLinker,
-    /// `FORGE_HOST_LINKER=keep`: build scripts and proc-macros keep the
-    /// configured linker on Windows MSVC (see [`select_msvc_host_tool_linker`]).
-    pub keep_host_linker: bool,
     /// `--no-llvm-fallback`: Forge compiles every unit it would (target code,
     /// and proc-macros / host libraries when `host_macros` is active), even
     /// one an earlier build gave to LLVM, and a unit it fails on fails the
@@ -520,13 +370,12 @@ impl ExternalLinkerKind {
 /// Active linker override passed from the front-end to the wrapper via `__FORGE_LINKER`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ForgeLinker {
-    /// Host default (Linux GNU: bundled `rust-lld`; Windows MSVC: `link.exe`; macOS: `ld-prime`).
+    /// Host default (Linux GNU: bundled `rust-lld`; macOS: `ld-prime`).
     #[default]
     Default,
-    /// Opt-in bundled `rust-lld` (`lld-link` on Windows MSVC; bundled `gcc-ld/ld.lld` on Linux GNU).
+    /// Opt-in bundled `rust-lld` (`gcc-ld/ld.lld` on Linux GNU).
     Lld,
-    /// Disable Forge's linker injection (same as `FORGE_NO_LLD=1`). On Windows
-    /// MSVC, that of [`select_msvc_host_tool_linker`].
+    /// Disable Forge's linker injection (same as `FORGE_NO_LLD=1`).
     System { disable_rustc_lld: bool },
     /// External Linux GNU linker (`wild` or `mold`) resolved into a shim directory containing `ld`.
     External {
@@ -538,23 +387,6 @@ pub enum ForgeLinker {
 }
 
 const DISABLE_RUSTC_LLD_FLAG: &str = "disable-rustc-lld";
-
-/// Opt-out of the linker Forge gives build scripts and proc-macros on Windows
-/// MSVC when the configured one is not `link.exe` or `lld-link`.
-pub(crate) const HOST_LINKER_ENV: &str = "FORGE_HOST_LINKER";
-
-/// [`HOST_LINKER_ENV`] as the front-end passes it on (Windows MSVC hosts only).
-pub(crate) const INTERNAL_HOST_LINKER_ENV: &str = "__FORGE_HOST_LINKER";
-
-/// Does this `FORGE_HOST_LINKER` value keep the configured linker? `None` for
-/// a value that is neither `keep` nor `auto` (the default).
-pub(crate) fn parse_keep_host_linker(raw: &str) -> Option<bool> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "keep" => Some(true),
-        "auto" | "" => Some(false),
-        _ => None,
-    }
-}
 
 impl ForgeLinker {
     pub fn encode_env(&self) -> Option<String> {
@@ -647,8 +479,7 @@ pub(crate) fn store_incremental_enabled_with(
 ///
 /// Outside CI with `incr_max_size > 0`, portable bounded zstd incremental
 /// caching is ON by default for eligible workspace crates (gated by
-/// `can_use_remap_cwd_prefix` so stable `--llvm` never sets
-/// `RUSTC_BOOTSTRAP=1`). In CI, both warming and session caching stay OFF
+/// `can_use_remap_cwd_prefix`). In CI, both warming and session caching stay OFF
 /// unless explicitly opted in with `FORGE_STORE_INCREMENTAL=1|true|yes|on`.
 fn resolve_incremental_warming(
     uses_forge: bool,
@@ -675,11 +506,9 @@ impl Ctx {
     }
 
     /// May `dev_dylib` pass `-Zunstable-options --extern force:...` on this
-    /// unit? Allowed on nightly `rustc` or when Forge already passes
-    /// `RUSTC_BOOTSTRAP=1` for its own backend; never on plain stable `--llvm`
-    /// builds or when `RUSTC_BOOTSTRAP=-1`.
-    pub(crate) fn can_use_dev_dylib_unstable(&self, uses_forge: bool) -> bool {
-        !rustc_bootstrap_disabled() && (self.rustc_nightly || (uses_forge && self.rustc_bootstrap))
+    /// unit? Never when `RUSTC_BOOTSTRAP=-1`.
+    pub(crate) fn can_use_dev_dylib_unstable(&self) -> bool {
+        !rustc_bootstrap_disabled() && self.rustc_nightly
     }
 
     pub fn from_env() -> Option<Ctx> {
@@ -720,10 +549,6 @@ impl Ctx {
                     Some(LinkerPreference::System) => ForgeLinker::System { disable_rustc_lld: false },
                     _ => ForgeLinker::Default,
                 },
-            },
-            keep_host_linker: match var(INTERNAL_HOST_LINKER_ENV) {
-                Some(v) => parse_keep_host_linker(&v) == Some(true),
-                None => var(HOST_LINKER_ENV).is_some_and(|v| parse_keep_host_linker(&v) == Some(true)),
             },
             no_llvm_fallback: var("__FORGE_NO_LLVM_FALLBACK").is_some(),
             llvm_asked: var("__FORGE_LLVM_ASKED").is_some(),
@@ -1155,59 +980,6 @@ impl<'a> Invocation<'a> {
         self.target.unwrap_or(HOST_TARGET)
     }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-    fn panic_allows_forge(&self) -> bool {
-        let target = self.effective_target();
-        let wasm_eh = is_wasm32(target) && wasm_exception_handling(self.hashed.iter().copied());
-        allows_forge_unwind(target, self.panic_abort, wasm_eh)
-    }
-
-    /// The feature that makes this wasm32 unit WebAssembly 1.0 (MVP) code,
-    /// which is LLVM's ([`wasm1_feature`]). `None` for any other target.
-    fn wasm1_feature(&self) -> Option<&'static str> {
-        is_wasm32(self.effective_target()).then(|| wasm1_feature(self.hashed.iter().copied())).flatten()
-    }
-
-    /// Returns `true` when the effective `-C target-cpu` option is `native`.
-    /// Such outputs depend on the host CPU model and must never be fetched from
-    /// or uploaded to a shared remote S3 cache.
-    pub fn is_target_cpu_native(&self) -> bool {
-        let mut last: Option<&str> = None;
-        for (key, value) in codegen_options(self.hashed.iter().copied()) {
-            if key.as_ref() == "target-cpu" {
-                last = value;
-            }
-        }
-        last == Some("native")
-    }
-
-=======
-    fn panic_allows_forge(&self) -> bool {
-        let target = self.effective_target();
-        let wasm_eh = is_wasm32(target) && wasm_exception_handling(self.hashed.iter().copied());
-        allows_forge_unwind(target, self.explicit_panic, wasm_eh)
-    }
-
-    /// The feature that makes this wasm32 unit WebAssembly 1.0 (MVP) code,
-    /// which is LLVM's ([`wasm1_feature`]). `None` for any other target.
-    fn wasm1_feature(&self) -> Option<&'static str> {
-        is_wasm32(self.effective_target()).then(|| wasm1_feature(self.hashed.iter().copied())).flatten()
-    }
-
-    /// Returns `true` when the effective `-C target-cpu` option is `native`.
-    /// Such outputs depend on the host CPU model and must never be fetched from
-    /// or uploaded to a shared remote S3 cache.
-    pub fn is_target_cpu_native(&self) -> bool {
-        let mut last: Option<&str> = None;
-        for (key, value) in codegen_options(self.hashed.iter().copied()) {
-            if key.as_ref() == "target-cpu" {
-                last = value;
-            }
-        }
-        last == Some("native")
-    }
-
     /// Does rustc write debug info for this unit? Yes if in doubt.
     fn has_debuginfo(&self) -> bool {
         let options = codegen_options(self.hashed.iter().copied()).filter(|(key, _)| key == "debuginfo");
@@ -1226,8 +998,6 @@ impl<'a> Invocation<'a> {
         }
         matches!(last, Some("debuginfo" | "symbols"))
     }
-
->>>>>>> upstream/main
     /// Does this unit panic as the build's target code does? Any unit of an
     /// unwinding build does; in a `panic = "abort"` build, a unit with
     /// cargo's `-C panic=abort`, even when a `-C panic=unwind` from RUSTFLAGS
@@ -1243,25 +1013,9 @@ impl<'a> Invocation<'a> {
     }
 
     /// `--no-llvm-fallback`: why this unit of target code, which Forge would
-<<<<<<< HEAD
     /// compile but for the backend its flags select, goes to another backend
     /// (completes "`crate` ..."). RUSTFLAGS (`-Zcodegen-backend`) only show
     /// here.
-||||||| 81cc71ec
-    /// compile but for how it panics, the WebAssembly features it turns off
-    /// or the backend its flags select, goes to another backend (completes
-    /// "`crate` ..."). The front-end refuses a build whose profile unwinds
-    /// on wasm32 before cargo runs, unless its flags may turn
-    /// `exception-handling` on; RUSTFLAGS (`-C panic=unwind`,
-    /// `-C target-cpu=mvp`, `-Zcodegen-backend`) only show here.
-=======
-    /// compile but for how it panics, the WebAssembly features it turns off
-    /// or the backend its flags select, goes to another backend (completes
-    /// "`crate` ..."). The front-end refuses a wasm32 build whose rustflags
-    /// pass `-C panic=unwind` before cargo runs, unless its flags may turn
-    /// `exception-handling` on; any remaining per-unit flags (`-C panic=unwind`,
-    /// `-C target-cpu=mvp`, `-Zcodegen-backend`) are caught here.
->>>>>>> upstream/main
     /// The standard library's crates that [`Invocation::uses_forge`] leaves
     /// to LLVM under `-Zbuild-std` are not refused: the prebuilt standard
     /// library a build without it links is LLVM's too.
@@ -1349,13 +1103,11 @@ impl<'a> Invocation<'a> {
 
     /// Why a cold build left this unit cargo's `-C incremental=<dir>`, and so
     /// has no session to store (see [`Self::strip_cold_incremental`]).
-    fn kept_incremental_reason(&self, lib: Option<&OsStr>, is_response_file: bool, user_asks_incremental: bool) -> &'static str {
+    fn kept_incremental_reason(&self, is_response_file: bool, user_asks_incremental: bool) -> &'static str {
         if is_response_file {
             "cargo gives its arguments in a response file"
         } else if user_asks_incremental {
             "the rustflags name an incremental directory"
-        } else if let Some(why) = self.link_cache_blocker(lib) {
-            why
         } else if self.blocks_workspace_relocation() {
             "its flags map paths or instrument coverage"
         } else if self.loads_manifest_reader() {
@@ -1465,37 +1217,6 @@ impl<'a> Invocation<'a> {
             // Respect the unit's existing choice instead of overriding it.
             && !self.has_explicit_codegen_backend()
             && (self.target_code(ctx) || (ctx.host_macros && self.host_code(ctx)))
-<<<<<<< HEAD
-||||||| 81cc71ec
-            // With `-Zbuild-std`: its build script enables the `f16` and
-            // `f128` routines from the cfgs of rustc's default backend;
-            // wasm32 does not have either type yet.
-            && !(self.crate_name == "compiler_builtins" && self.target.is_some_and(|t| t.starts_with("wasm32")))
-            // A position-independent wasm32 link (`-shared`, `--pie`,
-            // `--experimental-pic`) takes position-independent objects,
-            // and Forge's are for a static link: such a unit is LLVM's.
-            && self.wasm_pic_link_arg().is_none()
-            // `proc_macro`, which `-Zbuild-std=std` always builds for the
-            // target too: `Literal::f16_suffixed` takes an `f16`, which
-            // Forge only has on AArch64. Nothing links it into the
-            // program (proc-macros load the host's), so LLVM's is as good.
-            && !(self.crate_name == "proc_macro" && self.target.is_some_and(|t| !t.starts_with("aarch64") && !t.starts_with("arm64")))
-=======
-            // With `-Zbuild-std`: its build script enables the `f16` and
-            // `f128` routines from the cfgs of rustc's default backend;
-            // wasm32 does not have either type yet.
-            && !(self.crate_name == "compiler_builtins" && self.target.is_some_and(|t| t.starts_with("wasm32")))
-            // A position-independent wasm32 link (`-shared`, `--pie`,
-            // `--experimental-pic`) takes position-independent objects,
-            // and Forge's are for a static link: such a unit is LLVM's.
-            && self.wasm_pic_link_arg().is_none()
-            // The target `proc_macro` built by `-Zbuild-std=std` needs
-            // scalar f16 for `Literal::f16_suffixed`.
-            && !(self.crate_name == "proc_macro" && self.target.is_some_and(|t| {
-                !t.starts_with("aarch64") && !t.starts_with("arm64")
-                    && !matches!(t, "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl")
-            }))
->>>>>>> upstream/main
             && self.target.is_none_or(supported_target)
             && self.emit.contains(&"link")
     }
@@ -1948,50 +1669,6 @@ enum WorkspaceLeak {
     Checkout,
 }
 
-/// Strips the Windows extended-length verbatim prefix (`\\?\C:\...`) when the
-/// stripped path resolves back to the same canonical target. Keeps `\\?\UNC\`
-/// and long paths that require the verbatim prefix untouched.
-fn strip_verbatim(path: &Path) -> &Path {
-    #[cfg(windows)]
-    if let Some(s) = path.to_str()
-        && let Some(rest) = s.strip_prefix(r"\\?\")
-        && !rest.starts_with(r"UNC\")
-    {
-        let stripped = Path::new(rest);
-        if stripped.canonicalize().is_ok_and(|c| c == path) {
-            return stripped;
-        }
-    }
-    path
-}
-
-#[cfg(windows)]
-fn win_utf16le(s: &str) -> Vec<u8> {
-    s.encode_utf16().flat_map(u16::to_le_bytes).collect()
-}
-
-/// Every byte encoding of a workspace root that leak scanning checks.
-/// Shared by `Workspace::contains_root` and precomputed per-compilation leak
-/// scanners so overlap lengths and leak checks cannot diverge.
-fn root_leak_needles(root: &str) -> Vec<Vec<u8>> {
-    #[cfg(not(windows))]
-    {
-        vec![root.as_bytes().to_vec()]
-    }
-    #[cfg(windows)]
-    {
-        let mut needles = vec![root.as_bytes().to_vec()];
-        if root.contains('\\') {
-            let slash = root.replace('\\', "/");
-            needles.push(root.replace('\\', r"\\").into_bytes());
-            needles.push(win_utf16le(root));
-            needles.push(win_utf16le(&slash));
-            needles.push(slash.into_bytes());
-        }
-        needles
-    }
-}
-
 /// The links on the way from the target directory to each of `dirs`
 /// (`target/debug`), and the directories they lead to.
 fn links_below<'p>(target_dir: &Path, dirs: impl IntoIterator<Item = &'p Path>) -> BTreeMap<&'p Path, PathBuf> {
@@ -2003,7 +1680,7 @@ fn links_below<'p>(target_dir: &Path, dirs: impl IntoIterator<Item = &'p Path>) 
             if fs::symlink_metadata(dir).is_ok_and(|md| md.is_symlink())
                 && let Ok(real) = dir.canonicalize()
             {
-                links.insert(dir, strip_verbatim(&real).to_owned());
+                links.insert(dir, real);
             }
         }
     }
@@ -2020,35 +1697,25 @@ fn links_below<'p>(target_dir: &Path, dirs: impl IntoIterator<Item = &'p Path>) 
 fn target_leak_needles<'p>(target_dir: &Path, dirs: impl IntoIterator<Item = &'p Path>) -> Vec<Vec<u8>> {
     let bytes = |path: &Path| path.as_os_str().as_encoded_bytes().to_vec();
     let mut names = vec![target_dir.to_owned()];
-    let real = target_dir.canonicalize().map(|real| strip_verbatim(&real).to_owned());
-    for real in real.into_iter().chain(links_below(target_dir, dirs).into_values()) {
+    for real in target_dir.canonicalize().into_iter().chain(links_below(target_dir, dirs).into_values()) {
         // `/private/var/x` is found with `/var/x`, and `x/debug` with `x`.
         if !names.iter().any(|known| contains(&bytes(&real), &bytes(known))) {
             names.push(real);
         }
     }
-    let mut needles = Vec::new();
-    for dir in names {
-        #[cfg(windows)]
-        if let Some(dir) = dir.to_str() {
-            let slash = dir.replace('\\', "/");
-            needles.extend([win_utf16le(dir), win_utf16le(&slash), slash.into_bytes()]);
-        }
-        needles.push(bytes(&dir));
-    }
-    needles
+    names.iter().map(|dir| bytes(dir)).collect()
 }
 
 struct WorkspaceLeakScanner {
-    hard: Vec<Vec<u8>>,
-    checkout: Vec<Vec<u8>>,
+    hard: Option<Vec<u8>>,
+    checkout: Vec<u8>,
 }
 
 impl WorkspaceLeakScanner {
     fn classify(&self, data: &[u8]) -> Option<WorkspaceLeak> {
-        if self.hard.iter().any(|n| contains(data, n)) {
+        if self.hard.as_ref().is_some_and(|root| contains_path(data, root)) {
             Some(WorkspaceLeak::Hard)
-        } else if self.checkout.iter().any(|n| contains(data, n)) {
+        } else if contains_path(data, &self.checkout) {
             Some(WorkspaceLeak::Checkout)
         } else {
             None
@@ -2059,45 +1726,24 @@ impl WorkspaceLeakScanner {
 /// Finds, in the files of an incremental session, the directories a portable
 /// pack must never name: the target directory, the session's own directory and
 /// the checkout, as they are spelled and as they resolve. A session that names
-/// one belongs to it, and is not stored.
-///
-/// Windows compares paths without regard to case and takes both separators:
-/// `D:\Temp\out`, `d:/temp/out` and `\\?\D:\temp\out` are one directory. There the
-/// scan folds ASCII case and separators on both sides, and also looks for
-/// escaped (`D:\\Temp`) and UTF-16 spellings. Folding can only find too much,
-/// which keeps a session out of the store. Only ASCII case is folded: another
-/// case of a non-ASCII letter is not found.
+/// one belongs to it, and is not stored. Unlike [`contains_path`], a longer
+/// name that holds the root counts too: that only keeps a session local.
 struct SessionLeakScanner {
-    roots: Vec<(String, Vec<Vec<u8>>)>,
-    windows: bool,
+    roots: Vec<String>,
 }
 
 impl SessionLeakScanner {
-    fn new(roots: impl IntoIterator<Item = String>, windows: bool) -> SessionLeakScanner {
-        let mut found: Vec<(String, Vec<Vec<u8>>)> = Vec::new();
-        let mut roots: Vec<(String, String)> = roots
-            .into_iter()
-            .map(|root| {
-                let key = if windows { fold_windows_path(&root) } else { root.clone() };
-                (root, key)
-            })
-            .filter(|(_, key)| !key.is_empty())
-            .collect();
+    fn new(roots: impl IntoIterator<Item = String>) -> SessionLeakScanner {
+        let mut found: Vec<String> = Vec::new();
+        let mut roots: Vec<String> = roots.into_iter().filter(|root| !root.is_empty()).collect();
         // A path below another root is found with that root.
-        roots.sort_by_key(|(_, key)| key.len());
-        for (root, key) in roots {
-            if found.iter().any(|(_, needles)| contains(key.as_bytes(), &needles[0])) {
-                continue;
+        roots.sort_by_key(String::len);
+        for root in roots {
+            if !found.iter().any(|known| root.contains(known.as_str())) {
+                found.push(root);
             }
-            let mut needles = vec![key.clone().into_bytes()];
-            if windows {
-                let escaped = key.replace('\\', r"\\");
-                let wide = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).map(fold_windows_byte).collect();
-                needles.extend([wide(&key), wide(&escaped), escaped.into_bytes()]);
-            }
-            found.push((root, needles));
         }
-        SessionLeakScanner { roots: found, windows }
+        SessionLeakScanner { roots: found }
     }
 
     /// The scanner for a unit of `paths` whose session is in `session_dir`.
@@ -2111,42 +1757,19 @@ impl SessionLeakScanner {
         if let Some(ws) = &paths.workspace {
             roots.extend([ws.spelled.clone(), ws.real.clone()]);
         }
-        Some(SessionLeakScanner::new(roots, cfg!(windows)))
+        Some(SessionLeakScanner::new(roots))
     }
 
     /// The longest needle: what two chunks of a file must overlap by.
     fn max_len(&self) -> usize {
-        self.roots.iter().flat_map(|(_, needles)| needles).map(Vec::len).max().unwrap_or(0)
+        self.roots.iter().map(String::len).max().unwrap_or(0)
     }
 
     /// The first directory `data` names.
     fn find(&self, data: &[u8]) -> Option<&str> {
-        let folded: Cow<[u8]> = if self.windows { data.iter().map(|b| fold_windows_byte(*b)).collect() } else { data.into() };
-        self.roots.iter().find(|(_, needles)| needles.iter().any(|n| contains(&folded, n))).map(|(root, _)| root.as_str())
+        self.roots.iter().find(|root| contains(data, root.as_bytes())).map(String::as_str)
     }
 }
-
-/// `b` of a Windows path, one value for all spellings: ASCII lower case, and
-/// `\` for `/`. On UTF-16 text, too, where it maps the two bytes of a unit alone.
-fn fold_windows_byte(b: u8) -> u8 {
-    if b == b'/' { b'\\' } else { b.to_ascii_lowercase() }
-}
-
-/// A Windows directory as [`SessionLeakScanner`] looks for it: folded, and
-/// without the verbatim prefix (`\\?\`) or a trailing separator, which other
-/// spellings of it lack.
-fn fold_windows_path(path: &str) -> String {
-    let folded: String = path.chars().map(|c| if c == '/' { '\\' } else { c.to_ascii_lowercase() }).collect();
-    let plain = match folded.strip_prefix(r"\\?\") {
-        Some(rest) => rest.strip_prefix(r"unc\").unwrap_or(rest),
-        None => folded.trim_start_matches('\\'),
-    };
-    plain.trim_end_matches('\\').to_owned()
-}
-
-const WORKSPACE_MARKERS: [&str; 3] = ["$FORGE{WORKSPACE}", "$FORGE{WORKSPACE_JSON}", "$FORGE{WORKSPACE_SLASH}"];
-const WORKSPACE_REAL_MARKERS: [&str; 3] =
-    ["$FORGE{WORKSPACE_REAL}", "$FORGE{WORKSPACE_REAL_JSON}", "$FORGE{WORKSPACE_REAL_SLASH}"];
 
 impl Workspace {
     /// The workspace of the unit, if it can be shared between checkouts:
@@ -2179,13 +1802,12 @@ impl Workspace {
         if !manifest.is_absolute() || !manifest.canonicalize().ok()?.starts_with(root) || !cwd.canonicalize().ok()?.starts_with(root) {
             return None;
         }
-        let real_path = strip_verbatim(root);
         let spelled = manifest
             .ancestors()
-            .find(|a| *a == real_path || *a == root)
+            .find(|a| *a == root)
             .or_else(|| manifest.ancestors().find(|a| a.canonicalize().is_ok_and(|c| c == root)))?;
         let workspace = Workspace {
-            real: real_path.to_str()?.to_owned(),
+            real: root.to_str()?.to_owned(),
             spelled: spelled.to_str()?.to_owned(),
             manifest_dir: manifest_dir?.to_owned(),
         };
@@ -2193,9 +1815,9 @@ impl Workspace {
     }
 
     /// The spellings of the root, the ones that can hold another first.
-    fn spellings(&self) -> impl Iterator<Item = (&str, [&'static str; 3])> {
-        let spelled = (self.spelled != self.real).then_some((self.spelled.as_str(), WORKSPACE_MARKERS));
-        let real = (self.real.as_str(), if spelled.is_some() { WORKSPACE_REAL_MARKERS } else { WORKSPACE_MARKERS });
+    fn spellings(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        let spelled = (self.spelled != self.real).then_some((self.spelled.as_str(), "$FORGE{WORKSPACE}"));
+        let real = (self.real.as_str(), if spelled.is_some() { "$FORGE{WORKSPACE_REAL}" } else { "$FORGE{WORKSPACE}" });
         let (first, second) = match spelled {
             Some(s) if s.0.len() > real.0.len() => (s, Some(real)),
             _ => (real, spelled),
@@ -2205,32 +1827,16 @@ impl Workspace {
 
     /// `path` below the root, relative to it (empty, or with its leading
     /// separator). Matches only the exact root spellings covered by
-    /// [`root_leak_needles`] and [`Paths::template_paths`].
+    /// [`Workspace::contains_root`] and [`Paths::template_paths`].
     fn relative<'a>(&self, path: &'a str) -> Option<&'a str> {
         self.spellings().find_map(|(root, _)| {
-            #[cfg(not(windows))]
             let rest = path.strip_prefix(root)?;
-            #[cfg(windows)]
-            let rest = path.strip_prefix(root).or_else(|| {
-                if root.contains('\\') && path.len() >= root.len() {
-                    let slash = root.replace('\\', "/");
-                    return path.strip_prefix(&slash);
-                }
-                None
-            })?;
             (rest.is_empty() || rest.starts_with(std::path::is_separator)).then_some(rest)
         })
     }
 
     fn contains_root(data: &[u8], root: &str) -> bool {
-<<<<<<< HEAD
         contains_path(data, root.as_bytes())
-||||||| 81cc71ec
-        contains(data, root.as_bytes())
-            || (cfg!(windows) && root.contains('\\') && contains(data, root.replace('\\', r"\\").as_bytes()))
-=======
-        root_leak_needles(root).iter().any(|n| contains(data, n))
->>>>>>> upstream/main
     }
 
     /// Does this output or text still hold the path of the checkout?
@@ -2238,13 +1844,12 @@ impl Workspace {
         self.spellings().any(|(root, _)| Self::contains_root(data, root))
     }
 
-    /// Precomputes leak needles once per compilation so streaming leak checks
-    /// never reallocate UTF-16LE buffers per chunk.
+    /// The roots streaming leak checks look for.
     fn leak_scanner(&self) -> WorkspaceLeakScanner {
         if self.spelled != self.real {
-            WorkspaceLeakScanner { hard: root_leak_needles(&self.real), checkout: root_leak_needles(&self.spelled) }
+            WorkspaceLeakScanner { hard: Some(self.real.clone().into_bytes()), checkout: self.spelled.clone().into_bytes() }
         } else {
-            WorkspaceLeakScanner { hard: Vec::new(), checkout: root_leak_needles(&self.real) }
+            WorkspaceLeakScanner { hard: None, checkout: self.real.clone().into_bytes() }
         }
     }
 
@@ -2259,7 +1864,7 @@ impl Workspace {
     /// the root to `.` would resolve relative paths against the wrong `cwd`,
     /// so callers fall back to [`WORKSPACE_KEY`].
     fn cwd_is_root(&self, cwd: &Path) -> bool {
-        cwd.canonicalize().ok().is_some_and(|c| strip_verbatim(&c) == Path::new(&self.real))
+        cwd.canonicalize().ok().is_some_and(|c| c == Path::new(&self.real))
     }
 
     fn remap_target(&self, cwd: &Path) -> &'static str {
@@ -2282,13 +1887,11 @@ impl Workspace {
     /// remapped to `.` (so `/forge-workspace` unmapping is not needed).
     fn remap_cwd_arg(&self, cwd: &Path) -> Option<(String, bool)> {
         let cwd_canon = cwd.canonicalize().ok()?;
-        let rel = strip_verbatim(&cwd_canon).strip_prefix(&self.real).ok()?;
+        let rel = cwd_canon.strip_prefix(&self.real).ok()?;
         if rel.as_os_str().is_empty() {
             Some((format!("-Zremap-cwd-prefix={WORKSPACE_REMAP_REL}"), true))
         } else {
             let rel_str = rel.to_str()?;
-            #[cfg(windows)]
-            let rel_str = rel_str.replace('\\', "/");
             Some((format!("-Zremap-cwd-prefix={WORKSPACE_KEY}/{rel_str}"), false))
         }
     }
@@ -2434,122 +2037,33 @@ impl Paths {
     fn template_paths<'a>(&self, text: &'a str, expand: bool, kind: Text) -> Cow<'a, str> {
         let make_input = kind == Text::Inputs;
         let mut result = Cow::Borrowed(text);
-<<<<<<< HEAD
         // Replace narrower directories before the target root.
         let mut path = |real: &str, marker: &str| {
             let spelling = if make_input { replace_if_present(real, " ", r"\ ") } else { Cow::Borrowed(real) };
             let (from, to) = if expand { (marker, spelling.as_ref()) } else { (spelling.as_ref(), marker) };
             if let Cow::Owned(replaced) = replace_if_present(&result, from, to) {
                 result = Cow::Owned(replaced);
-||||||| 81cc71ec
-        // Replace narrower directories before the target root. Windows paths
-        // appear literally in dep-info and escaped in rustc's JSON messages.
-        let mut path = |real: &str, [raw, json, slash]: [&str; 3]| {
-            let mut replace = |spelling: &str, marker: &str| {
-                let spelling = if make_input { replace_if_present(spelling, " ", r"\ ") } else { Cow::Borrowed(spelling) };
-                let (from, to) = if expand { (marker, spelling.as_ref()) } else { (spelling.as_ref(), marker) };
-                if let Cow::Owned(replaced) = replace_if_present(&result, from, to) {
-                    result = Cow::Owned(replaced);
-                }
-            };
-            if cfg!(windows) && real.contains('\\') {
-                replace(&real.replace('\\', r"\\"), json);
-                replace(&real.replace('\\', "/"), slash);
-=======
-        // Replace narrower directories before the target root. Windows paths
-        // appear literally in dep-info and escaped in rustc's JSON messages.
-        let mut apply = |real: &str, [raw, json, slash]: [&str; 3], bounded: bool| {
-            let mut replace = |spelling: &str, marker: &str| {
-                let spelling = if make_input { replace_if_present(spelling, " ", r"\ ") } else { Cow::Borrowed(spelling) };
-                let replaced = if bounded && !expand {
-                    replace_path(&result, spelling.as_ref(), marker, kind)
-                } else if expand {
-                    replace_if_present(&result, marker, spelling.as_ref())
-                } else {
-                    replace_if_present(&result, spelling.as_ref(), marker)
-                };
-                if let Cow::Owned(replaced) = replaced {
-                    result = Cow::Owned(replaced);
-                }
-            };
-            if cfg!(windows) && real.contains('\\') {
-                if !bounded || expand || kind == Text::Message {
-                    replace(&real.replace('\\', r"\\"), json);
-                }
-                replace(&real.replace('\\', "/"), slash);
->>>>>>> upstream/main
             }
         };
-<<<<<<< HEAD
         path(&self.out_dir, "$FORGE{OUT}");
-||||||| 81cc71ec
-        path(&self.out_dir, ["$FORGE{OUT}", "$FORGE{OUT_JSON}", "$FORGE{OUT_SLASH}"]);
-=======
-        apply(&self.out_dir, ["$FORGE{OUT}", "$FORGE{OUT_JSON}", "$FORGE{OUT_SLASH}"], false);
->>>>>>> upstream/main
         if let Some((real, _)) = &self.build_out {
-<<<<<<< HEAD
             path(real, "$FORGE{BUILD_OUT}");
-||||||| 81cc71ec
-            path(real, ["$FORGE{BUILD_OUT}", "$FORGE{BUILD_OUT_JSON}", "$FORGE{BUILD_OUT_SLASH}"]);
-=======
-            apply(real, ["$FORGE{BUILD_OUT}", "$FORGE{BUILD_OUT_JSON}", "$FORGE{BUILD_OUT_SLASH}"], false);
->>>>>>> upstream/main
         }
-<<<<<<< HEAD
         path(&self.target_dir, "$FORGE{TARGET}");
-||||||| 81cc71ec
-        path(&self.target_dir, ["$FORGE{TARGET}", "$FORGE{TARGET_JSON}", "$FORGE{TARGET_SLASH}"]);
-=======
-        apply(&self.target_dir, ["$FORGE{TARGET}", "$FORGE{TARGET_JSON}", "$FORGE{TARGET_SLASH}"], false);
->>>>>>> upstream/main
         // Last: the target directory is usually below the workspace.
         if let Some(ws) = &self.workspace {
-<<<<<<< HEAD
             let escape = |root| if make_input { replace_if_present(root, " ", r"\ ") } else { Cow::Borrowed(root) };
-||||||| 81cc71ec
-            let escape = |root| if make_input { replace_if_present(root, " ", r"\ ") } else { Cow::Borrowed(root) };
-            let json_marker = |marker| if marker == "$FORGE{WORKSPACE}" { "$FORGE{WORKSPACE_JSON}" } else { "$FORGE{WORKSPACE_REAL_JSON}" };
-=======
->>>>>>> upstream/main
             if expand {
                 // The checkout that stored the text may have had two
                 // spellings of the root where this one has one.
-<<<<<<< HEAD
                 for (root, marker) in [(&ws.spelled, "$FORGE{WORKSPACE}"), (&ws.real, "$FORGE{WORKSPACE_REAL}")] {
                     if let Cow::Owned(replaced) = replace_if_present(&result, marker, &escape(root)) {
                         result = Cow::Owned(replaced);
                     }
-||||||| 81cc71ec
-                for (root, marker) in [(&ws.spelled, "$FORGE{WORKSPACE}"), (&ws.real, "$FORGE{WORKSPACE_REAL}")] {
-                    if cfg!(windows)
-                        && root.contains('\\')
-                        && let Cow::Owned(replaced) = replace_if_present(&result, json_marker(marker), &root.replace('\\', r"\\"))
-                    {
-                        result = Cow::Owned(replaced);
-                    }
-                    if let Cow::Owned(replaced) = replace_if_present(&result, marker, &escape(root)) {
-                        result = Cow::Owned(replaced);
-                    }
-=======
-                for (root, markers) in [(&ws.spelled, WORKSPACE_MARKERS), (&ws.real, WORKSPACE_REAL_MARKERS)] {
-                    apply(root, markers, true);
->>>>>>> upstream/main
                 }
             } else {
-<<<<<<< HEAD
                 for (root, marker) in ws.spellings() {
                     result = replace_path_in(result, &escape(root), marker, kind);
-||||||| 81cc71ec
-                for (root, marker) in ws.spellings() {
-                    if cfg!(windows) && kind == Text::Message && root.contains('\\') {
-                        result = replace_path_in(result, &root.replace('\\', r"\\"), json_marker(marker), kind);
-                    }
-                    result = replace_path_in(result, &escape(root), marker, kind);
-=======
-                for (root, markers) in ws.spellings() {
-                    apply(root, markers, true);
->>>>>>> upstream/main
                 }
             }
         }
@@ -2690,29 +2204,13 @@ pub(super) const APPLE_TOOL_ENV: &[&str] = &[
 
 /// Settings the front-end has already acted on before cargo runs the
 /// wrapper. The plugin does not know them, and they are not in the key.
-<<<<<<< HEAD
 /// The rest only configure `forge` subcommands (watch, deps,
 /// audit, install) and never reach a compilation.
-const FRONT_END_ONLY_ENV: &[&str] = &[
-    "FORGE_RELOCATE_WORKSPACE", "FORGE_HOST_MACROS", "FORGE_NO_LLD", "FORGE_NO_LLVM_FALLBACK", "FORGE_EXPLAIN_MISSES", "FORGE_OFFLINE",
-    "FORGE_WATCH_POLL", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL",
-    "__FORGE_FRESH_PROFILE",
-||||||| 81cc71ec
-/// The rest only configure `forge` subcommands (watch, docker, self-update,
-/// deps, audit, install) and never reach a compilation.
-const FRONT_END_ONLY_ENV: &[&str] = &[
-    "FORGE_RELOCATE_WORKSPACE", "FORGE_HOST_MACROS", "FORGE_NO_LLD", "FORGE_NO_LLVM_FALLBACK", "FORGE_EXPLAIN_MISSES", "FORGE_OFFLINE",
-    "FORGE_WATCH_POLL", "FORGE_DOCKER", "FORGE_REPO", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL",
-    "__FORGE_FRESH_PROFILE",
-=======
-/// The rest only configure `forge` subcommands (watch, docker, self-update,
-/// deps, audit, install) and never reach a compilation.
 pub(crate) const FRONT_END_ONLY_ENV: &[&str] = &[
-    "FORGE_RELOCATE_WORKSPACE", "FORGE_HOST_MACROS", "FORGE_NO_LLD", "FORGE_LINKER", HOST_LINKER_ENV, "FORGE_DEV_DYLIB", "FORGE_NO_LLVM_FALLBACK", "FORGE_EXPLAIN_MISSES", "FORGE_OFFLINE",
+    "FORGE_RELOCATE_WORKSPACE", "FORGE_HOST_MACROS", "FORGE_NO_LLD", "FORGE_LINKER", "FORGE_DEV_DYLIB", "FORGE_NO_LLVM_FALLBACK", "FORGE_EXPLAIN_MISSES", "FORGE_OFFLINE",
     "FORGE_TURBO",
-    "FORGE_WATCH_POLL", "FORGE_DOCKER", "FORGE_REPO", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL",
+    "FORGE_WATCH_POLL", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL",
     "FORGE_STORE_INCR_MAX_SIZE", "__FORGE_FRESH_PROFILE",
->>>>>>> upstream/main
 ];
 
 /// Native PGO: the plugin adds counters to what it compiles.
@@ -2723,7 +2221,7 @@ pub(crate) const PGO_USE_ENV: &str = "FORGE_PGO_USE";
 /// compilation depends on it ([`tracks_env`]).
 pub(crate) const PGO_GEN_OUT_ENV: &str = "FORGE_PGO_GEN_OUT";
 /// A [`PGO_GEN_OUT_ENV`] no file can be created in: the counters are lost.
-pub(crate) const PGO_NOWHERE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+pub(crate) const PGO_NOWHERE: &str = "/dev/null";
 /// The contents of the profile [`PGO_USE_ENV`] names (`front::Pgo`):
 /// with the path alone, a new profile at the same path would change nothing.
 pub(crate) const PGO_USE_ID_ENV: &str = "__FORGE_PGO_USE_ID";
@@ -2858,24 +2356,12 @@ fn tree_entries(dir: &Path, need_identity: bool) -> Option<Vec<(String, TreeEntr
 }
 
 /// Hash of the names and contents of every file below `dir`.
-<<<<<<< HEAD
 #[cfg(test)]
-||||||| 81cc71ec
-#[cfg(all(test, unix))]
-=======
-#[cfg(all(test, any(unix, windows)))]
->>>>>>> upstream/main
 fn tree_hash(dir: &Path) -> Option<String> {
     memoized_tree_hash(dir, None)
 }
 
-<<<<<<< HEAD
 #[cfg(test)]
-||||||| 81cc71ec
-#[cfg(all(test, unix))]
-=======
-#[cfg(all(test, any(unix, windows)))]
->>>>>>> upstream/main
 fn memoized_tree_hash(dir: &Path, memo: Option<&Path>) -> Option<String> {
     memoized_tree_state(dir, memo).and_then(|(d, ok)| ok.then_some(d))
 }
@@ -2917,14 +2403,7 @@ fn memoized_out_dir_state(out_dir: &str, memo: Option<&Path>) -> Option<(String,
 fn tree_state(dir: &Path, memo: Option<&Path>, out_dir: Option<&str>) -> Option<(String, bool)> {
     let dir = fs::canonicalize(dir).ok()?;
     let started = SystemTime::now();
-<<<<<<< HEAD
-    let entries = tree_entries(&dir)?;
-||||||| 81cc71ec
-    let entries = tree_entries(&dir)?;
-    let memo = memo.filter(|_| cfg!(unix));
-=======
     let entries = tree_entries(&dir, memo.is_some())?;
->>>>>>> upstream/main
     // The answer for an `OUT_DIR` also depends on how its path is spelled.
     // Fails closed (`None`) whenever any file lacks a stable FileIdentity
     // (such as non-NTFS/ReFS filesystems without FileId128/ChangeTime).
@@ -3083,10 +2562,7 @@ fn is_linker_script_or_thin_archive(path: &Path, name: &str, bytes: &[u8]) -> bo
 }
 
 fn hash_file_identity(h: &mut Hasher, id: store::FileIdentity) {
-    // On Unix, st_ctime cannot be backdated by user space. On Windows NTFS/ReFS,
-    // ChangeTime catches ordinary file rewrites and mtime-preserving copies
-    // (without defending against adversarial FILE_WRITE_ATTRIBUTES updates via
-    // FILE_BASIC_INFO).
+    // st_ctime cannot be backdated by user space.
     h.field(id.dev.to_le_bytes());
     h.field(id.ino.to_le_bytes());
     h.field(id.len.to_le_bytes());
@@ -3105,28 +2581,7 @@ fn tree_stamp(dir: &Path, entries: &[(String, TreeEntry)]) -> Option<String> {
             TreeEntry::File(path, id) => {
                 let id = (*id)?;
                 h.field(path.as_os_str().as_encoded_bytes());
-<<<<<<< HEAD
-                h.field(stamp(md));
-                use std::os::unix::fs::MetadataExt;
-                // Unlike the modification time, a program cannot set
-                // the change time.
-                for n in [md.dev(), md.ino(), md.ctime() as u64, md.ctime_nsec() as u64] {
-                    h.field(n.to_le_bytes());
-                }
-||||||| 81cc71ec
-                h.field(stamp(md));
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    // Unlike the modification time, a program cannot set
-                    // the change time.
-                    for n in [md.dev(), md.ino(), md.ctime() as u64, md.ctime_nsec() as u64] {
-                        h.field(n.to_le_bytes());
-                    }
-                }
-=======
                 hash_file_identity(&mut h, id);
->>>>>>> upstream/main
             }
             TreeEntry::Link(target) => h.field(target),
         }
@@ -3338,13 +2793,10 @@ fn classify_library_header(header: &[u8], apple: bool) -> Option<ExternalLibKind
 fn open_library_file(path: &Path) -> io::Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Guard against a regular file being swapped for a FIFO between metadata
-        // inspection and open.
-        opts.custom_flags(libc::O_NONBLOCK);
-    }
+    use std::os::unix::fs::OpenOptionsExt;
+    // Guard against a regular file being swapped for a FIFO between metadata
+    // inspection and open.
+    opts.custom_flags(libc::O_NONBLOCK);
     opts.open(path)
 }
 
@@ -3822,7 +3274,7 @@ impl WatchEvidence {
     fn record(&mut self, path: &Path, md: &fs::Metadata) -> Option<()> {
         md.modified().ok()?;
         self.stamps.field(path.as_os_str().as_encoded_bytes());
-        self.stamps.field(extern_stamp(md));
+        self.stamps.field(extern_stamp(md)?);
         // A rewrite within one filesystem clock tick might leave the same
         // stamp. Only a compilation needs evidence covering a time interval.
         if self.compile_started.is_some_and(|started| !store::settled(md, started)) {
@@ -4076,8 +3528,6 @@ fn retire_warm_incr_records(inv: &Invocation) {
         for name in [
             format!("lib{stem}.dylib"),
             format!("lib{stem}.so"),
-            format!("{stem}.dll"),
-            format!("lib{stem}.dll"),
         ] {
             retire_artifact_records(&inv.out_dir.join(name));
         }
@@ -4187,17 +3637,7 @@ fn cached_manifest_reader(artifact: &Path) -> Option<bool> {
         return None;
     }
     if let Some(recorded_stamp) = recorded_stamp
-<<<<<<< HEAD
-        && let Ok(md) = fs::metadata(artifact)
-        && store::settled(&md, started)
-        && extern_stamp(&md) == recorded_stamp
-||||||| 81cc71ec
-        && let Ok(md) = fs::metadata(artifact)
-        && store::settled(&md, started)
-        && extern_stamp(&md).as_deref() == Some(recorded_stamp)
-=======
         && settled_extern_stamp(artifact, started).as_deref() == Some(recorded_stamp)
->>>>>>> upstream/main
     {
         return Some(flag);
     }
@@ -4407,9 +3847,7 @@ fn dylib_is_impure_cached(path: &Path) -> bool {
 struct SideEffectStamp {
     len: u64,
     mtime_nanos: u128,
-    #[cfg(unix)]
     ctime_nanos: i128,
-    #[cfg(unix)]
     ino: u64,
 }
 
@@ -4420,16 +3858,9 @@ impl SideEffectStamp {
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_nanos());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let ctime_nanos = (md.ctime() as i128) * 1_000_000_000 + (md.ctime_nsec() as i128);
-            Self { len: md.len(), mtime_nanos, ctime_nanos, ino: md.ino() }
-        }
-        #[cfg(not(unix))]
-        {
-            Self { len: md.len(), mtime_nanos }
-        }
+        use std::os::unix::fs::MetadataExt;
+        let ctime_nanos = (md.ctime() as i128) * 1_000_000_000 + (md.ctime_nsec() as i128);
+        Self { len: md.len(), mtime_nanos, ctime_nanos, ino: md.ino() }
     }
 }
 
@@ -4444,7 +3875,7 @@ struct TargetFileScan {
 /// Lightweight before/after snapshot used on compilation misses for crates
 /// whose direct `--extern` list includes a proc-macro dylib, detecting
 /// untracked side-effect writes into non-Cargo subdirectories of `target/`
-/// (for example, stripped or Windows MSVC proc-macros that only call
+/// (for example, stripped proc-macros that only call
 /// `std::fs::write` without distinct OS imports).
 ///
 /// Only skips storing the current unit when mutations are observed, without
@@ -4711,18 +4142,9 @@ fn dylib_reads_manifest(path: &Path) -> bool {
     if let Ok(text) = fs::read_to_string(&cache) {
         let trimmed = text.trim_end();
         if let Some(rest) = trimmed.strip_prefix("1\t")
-<<<<<<< HEAD
-            && let Ok(md) = fs::metadata(path)
-            && store::settled(&md, started)
-||||||| 81cc71ec
-            && let Ok(md) = fs::metadata(path)
-            && store::settled(&md, started)
-            && let Some(cur_stamp) = extern_stamp(&md)
-=======
             && let Some(cur_stamp) = settled_extern_stamp(path, started)
->>>>>>> upstream/main
             && let Some((flag, recorded_stamp)) = rest.split_once('\t')
-            && recorded_stamp == extern_stamp(&md)
+            && recorded_stamp == cur_stamp
         {
             match flag {
                 "0" => return false,
@@ -4771,68 +4193,13 @@ pub(crate) fn write_artifact_record(path: &Path, text: &str) -> io::Result<()> {
     result
 }
 
-<<<<<<< HEAD
 /// Stable per-file identity stamp (including ctime, which user-space cannot
 /// reset when preserving mtime): device, inode, length and times. Used only
 /// when [`store::settled`] holds. No tab or newline in it.
-pub(crate) fn extern_stamp(md: &fs::Metadata) -> String {
-    use std::os::unix::fs::MetadataExt;
-    format!(
-        "{}:{}:{}:{}:{}:{}:{}",
-        md.dev(),
-        md.ino(),
-        md.len(),
-        md.mtime(),
-        md.mtime_nsec(),
-        md.ctime(),
-        md.ctime_nsec(),
-    )
-||||||| 81cc71ec
-/// Stable per-file identity stamp on Unix (including ctime, which user-space
-/// cannot reset when preserving mtime). Used only when [`store::settled`] holds.
 pub(crate) fn extern_stamp(md: &fs::Metadata) -> Option<String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some(format!(
-            "{}:{}:{}:{}:{}:{}:{}",
-            md.dev(),
-            md.ino(),
-            md.len(),
-            md.mtime(),
-            md.mtime_nsec(),
-            md.ctime(),
-            md.ctime_nsec(),
-        ))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = md;
-        None
-    }
-=======
-/// Stable per-file identity stamp from `fs::Metadata` (Unix only; use
-/// [`extern_stamp_path`] / [`settled_extern_stamp`] for cross-platform Unix +
-/// Windows `FileIdentity` stamps).
-pub(crate) fn extern_stamp(md: &fs::Metadata) -> Option<String> {
-    #[cfg(unix)]
-    {
-        store::FileIdentity::from_metadata(md).map(|id| id.stamp_string())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = md;
-        None
-    }
->>>>>>> upstream/main
+    store::FileIdentity::from_metadata(md).map(|id| id.stamp_string())
 }
 
-/// Stable per-file identity stamp on Unix (`dev:ino:len:mtime:ctime`) and
-/// Windows (`vol:fileid128:len:lastwrite:changetime`). Unix `st_ctime` cannot
-/// be backdated by user space; Windows NTFS/ReFS `ChangeTime` catches ordinary
-/// file rewrites and mtime-preserving copies (without defending against
-/// adversarial `FILE_WRITE_ATTRIBUTES` updates via `FILE_BASIC_INFO`).
-#[cfg(test)]
 fn extern_stamp_path(path: &Path) -> Option<String> {
     store::FileIdentity::from_path(path).map(|id| id.stamp_string())
 }
@@ -4863,46 +4230,23 @@ pub(crate) fn read_with_stamp(path: &Path) -> io::Result<(Vec<u8>, Option<String
 fn read_with_stamp_and_metadata(path: &Path) -> io::Result<(Vec<u8>, Option<String>, Option<fs::Metadata>)> {
     let mut file = fs::File::open(path)?;
     let md = file.metadata()?;
-    #[cfg(unix)]
     let id_before = store::FileIdentity::from_metadata(&md);
-    #[cfg(not(unix))]
-    let id_before = store::FileIdentity::from_file(&file);
     let mut data = Vec::with_capacity(md.len() as usize);
     file.read_to_end(&mut data)?;
-<<<<<<< HEAD
-    let stamp = Some(extern_stamp(&md)).filter(|st| {
-        data.len() as u64 == md.len() && fs::metadata(path).is_ok_and(|now| extern_stamp(&now) == *st)
-    });
-||||||| 81cc71ec
-    let stamp = extern_stamp(&md).filter(|st| {
-        data.len() as u64 == md.len()
-            && fs::metadata(path).ok().and_then(|now| extern_stamp(&now)).as_deref() == Some(st.as_str())
-    });
-=======
     let stamp = id_before
         .filter(|id| data.len() as u64 == id.len && store::FileIdentity::from_path(path) == Some(*id))
         .map(|id| id.stamp_string());
-    #[cfg(unix)]
->>>>>>> upstream/main
     let expected_md = (stamp.is_some()
         && md.is_file()
-        && fs::symlink_metadata(path).is_ok_and(|now| now.is_file() && Some(extern_stamp(&now)) == stamp))
+        && fs::symlink_metadata(path).is_ok_and(|now| now.is_file() && extern_stamp(&now) == stamp))
         .then_some(md);
-    #[cfg(not(unix))]
-    let expected_md = None;
     Ok((data, stamp, expected_md))
 }
 
 /// Records the identity of a test output file next to it.
 #[cfg(test)]
 fn write_id(artifact: &Path, k1: &str, sha: &str, complete: bool) {
-<<<<<<< HEAD
-    let stamp = fs::metadata(artifact).ok().map(|md| extern_stamp(&md));
-||||||| 81cc71ec
-    let stamp = fs::metadata(artifact).ok().and_then(|md| extern_stamp(&md));
-=======
     let stamp = extern_stamp_path(artifact);
->>>>>>> upstream/main
     write_id_with_stamp(artifact, k1, sha, complete, stamp.as_deref());
 }
 
@@ -4965,29 +4309,6 @@ fn log_hash_stats(ctx: &Ctx, inv: &Invocation, output_hashes: usize, extern_hash
 pub(crate) fn extern_id(artifact: &Path) -> (String, bool) {
     let started = SystemTime::now();
     let id_text = fs::read_to_string(id_file(artifact)).ok();
-<<<<<<< HEAD
-    if let Some(text) = id_text.as_deref()
-        && let Some(rest) = text.trim_end().strip_prefix("3\t")
-    {
-        let mut parts = rest.split('\t');
-        if let (Some(recorded), Some(k1), Some(complete), Some(recorded_stamp), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
-            && store::settled(&md, started)
-            && extern_stamp(&md) == recorded_stamp
-        {
-            return (unit_id(k1, recorded), complete == "1");
-||||||| 81cc71ec
-    if let Some(text) = id_text.as_deref()
-        && let Some(rest) = text.trim_end().strip_prefix("3\t")
-    {
-        let mut parts = rest.split('\t');
-        if let (Some(recorded), Some(k1), Some(complete), Some(recorded_stamp), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
-            && store::settled(&md, started)
-            && extern_stamp(&md).as_deref() == Some(recorded_stamp)
-        {
-            return (unit_id(k1, recorded), complete == "1");
-=======
     if let Some(text) = id_text.as_deref() {
         let trimmed = text.trim_end();
         if let Some(rest) = trimmed.strip_prefix("3\t") {
@@ -5004,7 +4325,6 @@ pub(crate) fn extern_id(artifact: &Path) -> (String, bool) {
             EXTERN_HASH_COUNT.with(|c| c.set(c.get() + 1));
             let Some(sha) = file_sha(artifact) else { return ("missing".into(), false) };
             return (format!("raw:{sha}"), false);
->>>>>>> upstream/main
         }
     }
     EXTERN_HASH_COUNT.with(|c| c.set(c.get() + 1));
@@ -5758,7 +5078,7 @@ pub(crate) fn is_wrapper_invocation(args: &[String]) -> bool {
 
 fn is_rustc_program(program: &str) -> bool {
     let name = Path::new(program).file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if cfg!(windows) { name.eq_ignore_ascii_case("rustc.exe") } else { name == "rustc" }
+    name == "rustc"
 }
 
 fn is_clippy_driver(program: &str) -> bool {
@@ -5921,117 +5241,14 @@ fn clippy_key(driver: Option<&Path>, inv: &Invocation, cwd: &Path, env: impl Fn(
 /// Why a unit that can run the `clippy::cargo` lints is not stored.
 const CARGO_LINTS: &str = "clippy::cargo lints read the whole workspace";
 
-<<<<<<< HEAD
 fn command(compiler: &[String], args: &[String], extra: &[String], sdkroot: Option<&str>) -> Command {
-||||||| 81cc71ec
-fn command(compiler: &[String], args: &[String], extra: &[String], sdkroot: Option<&str>, bootstrap: bool) -> Command {
-=======
-/// The longest command line Windows starts a process with is 32 767 UTF-16
-/// units; this leaves room for any wrapper overhead.
-const WINDOWS_COMMAND_LINE: usize = 30_000;
-
-/// UTF-16 units `arg` takes on a Windows command line after Rust std's
-/// `CommandLineToArgvW` quoting.
-fn windows_quoted_utf16_len(arg: &str, force_quote: bool) -> usize {
-    let quote = force_quote || arg.is_empty() || arg.bytes().any(|b| matches!(b, b' ' | b'\t' | b'"'));
-    let base = arg.encode_utf16().count();
-    if !quote {
-        return base;
-    }
-    let mut extra = 2;
-    let mut backslashes = 0usize;
-    for b in arg.bytes() {
-        match b {
-            b'\\' => backslashes += 1,
-            b'"' => {
-                extra += backslashes + 1;
-                backslashes = 0;
-            }
-            _ => backslashes = 0,
-        }
-    }
-    base + extra + backslashes
-}
-
-/// UTF-16 length of the Windows command line for `compiler` followed by `args`.
-fn windows_command_line_utf16_len(compiler: &[&str], args: &[&str]) -> usize {
-    let mut total = 0usize;
-    for (idx, &part) in compiler.iter().chain(args.iter()).enumerate() {
-        if idx > 0 {
-            total += 1;
-        }
-        total += windows_quoted_utf16_len(part, idx == 0);
-    }
-    total
-}
-
-/// An argfile holding `args`, one a line as rustc reads `@file`, and the
-/// `@path` argument that names it, when `compiler` plus `args` take more than
-/// `limit` UTF-16 units on a Windows command line. None when they fit, when an
-/// argument is not a single line, or when an argument starts with `@` (rustc
-/// does not expand nested `@file` references inside an argfile). The file goes
-/// with the directory.
-fn long_args_file(compiler: &[&str], args: &[&str], limit: usize) -> Option<(crate::private_tmp::PrivateDir, String)> {
-    if args.is_empty()
-        || windows_command_line_utf16_len(compiler, args) <= limit
-        || args.iter().any(|a| a.contains('\n') || a.ends_with('\r') || a.starts_with('@'))
-    {
-        return None;
-    }
-    let dir = crate::private_tmp::PrivateDir::new("rustc-args").ok()?;
-    let mut text = String::new();
-    for arg in args {
-        text.push_str(arg);
-        text.push('\n');
-    }
-    dir.create_file("args").ok()?.write_all(text.as_bytes()).ok()?;
-    let at = format!("@{}", dir.path().join("args").to_str()?);
-    Some((dir, at))
-}
-
-/// The compiler's command, and the argfile it reads its arguments from
-/// when they are too long for a Windows command line: Cargo starts the
-/// wrapper with a command line that fits, and what Forge adds can push it
-/// over (`os error 206`). The file must outlive the compiler.
-fn command(compiler: &[String], args: &[String], extra: &[String], sdkroot: Option<&str>, bootstrap: bool) -> (Command, Option<crate::private_tmp::PrivateDir>) {
->>>>>>> upstream/main
     let mut cmd = Command::new(&compiler[0]);
     cmd.args(&compiler[1..]);
     // After `--` rustc reads only file names: what we add goes before it.
-<<<<<<< HEAD
     if let Some(end) = args.iter().position(|arg| arg == "--") {
         cmd.args(&args[..end]).args(extra).args(&args[end..]);
     } else {
         cmd.args(args).args(extra);
-||||||| 81cc71ec
-    if let Some(end) = args.iter().position(|arg| arg == "--") {
-        cmd.args(&args[..end]).args(extra).args(&args[end..]);
-    } else {
-        cmd.args(args).args(extra);
-    }
-    if bootstrap {
-        debug_assert!(extra.iter().any(|a| a.starts_with("-Zcodegen-backend=")));
-        cmd.env("RUSTC_BOOTSTRAP", "1");
-    }
-=======
-    let end = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
-    let all: Vec<&str> = args[..end].iter().chain(extra).chain(&args[end..]).map(String::as_str).collect();
-    let compiler_parts: Vec<&str> = compiler.iter().map(String::as_str).collect();
-    let file = if cfg!(windows) { long_args_file(&compiler_parts, &all, WINDOWS_COMMAND_LINE) } else { None };
-    let file = match file {
-        Some((dir, at)) => {
-            cmd.arg(at);
-            Some(dir)
-        }
-        None => {
-            cmd.args(&all);
-            None
-        }
-    };
-    if bootstrap {
-        debug_assert!(extra.iter().any(|a| a.starts_with("-Zcodegen-backend=")));
-        cmd.env("RUSTC_BOOTSTRAP", "1");
->>>>>>> upstream/main
     }
     if let Some(sdk) = sdkroot {
         cmd.env("SDKROOT", sdk);
@@ -6043,113 +5260,34 @@ fn command(compiler: &[String], args: &[String], extra: &[String], sdkroot: Opti
     if crate::timings::enabled() {
         cmd.env(crate::timings::ID_ENV, crate::timings::invocation_id());
     }
-<<<<<<< HEAD
     if std::env::var_os("__FORGE_CLAMP").is_some() { crate::power::clamped(&cmd) } else { cmd }
-||||||| 81cc71ec
-    // Never leak FORGE_STORE_S3_* settings or credentials to rustc, proc-macros,
-    // or the codegen plugin; the wrapper keeps them in its own process env.
-    // AWS_* variables are preserved so option_env!("AWS_*") matches cargo.
-    crate::s3::strip_child_env(&mut cmd);
-    if std::env::var_os("__FORGE_CLAMP").is_some() { crate::power::clamped(&cmd) } else { cmd }
-=======
-    // Never leak FORGE_STORE_S3_* settings or credentials to rustc, proc-macros,
-    // or the codegen plugin; the wrapper keeps them in its own process env.
-    // AWS_* variables are preserved so option_env!("AWS_*") matches cargo.
-    crate::s3::strip_child_env(&mut cmd);
-    (if std::env::var_os("__FORGE_CLAMP").is_some() { crate::power::clamped(&cmd) } else { cmd }, file)
->>>>>>> upstream/main
 }
 
-<<<<<<< HEAD
-/// True when the cold build for this unit adds (or would add) a
-/// checkout-specific `--remap-path-prefix` (`OUT_DIR`)
-/// that disables portable incremental sessions. Warm edits of primary packages
-/// leave `workspace` empty so `remap` is false, yet they must share this gate
-/// so they do not add a workspace remap for a session the cold build never
-/// created.
-fn blocks_portable_incremental_remap(
-    has_checkout_specific_remap: bool,
-    warm_workspace_present: bool,
-    _inv: &Invocation,
-||||||| 81cc71ec
-/// `--remap-path-prefix=<output directory>=/forge-objects` for a unit that
-/// targets MSVC and whose paths are remapped at all (`remap`).
-fn msvc_object_dir_remap(inv: &Invocation, remap: bool) -> Option<String> {
-    let out_dir = inv.out_dir.to_str()?;
-    (remap && inv.effective_target().ends_with("-windows-msvc") && template_safe_path(out_dir) && !out_dir.contains(' '))
-        .then(|| format!("--remap-path-prefix={out_dir}=/forge-objects"))
-}
-
-/// True when the cold build for this unit adds (or would add) a
-/// checkout-specific `--remap-path-prefix` (`OUT_DIR` or MSVC `/forge-objects`)
-/// that disables portable incremental sessions. Warm edits of primary packages
-/// leave `workspace` empty so `remap` is false, yet they must share this gate
-/// so they do not add a workspace remap for a session the cold build never
-/// created.
-fn blocks_portable_incremental_remap(
-    has_checkout_specific_remap: bool,
-    warm_workspace_present: bool,
-    inv: &Invocation,
-=======
-/// `--remap-path-prefix=<output directory>=/forge-objects` for a unit that
-/// targets MSVC and whose paths are remapped at all (`remap`).
-fn msvc_object_dir_remap(inv: &Invocation, remap: bool) -> Option<String> {
-    let out_dir = inv.out_dir.to_str()?;
-    (remap && inv.effective_target().ends_with("-windows-msvc") && template_safe_path(out_dir))
-        .then(|| format!("--remap-path-prefix={out_dir}=/forge-objects"))
-}
-
-/// Use identical checkout-specific mappings for cold and warm sessions.
-/// These mappings participate in rustc's dep-tracking hash, so sessions
-/// using either one must stay local ([`local_session_reason`]). Only LLVM
-/// writes the path of an MSVC object, as part of its debug info: what Forge
-/// writes there (`S_OBJNAME`) is empty.
-fn checkout_remaps(
-    inv: &Invocation,
->>>>>>> upstream/main
+/// The checkout-specific mapping of a unit's `OUT_DIR`, the same for cold and
+/// warm sessions. It participates in rustc's dep-tracking hash, so sessions
+/// using it must stay local ([`local_session_reason`]).
+fn checkout_remap(
     build_out: Option<&(String, String)>,
-<<<<<<< HEAD
-) -> bool {
-    has_checkout_specific_remap
-        || (warm_workspace_present
-            && build_out.is_some_and(|(r, _)| template_safe_path(r)))
-||||||| 81cc71ec
-) -> bool {
-    has_checkout_specific_remap
-        || (warm_workspace_present
-            && (msvc_object_dir_remap(inv, true).is_some()
-                || build_out.is_some_and(|(r, _)| template_safe_path(r))))
-=======
     workspace: bool,
     primary: bool,
-    uses_forge: bool,
-) -> [Option<String>; 2] {
-    let remap = workspace || !primary;
-    let generated = build_out.filter(|(real, _)| remap && template_safe_path(real));
-    [
-        msvc_object_dir_remap(inv, remap && !uses_forge && inv.has_debuginfo()),
-        generated.map(|(real, mapped)| format!("--remap-path-prefix={real}={mapped}")),
-    ]
+) -> Option<String> {
+    build_out
+        .filter(|(real, _)| (workspace || !primary) && template_safe_path(real))
+        .map(|(real, mapped)| format!("--remap-path-prefix={real}={mapped}"))
 }
 
 /// Why the incremental sessions of a unit only serve the target directory they
-/// were made in, given the unit's `mappings` ([`checkout_remaps`]): rustc throws
+/// were made in, given the unit's `mapping` ([`checkout_remap`]): rustc throws
 /// a session away when a path mapping changes. `None`: they can be portable,
 /// wherever the target directory is.
-fn local_session_reason(windows_host: bool, target: &str, portable: bool, mappings: &[Option<String>; 2]) -> Option<&'static str> {
-    let [objects, generated] = mappings;
+fn local_session_reason(portable: bool, mapping: Option<&str>) -> Option<&'static str> {
     if !portable {
         Some("store.incr_max_size is 0")
-    } else if windows_host && !target.ends_with("-windows-msvc") {
-        Some("on Windows, only MSVC targets have portable sessions")
-    } else if objects.is_some() {
-        Some("LLVM names its MSVC objects by their path in the target directory")
-    } else if generated.is_some() {
+    } else if mapping.is_some() {
         Some("the crate has a build script, and its OUT_DIR is in the target directory")
     } else {
         None
     }
->>>>>>> upstream/main
 }
 
 /// Codegen options accept both hyphens and underscores in their names.
@@ -6165,85 +5303,6 @@ fn has_linker_or_flavor<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> b
     codegen_options(args).any(|(key, _)| matches!(key.as_ref(), "linker" | "linker-flavor"))
 }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// Is the linker `link.exe` or `lld-link` (the default, or named so), which
-/// take `/DEBUG:NONE` and `/Brepro`?
-fn msvc_linker<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
-    codegen_options(args).all(|(key, value)| match key.as_ref() {
-        "linker-flavor" => matches!(value, Some("msvc" | "msvc-lld" | "lld-link")),
-        "linker" => value.is_some_and(|v| {
-            let name = Path::new(v).file_stem().and_then(OsStr::to_str).unwrap_or_default().to_ascii_lowercase();
-            matches!(name.as_str(), "link" | "lld-link" | "rust-lld")
-        }),
-        _ => true,
-    })
-}
-
-=======
-/// What an MSVC link runs, as far as Forge can tell from its options.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MsvcLinker {
-    /// `link.exe` or `lld-link` (the default, or named so), which take
-    /// `/DEBUG:NONE` and `/Brepro`.
-    Known,
-    /// Another linker with their command line (`radlink.exe`, a wrapper).
-    Custom,
-    /// A linker flavor that is not MSVC's.
-    Foreign,
-}
-
-/// The linker the options select: rustc takes the last `-C linker` and the
-/// last `-C linker-flavor`.
-fn msvc_linker<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> MsvcLinker {
-    let (mut linker, mut flavor) = (None, None);
-    for (key, value) in codegen_options(args) {
-        match key.as_ref() {
-            "linker" => linker = value,
-            "linker-flavor" => flavor = value,
-            _ => {}
-        }
-    }
-    if flavor.is_some_and(|f| !matches!(f, "msvc" | "msvc-lld" | "lld-link")) {
-        return MsvcLinker::Foreign;
-    }
-    let known = linker.is_none_or(|v| {
-        // The stem of a Windows path, on any system (`Path` only knows `\` on Windows).
-        let name = v.rsplit(['/', '\\']).next().unwrap_or(v).to_ascii_lowercase();
-        matches!(name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem), "link" | "lld-link" | "rust-lld")
-    });
-    if known { MsvcLinker::Known } else { MsvcLinker::Custom }
-}
-
-/// What the linker of a build script or a proc-macro is told on MSVC (see
-/// [`link_step`]).
-///
-/// Without debug info, the image depends on neither the target directory nor
-/// the time of the link. With debug info it still does: the PDB names the
-/// linker's inputs by path, which keeps the unit out of the store, and the
-/// image holds an identifier of that PDB. `/PDBALTPATH` only has the image
-/// name its PDB without the directory; rustc asks for that by default, and it
-/// is said again here unless the user chose another name.
-fn msvc_host_tool_link_args(inv: &Invocation) -> Vec<String> {
-    let mut flags = Vec::with_capacity(2);
-    if inv.strips_debuginfo() {
-        flags.push("-Clink-arg=/DEBUG:NONE".to_string());
-    } else if !linker_args(inv.hashed.iter().copied()).any(names_pdb_path) {
-        flags.push("-Clink-arg=/PDBALTPATH:%_PDB%".to_string());
-    }
-    flags.push("-Clink-arg=/Brepro".to_string());
-    flags
-}
-
-/// Is this linker argument `/PDBALTPATH:<path>` (or `-pdbaltpath:<path>`)?
-fn names_pdb_path(arg: &str) -> bool {
-    const OPTION: &str = "pdbaltpath:";
-    arg.strip_prefix(['/', '-'])
-        .and_then(|a| a.get(..OPTION.len()))
-        .is_some_and(|a| a.eq_ignore_ascii_case(OPTION))
-}
-
->>>>>>> upstream/main
 /// Cargo forwards a configured target linker as a codegen option.
 fn has_explicit_linker<'a>(args: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
     codegen_options(args).any(|(key, value)| match key.as_ref() {
@@ -6399,30 +5458,17 @@ pub(crate) fn bundled_linux_lld_path(sysroot: &Path, target: &str) -> Option<Pat
     ld_lld.is_file().then_some(ld_lld)
 }
 
-/// Bundled `rust-lld` path inside a toolchain sysroot for a Windows MSVC target.
-pub(crate) fn bundled_windows_rust_lld_path(sysroot: &Path, target: &str) -> Option<PathBuf> {
-    let bin = sysroot.join("lib").join("rustlib").join(target).join("bin");
-    for name in ["rust-lld.exe", "rust-lld"] {
-        let candidate = bin.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
 /// Spec for retrying a link unit with a fallback linker when an injected
-/// primary linker (`wild`/`mold` on Linux GNU, `lld-link` on Windows MSVC, or
-/// `rust-lld` for its build scripts and proc-macros) fails at link time.
+/// primary linker (`wild`/`mold` on Linux GNU) fails at link time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LinkerFallbackSpec {
-    /// Human-readable primary linker name (`"wild"`, `"mold"`, `"lld-link"`, or `"rust-lld"`).
+    /// Human-readable primary linker name (`"wild"` or `"mold"`).
     primary_name: &'static str,
-    /// Human-readable fallback linker name (`"rust-lld"`, `"system linker"`, `"link.exe"`, or `"the configured linker"`).
+    /// Human-readable fallback linker name (`"rust-lld"` or `"system linker"`).
     fallback_name: &'static str,
     /// Flags injected for the primary linker (replaced on retry).
     primary_flags: Vec<String>,
-    /// Flags injected for the fallback linker (bundled `rust-lld` on Linux GNU, empty on Windows MSVC).
+    /// Flags injected for the fallback linker (empty for the system linker).
     fallback_flags: Vec<String>,
     /// Store-key tag for the primary linker.
     primary_tag: String,
@@ -6635,115 +5681,6 @@ fn default_linux_gnu_linker(ctx: &Ctx, inv: &Invocation, rustc: Option<&str>, ex
     Some(sel.tag)
 }
 
-/// On native Windows MSVC hosts (`target == host`, `*-pc-windows-msvc`),
-/// inject bundled `rust-lld` (`lld-link` flavor) when explicitly opted in via
-/// `FORGE_LINKER=lld`, preserving `/DEBUG:NONE` and `/Brepro` for host tools
-/// and providing an automatic fallback to `link.exe` on link failure.
-fn select_windows_msvc_linker(ctx: &Ctx, inv: &Invocation, rustc: Option<&str>) -> Option<LinkerSelection> {
-    if ctx.linker != ForgeLinker::Lld || !inv.is_link() {
-        return None;
-    }
-    let target = inv.target.unwrap_or(ctx.host.as_str());
-    if target != ctx.host || !target.ends_with("-pc-windows-msvc") {
-        return None;
-    }
-    if has_explicit_linker(inv.hashed.iter().copied()) {
-        return None;
-    }
-    let sysroot = rustc_sysroot(ctx, inv, rustc)?;
-    bundled_windows_rust_lld_path(sysroot, target)?;
-    let flags = vec!["-Clinker=rust-lld".to_string()];
-    let tag = "forge:windows-lld-link".to_string();
-    let fallback = Some(LinkerFallbackSpec {
-        primary_name: "lld-link",
-        fallback_name: "link.exe",
-        primary_flags: flags.clone(),
-        fallback_flags: Vec::new(),
-        primary_tag: tag.clone(),
-        fallback_tag: None,
-    });
-    Some(LinkerSelection { flags, tag, fallback })
-}
-
-#[cfg(test)]
-fn default_windows_msvc_linker(ctx: &Ctx, inv: &Invocation, rustc: Option<&str>, extra: &mut Vec<String>) -> Option<&'static str> {
-    let sel = select_windows_msvc_linker(ctx, inv, rustc)?;
-    extra.extend(sel.flags);
-    Some("forge:windows-lld-link")
-}
-
-/// On native Windows MSVC hosts, link a build script or a proc-macro with the
-/// bundled `rust-lld` when the configured linker (`-C linker=radlink.exe`) is
-/// not one Forge knows to write the same bytes in every target directory.
-///
-/// Such a linker can leave the target directory in the output, which keeps the
-/// unit out of the store, or imports and symbols that `macro_scan` takes for a
-/// proc-macro that writes files, which keeps every crate built on it out too.
-/// These tools only run during the build: what the build ships, and its tests,
-/// keep the configured linker. The bundled `rust-lld` comes with rustc, whose
-/// id is in the key.
-///
-/// Not without a store (`--no-store`), which is what this is for, nor when the
-/// user wants no linker of Forge's: `FORGE_HOST_LINKER=keep`, or
-/// `FORGE_LINKER=system` however it is spelled.
-///
-/// The flags for a reproducible output ([`msvc_host_tool_link_args`]) are part
-/// of the selection, so that a retry after a failed link runs exactly what the
-/// user configured.
-fn select_msvc_host_tool_linker(
-    ctx: &Ctx,
-    inv: &Invocation,
-    rustc: Option<&str>,
-    has_cargo_bin_name: bool,
-) -> Option<LinkerSelection> {
-    let system = match ctx.linker {
-        ForgeLinker::System { .. } => true,
-        // `FORGE_NO_LLD=1` on a wrapper that no front-end started.
-        ForgeLinker::Default => ctx.no_lld != NoLld::Off,
-        _ => false,
-    };
-    if ctx.no_store || ctx.keep_host_linker || system {
-        return None;
-    }
-    if !inv.is_link() || !(inv.is_build_script(has_cargo_bin_name) || inv.is_proc_macro()) {
-        return None;
-    }
-    let target = inv.target.unwrap_or(ctx.host.as_str());
-    if target != ctx.host || !target.ends_with("-pc-windows-msvc") {
-        return None;
-    }
-    if msvc_linker(inv.hashed.iter().copied()) != MsvcLinker::Custom || has_explicit_linker_features(&inv.hashed) {
-        return None;
-    }
-    let sysroot = rustc_sysroot(ctx, inv, rustc)?;
-    bundled_windows_rust_lld_path(sysroot, target)?;
-    // rustc uses the last `-C linker`, and infers its flavor from its name
-    // only when no flavor is given.
-    let mut flags = vec!["-Clinker=rust-lld".to_string()];
-    if codegen_options(inv.hashed.iter().copied()).any(|(key, _)| key == "linker-flavor") {
-        flags.push("-Clinker-flavor=lld-link".to_string());
-    }
-    flags.extend(msvc_host_tool_link_args(inv));
-    let tag = "forge:windows-host-linker=rust-lld".to_string();
-    let fallback = Some(LinkerFallbackSpec {
-        primary_name: "rust-lld",
-        fallback_name: "the configured linker",
-        primary_flags: flags.clone(),
-        fallback_flags: Vec::new(),
-        primary_tag: tag.clone(),
-        fallback_tag: None,
-    });
-    Some(LinkerSelection { flags, tag, fallback })
-}
-
-/// Select host linker flags (native Linux GNU, opt-in Windows MSVC `lld`, or
-/// the Windows MSVC build tools of a build with a custom linker).
-fn select_host_linker(ctx: &Ctx, inv: &Invocation, rustc: Option<&str>) -> Option<LinkerSelection> {
-    select_linux_gnu_linker(ctx, inv, rustc)
-        .or_else(|| select_windows_msvc_linker(ctx, inv, rustc))
-        .or_else(|| select_msvc_host_tool_linker(ctx, inv, rustc, std::env::var_os("CARGO_BIN_NAME").is_some()))
-}
-
 /// Rustdoc compiles doctests itself and Cargo forwards its resolved linker and
 /// rustdocflags on this command line.
 fn rustdoc_linker_flags<'a>(host: &str, args: impl Iterator<Item = &'a str>) -> &'static [&'static str] {
@@ -6845,26 +5782,8 @@ pub fn run_rustdoc(rustdoc: &OsStr, mut args: Vec<OsString>) -> i32 {
         None => cmd.args(args),
     };
     cmd.env_remove("__FORGE_RUSTDOC")
-<<<<<<< HEAD
         .env_remove("__FORGE_RUSTDOC_BACKEND_FLAG");
-    match cmd.status() {
-||||||| 81cc71ec
-        .env_remove("__FORGE_RUSTDOC_BACKEND_FLAG")
-        .env_remove("__FORGE_RUSTC_BOOTSTRAP");
-    if needs_bootstrap {
-        cmd.env("RUSTC_BOOTSTRAP", "1");
-    }
-    crate::s3::strip_child_env(&mut cmd);
-    match cmd.status() {
-=======
-        .env_remove("__FORGE_RUSTDOC_BACKEND_FLAG")
-        .env_remove("__FORGE_RUSTC_BOOTSTRAP");
-    if needs_bootstrap {
-        cmd.env("RUSTC_BOOTSTRAP", "1");
-    }
-    crate::s3::strip_child_env(&mut cmd);
     match crate::child::status(&mut cmd) {
->>>>>>> upstream/main
         Ok(status) => status.code().unwrap_or(1),
         Err(e) => {
             eprintln!("forge: cannot run {}: {e}", Path::new(rustdoc).display());
@@ -6892,33 +5811,6 @@ pub fn run_rustdoc(rustdoc: &OsStr, mut args: Vec<OsString>) -> i32 {
 /// name object files by their path, and would keep the output out of the
 /// store).
 ///
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// On MSVC the linker always writes a PDB, which names every object and
-/// archive it read by its path in the target directory, and the PDB's
-/// signature and the link's timestamp go into the DLL or executable: a
-/// build script or a proc-macro was never stored, and every link of one
-/// gave a new file, so each crate built against a proc-macro got a new key.
-/// When cargo asked for no debug info there (`-C strip=debuginfo`, as for
-/// build scripts and proc-macros by default), the linker writes no PDB
-/// (`/DEBUG:NONE`) and derives the timestamp from the content (`/Brepro`):
-/// the same unit links to the same bytes in any target directory.
-///
-=======
-/// On MSVC the linker always writes a PDB, which names every object and
-/// archive it read by its path in the target directory, and the PDB's
-/// signature and the link's timestamp go into the DLL or executable: a
-/// build script or a proc-macro was never stored, and every link of one
-/// gave a new file, so each crate built against a proc-macro got a new key.
-/// When cargo asked for no debug info there (`-C strip=debuginfo`, as for
-/// build scripts and proc-macros by default), the linker writes no PDB
-/// (`/DEBUG:NONE`) and derives the timestamp from the content (`/Brepro`):
-/// the same unit links to the same bytes in any target directory. One that
-/// keeps its debug info keeps its PDB ([`msvc_host_tool_link_args`]). A custom
-/// linker may not take these flags: [`select_msvc_host_tool_linker`] replaces
-/// it for these units.
-///
->>>>>>> upstream/main
 /// None of this is in the key: it is how the same link is run.
 fn link_step(ctx: &Ctx, inv: &Invocation, args: &[String], extra: &mut Vec<String>) -> Option<String> {
     if !inv.is_link() {
@@ -6926,22 +5818,6 @@ fn link_step(ctx: &Ctx, inv: &Invocation, args: &[String], extra: &mut Vec<Strin
     }
     let host_only = inv.crate_name.starts_with("build_script_") || inv.crate_types.contains(&"proc-macro");
     let strips = args.windows(2).any(|w| w[0] == "-C" && w[1] == "strip=debuginfo") || args.iter().any(|a| a == "-Cstrip=debuginfo");
-<<<<<<< HEAD
-||||||| 81cc71ec
-    if host_only && strips && inv.effective_target().ends_with("-windows-msvc") && msvc_linker(inv.hashed.iter().copied()) {
-        extra.push("-Clink-arg=/DEBUG:NONE".to_string());
-        extra.push("-Clink-arg=/Brepro".to_string());
-        return None;
-    }
-=======
-    if inv.effective_target().ends_with("-windows-msvc") {
-        let host_tool = inv.is_build_script(std::env::var_os("CARGO_BIN_NAME").is_some()) || inv.is_proc_macro();
-        if host_tool && msvc_linker(inv.hashed.iter().copied()) == MsvcLinker::Known {
-            extra.extend(msvc_host_tool_link_args(inv));
-        }
-        return None;
-    }
->>>>>>> upstream/main
     let mac = cfg!(target_os = "macos") && inv.target.is_none_or(|t| t.ends_with("-apple-darwin"));
     if !mac {
         return None;
@@ -7115,14 +5991,7 @@ fn exec_plain_with_job(
     job: Option<crate::scheduler::JobProfile>,
 ) -> i32 {
     let mut lease = crate::scheduler::Lease::acquire_for(job);
-<<<<<<< HEAD
     let spawned = lease.spawn(&mut command(compiler, args, extra, sdkroot));
-||||||| 81cc71ec
-    let spawned = lease.spawn(&mut command(compiler, args, extra, sdkroot, bootstrap));
-=======
-    let (mut cmd, _args_file) = command(compiler, args, extra, sdkroot, bootstrap);
-    let spawned = lease.spawn(&mut cmd);
->>>>>>> upstream/main
     match spawned.and_then(|child| lease.wait_and_record(child)) {
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
@@ -7246,13 +6115,7 @@ fn run_rustc<T>(
     mut after_line: impl FnMut(T),
 ) -> io::Result<(Exit, Vec<u8>, Vec<u8>)> {
     let mut lease = crate::scheduler::Lease::acquire_for(job);
-<<<<<<< HEAD
     let mut cmd = command(compiler, args, extra, sdkroot);
-||||||| 81cc71ec
-    let mut cmd = command(compiler, args, extra, sdkroot, bootstrap);
-=======
-    let (mut cmd, _args_file) = command(compiler, args, extra, sdkroot, bootstrap);
->>>>>>> upstream/main
     if forward.llvm_codegen {
         cmd.env(LLVM_CODEGEN_ENV, "1");
     }
@@ -7529,46 +6392,6 @@ struct HostRecord {
     externs: Vec<PathBuf>,
 }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// The identity a [`HostRecord`] keeps of its artifact: on Unix the stamp
-/// `--extern` artifacts have ([`extern_stamp`]: device, inode, length,
-/// times, and the ctime a rewrite cannot put back), elsewhere
-/// [`portable_artifact_stamp`]. One field of the record's tab-separated
-/// head: no tab or newline in it.
-fn artifact_stamp(md: &fs::Metadata) -> String {
-    extern_stamp(md).unwrap_or_else(|| portable_artifact_stamp(md))
-}
-
-/// [`artifact_stamp`] where there is no [`extern_stamp`] (Windows): the
-/// length and modification time of [`stamp`], joined by `:` instead of its
-/// tab.
-fn portable_artifact_stamp(md: &fs::Metadata) -> String {
-    stamp(md).replace('\t', ":")
-}
-
-=======
-fn artifact_stamp(md: &fs::Metadata) -> String {
-    extern_stamp(md).unwrap_or_else(|| portable_artifact_stamp(md))
-}
-
-/// The identity a [`HostRecord`] keeps of its artifact: on Unix and Windows the
-/// [`extern_stamp_path`] identity (device/volume, inode/file-id, length, mtime,
-/// and Unix `st_ctime` / Windows `ChangeTime`), elsewhere [`portable_artifact_stamp`].
-/// One field of the record's tab-separated head: no tab or newline in it.
-fn artifact_stamp_path(path: &Path) -> Option<String> {
-    let md = fs::metadata(path).ok()?;
-    Some(extern_stamp_path_with_metadata(path, &md).unwrap_or_else(|| portable_artifact_stamp(&md)))
-}
-
-/// [`artifact_stamp_path`] fallback where there is no [`extern_stamp_path`]:
-/// the length and modification time of [`stamp`], joined by `:` instead of its
-/// tab.
-fn portable_artifact_stamp(md: &fs::Metadata) -> String {
-    stamp(md).replace('\t', ":")
-}
-
->>>>>>> upstream/main
 impl HostRecord {
     fn of(inv: &Invocation, marker: Option<&Path>) -> HostRecord {
         HostRecord {
@@ -7601,19 +6424,9 @@ impl HostRecord {
     }
 
     /// The record's text: a head of tab-separated fields (the format's
-<<<<<<< HEAD
-    /// version, the kind of unit, the crate's name, the marker, and
-    /// `stamp`, the artifact's [`extern_stamp`]), then the externs, one a
-    /// line.
-||||||| 81cc71ec
-    /// version, the kind of unit, the crate's name, the marker, and
-    /// `stamp`, the artifact's [`artifact_stamp`]), then the externs, one a
-    /// line.
-=======
     /// version, the kind of unit, the crate's name, the marker or `-` for an
     /// LLVM-compiled pass-through node, and `stamp`, the artifact's
-    /// [`artifact_stamp`]), then the externs, one a line.
->>>>>>> upstream/main
+    /// [`extern_stamp`]), then the externs, one a line.
     fn text(&self, stamp: &str) -> String {
         debug_assert!(!stamp.contains(['\t', '\n']), "{stamp:?} would split the record's head");
         let kind = if self.proc_macro { "proc-macro" } else { "lib" };
@@ -7671,15 +6484,7 @@ impl HostRecord {
     fn read(dir: &Path, lib: &str) -> Option<HostRecord> {
         let text = fs::read_to_string(Self::file(dir, lib)).ok()?;
         let (record, stamp) = Self::parse(dir, lib, &text)?;
-<<<<<<< HEAD
-        let md = fs::metadata(record.artifact()).ok()?;
-        (extern_stamp(&md) == stamp).then_some(record)
-||||||| 81cc71ec
-        let md = fs::metadata(record.artifact()).ok()?;
-        (artifact_stamp(&md) == stamp).then_some(record)
-=======
-        (artifact_stamp_path(&record.artifact()).as_deref() == Some(stamp)).then_some(record)
->>>>>>> upstream/main
+        (extern_stamp_path(&record.artifact()).as_deref() == Some(stamp)).then_some(record)
     }
 
     /// The record of the unit that made `artifact` (an `.rlib`, an
@@ -7711,16 +6516,8 @@ impl HostRecord {
     }
 
     fn write(&self) {
-<<<<<<< HEAD
-        let Ok(md) = fs::metadata(self.artifact()) else { return };
-        let _ = write_artifact_record(&Self::file(&self.dir, &self.lib), &self.text(&extern_stamp(&md)));
-||||||| 81cc71ec
-        let Ok(md) = fs::metadata(self.artifact()) else { return };
-        let _ = write_artifact_record(&Self::file(&self.dir, &self.lib), &self.text(&artifact_stamp(&md)));
-=======
-        let Some(stamp) = artifact_stamp_path(&self.artifact()) else { return };
+        let Some(stamp) = extern_stamp_path(&self.artifact()) else { return };
         let _ = write_artifact_record(&Self::file(&self.dir, &self.lib), &self.text(&stamp));
->>>>>>> upstream/main
     }
 }
 
@@ -8373,19 +7170,11 @@ fn replace_linker_flags(extra: &[String], from: &[String], to: &[String]) -> Opt
 }
 
 fn linker_fallback_note(spec: &LinkerFallbackSpec) -> String {
-    if spec.primary_name == "lld-link" {
-        format!("forge: lld-link failed, retried with {}", spec.fallback_name)
-    } else {
-        format!("forge: {} link failed, retried with {}", spec.primary_name, spec.fallback_name)
-    }
+    format!("forge: {} link failed, retried with {}", spec.primary_name, spec.fallback_name)
 }
 
 fn linker_fallback_failed_note(spec: &LinkerFallbackSpec) -> String {
-    if spec.primary_name == "lld-link" {
-        format!("forge: lld-link failed; retry with {} also failed", spec.fallback_name)
-    } else {
-        format!("forge: {} link failed; retry with {} also failed", spec.primary_name, spec.fallback_name)
-    }
+    format!("forge: {} link failed; retry with {} also failed", spec.primary_name, spec.fallback_name)
 }
 
 /// If a fresh negative fallback marker exists for this unit, switch `extra`
@@ -8418,9 +7207,8 @@ fn apply_linker_fallback_if_cached(
     }
 }
 
-/// An injected linker (`wild`/`mold` on Linux GNU, or `lld-link` on Windows
-/// MSVC) failed at link time. Retry the link unit ONCE with the fallback
-/// linker (`rust-lld` or `link.exe`), reusing the held-stderr deduplication
+/// An injected linker (`wild`/`mold` on Linux GNU) failed at link time.
+/// Retry the link unit ONCE with the fallback linker, reusing the held-stderr deduplication
 /// and metadata-hiding plumbing of [`retry_with_llvm`].
 ///
 /// On success, records a negative cache marker so subsequent builds skip the
@@ -8468,7 +7256,6 @@ fn retry_with_linker_fallback(
         rerun.args,
         &extra,
         rerun.sdkroot,
-        rerun.bootstrap,
         rerun.paths,
         rerun.job.clone(),
         rerun.rel_out_dir,
@@ -8558,7 +7345,6 @@ fn retry_with_dev_dylib_fallback(
         rerun.args,
         &extra,
         rerun.sdkroot,
-        rerun.bootstrap,
         rerun.paths,
         rerun.job.clone(),
         rerun.rel_out_dir,
@@ -8937,7 +7723,6 @@ fn session_names(session: &Path, installation: &Installation) -> bool {
 /// (`cache_disk::record_install`), which has to be the only owner of its files.
 /// Only the directory that was restored: if it cannot be removed, or if there
 /// is another one, [`locate_finalized_session`] takes none.
-#[cfg(unix)]
 fn drop_restored_session(restored: &Path) {
     let _ = fs::remove_dir_all(restored);
 }
@@ -9001,39 +7786,6 @@ fn collect_incremental_session_for_store(
     }
     raw_files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
-<<<<<<< HEAD
-    let fresh_needle = fresh_tmp.as_os_str().as_encoded_bytes();
-    let fresh_canon = fs::canonicalize(fresh_tmp).ok();
-    let fresh_canon_needle = fresh_canon.as_deref().map(|p| p.as_os_str().as_encoded_bytes());
-
-    const MAX_PER_FILE_BUFFER: usize = 8 << 20;
-    const MAX_TOTAL_BUFFER: usize = 32 << 20;
-    let mut buffered_bytes = 0usize;
-    let mut files = Vec::with_capacity(raw_files.len());
-    for (rel, path, _) in raw_files {
-        let data = fs::read(&path).ok()?;
-        if contains_path(&data, fresh_needle)
-            || fresh_canon_needle.is_some_and(|n| contains_path(&data, n))
-            || has_leak(&data)
-        {
-            return None;
-||||||| 81cc71ec
-    let fresh_needle = fresh_tmp.as_os_str().as_encoded_bytes();
-    let fresh_canon = fs::canonicalize(fresh_tmp).ok();
-    let fresh_canon_needle = fresh_canon.as_deref().map(|p| p.as_os_str().as_encoded_bytes());
-
-    const MAX_PER_FILE_BUFFER: usize = 8 << 20;
-    const MAX_TOTAL_BUFFER: usize = 32 << 20;
-    let mut buffered_bytes = 0usize;
-    let mut files = Vec::with_capacity(raw_files.len());
-    for (rel, path, _) in raw_files {
-        let data = fs::read(&path).ok()?;
-        if contains(&data, fresh_needle)
-            || fresh_canon_needle.is_some_and(|n| contains(&data, n))
-            || has_leak(&data)
-        {
-            return None;
-=======
     let leaked = std::cell::RefCell::new(None);
     let staged = store.stage_incremental_pack(
         k1,
@@ -9055,7 +7807,6 @@ fn collect_incremental_session_for_store(
         Ok(Err(store::PackRefusal::Leak)) => Err(format!("the session names {}", leaked.take().unwrap_or_default())),
         Ok(Err(store::PackRefusal::TooLarge)) => {
             Err(format!("the pack is over the limit of {} (a quarter of store.incr_max_size)", crate::size::human(max_pack_bytes)))
->>>>>>> upstream/main
         }
         Ok(Err(store::PackRefusal::Unusable)) => Err(UNREADABLE.to_owned()),
         Err(e) => Err(format!("the store cannot take the pack: {e}")),
@@ -9081,7 +7832,6 @@ fn install_fresh_session(real_incr_dir: &Path, crate_dir: &str, session_dir: &st
         let _ = opts.open(&lock_path);
     }
     let dest = dest_crate.join(session_dir);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     crate::cache_disk::record_install(session_path, &dest);
     let _ = fs::rename(session_path, dest);
 }
@@ -9202,7 +7952,6 @@ struct UnitReport {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ReportOutcome {
     guard: GuardVerdict,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     incremental: Option<crate::cache_disk::WorkingSession>,
     /// `(source, module)` of each module whose optimized object and IR
     /// came from the backend's records (`store` or `local`).
@@ -9293,7 +8042,6 @@ fn parse_unit_report(text: &str, token: &str) -> ReportOutcome {
                 _ => strange = true,
             }
         } else if let Some(rest) = line.strip_prefix("incremental ") {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if out.incremental.is_none()
                 && let Some(session) = crate::cache_disk::WorkingSession::parse(rest, token)
             {
@@ -9310,7 +8058,6 @@ fn parse_unit_report(text: &str, token: &str) -> ReportOutcome {
         }
     }
     let armed_first = text.lines().next() == Some(armed.as_str());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if !armed_first || strange {
         out.incremental = None;
     }
@@ -9342,7 +8089,7 @@ const DYLIB_GUARD_KEY: &str = "forge:dylib-guard=1";
 /// Can the dylib guard decide whether this unit, which can see an impure
 /// proc-macro, is stored whole? Only for the Forge plugin compiling a
 /// plain library (rustc reads `libstd`'s dylib for anything that links),
-/// not for clippy, a test harness or wasm. Otherwise the unit bypasses the
+/// not for clippy or a test harness. Otherwise the unit bypasses the
 /// store as before, and still reuses backend outputs.
 fn dylib_guard_applies(inv: &Invocation, uses_forge: bool, clippy: bool) -> bool {
     uses_forge
@@ -9350,7 +8097,6 @@ fn dylib_guard_applies(inv: &Invocation, uses_forge: bool, clippy: bool) -> bool
         && !inv.is_test
         && !inv.crate_types.is_empty()
         && inv.crate_types.iter().all(|t| matches!(*t, "lib" | "rlib"))
-        && !is_wasm32(inv.effective_target())
 }
 
 impl<'a> Unit<'a> {
@@ -9639,20 +8385,9 @@ impl<'a> Unit<'a> {
                 Method::Hardlink => hardlinked_bytes = hardlinked_bytes.saturating_add(o.size),
                 Method::Copy => copied_bytes = copied_bytes.saturating_add(o.size),
             }
-<<<<<<< HEAD
             // The stamp describes the verified staging file before rename.
             // If publication changes its ctime, extern_id will hash the file.
-            let stamp = md.as_ref().map(extern_stamp);
-||||||| 81cc71ec
-            // The stamp describes the verified staging file before rename.
-            // If publication changes its ctime, extern_id will hash the file.
-            let stamp = md.as_ref().and_then(extern_stamp);
-=======
-            // The stamp describes the verified staging file before rename (or on
-            // Windows, the verified post-rename FileIdentity of the same file).
-            // If publication changes its ctime on Unix, extern_id hashes the file.
             let stamp = identity.as_ref().map(store::FileIdentity::stamp_string);
->>>>>>> upstream/main
             write_id_with_stamp(&dest, &self.k1, &o.sha, self.complete, stamp.as_deref());
             write_manifest_reader_with_stamp(&dest, loads_mr, &o.sha, stamp.as_deref(), None);
             write_impure_macro_with_stamp(&dest, loads_impure, &o.sha, stamp.as_deref(), None);
@@ -9678,7 +8413,6 @@ impl<'a> Unit<'a> {
             && let Some(k2) = manifest.file_name().and_then(|s| s.to_str())
         {
             stage_pending_incremental(self.store, incr_dir, &self.inv.output_stem(), key, k2);
-            #[cfg(unix)]
             if self.complete {
                 snapshot::record(self.store, incr_dir, key, k2);
             }
@@ -9763,16 +8497,8 @@ impl<'a> Unit<'a> {
         // Linux coarse-clock filesystems (CLOCK_REALTIME_COARSE) can
         // timestamp a new output just before SystemTime::now(). Snapshot this
         // unit's names so such outputs still reach the manifest.
-<<<<<<< HEAD
         #[cfg(target_os = "linux")]
-        let before = (!skip_outputs).then(|| {
-||||||| 81cc71ec
-        #[cfg(any(windows, target_os = "linux"))]
-        let before = (!skip_outputs).then(|| {
-=======
-        #[cfg(any(windows, target_os = "linux"))]
         let before = (!skip_outputs && !warm_incr_fast).then(|| {
->>>>>>> upstream/main
             collect_outputs(self.inv, UNIX_EPOCH, &HashSet::new(), None).ok().map(|files| {
                 files.into_iter().map(|file| (file.path, file.modified)).collect::<HashMap<_, _>>()
             })
@@ -9780,19 +8506,8 @@ impl<'a> Unit<'a> {
         #[cfg(not(target_os = "linux"))]
         let before = None;
         let clock = Instant::now();
-<<<<<<< HEAD
-||||||| 81cc71ec
-        let needle = memchr::memmem::Finder::new(self.paths.target_dir.as_bytes());
-        #[cfg(windows)]
-        let other_spellings = {
-            let slash = self.paths.target_dir.replace('\\', "/");
-            let wide = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
-            [wide(&self.paths.target_dir), wide(&slash), slash.into_bytes()]
-        };
-=======
         let target_needles = if why_not.is_none() { target_leak_needles(target_dir, self.inv.named_dirs()) } else { Vec::new() };
         let ws_scanner = self.paths.workspace.as_ref().map(Workspace::leak_scanner);
->>>>>>> upstream/main
         #[derive(Clone, Copy)]
         enum Leak {
             Target,
@@ -9800,17 +8515,7 @@ impl<'a> Unit<'a> {
             WorkspaceCheckout,
         }
         let check_leaks = |data: &[u8]| -> Option<Leak> {
-<<<<<<< HEAD
-            let embeds_target = contains_path(data, self.paths.target_dir.as_bytes());
-            if embeds_target {
-||||||| 81cc71ec
-            let embeds_target = !self.paths.target_dir.is_empty() && needle.find(data).is_some();
-            #[cfg(windows)]
-            let embeds_target = embeds_target || other_spellings.iter().any(|n| contains(data, n));
-            if embeds_target {
-=======
             if target_needles.iter().any(|n| contains(data, n)) {
->>>>>>> upstream/main
                 Some(Leak::Target)
             } else if let Some(leak) = ws_scanner.as_ref().and_then(|s| s.classify(data)) {
                 match leak {
@@ -9898,7 +8603,6 @@ impl<'a> Unit<'a> {
         // for it ([`forget_restored`]).
         let mut restored = None;
         // The session itself, if it is in this call's private directory.
-        #[cfg(unix)]
         let mut restored_session = None;
         if self.incr.materialize_pending
             && let Some(real_dir) = self.incr.cargo_dir
@@ -9917,7 +8621,6 @@ impl<'a> Unit<'a> {
         } else {
             None
         };
-        #[cfg(unix)]
         if why_not.is_none()
             && self.incr.store_session
             && let Some(fresh) = &fresh_incr
@@ -9955,7 +8658,6 @@ impl<'a> Unit<'a> {
         };
         // A check restores no session (see `can_warm`), so running rustc again
         // without one changes nothing here.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let check_session = if !self.inv.is_check() || self.ctx.no_store || user_asks_incremental() {
             None
         } else {
@@ -10148,7 +8850,6 @@ impl<'a> Unit<'a> {
             return (UnitResult { code: 0, backend: initial_backend }, store::InflightOutcome::Unshareable);
         }
         let report = self.report.map(UnitReport::read).unwrap_or_default();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if fresh_incr.is_none() {
             if let (Some(witness), Some(incr)) = (&report.incremental, self.incr.cargo_dir) {
                 witness.record(incr, self.inv.crate_name);
@@ -10187,7 +8888,6 @@ impl<'a> Unit<'a> {
         {
             why_not = Some("proc-macro wrote untracked side-effect files");
         }
-        #[cfg(unix)]
         if let Some(session) = &restored_session {
             drop_restored_session(session);
         }
@@ -10229,8 +8929,6 @@ impl<'a> Unit<'a> {
                     format!("lib{stem}.rlib"),
                     format!("lib{stem}.dylib"),
                     format!("lib{stem}.so"),
-                    format!("{stem}.dll"),
-                    format!("lib{stem}.dll"),
                 ] {
                     let path = self.inv.out_dir.join(name);
                     if path.is_file() && !fast_outputs.contains(&path) {
@@ -10297,17 +8995,7 @@ impl<'a> Unit<'a> {
         let mut pending_outputs = Vec::new();
         for OutputFile { rel, path, exec, .. } in outputs {
             if let Some(meta) = pipelined.remove(&path)
-<<<<<<< HEAD
-                && let Ok(md) = fs::metadata(&path)
-                && store::settled(&md, meta.read_started)
-                && extern_stamp(&md) == meta.stamp
-||||||| 81cc71ec
-                && let Ok(md) = fs::metadata(&path)
-                && store::settled(&md, meta.read_started)
-                && extern_stamp(&md).as_deref() == Some(meta.stamp.as_str())
-=======
                 && settled_extern_stamp(&path, meta.read_started).as_deref() == Some(meta.stamp.as_str())
->>>>>>> upstream/main
             {
                 record_leak(meta.leak, &mut why_not);
                 installation_named |= meta.names_installation;
@@ -10482,15 +9170,7 @@ impl<'a> Unit<'a> {
             }
             if let Some(Some(cached)) = prev_hashes.get(stored.as_ref())
                 && let Some(cached_stamp) = cached.stamp.as_deref()
-<<<<<<< HEAD
-                && store::settled(&md, cached.read_started)
-                && extern_stamp(&md) == cached_stamp
-||||||| 81cc71ec
-                && store::settled(&md, cached.read_started)
-                && extern_stamp(&md).as_deref() == Some(cached_stamp)
-=======
                 && settled_extern_stamp_with_metadata(&real, &md, cached.read_started).as_deref() == Some(cached_stamp)
->>>>>>> upstream/main
                 && (!self.clippy || cached.cargo_lint.is_some())
                 && (!check_static_link || cached.static_native_link.is_some())
             {
@@ -10639,14 +9319,8 @@ impl<'a> Unit<'a> {
                     if let Ok(md) = fs::symlink_metadata(path.as_path())
                         && md.is_file()
                         && md.len() == o.size
-<<<<<<< HEAD
-||||||| 81cc71ec
-                        && let Some(stamp) = extern_stamp(&md)
-=======
                         && let Some(stamp) = extern_stamp_path_with_metadata(path, &md)
->>>>>>> upstream/main
                     {
-                        let stamp = extern_stamp(&md);
                         write_id_with_stamp(path, &self.k1, &o.sha, self.complete, Some(&stamp));
                         write_manifest_reader_with_stamp(path, loads_mr, &o.sha, Some(&stamp), None);
                         write_impure_macro_with_stamp(path, loads_impure, &o.sha, Some(&stamp), None);
@@ -10695,584 +9369,14 @@ impl<'a> Unit<'a> {
         self.store.write_manifest(&key, &k2, &m).map_err(io)?;
         self.record_key(&key, &k2, &m);
         drop(_lock);
-<<<<<<< HEAD
-||||||| 81cc71ec
-        self.upload_s3(&key, &k2, &m);
-=======
         if wrote_incr_pack {
-            #[cfg(unix)]
             if shared && self.complete && let Some(incr_dir) = self.incr.cargo_dir {
                 snapshot::record(self.store, incr_dir, &key, &k2);
             }
             self.store.maybe_gc_incremental(self.incr.max_bytes);
         }
-        self.upload_s3(&key, &k2, &m);
->>>>>>> upstream/main
         Ok((method, shared))
     }
-<<<<<<< HEAD
-||||||| 81cc71ec
-
-    fn resolve_s3_client(&self) -> Option<crate::s3::S3Client> {
-        if self.ctx.no_store
-            || self.inv.is_link()
-            || self.inv.is_target_cpu_native()
-            || crate::s3::is_offline()
-            || crate::s3::is_breaker_tripped(self.ctx.session.as_deref())
-        {
-            return None;
-        }
-        match crate::s3::resolve_active_config(&store::forge_home()) {
-            Ok(Some(cfg)) => Some(crate::s3::S3Client::new(cfg)),
-            Ok(None) => None,
-            Err(why) => {
-                self.note_s3_error(&crate::s3::S3Error::TransportOrRemote(why));
-                None
-            }
-        }
-    }
-
-    fn note_s3_error(&self, err: &crate::s3::S3Error) {
-        self.store.log_stat("s3-err", 0, 0, Method::Copy);
-        let detail = err.message().replace(['\t', '\r', '\n'], " ");
-        if err.should_trip_breaker() {
-            if crate::s3::trip_breaker(self.ctx.session.as_deref(), &detail) {
-                session_log(self.ctx, "s3-err", self.inv, 0, 0, &detail);
-            }
-        } else {
-            session_log(self.ctx, "s3-err", self.inv, 0, 0, &detail);
-        }
-    }
-
-    /// Queries the S3 remote cache (L2) on a local L1 miss. Downloads only
-    /// missing blobs, verifies every blob's BLAKE3 digest before writing it to
-    /// local L1, installs the unit manifest atomically into L1, and restores
-    /// outputs via the normal L1 path. Always fails open on any error.
-    fn try_fetch_s3(
-        &self,
-        hashes: &mut HashMap<String, Option<HashedInput>>,
-        check_static_link: bool,
-    ) -> bool {
-        let Some(client) = self.resolve_s3_client() else {
-            return false;
-        };
-        let rkey = rendered_key(&self.k1, self.inv);
-        let candidates = [self.k1.as_str(), rkey.as_str()];
-        let mut tripped = false;
-
-        for key in candidates {
-            let (remote_k2, manifest, manifest_wire_bytes) = match client.get_unit_manifest(key) {
-                Ok(Some(found)) => found,
-                Ok(None) => continue,
-                Err(e) => {
-                    self.note_s3_error(&e);
-                    if e.should_trip_breaker() {
-                        tripped = true;
-                        break;
-                    }
-                    continue;
-                }
-            };
-
-            if !inputs_match(
-                &manifest,
-                self.paths,
-                self.clippy,
-                check_static_link,
-                |k| (!crate::s3::is_s3_env(k)).then(|| std::env::var(k).ok()).flatten(),
-                hashes,
-            ) {
-                continue;
-            }
-
-            let expected_k2 = level2_key(&self.k1, &manifest.inputs, &manifest.env);
-            if expected_k2 != remote_k2 {
-                self.note_s3_error(&crate::s3::S3Error::Integrity(
-                    "remote unit manifest k2 digest does not match inputs".into(),
-                ));
-                continue;
-            }
-
-            // Hold local shared write_lock while staging and publishing L1 blobs
-            // + manifest so GC cannot sweep staged files in `tmp/` or newly
-            // published blobs before the manifest references them.
-            let Ok(Some(_lock)) = self.store.write_lock() else {
-                return false;
-            };
-
-            struct StagedBlobs(Vec<(String, PathBuf)>);
-            impl Drop for StagedBlobs {
-                fn drop(&mut self) {
-                    for (_, path) in self.0.drain(..) {
-                        let _ = fs::remove_file(path);
-                    }
-                }
-            }
-
-            let referenced = crate::s3::manifest_referenced_blobs(&manifest);
-            let mut total_wire_bytes = manifest_wire_bytes;
-            let mut staged = StagedBlobs(Vec::new());
-            let mut fetch_ok = true;
-
-            for (sha, expected_size) in &referenced {
-                if self.store.has_blob(sha, *expected_size) {
-                    continue;
-                }
-                let Ok((tmp_path, file)) = self.store.create_staged_blob() else {
-                    return false;
-                };
-                staged.0.push((sha.clone(), tmp_path));
-                match client.get_blob_to_writer(sha, *expected_size, io::BufWriter::new(file)) {
-                    Ok(Some(wire_bytes)) => {
-                        total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                    }
-                    Ok(None) => {
-                        fetch_ok = false;
-                        break;
-                    }
-                    Err(crate::s3::BlobWriteError::S3(e)) => {
-                        self.note_s3_error(&e);
-                        if e.should_trip_breaker() {
-                            tripped = true;
-                        }
-                        fetch_ok = false;
-                        break;
-                    }
-                    Err(crate::s3::BlobWriteError::LocalIo) => {
-                        return false;
-                    }
-                }
-            }
-
-            if !fetch_ok {
-                drop(staged);
-                drop(_lock);
-                if tripped {
-                    break;
-                }
-                continue;
-            }
-
-            // The manifest is valid under K1 even if local watches changed
-            // during the download: restore checks them before publishing outputs.
-            while let Some((sha, tmp_path)) = staged.0.pop() {
-                if self.store.publish_staged_blob(&sha, &tmp_path).is_err() {
-                    return false;
-                }
-            }
-            if self.store.write_manifest(key, &remote_k2, &manifest).is_err() {
-                return false;
-            }
-            drop(_lock);
-
-            let manifest_path = self.store.unit_manifest_path(key, &remote_k2);
-            match self.restore(key, &manifest_path, &manifest) {
-                Ok(false) => return false,
-                Ok(true) => {
-                    // Now in the local store like any unit taken from it.
-                    self.record_hit(key, &manifest_path);
-                    self.store.log_stat("s3-hit", total_wire_bytes, manifest.compile_ms, Method::Copy);
-                    session_log(self.ctx, "s3-hit", self.inv, total_wire_bytes, manifest.compile_ms, "s3");
-                    return true;
-                }
-                Err(_) => {
-                    let _ = fs::remove_file(&manifest_path);
-                }
-            }
-        }
-
-        if !tripped {
-            self.store.log_stat("s3-miss", 0, 0, Method::Copy);
-        }
-        false
-    }
-
-    /// Uploads a newly cached local L1 unit to S3 (blobs FIRST, unit manifest
-    /// LAST). Always probes S3 with `HEAD` before `PUT` (never relying on stale
-    /// local upload markers that break under bucket lifecycle expiration).
-    /// Strictly fail-open: never fails a build.
-    fn upload_s3(&self, key: &str, k2: &str, m: &Manifest) {
-        let Some(client) = self.resolve_s3_client() else {
-            return;
-        };
-        if client.is_read_only() || !client.has_credentials() {
-            return;
-        }
-        let referenced = crate::s3::manifest_referenced_blobs(m);
-        // Skip the entire unit cleanly if any referenced blob exceeds the remote
-        // download cap so unreadable blobs or dangling manifests are never uploaded.
-        for (sha, expected_size) in &referenced {
-            let size = expected_size.or_else(|| self.store.blob_size(sha));
-            if size.is_some_and(|sz| sz > crate::s3::MAX_BLOB_DECOMPRESSED as u64) {
-                return;
-            }
-        }
-        let mut total_wire_bytes = 0u64;
-
-        // Upload every missing blob BEFORE uploading the unit manifest so no
-        // concurrent reader can observe a manifest referencing missing blobs.
-        for (sha, _) in &referenced {
-            match client.head_blob(sha) {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(e) => {
-                    self.note_s3_error(&e);
-                    return;
-                }
-            }
-            // If the blob is stored locally only as a cold `.zst` frame,
-            // verify its decompressed BLAKE3 and upload the compressed frame
-            // directly without re-compressing.
-            match self.store.read_verified_compressed_blob(
-                sha,
-                crate::s3::MAX_BLOB_DECOMPRESSED,
-                crate::s3::MAX_BLOB_COMPRESSED,
-            ) {
-                Ok(Some(zst_bytes)) => {
-                    match client.put_compressed_blob(sha, zst_bytes) {
-                        Ok(wire_bytes) => {
-                            total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                        }
-                        Err(crate::s3::S3Error::Integrity(_)) => {
-                            return;
-                        }
-                        Err(e) => {
-                            self.note_s3_error(&e);
-                            return;
-                        }
-                    }
-                    continue;
-                }
-                Ok(None) => {}
-                Err(_) => return,
-            }
-            let Ok(raw) = self.store.read_blob(sha) else {
-                return;
-            };
-            if raw.len() > crate::s3::MAX_BLOB_DECOMPRESSED {
-                return;
-            }
-            match client.put_blob(sha, &raw) {
-                Ok(wire_bytes) => {
-                    total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                }
-                Err(crate::s3::S3Error::Integrity(_)) => {
-                    return;
-                }
-                Err(e) => {
-                    self.note_s3_error(&e);
-                    return;
-                }
-            }
-        }
-
-        match client.put_unit_manifest(key, k2, m) {
-            Ok(wire_bytes) => {
-                total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                self.store.log_stat("s3-put", total_wire_bytes, 0, Method::Copy);
-                session_log(self.ctx, "s3-put", self.inv, total_wire_bytes, 0, "s3");
-            }
-            Err(crate::s3::S3Error::Integrity(_)) => {}
-            Err(e) => {
-                self.note_s3_error(&e);
-            }
-        }
-    }
-=======
-
-    fn resolve_s3_client(&self) -> Option<crate::s3::S3Client> {
-        if self.ctx.no_store
-            || self.inv.is_link()
-            || self.inv.is_target_cpu_native()
-            || crate::s3::is_offline()
-            || crate::s3::is_breaker_tripped(self.ctx.session.as_deref())
-        {
-            return None;
-        }
-        match crate::s3::resolve_active_config(&store::forge_home()) {
-            Ok(Some(cfg)) => Some(crate::s3::S3Client::new(cfg)),
-            Ok(None) => None,
-            Err(why) => {
-                self.note_s3_error(&crate::s3::S3Error::TransportOrRemote(why));
-                None
-            }
-        }
-    }
-
-    fn note_s3_error(&self, err: &crate::s3::S3Error) {
-        self.store.log_stat("s3-err", 0, 0, Method::Copy);
-        let detail = err.message().replace(['\t', '\r', '\n'], " ");
-        if err.should_trip_breaker() {
-            if crate::s3::trip_breaker(self.ctx.session.as_deref(), &detail) {
-                session_log(self.ctx, "s3-err", self.inv, 0, 0, &detail);
-            }
-        } else {
-            session_log(self.ctx, "s3-err", self.inv, 0, 0, &detail);
-        }
-    }
-
-    /// [`Unit::try_fetch_s3`] under the key of the unit, then under the one
-    /// that names the path of the installation. The unit keeps the key it is
-    /// found under.
-    fn try_fetch_s3_by_either_key(
-        &mut self,
-        hashes: &mut HashMap<String, Option<HashedInput>>,
-        check_static_link: bool,
-        by_path: Option<&(String, &'a Ctx)>,
-    ) -> bool {
-        if self.try_fetch_s3(hashes, check_static_link) {
-            return true;
-        }
-        let Some((path_key, path_ctx)) = by_path else { return false };
-        let session = self.ctx.session.as_deref();
-        if self.resolve_s3_client().is_none() || !remote_has_path_keys(session, None) {
-            return false;
-        }
-        let shared = (std::mem::replace(&mut self.k1, path_key.clone()), self.ctx);
-        self.ctx = path_ctx;
-        let hit = self.try_fetch_s3(hashes, check_static_link);
-        remote_has_path_keys(session, Some(hit));
-        if !hit {
-            (self.k1, self.ctx) = shared;
-        }
-        hit
-    }
-
-    /// Queries the S3 remote cache (L2) on a local L1 miss. Downloads only
-    /// missing blobs, verifies every blob's BLAKE3 digest before writing it to
-    /// local L1, installs the unit manifest atomically into L1, and restores
-    /// outputs via the normal L1 path. Always fails open on any error.
-    fn try_fetch_s3(
-        &self,
-        hashes: &mut HashMap<String, Option<HashedInput>>,
-        check_static_link: bool,
-    ) -> bool {
-        let Some(client) = self.resolve_s3_client() else {
-            return false;
-        };
-        let rkey = rendered_key(&self.k1, self.inv);
-        let candidates = [self.k1.as_str(), rkey.as_str()];
-        let mut tripped = false;
-
-        for key in candidates {
-            let (remote_k2, manifest, manifest_wire_bytes) = match client.get_unit_manifest(key) {
-                Ok(Some(found)) => found,
-                Ok(None) => continue,
-                Err(e) => {
-                    self.note_s3_error(&e);
-                    if e.should_trip_breaker() {
-                        tripped = true;
-                        break;
-                    }
-                    continue;
-                }
-            };
-
-            if !inputs_match(
-                &manifest,
-                self.paths,
-                self.clippy,
-                check_static_link,
-                |k| (!crate::s3::is_s3_env(k)).then(|| std::env::var(k).ok()).flatten(),
-                hashes,
-            ) {
-                continue;
-            }
-
-            let expected_k2 = level2_key(&self.k1, &manifest.inputs, &manifest.env);
-            if expected_k2 != remote_k2 {
-                self.note_s3_error(&crate::s3::S3Error::Integrity(
-                    "remote unit manifest k2 digest does not match inputs".into(),
-                ));
-                continue;
-            }
-
-            // Hold local shared write_lock while staging and publishing L1 blobs
-            // + manifest so GC cannot sweep staged files in `tmp/` or newly
-            // published blobs before the manifest references them.
-            let Ok(Some(_lock)) = self.store.write_lock() else {
-                return false;
-            };
-
-            struct StagedBlobs(Vec<(String, PathBuf)>);
-            impl Drop for StagedBlobs {
-                fn drop(&mut self) {
-                    for (_, path) in self.0.drain(..) {
-                        let _ = fs::remove_file(path);
-                    }
-                }
-            }
-
-            let referenced = crate::s3::manifest_referenced_blobs(&manifest);
-            let mut total_wire_bytes = manifest_wire_bytes;
-            let mut staged = StagedBlobs(Vec::new());
-            let mut fetch_ok = true;
-
-            for (sha, expected_size) in &referenced {
-                if self.store.has_blob(sha, *expected_size) {
-                    continue;
-                }
-                let Ok((tmp_path, file)) = self.store.create_staged_blob() else {
-                    return false;
-                };
-                staged.0.push((sha.clone(), tmp_path));
-                match client.get_blob_to_writer(sha, *expected_size, io::BufWriter::new(file)) {
-                    Ok(Some(wire_bytes)) => {
-                        total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                    }
-                    Ok(None) => {
-                        fetch_ok = false;
-                        break;
-                    }
-                    Err(crate::s3::BlobWriteError::S3(e)) => {
-                        self.note_s3_error(&e);
-                        if e.should_trip_breaker() {
-                            tripped = true;
-                        }
-                        fetch_ok = false;
-                        break;
-                    }
-                    Err(crate::s3::BlobWriteError::LocalIo) => {
-                        return false;
-                    }
-                }
-            }
-
-            if !fetch_ok {
-                drop(staged);
-                drop(_lock);
-                if tripped {
-                    break;
-                }
-                continue;
-            }
-
-            // The manifest is valid under K1 even if local watches changed
-            // during the download: restore checks them before publishing outputs.
-            while let Some((sha, tmp_path)) = staged.0.pop() {
-                if self.store.publish_staged_blob(&sha, &tmp_path).is_err() {
-                    return false;
-                }
-            }
-            if self.store.write_manifest(key, &remote_k2, &manifest).is_err() {
-                return false;
-            }
-            drop(_lock);
-
-            let manifest_path = self.store.unit_manifest_path(key, &remote_k2);
-            match self.restore(key, &manifest_path, &manifest) {
-                Ok(false) => return false,
-                Ok(true) => {
-                    // Now in the local store like any unit taken from it.
-                    self.record_hit(key, &manifest_path);
-                    self.store.log_stat("s3-hit", total_wire_bytes, manifest.compile_ms, Method::Copy);
-                    session_log(self.ctx, "s3-hit", self.inv, total_wire_bytes, manifest.compile_ms, "s3");
-                    return true;
-                }
-                Err(_) => {
-                    let _ = fs::remove_file(&manifest_path);
-                }
-            }
-        }
-
-        if !tripped {
-            self.store.log_stat("s3-miss", 0, 0, Method::Copy);
-        }
-        false
-    }
-
-    /// Uploads a newly cached local L1 unit to S3 (blobs FIRST, unit manifest
-    /// LAST). Always probes S3 with `HEAD` before `PUT` (never relying on stale
-    /// local upload markers that break under bucket lifecycle expiration).
-    /// Strictly fail-open: never fails a build.
-    fn upload_s3(&self, key: &str, k2: &str, m: &Manifest) {
-        let Some(client) = self.resolve_s3_client() else {
-            return;
-        };
-        if client.is_read_only() || !client.has_credentials() {
-            return;
-        }
-        let referenced = crate::s3::manifest_referenced_blobs(m);
-        // Skip the entire unit cleanly if any referenced blob exceeds the remote
-        // download cap so unreadable blobs or dangling manifests are never uploaded.
-        for (sha, expected_size) in &referenced {
-            let size = expected_size.or_else(|| self.store.blob_size(sha));
-            if size.is_some_and(|sz| sz > crate::s3::MAX_BLOB_DECOMPRESSED as u64) {
-                return;
-            }
-        }
-        let mut total_wire_bytes = 0u64;
-
-        // Upload every missing blob BEFORE uploading the unit manifest so no
-        // concurrent reader can observe a manifest referencing missing blobs.
-        for (sha, _) in &referenced {
-            match client.head_blob(sha) {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(e) => {
-                    self.note_s3_error(&e);
-                    return;
-                }
-            }
-            // If the blob is stored locally only as a cold `.zst` frame,
-            // verify its decompressed BLAKE3 and upload the compressed frame
-            // directly without re-compressing.
-            match self.store.read_verified_compressed_blob(
-                sha,
-                crate::s3::MAX_BLOB_DECOMPRESSED,
-                crate::s3::MAX_BLOB_COMPRESSED,
-            ) {
-                Ok(Some(zst_bytes)) => {
-                    match client.put_compressed_blob(sha, zst_bytes) {
-                        Ok(wire_bytes) => {
-                            total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                        }
-                        Err(crate::s3::S3Error::Integrity(_)) => {
-                            return;
-                        }
-                        Err(e) => {
-                            self.note_s3_error(&e);
-                            return;
-                        }
-                    }
-                    continue;
-                }
-                Ok(None) => {}
-                Err(_) => return,
-            }
-            let Ok(raw) = self.store.read_blob(sha) else {
-                return;
-            };
-            if raw.len() > crate::s3::MAX_BLOB_DECOMPRESSED {
-                return;
-            }
-            match client.put_blob(sha, &raw) {
-                Ok(wire_bytes) => {
-                    total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                }
-                Err(crate::s3::S3Error::Integrity(_)) => {
-                    return;
-                }
-                Err(e) => {
-                    self.note_s3_error(&e);
-                    return;
-                }
-            }
-        }
-
-        match client.put_unit_manifest(key, k2, m) {
-            Ok(wire_bytes) => {
-                total_wire_bytes = total_wire_bytes.saturating_add(wire_bytes);
-                self.store.log_stat("s3-put", total_wire_bytes, 0, Method::Copy);
-                session_log(self.ctx, "s3-put", self.inv, total_wire_bytes, 0, "s3");
-            }
-            Err(crate::s3::S3Error::Integrity(_)) => {}
-            Err(e) => {
-                self.note_s3_error(&e);
-            }
-        }
-    }
->>>>>>> upstream/main
 }
 
 /// A crate of the standard library's build (`cargo -Zbuild-std` passes
@@ -11353,15 +9457,7 @@ fn probe_key(ctx: &Ctx, rustc: &str, args: &[String], env: impl Iterator<Item = 
     // store unit: another compiler at the same path is told apart by its
     // full identity (on Unix, the change time a rewrite cannot restore),
     // not by its size and modification time.
-<<<<<<< HEAD
-    let identity = fs::metadata(rustc).map(|md| extern_stamp(&md)).unwrap_or_default();
-||||||| 81cc71ec
-    let identity = fs::metadata(rustc).map(|md| extern_stamp(&md).unwrap_or_else(|| stamp(&md))).unwrap_or_default();
-=======
-    let identity = fs::metadata(rustc)
-        .map(|md| extern_stamp_path_with_metadata(Path::new(rustc), &md).unwrap_or_else(|| stamp(&md)))
-        .unwrap_or_default();
->>>>>>> upstream/main
+    let identity = fs::metadata(rustc).ok().and_then(|md| extern_stamp(&md)).unwrap_or_default();
     h.field(identity);
     for a in args {
         h.field(a);
@@ -11426,15 +9522,7 @@ fn probe(ctx: &Ctx, rustc: &str, args: &[String]) -> Option<i32> {
     }
     let mut probe_cmd = Command::new(rustc);
     probe_cmd.args(args).stdin(Stdio::null());
-<<<<<<< HEAD
-    let out = probe_cmd.output().ok()?;
-||||||| 81cc71ec
-    crate::s3::strip_child_env(&mut probe_cmd);
-    let out = probe_cmd.output().ok()?;
-=======
-    crate::s3::strip_child_env(&mut probe_cmd);
     let out = crate::child::output(&mut probe_cmd).ok()?;
->>>>>>> upstream/main
     if out.status.success() {
         let mut data = format!("{}\n", out.stdout.len()).into_bytes();
         data.extend_from_slice(&out.stdout);
@@ -11469,15 +9557,7 @@ fn undirect_rustc_mismatched(rustc: &str) -> bool {
     }
     let mut cmd = Command::new(rustc);
     cmd.arg("-vV").stdin(Stdio::null());
-<<<<<<< HEAD
-    let Ok(out) = cmd.output() else {
-||||||| 81cc71ec
-    crate::s3::strip_child_env(&mut cmd);
-    let Ok(out) = cmd.output() else {
-=======
-    crate::s3::strip_child_env(&mut cmd);
     let Ok(out) = crate::child::output(&mut cmd) else {
->>>>>>> upstream/main
         return true;
     };
     if !out.status.success() {
@@ -11506,14 +9586,8 @@ fn drop_build_time_profiles() {
 /// cargo runs a `RUSTC_WRAPPER`. Returns the exit code.
 pub fn run(args: &[String]) -> i32 {
     let Some((compiler, rargs)) = split_compiler(args) else { return 2 };
-<<<<<<< HEAD
-    let Some(mut ctx) = Ctx::from_env() else { return exec_plain(compiler, rargs, &[], None) };
-||||||| 81cc71ec
-    let Some(mut ctx) = Ctx::from_env() else { return exec_plain(compiler, rargs, &[], None, false) };
-=======
     drop_build_time_profiles();
-    let Some(mut ctx) = Ctx::from_env() else { return exec_plain(compiler, rargs, &[], None, false) };
->>>>>>> upstream/main
+    let Some(mut ctx) = Ctx::from_env() else { return exec_plain(compiler, rargs, &[], None) };
     let undirect_mismatch = compiler.last().is_some_and(|rustc| undirect_rustc_mismatched(rustc));
     if undirect_mismatch || opaque_wrapper(compiler) {
         ctx.no_store = true;
@@ -11560,28 +9634,14 @@ pub fn run(args: &[String]) -> i32 {
     // store entry so `target/debug/incremental/` is populated on cold builds,
     // while shareable crates still populate and hit the store across checkouts.
     let is_response_file = !std::ptr::eq(expanded, rargs);
-<<<<<<< HEAD
-    let user_asks_incremental = std::env::vars_os().any(|(k, v)| asks_for_incremental(&k.to_string_lossy(), &v.to_string_lossy()));
-||||||| 81cc71ec
-    let user_asks_incremental = std::env::vars_os().any(|(k, v)| asks_for_incremental(&k.to_string_lossy(), &v.to_string_lossy()));
-    let lib_env = std::env::var_os("LIB");
-=======
     let user_asks_incremental = user_asks_incremental();
-    let lib_env = std::env::var_os("LIB");
->>>>>>> upstream/main
     let whole_args;
     let mut cargo_incr_dir = None;
     let mut warm_cargo_incr = false;
     let rargs = if ctx.cold && !ctx.no_store && inv.uncacheable == Some("incremental") && !is_response_file
         && !user_asks_incremental
-<<<<<<< HEAD
         && inv.strip_cold_incremental()
-||||||| 81cc71ec
-        && inv.strip_cold_incremental(lib_env.as_deref())
-=======
-        && inv.strip_cold_incremental(lib_env.as_deref())
         && !inv.loads_impure_macro().is_impure()
->>>>>>> upstream/main
         && let Some((args, incr_dir)) = take_cargo_incremental(rargs, inv.out_dir)
     {
         inv.uncacheable = None;
@@ -11591,14 +9651,8 @@ pub fn run(args: &[String]) -> i32 {
     } else {
         if !ctx.cold && !ctx.no_store && inv.uncacheable == Some("incremental") && !is_response_file
             && !user_asks_incremental
-<<<<<<< HEAD
             && inv.strip_cold_incremental()
-||||||| 81cc71ec
-            && inv.strip_cold_incremental(lib_env.as_deref())
-=======
-            && inv.strip_cold_incremental(lib_env.as_deref())
             && !inv.loads_impure_macro().is_impure()
->>>>>>> upstream/main
             && let Some(incr_dir) = cargo_incremental_dir(rargs, inv.out_dir)
         {
             cargo_incr_dir = Some(incr_dir);
@@ -12171,37 +10225,11 @@ fn shared_installation(ctx: &Ctx, inv: &Invocation, compiler: &[String], expande
 }
 
 /// Can the outputs of this unit hold the path of its installation where a
-/// search of their bytes does not find it? Compressed debug sections, and
-/// the pages of a PDB. A Mach-O image has no debug sections, only the paths
+/// search of their bytes does not find it? Compressed debug sections. A Mach-O image has no debug sections, only the paths
 /// of the objects that do. What is not linked never holds the path (see
 /// `toolchain_id`).
 fn may_hide_paths(inv: &Invocation) -> bool {
-    inv.is_link() && (cfg!(windows) || (!cfg!(target_os = "macos") && inv.has_debuginfo()))
-}
-
-/// How many units in a row the remote cache did not have under the keys of
-/// earlier Forge versions before a build stops asking for them.
-const PATH_KEY_MISSES: u64 = 8;
-
-/// See [`PATH_KEY_MISSES`]. `hit` is the last answer; None asks whether to
-/// go on.
-fn remote_has_path_keys(session: Option<&Path>, hit: Option<bool>) -> bool {
-    let Some(file) = session.map(|s| memo_dir(s).join("path-key-misses")) else { return true };
-    match hit {
-        None => fs::metadata(&file).map_or(0, |md| md.len()) < PATH_KEY_MISSES,
-        Some(true) => {
-            let _ = fs::remove_file(&file);
-            true
-        }
-        Some(false) => {
-            let append = || fs::File::options().append(true).create(true).open(&file)?.write_all(b".");
-            if append().is_err() {
-                let _ = file.parent().map(fs::create_dir_all);
-                let _ = append();
-            }
-            false
-        }
-    }
+    inv.is_link() && !cfg!(target_os = "macos") && inv.has_debuginfo()
 }
 
 /// Computes the cross-worktree single-flight lock key for a compilation unit.
@@ -12336,104 +10364,21 @@ fn run_unit(
     // does not say); any other member keeps real paths, and is simply not
     // shared if the path leaks.
     let build_out = env.get("OUT_DIR").map(|real| (real.clone(), format!("/forge-out-dir/{}", inv.crate_name)));
-<<<<<<< HEAD
-    let remap = !ctx.no_store && (workspace.is_some() || !env.contains_key("CARGO_PRIMARY_PACKAGE"));
-    let mut has_checkout_specific_remap = false;
-    // Preserve rustc's existing path mapping for builds under a spaced path.
-    if let (Some((real, remapped)), true) = (&build_out, remap)
-        && template_safe_path(real) && (workspace.is_some() || !real.contains(' '))
-    {
-        extra.push(format!("--remap-path-prefix={real}={remapped}"));
-        has_checkout_specific_remap = true;
-    }
-    // Crates with a checkout-specific `--remap-path-prefix` (e.g. `OUT_DIR`
-    // generated sources) embed checkout paths in
-    // `rustc`'s `dep_tracking_hash()`, so keep standard `--remap-path-prefix`
-    // ordering for them rather than `-Zremap-cwd-prefix`. Match the same gate
-    // on warm edits of primary packages, where `workspace` is `None` and
-    // `remap` above is false.
-    let cold_has_checkout_specific_remap = blocks_portable_incremental_remap(
-        has_checkout_specific_remap,
-        warm_workspace.is_some(),
-        inv,
-        build_out.as_ref(),
-    );
-    let can_portable_incr = incr_enabled
-        && !cold_has_checkout_specific_remap
-||||||| 81cc71ec
-    let remap = !ctx.no_store && (workspace.is_some() || !env.contains_key("CARGO_PRIMARY_PACKAGE"));
-    let mut has_checkout_specific_remap = false;
-    // CodeView names each object file by its full path (`S_OBJNAME`), and
-    // rustc writes it to the unit's output directory, in the target
-    // directory: on MSVC that alone kept the units of a build with debug
-    // info out of the store. Name the objects as if from a fixed directory.
-    // (rustc applies the last mapping that matches: an `OUT_DIR` below
-    // the output directory keeps its own, given after this one.)
-    if let Some(remapped) = msvc_object_dir_remap(inv, remap) {
-        extra.push(remapped);
-        has_checkout_specific_remap = true;
-    }
-    // Preserve rustc's existing path mapping for builds under a spaced path.
-    if let (Some((real, remapped)), true) = (&build_out, remap)
-        && template_safe_path(real) && (workspace.is_some() || !real.contains(' '))
-    {
-        extra.push(format!("--remap-path-prefix={real}={remapped}"));
-        has_checkout_specific_remap = true;
-    }
-    // Crates with a checkout-specific `--remap-path-prefix` (e.g. `OUT_DIR`
-    // generated sources or MSVC `/forge-objects`) embed checkout paths in
-    // `rustc`'s `dep_tracking_hash()`, so keep standard `--remap-path-prefix`
-    // ordering for them rather than `-Zremap-cwd-prefix`. Match the same gate
-    // on warm edits of primary packages, where `workspace` is `None` and
-    // `remap` above is false.
-    let cold_has_checkout_specific_remap = blocks_portable_incremental_remap(
-        has_checkout_specific_remap,
-        warm_workspace.is_some(),
-        inv,
-        build_out.as_ref(),
-    );
-    let can_portable_incr = incr_enabled
-        && !cold_has_checkout_specific_remap
-=======
     let can_warm = incr_enabled
->>>>>>> upstream/main
         && !clippy
         && !inv.is_check()
         && inv.input_is_relative()
         && !inv.deferred_library(uses_forge)
         && !inv.has_explicit_lto()
-<<<<<<< HEAD
         && ctx.can_use_remap_cwd_prefix();
-    let cold_portable_incr = can_portable_incr && !warm_cargo_incr && cargo_incr_dir.is_some() && workspace.is_some();
-    let warm_portable_incr = can_portable_incr && warm_cargo_incr && cargo_incr_dir.is_some() && warm_workspace.is_some();
-    let candidate_cwd_remap = if cold_portable_incr {
-        workspace.as_ref().and_then(|ws| ws.remap_cwd_arg(&cwd_path))
-    } else if warm_portable_incr {
-        warm_workspace.as_ref().and_then(|ws| ws.remap_cwd_arg(&cwd_path))
-||||||| 81cc71ec
-        && ctx.can_use_remap_cwd_prefix(uses_forge);
-    let cold_portable_incr = can_portable_incr && !warm_cargo_incr && cargo_incr_dir.is_some() && workspace.is_some();
-    let warm_portable_incr = can_portable_incr && warm_cargo_incr && cargo_incr_dir.is_some() && warm_workspace.is_some();
-    let candidate_cwd_remap = if cold_portable_incr {
-        workspace.as_ref().and_then(|ws| ws.remap_cwd_arg(&cwd_path))
-    } else if warm_portable_incr {
-        warm_workspace.as_ref().and_then(|ws| ws.remap_cwd_arg(&cwd_path))
-=======
-        && ctx.can_use_remap_cwd_prefix(uses_forge);
     let cold_session = can_warm && !warm_cargo_incr && cargo_incr_dir.is_some() && workspace.is_some();
     let warm_session = can_warm && warm_workspace.is_some();
-    // CodeView names each object file by its full path (`S_OBJNAME`), and
-    // rustc writes it to the unit's output directory, in the target
-    // directory: on MSVC that alone kept the units of a build with debug
-    // info out of the store. Name the objects as if from a fixed directory.
-    // (rustc applies the last mapping that matches: an `OUT_DIR` below
-    // the output directory keeps its own, given after this one.)
     let mut local_only = None;
     if !ctx.no_store {
         let primary = env.contains_key("CARGO_PRIMARY_PACKAGE");
-        let mappings = checkout_remaps(inv, build_out.as_ref(), workspace.is_some() || warm_session, primary, uses_forge);
-        local_only = local_session_reason(cfg!(windows), inv.effective_target(), portable, &mappings);
-        extra.extend(mappings.into_iter().flatten());
+        let mapping = checkout_remap(build_out.as_ref(), workspace.is_some() || warm_session, primary);
+        local_only = local_session_reason(portable, mapping.as_deref());
+        extra.extend(mapping);
     }
     // The cold build of a session and its warm edits decide alike: rustc
     // throws a session away when they differ.
@@ -12441,19 +10386,17 @@ fn run_unit(
         workspace.as_ref()
     } else if warm_session {
         warm_workspace.as_ref()
->>>>>>> upstream/main
     } else {
         None
     };
     if portable && ctx.cold && !ctx.no_store && !clippy && !inv.is_check() && !cold_session {
         if inv.uncacheable == Some("incremental") {
-            let lib = std::env::var_os("LIB");
-            log_pack_skipped(ctx, inv, inv.kept_incremental_reason(lib.as_deref(), is_response_file, user_asks_incremental()));
+            log_pack_skipped(ctx, inv, inv.kept_incremental_reason(is_response_file, user_asks_incremental()));
         } else if cargo_incr_dir.is_some() {
             let why = if workspace.is_none() {
                 "the crate cannot be shared between checkouts"
-            } else if !ctx.can_use_remap_cwd_prefix(uses_forge) {
-                "a stable rustc compiles it with LLVM"
+            } else if !ctx.can_use_remap_cwd_prefix() {
+                "rustc does not take the unstable path remapping"
             } else {
                 "its link-time optimization or inputs do not allow it"
             };
@@ -12472,10 +10415,8 @@ fn run_unit(
     // That is nothing for Forge, and every codegen unit for LLVM. So give
     // rustc the name all checkouts share, where there is one: a target
     // directory in the workspace, relative to it. One outside of it
-    // (`CARGO_TARGET_DIR`) keeps its absolute path, and so do all on Windows,
-    // where only LLVM without debug info would gain from a relative one.
-    let rargs = if cfg!(unix)
-        && cwd_remap_arg.is_some()
+    // (`CARGO_TARGET_DIR`) keeps its absolute path.
+    let rargs = if cwd_remap_arg.is_some()
         && !is_response_file
         && let Some(rel) = relative_out_dir(&cwd_path, inv.out_dir)
         && let Some(new_args) = rewrite_out_dir_arg(rargs, &rel)
@@ -12528,9 +10469,9 @@ fn run_unit(
         extra.push(flag);
     }
     let mut linker_fallback_spec: Option<LinkerFallbackSpec> = None;
-    if let Some(sel) = select_host_linker(ctx, inv, compiler.last().map(String::as_str)) {
-        // Key the linker choice so `wild`, `mold`, `rust-lld`, `system`, and
-        // Windows `lld-link` link units never collide in the store.
+    if let Some(sel) = select_linux_gnu_linker(ctx, inv, compiler.last().map(String::as_str)) {
+        // Key the linker choice so `wild`, `mold`, `rust-lld` and `system`
+        // link units never collide in the store.
         extra.extend(sel.flags);
         hashed_extra.push(sel.tag);
         linker_fallback_spec = sel.fallback;
@@ -12603,11 +10544,6 @@ fn run_unit(
     }
     let sdkroot = link_step(ctx, inv, expanded, &mut extra);
     let sdkroot = sdkroot.as_deref();
-<<<<<<< HEAD
-||||||| 81cc71ec
-    let bootstrap = uses_forge && ctx.rustc_bootstrap;
-=======
-    let bootstrap = uses_forge && ctx.rustc_bootstrap;
     let cache_dir = store::forge_home().join("cache");
     let mut dev_dylib_fallback: Option<crate::dev_dylib::DevDylibFallback> = None;
     if ctx.dev_dylib {
@@ -12619,7 +10555,6 @@ fn run_unit(
             &extra,
             sdkroot,
             uses_forge,
-            bootstrap,
             clippy,
             &cache_dir,
         ) {
@@ -12642,7 +10577,6 @@ fn run_unit(
             }
         }
     }
->>>>>>> upstream/main
     if ctx.no_store {
         unlink_readonly_or_shared_outputs(inv.out_dir, &inv.output_stem());
         let linker_fallback = linker_fallback_spec.and_then(|spec| {
@@ -12651,32 +10585,16 @@ fn run_unit(
         });
         let job = inv.job_profile();
         // Nothing of Forge's is in this rustc: its failures are its own.
-<<<<<<< HEAD
-        if marker.is_none() && !ctx.host_macros {
-            return exec_plain_with_job(compiler, rargs, &extra, sdkroot, Some(job));
-||||||| 81cc71ec
-        if marker.is_none() && !ctx.host_macros {
-            return exec_plain_with_job(compiler, rargs, &extra, sdkroot, bootstrap, Some(job));
-=======
         if marker.is_none() && !ctx.host_macros && linker_fallback.is_none() && dev_dylib_fallback.is_none() {
-            let code = exec_plain_with_job(compiler, rargs, &extra, sdkroot, bootstrap, Some(job));
+            let code = exec_plain_with_job(compiler, rargs, &extra, sdkroot, Some(job));
             if code == 0 {
                 record_rlib_graph_for_unit(ctx, inv);
             }
             return UnitResult { code, backend: initial_backend };
->>>>>>> upstream/main
         }
         let started = SystemTime::now();
-<<<<<<< HEAD
-        let mut forward = Forward { hold_failure: inline_retry, ..Forward::default() };
-        let mut run = run_rustc(compiler, rargs, &extra, sdkroot, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
-||||||| 81cc71ec
-        let mut forward = Forward { hold_failure: inline_retry, ..Forward::default() };
-        let mut run = run_rustc(compiler, rargs, &extra, sdkroot, bootstrap, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
-=======
         let mut forward = Forward { hold_failure: inline_retry || linker_fallback.is_some() || dev_dylib_fallback.is_some(), ..Forward::default() };
-        let mut run = run_rustc(compiler, rargs, &extra, sdkroot, bootstrap, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
->>>>>>> upstream/main
+        let mut run = run_rustc(compiler, rargs, &extra, sdkroot, None, Some(job.clone()), None, &mut forward, |_| {}, |_| {});
         if let Ok((exit, stderr, _)) = &run
             && crash_to_confirm(ctx, inv, *exit, stderr, started)
         {
@@ -12693,12 +10611,7 @@ fn run_unit(
                 UnitResult { code: 0, backend: initial_backend }
             }
             Ok((exit, stderr, _)) => {
-<<<<<<< HEAD
                 let rerun = Rerun { compiler, args: rargs, extra: &extra, sdkroot, paths: None, job: Some(job), rel_out_dir: None };
-||||||| 81cc71ec
-                let rerun = Rerun { compiler, args: rargs, extra: &extra, sdkroot, bootstrap, paths: None, job: Some(job), rel_out_dir: None };
-=======
-                let rerun = Rerun { compiler, args: rargs, extra: &extra, sdkroot, bootstrap, paths: None, job: Some(job), rel_out_dir: None };
                 if let Some(fb) = &dev_dylib_fallback
                     && crate::dev_dylib::is_dev_dylib_failure(&stderr)
                     && backend_failure_reason(exit.code, &stderr).is_none()
@@ -12725,7 +10638,6 @@ fn run_unit(
                         Retry::NotRun => {}
                     }
                 }
->>>>>>> upstream/main
                 let retry = inline_retry.then_some(&rerun);
                 if after_failure(ctx, inv, marker, exit, &stderr, forward.held.as_ref(), started, retry, None) {
                     record_rlib_graph_for_unit(ctx, inv);
@@ -12735,28 +10647,17 @@ fn run_unit(
                 }
             }
             Err(_) => {
-                let code = exec_plain_with_job(compiler, rargs, &extra, sdkroot, bootstrap, Some(job));
+                let code = exec_plain_with_job(compiler, rargs, &extra, sdkroot, Some(job));
                 if code == 0 {
                     record_rlib_graph_for_unit(ctx, inv);
                 }
                 UnitResult { code, backend: initial_backend }
             }
-<<<<<<< HEAD
-            Err(_) => exec_plain_with_job(compiler, rargs, &extra, sdkroot, Some(job)),
-||||||| 81cc71ec
-            Err(_) => exec_plain_with_job(compiler, rargs, &extra, sdkroot, bootstrap, Some(job)),
-=======
->>>>>>> upstream/main
         };
     }
 
-<<<<<<< HEAD
-    let mut why_not = inv.uncacheable;
-||||||| 81cc71ec
-    let mut why_not = inv.uncacheable.or_else(|| inv.link_cache_blocker(std::env::var_os("LIB").as_deref()));
-=======
     reset_hash_counts();
-    let mut why_not = inv.uncacheable.or_else(|| inv.link_cache_blocker(std::env::var_os("LIB").as_deref()));
+    let mut why_not = inv.uncacheable;
     if dev_dylib_fallback.is_some() {
         why_not = why_not.or(Some("dev-dylib"));
     }
@@ -12775,7 +10676,6 @@ fn run_unit(
     if guarded {
         hashed_extra.push(DYLIB_GUARD_KEY.to_owned());
     }
->>>>>>> upstream/main
     if target_dir.is_none() {
         why_not = why_not.or(Some("no target directory"));
     }
@@ -12931,16 +10831,7 @@ fn run_unit(
             let rkey = rendered_key(&unit.k1, inv);
             try_key(&rkey)
         };
-<<<<<<< HEAD
         // Fast path: check the local store first with zero lock overhead.
-        if try_restore(&mut hashes) {
-            return 0;
-||||||| 81cc71ec
-        // Fast path: check local L1 store first with zero lock or network overhead.
-        if try_restore(&mut hashes) {
-            return 0;
-=======
-        // Fast path: check local L1 store first with zero lock or network overhead.
         if try_restore(&unit, &mut hashes) {
             log_hash_stats(ctx, inv, 0, extern_hashes);
             return UnitResult { code: 0, backend: initial_backend };
@@ -12957,7 +10848,6 @@ fn run_unit(
                 return UnitResult { code: 0, backend: initial_backend };
             }
             (unit.k1, unit.ctx) = (shared_key, ctx);
->>>>>>> upstream/main
         }
         // Cross-worktree single-flight deduplication: acquired BEFORE any
         // scheduler slot so waiting worktrees never hold CPU or memory slots.
@@ -12973,24 +10863,7 @@ fn run_unit(
                             log_hash_stats(ctx, inv, 0, extern_hashes);
                             return UnitResult { code: 0, backend: initial_backend };
                         }
-<<<<<<< HEAD
-                        let (code, outcome) = unit.compile_with_outcome(compiler_cmd, rargs, &extra, why_not, &hashes);
-||||||| 81cc71ec
-                        // Query L2 S3 remote cache (populates L1 atomically on hit).
-                        if unit.try_fetch_s3(&mut hashes, check_static_link) {
-                            guard.finish(store::InflightOutcome::Shared);
-                            return 0;
-                        }
-                        let (code, outcome) = unit.compile_with_outcome(compiler_cmd, rargs, &extra, why_not, &hashes);
-=======
-                        // Query L2 S3 remote cache (populates L1 atomically on hit).
-                        if unit.try_fetch_s3_by_either_key(&mut hashes, check_static_link, by_path.as_ref()) {
-                            guard.finish(store::InflightOutcome::Shared);
-                            log_hash_stats(ctx, inv, 0, extern_hashes);
-                            return UnitResult { code: 0, backend: initial_backend };
-                        }
                         let (res, outcome) = unit.compile_with_outcome(compiler_cmd, rargs, &extra, why_not, &hashes, linker_fallback.as_ref(), dev_dylib_fallback.as_ref());
->>>>>>> upstream/main
                         guard.finish(outcome);
                         if res.code == 0 {
                             log_hash_stats(ctx, inv, last_output_hash_count(), extern_hashes);
@@ -13038,35 +10911,9 @@ fn run_unit(
                     }
                     // Unsupported filesystem (ENOLCK / EOPNOTSUPP) or lock error:
                     // degrade gracefully without single-flight.
-<<<<<<< HEAD
                     Err(_) => break,
-||||||| 81cc71ec
-                    Err(_) => {
-                        if unit.try_fetch_s3(&mut hashes, check_static_link) {
-                            return 0;
-                        }
-                        break;
-                    }
-=======
-                    Err(_) => {
-                        if unit.try_fetch_s3_by_either_key(&mut hashes, check_static_link, by_path.as_ref()) {
-                            log_hash_stats(ctx, inv, 0, extern_hashes);
-                            return UnitResult { code: 0, backend: initial_backend };
-                        }
-                        break;
-                    }
->>>>>>> upstream/main
                 }
             }
-<<<<<<< HEAD
-||||||| 81cc71ec
-        } else if unit.try_fetch_s3(&mut hashes, check_static_link) {
-            return 0;
-=======
-        } else if unit.try_fetch_s3_by_either_key(&mut hashes, check_static_link, by_path.as_ref()) {
-            log_hash_stats(ctx, inv, 0, extern_hashes);
-            return UnitResult { code: 0, backend: initial_backend };
->>>>>>> upstream/main
         }
     }
     let res = unit.compile_with_outcome(compiler_cmd, rargs, &extra, why_not, &hashes, linker_fallback.as_ref(), dev_dylib_fallback.as_ref()).0;
@@ -13435,8 +11282,7 @@ mod tests {
             .map(PathBuf::from)
             .filter(|p| p.is_file())
             .or_else(|| {
-                let exe = if cfg!(windows) { "rustc.exe" } else { "rustc" };
-                let sibling = Path::new(env!("CARGO")).parent()?.join(exe);
+                let sibling = Path::new(env!("CARGO")).parent()?.join("rustc");
                 sibling.is_file().then_some(sibling)
             })
             .unwrap_or_else(|| PathBuf::from("rustc"))
@@ -13474,7 +11320,6 @@ mod tests {
                     sysroot: None,
                     no_lld: NoLld::Off,
                     linker: ForgeLinker::Default,
-                    keep_host_linker: false,
                     no_llvm_fallback: false,
                     llvm_asked: false,
                     explain: false,
@@ -13511,7 +11356,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_linked_target_directory_is_looked_for_by_both_paths() {
         let f = Fixture::new("target-needles");
@@ -13756,12 +11600,9 @@ mod tests {
             assert_eq!(status(&other, &probe, ""), blocked, "{}", bad_out.display());
         }
 
-        #[cfg(unix)]
-        {
-            let link = out.join("escaped");
-            std::os::unix::fs::symlink(target.join("release/deps"), &link).unwrap();
-            assert_eq!(status(&f, &link, ""), blocked);
-        }
+        let link = out.join("escaped");
+        std::os::unix::fs::symlink(target.join("release/deps"), &link).unwrap();
+        assert_eq!(status(&f, &link, ""), blocked);
     }
 
     #[test]
@@ -13793,14 +11634,10 @@ mod tests {
         assert_eq!(reason(&root, "target-sources/.."), blocked);
         assert_eq!(reason(&package, "../../target-sources"), None);
         assert_eq!(reason(&package, "schema"), None);
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(root.join("target"), package.join("alias")).unwrap();
-            assert_eq!(reason(&package, "alias"), blocked);
-        }
+        std::os::unix::fs::symlink(root.join("target"), package.join("alias")).unwrap();
+        assert_eq!(reason(&package, "alias"), blocked);
     }
 
-    #[cfg(unix)]
     #[test]
     fn symlinked_watch_roots_cannot_hide_a_transient_retarget() {
         use std::os::unix::fs::symlink;
@@ -13858,11 +11695,8 @@ mod tests {
         assert_eq!(reason(), Some("untracked build input"));
         fs::create_dir(&dir).unwrap();
         assert_eq!(reason(), None);
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("missing", dir.join("broken.sql")).unwrap();
-            assert_eq!(reason(), Some("untracked build input"));
-        }
+        std::os::unix::fs::symlink("missing", dir.join("broken.sql")).unwrap();
+        assert_eq!(reason(), Some("untracked build input"));
     }
 
     /// The dep-info rustc writes for a probe compiled into `out`.
@@ -14645,7 +12479,6 @@ mod tests {
         assert!(llvm_only_marker(&c.f.ctx, &mac).exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn rustc_runs_again_without_a_session_where_llvm_does_not_take_over() {
         let mut c = RetryCase::new("restored-again");
@@ -14679,7 +12512,6 @@ mod tests {
     /// Cargo hears of the metadata of a unit that may crash on its session
     /// once rustc has compiled it, and then as of any other: its id is
     /// written first (`before_line`).
-    #[cfg(unix)]
     #[test]
     fn the_metadata_of_a_restored_session_waits_for_rustc_to_end() {
         let metadata = r#"{"$message_type":"artifact","artifact":"x.rmeta","emit":"metadata"}"#;
@@ -14692,7 +12524,7 @@ mod tests {
             let mut forward = Forward { hold_failure: true, hold_metadata: true, ..Forward::default() };
             let mut told = Vec::new();
             let before = |line: &[u8]| told.push((String::from_utf8_lossy(line).trim_end().to_owned(), done.exists()));
-            let (exit, stderr, _) = run_rustc(&compiler, &args, &[], None, false, None, None, None, &mut forward, before, |()| {}).unwrap();
+            let (exit, stderr, _) = run_rustc(&compiler, &args, &[], None, None, None, None, &mut forward, before, |()| {}).unwrap();
             assert_eq!(String::from_utf8_lossy(&stderr).lines().take(3).collect::<Vec<_>>(), [one.as_str(), metadata, &two]);
             (exit, told, forward.held, stderr)
         };
@@ -14711,7 +12543,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_unit_forge_compiles_runs_rustc_once() {
         let c = RetryCase::new("llvm-retry-happy");
@@ -14727,13 +12558,7 @@ mod tests {
     fn only_a_retry_gives_the_plugin_its_llvm_switch() {
         // Not passed on from the environment: LLVM's code would be stored
         // under the keys of Forge's.
-<<<<<<< HEAD
         let cmd = command(&["rustc".into()], &[], &[], None);
-||||||| 81cc71ec
-        let cmd = command(&["rustc".into()], &[], &[], None, false);
-=======
-        let (cmd, _) = command(&["rustc".into()], &[], &[], None, false);
->>>>>>> upstream/main
         assert!(cmd.get_envs().any(|(name, value)| name == LLVM_CODEGEN_ENV && value.is_none()));
     }
 
@@ -14908,13 +12733,7 @@ mod tests {
         let inv = Invocation::parse(rest.iter().map(String::as_str)).unwrap();
         assert_eq!(inv.crate_name, "foo");
         // Both programs run on a miss, in cargo's order.
-<<<<<<< HEAD
         let cmd = command(compiler, rest, &["--extra".into()], None);
-||||||| 81cc71ec
-        let cmd = command(compiler, rest, &["--extra".into()], None, false);
-=======
-        let (cmd, _) = command(compiler, rest, &["--extra".into()], None, false);
->>>>>>> upstream/main
         assert_eq!(cmd.get_program(), driver.as_str());
         let ran: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(ran[0], rustc);
@@ -14934,22 +12753,17 @@ mod tests {
         assert_eq!(split_compiler(&argv).unwrap().0.len(), 1);
         assert!(is_clippy_driver(&driver) && !is_clippy_driver(&rustc));
         assert!(!is_clippy_driver("/tc/bin/clippy-driver-old"));
-<<<<<<< HEAD
-||||||| 81cc71ec
-        assert_eq!(is_clippy_driver("Clippy-Driver.EXE"), cfg!(windows));
-=======
-        assert_eq!(is_clippy_driver("Clippy-Driver.EXE"), cfg!(windows));
 
         // Any other RUSTC_WORKSPACE_WRAPPER is the same chain, even named rustc,
         // and is opaque: not stored and not probe-cached.
-        for wrapper in [format!("/tc/bin/my-wrapper{exe}"), format!("/tc/.cargo/rustc{exe}")] {
+        for wrapper in ["/tc/bin/my-wrapper".to_string(), "/tc/.cargo/rustc".to_string()] {
             let argv = with(&[&wrapper, &rustc]);
             let (compiler, rest) = split_compiler(&argv).unwrap();
             assert_eq!(compiler, [wrapper.clone(), rustc.clone()]);
             assert_eq!(rest, line);
             assert!(is_wrapper_invocation(&argv));
             assert!(opaque_wrapper(compiler) && !probe_cacheable(compiler));
-            let (cmd, _argfile) = command(compiler, rest, &["--extra".into()], None, false);
+            let cmd = command(compiler, rest, &["--extra".into()], None);
             assert_eq!(cmd.get_program(), wrapper.as_str());
             let ran: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             assert_eq!(ran[0], rustc);
@@ -14958,7 +12772,7 @@ mod tests {
             assert_eq!(split_compiler(&argv).unwrap().0.len(), 2);
         }
         // Not a wrapper without compiler flags, or with the same program twice.
-        let wrapper = format!("/tc/bin/my-wrapper{exe}");
+        let wrapper = "/tc/bin/my-wrapper".to_string();
         let argv = [wrapper.clone(), rustc.clone()];
         assert_eq!(split_compiler(&argv).unwrap().0.len(), 1);
         let argv = [wrapper.clone(), rustc.clone(), "src/lib.rs".to_string()];
@@ -14971,9 +12785,7 @@ mod tests {
         let (compiler, _) = split_compiler(&argv).unwrap();
         assert!(!opaque_wrapper(compiler) && !probe_cacheable(compiler));
         assert!(is_rustc_program(&rustc) && !is_rustc_program(&driver));
-        assert!(!is_rustc_program("/tc/bin/rustc.exe.bak"));
-        assert_eq!(is_rustc_program("Rustc.EXE"), cfg!(windows));
->>>>>>> upstream/main
+        assert!(!is_rustc_program("/tc/bin/rustc.bak"));
     }
 
     #[test]
@@ -15283,519 +13095,6 @@ mod tests {
         assert!(!forge(&base.replace("dep-info,metadata,link", "dep-info,metadata")), "check builds generate no code");
     }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-    #[test]
-    fn wasm_unwind_gate_requires_explicit_panic_abort() {
-        let f = Fixture::new("wasm-unwind");
-        let ctx = Ctx { cross: true, unwind: true, ..f.ctx.clone() };
-        for target in ["wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2", "wasm32-unknown-unknown"] {
-            let abort = format!("{} --target {target}", f.cmdline());
-            let default = abort.replace("-C panic=abort", "");
-            assert!(parse_invocation(&abort).unwrap().uses_forge(&ctx));
-            assert!(!parse_invocation(&default).unwrap().uses_forge(&ctx));
-            assert!(!parse_invocation(&format!("{abort} -Cpanic=unwind")).unwrap().uses_forge(&ctx));
-        }
-    }
-
-    /// wasm32 code that unwinds is Forge's with WebAssembly exception
-    /// handling (`try_table`), and LLVM's without: the feature as the
-    /// unit's flags leave it, the last mention winning.
-    #[test]
-    fn wasm_unwind_uses_forge_with_exception_handling() {
-        let f = Fixture::new("wasm-unwind-eh");
-        let ctx = Ctx { cross: true, unwind: true, ..f.ctx.clone() };
-        let strict = Ctx { no_llvm_fallback: true, ..ctx.clone() };
-        let eh = |flags: &str| wasm_exception_handling(flags.split_whitespace().map(|option| ("-C", option)));
-        assert!(!eh(""));
-        assert!(eh("target-feature=+exception-handling"));
-        assert!(eh("target_feature=+simd128,+exception-handling"));
-        assert!(eh("target-cpu=bleeding-edge"));
-        assert!(eh("target-cpu=bleeding-edge target-cpu=generic target-feature=+exception-handling"));
-        assert!(!eh("target-cpu=bleeding-edge target-cpu=generic"));
-        assert!(!eh("target-cpu=bleeding-edge target-feature=-exception-handling"));
-        assert!(!eh("target-feature=+exception-handling target-feature=+simd128,-exception-handling"));
-        assert!(eh("target-feature=-exception-handling,+exception-handling"));
-        assert!(!eh("target-feature=+exception-handling-x,+tail-call"));
-        for target in ["wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2", "wasm32-unknown-unknown"] {
-            let abort = format!("{} --target {target}", f.cmdline());
-            let unwind = abort.replace("-C panic=abort", "");
-            for on in ["-Ctarget-feature=+exception-handling", "-C target-cpu=bleeding-edge", "-Ctarget-feature=-exception-handling,+exception-handling"] {
-                for cmd in [format!("{unwind} {on}"), format!("{abort} -Cpanic=unwind {on}"), format!("{abort} {on}")] {
-                    let inv = parse_invocation(&cmd).unwrap();
-                    assert!(inv.uses_forge(&ctx), "{cmd}");
-                    assert_eq!(inv.refused(&strict), None, "{cmd}");
-                }
-            }
-            for off in ["", "-Ctarget-feature=+exception-handling,-exception-handling", "-Ctarget-cpu=bleeding-edge -Ctarget-feature=-exception-handling"] {
-                let cmd = format!("{abort} -Cpanic=unwind {off}");
-                let inv = parse_invocation(&cmd).unwrap();
-                assert!(!inv.uses_forge(&ctx), "{cmd}");
-                let why = inv.refused(&strict).unwrap();
-                assert!(why.ends_with("only with -Ctarget-feature=+exception-handling"), "{why}");
-            }
-        }
-        // A native target unwinds whatever the feature flags say.
-        let native = format!("{} -Ctarget-feature=-exception-handling", f.cmdline().replace("-C panic=abort", ""));
-        assert!(parse_invocation(&native).unwrap().panic_allows_forge());
-    }
-
-    /// Forge compiles wasm32 code for WebAssembly 2.0 only. A unit whose
-    /// flags ask for WebAssembly 1.0 (MVP) code goes to LLVM, which honors
-    /// them; `--no-llvm-fallback` refuses it.
-    #[test]
-    fn wasm1_flags_fall_back_to_llvm() {
-        let f = Fixture::new("wasm1-flags");
-        let ctx = Ctx { cross: true, ..f.ctx.clone() };
-        let strict = Ctx { no_llvm_fallback: true, ..ctx.clone() };
-        let all_back = "+bulk-memory,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext";
-        for target in ["wasm32-wasip1", "wasm32-unknown-unknown"] {
-            let base = format!("{} --target {target}", f.cmdline());
-            let check = |flags: &str, forge: bool| {
-                let cmd = format!("{base} {flags}");
-                let inv = parse_invocation(&cmd).unwrap();
-                assert_eq!(inv.uses_forge(&ctx), forge, "{cmd}");
-                assert_eq!(inv.uses_forge(&strict), forge, "{cmd}");
-                assert_eq!(inv.refused(&ctx), None, "{cmd}");
-                let refused = inv.refused(&strict);
-                assert_eq!(refused.is_none(), forge, "{cmd}");
-                if let Some(why) = refused {
-                    assert!(why.starts_with("would be compiled with LLVM, as its flags turn `"), "{why}");
-                    assert!(why.ends_with("Forge compiles wasm32 code only for WebAssembly 2.0"), "{why}");
-                }
-            };
-            // WebAssembly 2.0: the default, and what does not touch it.
-            for flags in [
-                "",
-                "-Ctarget-cpu=generic",
-                "-C target-cpu=generic",
-                "-Ctarget-cpu=bleeding-edge",
-                "-Ctarget-feature=+simd128",
-                "-C target-feature=+simd128",
-                "-Ctarget-feature=-simd128",
-                "-C target-feature=-simd128",
-                "-Ctarget-feature=+simd128 -C target-feature=-simd128,+tail-call",
-                "-Ctarget-feature=+bulk-memory,+sign-ext",
-            ] {
-                check(flags, true);
-            }
-            // `-C target-cpu=mvp`, in every spelling.
-            for flags in [
-                "-Ctarget-cpu=mvp",
-                "-C target-cpu=mvp",
-                "-Ctarget_cpu=mvp",
-                "-C target_cpu=mvp",
-                "--codegen=target-cpu=mvp",
-                "--codegen target-cpu=mvp",
-                "-Ctarget-cpu=mvp -Ctarget-feature=+simd128",
-                "-Ctarget-cpu=mvp -Ctarget-feature=+bulk-memory,+sign-ext",
-            ] {
-                check(flags, false);
-            }
-            // rustc takes the last `-C target-cpu`.
-            check("-Ctarget-cpu=generic -C target-cpu=mvp", false);
-            check("-Ctarget-cpu=mvp -C target-cpu=generic", true);
-            // `mvp` with every feature back on is WebAssembly 2.0 again.
-            check(&format!("-Ctarget-cpu=mvp -Ctarget-feature={all_back}"), true);
-            check(&format!("-C target-feature={all_back} -C target-cpu=mvp"), true);
-            check(&format!("-Ctarget-cpu=mvp -Ctarget-feature={}", all_back.replace(",+multivalue", "")), false);
-            // `lime1` has `bulk-memory-opt` and `call-indirect-overlong`,
-            // not `bulk-memory` and `reference-types`.
-            check("-Ctarget-cpu=lime1", false);
-            check("-C target-cpu=lime1 -Ctarget-feature=+simd128", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+reference-types", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory,+reference-types", true);
-            check("-Ctarget-feature=+bulk-memory -C target-feature=+reference-types -Ctarget-cpu=lime1", true);
-            check("-Ctarget-cpu=lime1 -C target-cpu=generic", true);
-            // LLVM enables no feature for a CPU name it does not know.
-            for cpu in ["native", "genric"] {
-                check(&format!("-Ctarget-cpu={cpu}"), false);
-                check(&format!("-C target-cpu={cpu} -Ctarget-feature=+simd128"), false);
-                check(&format!("-Ctarget-cpu={cpu} -Ctarget-feature={all_back}"), true);
-                check(&format!("-Ctarget-cpu={cpu} -C target-cpu=generic"), true);
-            }
-            for cpu in ["mvp", "lime1", "native"] {
-                let why = parse_invocation(&format!("{base} -Ctarget-cpu={cpu}")).unwrap().refused(&strict).unwrap();
-                assert!(why.contains("turn `bulk-memory` off (-C target-cpu or -C target-feature)"), "{why}");
-            }
-            // Each feature Forge's code always uses, turned off.
-            for feature in [
-                "bulk-memory",
-                "bulk-memory-opt",
-                "sign-ext",
-                "nontrapping-fptoint",
-                "mutable-globals",
-                "multivalue",
-                "reference-types",
-                "call-indirect-overlong",
-            ] {
-                for flags in [
-                    format!("-Ctarget-feature=-{feature}"),
-                    format!("-C target-feature=-{feature}"),
-                    format!("-Ctarget_feature=-{feature}"),
-                    format!("-C target_feature=-{feature}"),
-                    format!("--codegen=target-feature=-{feature}"),
-                    format!("--codegen target-feature=-{feature}"),
-                    format!("-Ctarget-feature=+simd128,-{feature}"),
-                    format!("-Ctarget-cpu=bleeding-edge -Ctarget-feature=-{feature}"),
-                    format!("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory,+reference-types,-{feature}"),
-                ] {
-                    check(&flags, false);
-                }
-                let why = parse_invocation(&format!("{base} -Ctarget-feature=-{feature}")).unwrap().refused(&strict).unwrap();
-                assert!(why.contains(&format!("turn `{feature}` off")), "{why}");
-            }
-            check("-Ctarget-feature=-bulk-memory,-bulk-memory-opt", false);
-            // The last mention of a feature wins, within a list and across
-            // options, in either spelling.
-            check("-Ctarget-feature=-bulk-memory,+bulk-memory", true);
-            check("-C target-feature=-bulk-memory,+bulk-memory", true);
-            check("-Ctarget-feature=+bulk-memory,-bulk-memory", false);
-            check("-C target-feature=+bulk-memory,-bulk-memory", false);
-            check("-Ctarget-feature=-sign-ext -C target-feature=+sign-ext", true);
-            check("-C target-feature=-sign-ext -Ctarget_feature=+simd128 --codegen=target-feature=+sign-ext", true);
-            check("-Ctarget-feature=+sign-ext -C target-feature=-sign-ext", false);
-            check("-C target_feature=+multivalue --codegen target-feature=-multivalue", false);
-        }
-        // Another target's flags are not read as WebAssembly's.
-        for flags in ["-Ctarget-cpu=mvp", "-C target-feature=-bulk-memory", "-Ctarget-feature=-sign-ext,-multivalue"] {
-            let host = format!("{} {flags}", f.cmdline());
-            let host = parse_invocation(&host).unwrap();
-            assert!(host.uses_forge(&f.ctx) && host.wasm1_feature().is_none(), "{flags}");
-            let cross = format!("{} --target aarch64-unknown-linux-gnu {flags}", f.cmdline());
-            let cross = parse_invocation(&cross).unwrap();
-            assert!(cross.uses_forge(&ctx) && cross.refused(&strict).is_none(), "{flags}");
-        }
-    }
-
-    #[test]
-    fn msvc_unwind_uses_forge_like_other_targets() {
-        let f = Fixture::new("msvc-unwind");
-        let abort = f.cmdline();
-        let unwind = abort.replace("-C panic=abort", "");
-        let allowed = |cmd: &str, target: &str| {
-            parse_invocation(&format!("{cmd} --target={target}")).unwrap().panic_allows_forge()
-        };
-        assert!(allowed(&unwind, WINDOWS_GNU));
-        assert!(allowed(&unwind, WINDOWS_MSVC));
-        assert!(allowed(&abort, WINDOWS_MSVC));
-        // wasm32 is the one target that needs an explicit abort (or
-        // exception handling) for Forge to compile it.
-        assert!(!allowed(&unwind, "wasm32-wasip1"));
-        assert!(allowed(&abort, "wasm32-wasip1"));
-        assert!(parse_invocation(&unwind).unwrap().panic_allows_forge());
-    }
-
-    #[test]
-    fn msvc_link_cache_bypasses_untracked_lib_search_paths() {
-        let f = Fixture::new("msvc-lib");
-        let base = f.cmdline().replace("--crate-type lib", "--crate-type bin");
-        let msvc = format!("{base} --target={WINDOWS_MSVC}");
-        let gnu = format!("{base} --target={WINDOWS_GNU}");
-        let rlib = msvc.replace("--crate-type bin", "--crate-type rlib");
-        let blocked = |cmd: &str, lib| parse_invocation(cmd).unwrap().link_cache_blocker(lib).is_some();
-        assert!(blocked(&msvc, Some(OsStr::new("sdk;vendor"))));
-        assert!(!blocked(&msvc, None));
-        assert!(!blocked(&gnu, Some(OsStr::new("sdk;vendor"))));
-        assert!(!blocked(&rlib, Some(OsStr::new("sdk;vendor"))));
-        assert_eq!(blocked(&base, Some(OsStr::new("sdk"))), HOST_TARGET == WINDOWS_MSVC);
-    }
-
-    #[test]
-    fn msvc_definition_file_contents_key_the_whole_path() {
-        let f = Fixture::new("msvc-def");
-        let base = f.cmdline().replace("--crate-type lib", "--crate-type bin");
-        for (arg, filename) in [
-            ("/DEF:exports,release.def", "exports,release.def"),
-            (r#"/DEF:"foo.def""#, "foo.def"),
-            (r#"-dEf:"exports = release,64.def""#, "exports = release,64.def"),
-        ] {
-            let option = format!("link-arg={arg}");
-            let inv = Invocation::parse(base.split_whitespace().chain(["-C", &option])).unwrap();
-            let key = || level1_key(&f.ctx, &inv, f.dir.to_str().unwrap(), &f.paths, &f.env, &[], false);
-            assert_eq!(key().2, Some("untracked build input"));
-            let file = f.dir.join(filename);
-            fs::write(&file, "EXPORTS\n  foo\n").unwrap();
-            let (before, _, blocker, _) = key();
-            assert_eq!(blocker, None);
-            fs::write(&file, "EXPORTS\n  bar\n").unwrap();
-            assert_ne!(before, key().0, "{arg}");
-        }
-        assert_eq!(msvc_definition_file(r#"/DEF:"a"b.def""#), Some(r#"a"b.def"#));
-    }
-
-=======
-    #[test]
-    fn wasm_default_panic_abort_uses_forge_and_explicit_unwind_gates() {
-        let f = Fixture::new("wasm-unwind");
-        let ctx = Ctx { cross: true, unwind: true, ..f.ctx.clone() };
-        let strict = Ctx { no_llvm_fallback: true, ..ctx.clone() };
-        for target in ["wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2", "wasm32-unknown-unknown"] {
-            let abort = format!("{} --target {target}", f.cmdline());
-            let default = abort.replace("-C panic=abort", "");
-            // All four wasm32 targets default to panic = "abort" in rustc.
-            let default_inv = parse_invocation(&default).unwrap();
-            assert_eq!(default_inv.explicit_panic, None);
-            assert!(default_inv.uses_forge(&ctx), "{default}");
-            assert_eq!(default_inv.refused(&strict), None, "{default}");
-            // Explicit abort / immediate-abort stays on Forge.
-            assert!(parse_invocation(&abort).unwrap().uses_forge(&ctx));
-            assert!(parse_invocation(&format!("{abort} -Cpanic=immediate-abort")).unwrap().uses_forge(&ctx));
-            assert!(parse_invocation(&format!("{default} -Cpanic=immediate-abort")).unwrap().uses_forge(&ctx));
-            // Explicit -C panic=unwind overridden back to abort stays on Forge.
-            for back in ["-Cpanic=abort", "-Cpanic=immediate-abort"] {
-                let cmd = format!("{default} -Cpanic=unwind {back}");
-                let inv = parse_invocation(&cmd).unwrap();
-                assert!(inv.uses_forge(&ctx), "{cmd}");
-                assert_eq!(inv.refused(&strict), None, "{cmd}");
-            }
-            // Explicit -C panic=unwind without exception handling falls back to LLVM.
-            for unwind_cmd in [format!("{default} -Cpanic=unwind"), format!("{abort} -Cpanic=unwind")] {
-                let inv = parse_invocation(&unwind_cmd).unwrap();
-                assert_eq!(inv.explicit_panic, Some("unwind"));
-                assert!(!inv.uses_forge(&ctx), "{unwind_cmd}");
-                assert!(inv.refused(&strict).is_some_and(|why| why.starts_with("would be compiled with LLVM, as it unwinds")), "{unwind_cmd}");
-            }
-        }
-    }
-
-    /// wasm32 code that unwinds is Forge's with WebAssembly exception
-    /// handling (`try_table`), and LLVM's without: the feature as the
-    /// unit's flags leave it, the last mention winning.
-    #[test]
-    fn wasm_unwind_uses_forge_with_exception_handling() {
-        let f = Fixture::new("wasm-unwind-eh");
-        let ctx = Ctx { cross: true, unwind: true, ..f.ctx.clone() };
-        let strict = Ctx { no_llvm_fallback: true, ..ctx.clone() };
-        let eh = |flags: &str| wasm_exception_handling(flags.split_whitespace().map(|option| ("-C", option)));
-        assert!(!eh(""));
-        assert!(eh("target-feature=+exception-handling"));
-        assert!(eh("target_feature=+simd128,+exception-handling"));
-        assert!(eh("target-cpu=bleeding-edge"));
-        assert!(eh("target-cpu=bleeding-edge target-cpu=generic target-feature=+exception-handling"));
-        assert!(!eh("target-cpu=bleeding-edge target-cpu=generic"));
-        assert!(!eh("target-cpu=bleeding-edge target-feature=-exception-handling"));
-        assert!(!eh("target-feature=+exception-handling target-feature=+simd128,-exception-handling"));
-        assert!(eh("target-feature=-exception-handling,+exception-handling"));
-        assert!(!eh("target-feature=+exception-handling-x,+tail-call"));
-        for target in ["wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-wasip2", "wasm32-unknown-unknown"] {
-            let abort = format!("{} --target {target}", f.cmdline());
-            let default = abort.replace("-C panic=abort", "");
-            let unwind = format!("{default} -Cpanic=unwind");
-            for on in ["-Ctarget-feature=+exception-handling", "-C target-cpu=bleeding-edge", "-Ctarget-feature=-exception-handling,+exception-handling"] {
-                for cmd in [format!("{default} {on}"), format!("{unwind} {on}"), format!("{abort} -Cpanic=unwind {on}"), format!("{abort} {on}")] {
-                    let inv = parse_invocation(&cmd).unwrap();
-                    assert!(inv.uses_forge(&ctx), "{cmd}");
-                    assert_eq!(inv.refused(&strict), None, "{cmd}");
-                }
-            }
-            for off in ["", "-Ctarget-feature=+exception-handling,-exception-handling", "-Ctarget-cpu=bleeding-edge -Ctarget-feature=-exception-handling"] {
-                // Default wasm32 (no -C panic=unwind) aborts, so it stays on Forge even with -exception-handling.
-                let default_cmd = format!("{default} {off}");
-                let default_inv = parse_invocation(&default_cmd).unwrap();
-                assert!(default_inv.uses_forge(&ctx), "{default_cmd}");
-                assert_eq!(default_inv.refused(&strict), None, "{default_cmd}");
-                for cmd in [format!("{unwind} {off}"), format!("{abort} -Cpanic=unwind {off}")] {
-                    let inv = parse_invocation(&cmd).unwrap();
-                    assert!(!inv.uses_forge(&ctx), "{cmd}");
-                    let why = inv.refused(&strict).unwrap();
-                    assert!(why.ends_with("only with -Ctarget-feature=+exception-handling"), "{why}");
-                }
-            }
-        }
-        // A native target unwinds whatever the feature flags say.
-        let native = format!("{} -Ctarget-feature=-exception-handling", f.cmdline().replace("-C panic=abort", ""));
-        assert!(parse_invocation(&native).unwrap().panic_allows_forge());
-    }
-
-    /// Forge compiles wasm32 code for WebAssembly 2.0 only. A unit whose
-    /// flags ask for WebAssembly 1.0 (MVP) code goes to LLVM, which honors
-    /// them; `--no-llvm-fallback` refuses it.
-    #[test]
-    fn wasm1_flags_fall_back_to_llvm() {
-        let f = Fixture::new("wasm1-flags");
-        let ctx = Ctx { cross: true, ..f.ctx.clone() };
-        let strict = Ctx { no_llvm_fallback: true, ..ctx.clone() };
-        let all_back = "+bulk-memory,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext";
-        for target in ["wasm32-wasip1", "wasm32-unknown-unknown"] {
-            let base = format!("{} --target {target}", f.cmdline());
-            let check = |flags: &str, forge: bool| {
-                let cmd = format!("{base} {flags}");
-                let inv = parse_invocation(&cmd).unwrap();
-                assert_eq!(inv.uses_forge(&ctx), forge, "{cmd}");
-                assert_eq!(inv.uses_forge(&strict), forge, "{cmd}");
-                assert_eq!(inv.refused(&ctx), None, "{cmd}");
-                let refused = inv.refused(&strict);
-                assert_eq!(refused.is_none(), forge, "{cmd}");
-                if let Some(why) = refused {
-                    assert!(why.starts_with("would be compiled with LLVM, as its flags turn `"), "{why}");
-                    assert!(why.ends_with("Forge compiles wasm32 code only for WebAssembly 2.0"), "{why}");
-                }
-            };
-            // WebAssembly 2.0: the default, and what does not touch it.
-            for flags in [
-                "",
-                "-Ctarget-cpu=generic",
-                "-C target-cpu=generic",
-                "-Ctarget-cpu=bleeding-edge",
-                "-Ctarget-feature=+simd128",
-                "-C target-feature=+simd128",
-                "-Ctarget-feature=-simd128",
-                "-C target-feature=-simd128",
-                "-Ctarget-feature=+simd128 -C target-feature=-simd128,+tail-call",
-                "-Ctarget-feature=+bulk-memory,+sign-ext",
-            ] {
-                check(flags, true);
-            }
-            // `-C target-cpu=mvp`, in every spelling.
-            for flags in [
-                "-Ctarget-cpu=mvp",
-                "-C target-cpu=mvp",
-                "-Ctarget_cpu=mvp",
-                "-C target_cpu=mvp",
-                "--codegen=target-cpu=mvp",
-                "--codegen target-cpu=mvp",
-                "-Ctarget-cpu=mvp -Ctarget-feature=+simd128",
-                "-Ctarget-cpu=mvp -Ctarget-feature=+bulk-memory,+sign-ext",
-            ] {
-                check(flags, false);
-            }
-            // rustc takes the last `-C target-cpu`.
-            check("-Ctarget-cpu=generic -C target-cpu=mvp", false);
-            check("-Ctarget-cpu=mvp -C target-cpu=generic", true);
-            // `mvp` with every feature back on is WebAssembly 2.0 again.
-            check(&format!("-Ctarget-cpu=mvp -Ctarget-feature={all_back}"), true);
-            check(&format!("-C target-feature={all_back} -C target-cpu=mvp"), true);
-            check(&format!("-Ctarget-cpu=mvp -Ctarget-feature={}", all_back.replace(",+multivalue", "")), false);
-            // `lime1` has `bulk-memory-opt` and `call-indirect-overlong`,
-            // not `bulk-memory` and `reference-types`.
-            check("-Ctarget-cpu=lime1", false);
-            check("-C target-cpu=lime1 -Ctarget-feature=+simd128", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+reference-types", false);
-            check("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory,+reference-types", true);
-            check("-Ctarget-feature=+bulk-memory -C target-feature=+reference-types -Ctarget-cpu=lime1", true);
-            check("-Ctarget-cpu=lime1 -C target-cpu=generic", true);
-            // LLVM enables no feature for a CPU name it does not know.
-            for cpu in ["native", "genric"] {
-                check(&format!("-Ctarget-cpu={cpu}"), false);
-                check(&format!("-C target-cpu={cpu} -Ctarget-feature=+simd128"), false);
-                check(&format!("-Ctarget-cpu={cpu} -Ctarget-feature={all_back}"), true);
-                check(&format!("-Ctarget-cpu={cpu} -C target-cpu=generic"), true);
-            }
-            for cpu in ["mvp", "lime1", "native"] {
-                let why = parse_invocation(&format!("{base} -Ctarget-cpu={cpu}")).unwrap().refused(&strict).unwrap();
-                assert!(why.contains("turn `bulk-memory` off (-C target-cpu or -C target-feature)"), "{why}");
-            }
-            // Each feature Forge's code always uses, turned off.
-            for feature in [
-                "bulk-memory",
-                "bulk-memory-opt",
-                "sign-ext",
-                "nontrapping-fptoint",
-                "mutable-globals",
-                "multivalue",
-                "reference-types",
-                "call-indirect-overlong",
-            ] {
-                for flags in [
-                    format!("-Ctarget-feature=-{feature}"),
-                    format!("-C target-feature=-{feature}"),
-                    format!("-Ctarget_feature=-{feature}"),
-                    format!("-C target_feature=-{feature}"),
-                    format!("--codegen=target-feature=-{feature}"),
-                    format!("--codegen target-feature=-{feature}"),
-                    format!("-Ctarget-feature=+simd128,-{feature}"),
-                    format!("-Ctarget-cpu=bleeding-edge -Ctarget-feature=-{feature}"),
-                    format!("-Ctarget-cpu=lime1 -Ctarget-feature=+bulk-memory,+reference-types,-{feature}"),
-                ] {
-                    check(&flags, false);
-                }
-                let why = parse_invocation(&format!("{base} -Ctarget-feature=-{feature}")).unwrap().refused(&strict).unwrap();
-                assert!(why.contains(&format!("turn `{feature}` off")), "{why}");
-            }
-            check("-Ctarget-feature=-bulk-memory,-bulk-memory-opt", false);
-            // The last mention of a feature wins, within a list and across
-            // options, in either spelling.
-            check("-Ctarget-feature=-bulk-memory,+bulk-memory", true);
-            check("-C target-feature=-bulk-memory,+bulk-memory", true);
-            check("-Ctarget-feature=+bulk-memory,-bulk-memory", false);
-            check("-C target-feature=+bulk-memory,-bulk-memory", false);
-            check("-Ctarget-feature=-sign-ext -C target-feature=+sign-ext", true);
-            check("-C target-feature=-sign-ext -Ctarget_feature=+simd128 --codegen=target-feature=+sign-ext", true);
-            check("-Ctarget-feature=+sign-ext -C target-feature=-sign-ext", false);
-            check("-C target_feature=+multivalue --codegen target-feature=-multivalue", false);
-        }
-        // Another target's flags are not read as WebAssembly's.
-        for flags in ["-Ctarget-cpu=mvp", "-C target-feature=-bulk-memory", "-Ctarget-feature=-sign-ext,-multivalue"] {
-            let host = format!("{} {flags}", f.cmdline());
-            let host = parse_invocation(&host).unwrap();
-            assert!(host.uses_forge(&f.ctx) && host.wasm1_feature().is_none(), "{flags}");
-            let cross = format!("{} --target aarch64-unknown-linux-gnu {flags}", f.cmdline());
-            let cross = parse_invocation(&cross).unwrap();
-            assert!(cross.uses_forge(&ctx) && cross.refused(&strict).is_none(), "{flags}");
-        }
-    }
-
-    #[test]
-    fn msvc_unwind_uses_forge_like_other_targets() {
-        let f = Fixture::new("msvc-unwind");
-        let abort = f.cmdline();
-        let unwind = abort.replace("-C panic=abort", "");
-        let allowed = |cmd: &str, target: &str| {
-            parse_invocation(&format!("{cmd} --target={target}")).unwrap().panic_allows_forge()
-        };
-        assert!(allowed(&unwind, WINDOWS_GNU));
-        assert!(allowed(&unwind, WINDOWS_MSVC));
-        assert!(allowed(&abort, WINDOWS_MSVC));
-        // wasm32 defaults to panic = "abort" in rustc; only an explicit
-        // `-C panic=unwind` without exception handling leaves Forge.
-        assert!(allowed(&unwind, "wasm32-wasip1"));
-        assert!(allowed(&abort, "wasm32-wasip1"));
-        assert!(!allowed(&format!("{unwind} -Cpanic=unwind"), "wasm32-wasip1"));
-        assert!(parse_invocation(&unwind).unwrap().panic_allows_forge());
-    }
-
-    #[test]
-    fn msvc_link_cache_bypasses_untracked_lib_search_paths() {
-        let f = Fixture::new("msvc-lib");
-        let base = f.cmdline().replace("--crate-type lib", "--crate-type bin");
-        let msvc = format!("{base} --target={WINDOWS_MSVC}");
-        let gnu = format!("{base} --target={WINDOWS_GNU}");
-        let rlib = msvc.replace("--crate-type bin", "--crate-type rlib");
-        let blocked = |cmd: &str, lib| parse_invocation(cmd).unwrap().link_cache_blocker(lib).is_some();
-        assert!(blocked(&msvc, Some(OsStr::new("sdk;vendor"))));
-        assert!(!blocked(&msvc, None));
-        assert!(!blocked(&gnu, Some(OsStr::new("sdk;vendor"))));
-        assert!(!blocked(&rlib, Some(OsStr::new("sdk;vendor"))));
-        assert_eq!(blocked(&base, Some(OsStr::new("sdk"))), HOST_TARGET == WINDOWS_MSVC);
-    }
-
-    #[test]
-    fn msvc_definition_file_contents_key_the_whole_path() {
-        let f = Fixture::new("msvc-def");
-        let base = f.cmdline().replace("--crate-type lib", "--crate-type bin");
-        for (arg, filename) in [
-            ("/DEF:exports,release.def", "exports,release.def"),
-            (r#"/DEF:"foo.def""#, "foo.def"),
-            (r#"-dEf:"exports = release,64.def""#, "exports = release,64.def"),
-        ] {
-            let option = format!("link-arg={arg}");
-            let inv = Invocation::parse(base.split_whitespace().chain(["-C", &option])).unwrap();
-            let key = || level1_key(&f.ctx, &inv, f.dir.to_str().unwrap(), &f.paths, &f.env, &[], false);
-            assert_eq!(key().2, Some("untracked build input"));
-            let file = f.dir.join(filename);
-            fs::write(&file, "EXPORTS\n  foo\n").unwrap();
-            let (before, _, blocker, _) = key();
-            assert_eq!(blocker, None);
-            fs::write(&file, "EXPORTS\n  bar\n").unwrap();
-            assert_ne!(before, key().0, "{arg}");
-        }
-        assert_eq!(msvc_definition_file(r#"/DEF:"a"b.def""#), Some(r#"a"b.def"#));
-    }
-
->>>>>>> upstream/main
     /// A unit of host code as cargo asks for it, in a directory of its own.
     fn host_cmdline(f: &Fixture, name: &str, kind: &str, externs: &[&str]) -> String {
         let t = &f.paths.target_dir;
@@ -16168,7 +13467,6 @@ mod tests {
         assert_eq!(marker_reason(&shared_marker), "pre-existing llvm reason");
     }
 
-    #[cfg(unix)]
     #[test]
     fn run_invocation_records_explicit_backend_for_inline_retry_and_no_llvm_fallback() {
         let mut f = Fixture::new("host-explicit-backend");
@@ -16297,53 +13595,21 @@ mod tests {
         fs::create_dir_all(&record.dir).unwrap();
         fs::write(record.artifact(), "six").unwrap();
         let md = fs::metadata(record.artifact()).unwrap();
-<<<<<<< HEAD
-        let identity = extern_stamp(&md);
+        let identity = extern_stamp_path(&record.artifact()).unwrap();
         assert!(!identity.contains(['\t', '\n']), "{identity:?}");
         let text = record.text(&identity);
         assert_eq!(HostRecord::parse(&record.dir, &record.lib, &text), Some((record.clone(), identity.as_str())), "{text:?}");
+        let llvm_text = llvm_record.text(&identity);
+        assert_eq!(HostRecord::parse(&llvm_record.dir, &llvm_record.lib, &llvm_text), Some((llvm_record.clone(), identity.as_str())), "{llvm_text:?}");
+        let fallback_text = llvm_fallback_record.text(&identity);
+        assert_eq!(
+            HostRecord::parse(&llvm_fallback_record.dir, &llvm_fallback_record.lib, &fallback_text),
+            Some((llvm_fallback_record.clone(), identity.as_str())),
+            "{fallback_text:?}"
+        );
         // Written and read back.
-||||||| 81cc71ec
-        let stamps: Vec<String> = extern_stamp(&md).into_iter().chain([portable_artifact_stamp(&md)]).collect();
-        assert_eq!(stamps.len(), if cfg!(unix) { 2 } else { 1 });
-        for stamp in &stamps {
-            assert!(!stamp.contains(['\t', '\n']), "{stamp:?}");
-            let text = record.text(stamp);
-            assert_eq!(HostRecord::parse(&record.dir, &record.lib, &text), Some((record.clone(), stamp.as_str())), "{text:?}");
-        }
-        // Written and read back by this platform.
-=======
-        let stamps: Vec<String> = extern_stamp_path(&record.artifact())
-            .into_iter()
-            .chain([portable_artifact_stamp(&md)])
-            .collect();
-        assert_eq!(stamps.len(), if cfg!(any(unix, windows)) { 2 } else { 1 });
-        for stamp in &stamps {
-            assert!(!stamp.contains(['\t', '\n']), "{stamp:?}");
-            let text = record.text(stamp);
-            assert_eq!(HostRecord::parse(&record.dir, &record.lib, &text), Some((record.clone(), stamp.as_str())), "{text:?}");
-            let llvm_text = llvm_record.text(stamp);
-            assert_eq!(HostRecord::parse(&llvm_record.dir, &llvm_record.lib, &llvm_text), Some((llvm_record.clone(), stamp.as_str())), "{llvm_text:?}");
-            let fallback_text = llvm_fallback_record.text(stamp);
-            assert_eq!(
-                HostRecord::parse(&llvm_fallback_record.dir, &llvm_fallback_record.lib, &fallback_text),
-                Some((llvm_fallback_record.clone(), stamp.as_str())),
-                "{fallback_text:?}"
-            );
-        }
-        // Written and read back by this platform.
->>>>>>> upstream/main
         record.write();
         assert_eq!(HostRecord::of_artifact(&record.artifact()), Some(record.clone()));
-<<<<<<< HEAD
-        // The stamp with a tab, and records version 1 wrote, are none.
-        let head = |version: &str, identity: &str| format!("{version}\tproc-macro\tsix\t{marker}\t{identity}\n");
-        for text in [head("2", &stamp(&md)), head("1", &stamp(&md)), head("1", &identity)] {
-||||||| 81cc71ec
-        // The stamp with a tab, and records version 1 wrote, are none.
-        let head = |version: &str, identity: &str| format!("{version}\tproc-macro\tsix\t{marker}\t{identity}\n");
-        for text in [head("2", &stamp(&md)), head("1", &stamp(&md)), head("1", &stamps[0])] {
-=======
         llvm_fallback_record.write();
         assert_eq!(HostRecord::of_artifact(&llvm_fallback_record.artifact()), Some(llvm_fallback_record.clone()));
         assert!(!llvm_fallback_record.has_forge_code());
@@ -16354,12 +13620,11 @@ mod tests {
         for text in [
             head("2", &marker, &stamp(&md)),
             head("1", &marker, &stamp(&md)),
-            head("1", &marker, &stamps[0]),
-            head("2", "", &stamps[0]),
-            head("2", "not-a-marker", &stamps[0]),
-            head("2", "llvm:not-a-marker", &stamps[0]),
+            head("1", &marker, &identity),
+            head("2", "", &identity),
+            head("2", "not-a-marker", &identity),
+            head("2", "llvm:not-a-marker", &identity),
         ] {
->>>>>>> upstream/main
             assert_eq!(HostRecord::parse(&record.dir, &record.lib, &text), None, "{text:?}");
         }
     }
@@ -16479,7 +13744,6 @@ mod tests {
         assert_eq!(log(), "refused\tdep\t0\t0\tforge failed to compile x.cgu.0: unsupported\n");
     }
 
-    #[cfg(unix)]
     #[test]
     fn persisted_llvm_only_marker_is_ignored_under_no_llvm_fallback_and_reported_without_it() {
         let mut f = Fixture::new("strict-persisted-host");
@@ -16585,36 +13849,15 @@ mod tests {
         // Host code and proc-macros may use any backend.
         assert_eq!(refused(&native, &abort.replace("-C panic=abort", "-Zcodegen-backend=llvm")), None);
         assert_eq!(refused(&native, &format!("{} -Zcodegen-backend=llvm", abort.replace("--crate-type lib", "--crate-type proc-macro"))), None);
-<<<<<<< HEAD
         // Host code in a cross build, and code that generates none.
         assert_eq!(refused(&strict, &format!("{abort} -Zcodegen-backend=llvm")), None);
         let checked = format!("{abort} --target=aarch64-unknown-linux-gnu -Zcodegen-backend=llvm").replace("dep-info,metadata,link", "dep-info,metadata");
         assert_eq!(refused(&strict, &checked), None);
-        for target in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
-            let std = format!("{abort} --target={target}").replace("--crate-name foo", "--crate-name proc_macro");
-            assert!(parse_invocation(&std).unwrap().uses_forge(&strict));
-            assert_eq!(refused(&strict, &std), None);
-||||||| 81cc71ec
-        // The standard library under `-Zbuild-std` is not checked:
-        // `compiler_builtins` for wasm32 stays LLVM's, as the prebuilt one is.
-        let builtins = format!("{abort} --target=wasm32-wasip1").replace("--crate-name foo", "--crate-name compiler_builtins");
-        assert!(!parse_invocation(&builtins).unwrap().uses_forge(&strict));
-        assert_eq!(refused(&strict, &builtins), None);
-=======
-        // The standard library under `-Zbuild-std` is not checked:
-        // `compiler_builtins` for wasm32 stays LLVM's, as the prebuilt one is.
-        let builtins = format!("{abort} --target=wasm32-wasip1").replace("--crate-name foo", "--crate-name compiler_builtins");
-        assert!(!parse_invocation(&builtins).unwrap().uses_forge(&strict));
-        assert_eq!(refused(&strict, &builtins), None);
         let proc_macro = abort.replace("--crate-name foo", "--crate-name proc_macro");
         for target in ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-gnu"] {
             let cmd = format!("{proc_macro} --target={target}");
             assert!(parse_invocation(&cmd).unwrap().uses_forge(&strict), "{target}");
-        }
-        for target in ["wasm32-wasip1", "x86_64-apple-darwin"] {
-            let cmd = format!("{proc_macro} --target={target}");
-            assert!(!parse_invocation(&cmd).unwrap().uses_forge(&strict), "{target}");
->>>>>>> upstream/main
+            assert_eq!(refused(&strict, &cmd), None);
         }
     }
 
@@ -17152,7 +14395,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn external_lib_dir_key_skips_system_directories_when_system_key_bails() {
         let f = Fixture::new("external-native-system-gate");
         let cmd = format!("{} -l static:+verbatim=/abs/libfoo.a --target=x86_64-unknown-linux-gnu", f.cmdline());
@@ -17218,7 +14460,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn external_native_dir_handles_file_and_directory_symlinks() {
         use std::os::unix::fs::symlink;
 
@@ -17277,7 +14518,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(unix, windows))]
     fn external_native_dir_memoizes_until_library_changes() {
         let mut f = Fixture::new("external-native-memo");
         f.ctx.session = Some(f.dir.join("forge-session"));
@@ -17559,12 +14799,6 @@ mod tests {
         assert_eq!(tree_hash(&out), None);
     }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-    #[cfg(unix)]
-=======
-    #[cfg(any(unix, windows))]
->>>>>>> upstream/main
     #[test]
     fn tree_hash_is_remembered_until_a_file_changes() {
         let dir = store::test_dir("tree-memo");
@@ -17934,7 +15168,6 @@ mod tests {
         assert_eq!(store.manifests(&unit.k1).count(), 1);
     }
 
-    #[cfg(unix)]
     #[test]
     fn restore_declines_a_stale_or_unreadable_watch_before_publishing_any_output() {
         let mut c = Checkout::new("watch-during-restore");
@@ -17977,7 +15210,6 @@ mod tests {
         assert!(meta.exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn put_reuses_inputs_match_hashes() {
         let c = Checkout::new("reuse-hashes");
@@ -18340,7 +15572,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn mixed_absolute_watches_sort_by_their_portable_names() {
         let mut a = Checkout::new("watch-order-a");
         let shared = Fixture::new("watch-order-m");
@@ -18366,7 +15597,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn a_workspace_crate_has_one_key_in_every_checkout() {
         let (a, b) = (Checkout::new("checkout-a"), Checkout::new("checkout-b-longer"));
         assert!(a.f.paths.workspace.is_some());
@@ -18630,74 +15860,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
-||||||| 81cc71ec
-    #[cfg(windows)]
-    fn windows_backslash_paths_are_unmapped_and_escaped() {
-        let p = Paths {
-            target_dir: r"C:\work\repo\target".into(),
-            out_dir: r"C:\work\repo\target\release\deps".into(),
-            build_out: Some((r"C:\t d\build\x\out".into(), "/forge-out-dir/x".into())),
-            workspace: Some(Workspace {
-                real: r"C:\work\repo".into(),
-                spelled: r"C:\work\repo".into(),
-                manifest_dir: r"C:\work\repo".into(),
-            }),
-            unmap_workspace: None,
-        };
-        assert_eq!(p.unmap(r"--> /forge-workspace\sub\mod.rs:1:2"), r"--> C:\work\repo\sub\mod.rs:1:2");
-        assert_eq!(p.unmap(r"--> /forge-out-dir/x\gen.rs:1:2"), r"--> C:\t d\build\x\out\gen.rs:1:2");
-        assert_eq!(
-            p.unmap(r#"{"file_name":"/forge-workspace\\sub\\mod.rs","rendered":" --> /forge-workspace\\sub\\mod.rs:1:1"}"#),
-            r#"{"file_name":"C:\\work\\repo\\sub\\mod.rs","rendered":" --> C:\\work\\repo\\sub\\mod.rs:1:1"}"#
-        );
-        assert_eq!(
-            p.unmap(r#"{"file_name":"/forge-out-dir/x\\gen.rs"}"#),
-            r#"{"file_name":"C:\\t d\\build\\x\\out\\gen.rs"}"#
-        );
-        assert_eq!(
-            p.unmap_depinfo("x: /forge-workspace\\a.rs /forge-out-dir/x\\gen.rs\n\n/forge-workspace\\a.rs:\n/forge-out-dir/x\\gen.rs:\n"),
-            "x: C:\\work\\repo\\a.rs C:\\t\\ d\\build\\x\\out\\gen.rs\n\nC:\\work\\repo\\a.rs:\nC:\\t\\ d\\build\\x\\out\\gen.rs:\n"
-        );
-        assert_eq!(replace_path(r"C:\proj\ 2\a.rs", r"C:\proj", "X", Text::Inputs), r"C:\proj\ 2\a.rs");
-    }
-
-    #[test]
-    #[cfg(unix)]
-=======
-    #[cfg(windows)]
-    fn windows_backslash_paths_are_unmapped_and_escaped() {
-        let p = Paths {
-            target_dir: r"C:\work\repo\target".into(),
-            out_dir: r"C:\work\repo\target\release\deps".into(),
-            build_out: Some((r"C:\t d\build\x\out".into(), "/forge-out-dir/x".into())),
-            workspace: Some(Workspace {
-                real: r"C:\work\repo".into(),
-                spelled: r"C:\work\repo".into(),
-                manifest_dir: r"C:\work\repo".into(),
-            }),
-            unmap_workspace: Some(r"C:\work\repo".into()),
-        };
-        assert_eq!(p.unmap(r"--> /forge-workspace\sub\mod.rs:1:2"), r"--> C:\work\repo\sub\mod.rs:1:2");
-        assert_eq!(p.unmap(r"--> /forge-out-dir/x\gen.rs:1:2"), r"--> C:\t d\build\x\out\gen.rs:1:2");
-        assert_eq!(
-            p.unmap(r#"{"file_name":"/forge-workspace\\sub\\mod.rs","rendered":" --> /forge-workspace\\sub\\mod.rs:1:1"}"#),
-            r#"{"file_name":"C:\\work\\repo\\sub\\mod.rs","rendered":" --> C:\\work\\repo\\sub\\mod.rs:1:1"}"#
-        );
-        assert_eq!(
-            p.unmap(r#"{"file_name":"/forge-out-dir/x\\gen.rs"}"#),
-            r#"{"file_name":"C:\\t d\\build\\x\\out\\gen.rs"}"#
-        );
-        assert_eq!(
-            p.unmap_depinfo("x: /forge-workspace\\a.rs /forge-out-dir/x\\gen.rs\n\n/forge-workspace\\a.rs:\n/forge-out-dir/x\\gen.rs:\n"),
-            "x: C:\\work\\repo\\a.rs C:\\t\\ d\\build\\x\\out\\gen.rs\n\nC:\\work\\repo\\a.rs:\nC:\\t\\ d\\build\\x\\out\\gen.rs:\n"
-        );
-        assert_eq!(replace_path(r"C:\proj\ 2\a.rs", r"C:\proj", "X", Text::Inputs), r"C:\proj\ 2\a.rs");
-    }
-
-    #[test]
-    #[cfg(unix)]
->>>>>>> upstream/main
     fn a_unit_compiled_during_a_gc_is_not_stored_and_does_not_wait() {
         let mut f = Fixture::new("compile-during-gc");
         f.paths.workspace = None;
@@ -18848,366 +16010,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
-||||||| 81cc71ec
-    #[cfg(windows)]
-    fn windows_json_diagnostics_relocate_across_checkouts() {
-        let ws = Workspace {
-            real: r"C:\work\real_a".into(),
-            spelled: r"C:\work\link_a".into(),
-            manifest_dir: r"C:\work\link_a".into(),
-        };
-        assert!(ws.leaks_into(br#"{"file_name":"C:\\work\\link_a\\sub\\mod.rs"}"#));
-        assert!(ws.leaks_into(br#"{"file_name":"C:\\work\\real_a\\sub\\mod.rs"}"#));
-        assert!(!ws.leaks_into(br#"{"file_name":"C:\\work\\other\\sub\\mod.rs"}"#));
-
-        let paths_a = Paths {
-            target_dir: r"C:\work\link_a\target".into(),
-            out_dir: r"C:\work\link_a\target\release\deps".into(),
-            build_out: None,
-            workspace: Some(ws),
-            unmap_workspace: None,
-        };
-        let paths_b = Paths {
-            target_dir: r"C:\work\repo_b\target".into(),
-            out_dir: r"C:\work\repo_b\target\release\deps".into(),
-            build_out: None,
-            workspace: Some(Workspace {
-                real: r"C:\work\repo_b".into(),
-                spelled: r"C:\work\repo_b".into(),
-                manifest_dir: r"C:\work\repo_b".into(),
-            }),
-            unmap_workspace: None,
-        };
-        let msg_a = r#"{"file_name":"C:\\work\\link_a\\sub\\mod.rs","other":"C:\\work\\real_a\\sub\\other.rs"}"#;
-        let templated = paths_a.to_template(msg_a).unwrap();
-        assert!(!templated.contains("link_a") && !templated.contains("real_a"), "{templated}");
-        assert_eq!(
-            paths_b.expand_template(&templated).unwrap(),
-            r#"{"file_name":"C:\\work\\repo_b\\sub\\mod.rs","other":"C:\\work\\repo_b\\sub\\other.rs"}"#
-        );
-
-        let mut a = Fixture::new("win-json-a");
-        let mut b = Fixture::new("win-json-b");
-        b.ctx.store_root = a.ctx.store_root.clone();
-        let root_a = a.dir.join("repo_a");
-        let root_b = b.dir.join("repo_b");
-        for root in [&root_a, &root_b] {
-            fs::create_dir_all(root.join("sub")).unwrap();
-            fs::write(root.join("sub/mod.rs"), "pub fn m() {}\n").unwrap();
-            fs::create_dir_all(root.join("target/release/deps")).unwrap();
-        }
-        let make_paths = |root: &Path| {
-            let s = root.to_str().unwrap().to_owned();
-            Paths {
-                target_dir: format!(r"{s}\target"),
-                out_dir: format!(r"{s}\target\release\deps"),
-                build_out: None,
-                workspace: Some(Workspace { real: s.clone(), spelled: s.clone(), manifest_dir: s }),
-                unmap_workspace: None,
-            }
-        };
-        a.paths = make_paths(&root_a);
-        b.paths = make_paths(&root_b);
-        let cmd_for = |p: &Paths| {
-            format!(
-                "--crate-name foo src/lib.rs --crate-type lib --emit=dep-info,metadata,link -C metadata=abc -C extra-filename=-abc --error-format=json --out-dir {}",
-                p.out_dir
-            )
-        };
-        let (cmd_a, cmd_b) = (cmd_for(&a.paths), cmd_for(&b.paths));
-        let (inv_a, inv_b) = (parse_invocation(&cmd_a).unwrap(), parse_invocation(&cmd_b).unwrap());
-        let k1 = "b".repeat(64);
-        let rkey = rendered_key(&k1, &inv_a);
-        assert_eq!(rkey, rendered_key(&k1, &inv_b));
-
-        let rustc = a.dir.join("rustc.cmd");
-        let out_a = &a.paths.out_dir;
-        let script = format!(
-            "@echo off\r\necho ok>\"{out_a}\\libfoo-abc.rlib\"\r\n(\r\necho libfoo-abc.rlib: /forge-workspace\\sub\\mod.rs\r\necho.\r\necho /forge-workspace\\sub\\mod.rs:\r\n)>\"{out_a}\\foo-abc.d\"\r\necho {{\"$message_type\":\"diagnostic\",\"message\":\"unused\",\"spans\":[{{\"file_name\":\"/forge-workspace\\\\sub\\\\mod.rs\"}}],\"rendered\":\" --> /forge-workspace\\\\sub\\\\mod.rs:1:1\\n\"}} 1>&2\r\n"
-        );
-        fs::write(&rustc, script).unwrap();
-        let store = Store::new(&a.ctx.store_root);
-        let unit_a = Unit {
-            llvm_only_marker: None,
-            uses_forge: false,
-            inline_retry: false,
-            ctx: &a.ctx,
-            inv: &inv_a,
-            paths: &a.paths,
-            store: &store,
-            k1: k1.clone(),
-            complete: true,
-            sdkroot: None,
-            clippy: false,
-            incr: IncrementalPlan::default(),
-            build_script: None,
-            key_parts: None,
-        };
-        assert_eq!(unit_a.compile(&[rustc.to_str().unwrap().into()], &[], &[], None, &HashMap::new()), 0);
-
-        let (manifest_path, manifest) = store.manifests(&rkey).next().expect("stored manifest");
-        let stored_stderr = String::from_utf8(store.read_replay(&manifest.stderr).unwrap()).unwrap();
-        assert!(!stored_stderr.contains("repo_a"), "{stored_stderr}");
-        assert!(stored_stderr.contains("$FORGE{WORKSPACE_JSON}"), "{stored_stderr}");
-
-        let unit_b = Unit {
-            llvm_only_marker: None,
-            uses_forge: false,
-            inline_retry: false,
-            ctx: &b.ctx,
-            inv: &inv_b,
-            paths: &b.paths,
-            store: &store,
-            k1,
-            complete: true,
-            sdkroot: None,
-            clippy: false,
-            incr: IncrementalPlan::default(),
-            build_script: None,
-            key_parts: None,
-        };
-        assert!(unit_b.restore(&rkey, &manifest_path, &manifest).unwrap());
-        let restored = b.paths.expand_template(&stored_stderr).unwrap();
-        let esc_b = root_b.to_str().unwrap().replace('\\', r"\\");
-        assert!(!restored.contains("repo_a"), "{restored}");
-        assert!(restored.contains(&format!(r#""file_name":"{esc_b}\\sub\\mod.rs""#)), "{restored}");
-        assert!(restored.contains(&format!(r" --> {esc_b}\\sub\\mod.rs:1:1")), "{restored}");
-    }
-
-    #[test]
-=======
-    #[cfg(windows)]
-    fn windows_json_diagnostics_relocate_across_checkouts() {
-        let ws = Workspace {
-            real: r"C:\work\real_a".into(),
-            spelled: r"C:\work\link_a".into(),
-            manifest_dir: r"C:\work\link_a".into(),
-        };
-        assert!(ws.leaks_into(br#"{"file_name":"C:\\work\\link_a\\sub\\mod.rs"}"#));
-        assert!(ws.leaks_into(br#"{"file_name":"C:\\work\\real_a\\sub\\mod.rs"}"#));
-        assert!(!ws.leaks_into(br#"{"file_name":"C:\\work\\other\\sub\\mod.rs"}"#));
-
-        let paths_a = Paths {
-            target_dir: r"C:\work\link_a\target".into(),
-            out_dir: r"C:\work\link_a\target\release\deps".into(),
-            build_out: None,
-            workspace: Some(ws),
-            unmap_workspace: None,
-        };
-        let paths_b = Paths {
-            target_dir: r"C:\work\repo_b\target".into(),
-            out_dir: r"C:\work\repo_b\target\release\deps".into(),
-            build_out: None,
-            workspace: Some(Workspace {
-                real: r"C:\work\repo_b".into(),
-                spelled: r"C:\work\repo_b".into(),
-                manifest_dir: r"C:\work\repo_b".into(),
-            }),
-            unmap_workspace: None,
-        };
-        let msg_a = r#"{"file_name":"C:\\work\\link_a\\sub\\mod.rs","other":"C:\\work\\real_a\\sub\\other.rs"}"#;
-        let templated = paths_a.to_template(msg_a).unwrap();
-        assert!(!templated.contains("link_a") && !templated.contains("real_a"), "{templated}");
-        assert_eq!(
-            paths_b.expand_template(&templated).unwrap(),
-            r#"{"file_name":"C:\\work\\repo_b\\sub\\mod.rs","other":"C:\\work\\repo_b\\sub\\other.rs"}"#
-        );
-
-        let mut a = Fixture::new("win-json-a");
-        let mut b = Fixture::new("win-json-b");
-        b.ctx.store_root = a.ctx.store_root.clone();
-        let root_a = a.dir.join("repo_a");
-        let root_b = b.dir.join("repo_b");
-        for root in [&root_a, &root_b] {
-            fs::create_dir_all(root.join("sub")).unwrap();
-            fs::write(root.join("sub/mod.rs"), "pub fn m() {}\n").unwrap();
-            fs::create_dir_all(root.join("target/release/deps")).unwrap();
-        }
-        let make_paths = |root: &Path| {
-            let s = root.to_str().unwrap().to_owned();
-            Paths {
-                target_dir: format!(r"{s}\target"),
-                out_dir: format!(r"{s}\target\release\deps"),
-                build_out: None,
-                workspace: Some(Workspace { real: s.clone(), spelled: s.clone(), manifest_dir: s.clone() }),
-                unmap_workspace: Some(s),
-            }
-        };
-        a.paths = make_paths(&root_a);
-        b.paths = make_paths(&root_b);
-        let cmd_for = |p: &Paths| {
-            format!(
-                "--crate-name foo src/lib.rs --crate-type lib --emit=dep-info,metadata,link -C metadata=abc -C extra-filename=-abc --error-format=json --out-dir {}",
-                p.out_dir
-            )
-        };
-        let (cmd_a, cmd_b) = (cmd_for(&a.paths), cmd_for(&b.paths));
-        let (inv_a, inv_b) = (parse_invocation(&cmd_a).unwrap(), parse_invocation(&cmd_b).unwrap());
-        let k1 = "b".repeat(64);
-        let rkey = rendered_key(&k1, &inv_a);
-        assert_eq!(rkey, rendered_key(&k1, &inv_b));
-
-        let rustc = a.dir.join("rustc.cmd");
-        let out_a = &a.paths.out_dir;
-        let script = format!(
-            "@echo off\r\necho ok>\"{out_a}\\libfoo-abc.rlib\"\r\n(\r\necho libfoo-abc.rlib: /forge-workspace\\sub\\mod.rs\r\necho.\r\necho /forge-workspace\\sub\\mod.rs:\r\n)>\"{out_a}\\foo-abc.d\"\r\necho {{\"$message_type\":\"diagnostic\",\"message\":\"unused\",\"spans\":[{{\"file_name\":\"/forge-workspace\\\\sub\\\\mod.rs\"}}],\"rendered\":\" --> /forge-workspace\\\\sub\\\\mod.rs:1:1\\n\"}} 1>&2\r\n"
-        );
-        fs::write(&rustc, script).unwrap();
-        let store = Store::new(&a.ctx.store_root);
-        let unit_a = Unit {
-            llvm_only_marker: None,
-            uses_forge: false,
-            inline_retry: false,
-            ctx: &a.ctx,
-            inv: &inv_a,
-            paths: &a.paths,
-            store: &store,
-            k1: k1.clone(),
-            complete: true,
-            sdkroot: None,
-            clippy: false,
-            incr: IncrementalPlan::default(),
-            build_script: None,
-            key_parts: None, report: None, guarded: false,
-        };
-        assert_eq!(unit_a.compile(&[rustc.to_str().unwrap().into()], &[], &[], None, &HashMap::new()), 0);
-
-        let (manifest_path, manifest) = store.manifests(&rkey).next().expect("stored manifest");
-        let stored_stderr = String::from_utf8(store.read_replay(&manifest.stderr).unwrap()).unwrap();
-        assert!(!stored_stderr.contains("repo_a"), "{stored_stderr}");
-        assert!(stored_stderr.contains("$FORGE{WORKSPACE_JSON}"), "{stored_stderr}");
-
-        let unit_b = Unit {
-            llvm_only_marker: None,
-            uses_forge: false,
-            inline_retry: false,
-            ctx: &b.ctx,
-            inv: &inv_b,
-            paths: &b.paths,
-            store: &store,
-            k1,
-            complete: true,
-            sdkroot: None,
-            clippy: false,
-            incr: IncrementalPlan::default(),
-            build_script: None,
-            key_parts: None, report: None, guarded: false,
-        };
-        assert!(unit_b.restore(&rkey, &manifest_path, &manifest).unwrap());
-        let restored = b.paths.expand_template(&stored_stderr).unwrap();
-        let esc_b = root_b.to_str().unwrap().replace('\\', r"\\");
-        assert!(!restored.contains("repo_a"), "{restored}");
-        assert!(restored.contains(&format!(r#""file_name":"{esc_b}\\sub\\mod.rs""#)), "{restored}");
-        assert!(restored.contains(&format!(r" --> {esc_b}\\sub\\mod.rs:1:1")), "{restored}");
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn windows_workspace_verbatim_slashes_and_wide_leaks() {
-        let f = Fixture::new("win-ws-relocate");
-        let root = f.dir.join("repo");
-        let pkg = root.join("crates").join("app");
-        fs::create_dir_all(&pkg).unwrap();
-        let canon = root.canonicalize().unwrap();
-        assert!(canon.to_str().unwrap().starts_with(r"\\?\"));
-        let stripped = strip_verbatim(&canon);
-        assert!(!stripped.to_str().unwrap().starts_with(r"\\?\"));
-        assert_eq!(stripped.canonicalize().unwrap(), canon);
-        // UNC verbatim paths stay untouched.
-        let unc = Path::new(r"\\?\UNC\server\share\repo");
-        assert_eq!(strip_verbatim(unc), unc);
-
-        // `Workspace::of_relocatable` strips `\\?\` for `real` and preserves `manifest`'s spelling
-        // (including 8.3 short `%TEMP%` names such as `RUNNER~1` and lowercase drive letters).
-        let mut ctx = f.ctx.clone();
-        ctx.workspace_root = Some(canon.clone());
-        let cmdline = f.cmdline();
-        let inv = parse_invocation(&cmdline).unwrap();
-        let ws = Workspace::of_relocatable(&ctx, &inv, &pkg, Some(pkg.to_str().unwrap())).unwrap();
-        assert_eq!(ws.real, stripped.to_str().unwrap());
-        assert_eq!(ws.spelled, root.to_str().unwrap());
-        let plain_pkg = stripped.join("crates").join("app");
-        let ws_plain = Workspace::of_relocatable(&ctx, &inv, &plain_pkg, Some(plain_pkg.to_str().unwrap())).unwrap();
-        assert_eq!(ws_plain.real, stripped.to_str().unwrap());
-        assert_eq!(ws_plain.spelled, ws_plain.real);
-        // Lowercase drive letter (`c:\...`, e.g. VS Code / rust-analyzer) stays distinct from
-        // canonical `C:\...` so byte-based `relative()` and leak scanning cover both spellings.
-        let stripped_str = stripped.to_str().unwrap();
-        let mut chars = stripped_str.chars();
-        let drive = chars.next().unwrap();
-        assert!(drive.is_ascii_alphabetic());
-        let lower_root = format!("{}{}", drive.to_ascii_lowercase(), chars.as_str());
-        let lower_pkg = format!(r"{lower_root}\crates\app");
-        let ws_lower = Workspace::of_relocatable(&ctx, &inv, &plain_pkg, Some(&lower_pkg)).unwrap();
-        assert_eq!(ws_lower.real, stripped_str);
-        assert_eq!(ws_lower.spelled, lower_root);
-        assert_ne!(ws_lower.spelled, ws_lower.real);
-        assert_eq!(ws_lower.relative(&format!(r"{lower_root}\crates\app\src\lib.rs")), Some(r"\crates\app\src\lib.rs"));
-        assert_eq!(ws_lower.relative(&format!(r"{stripped_str}\crates\app\src\lib.rs")), Some(r"\crates\app\src\lib.rs"));
-        assert!(ws_lower.leaks_into(lower_root.as_bytes()));
-        assert!(ws_lower.leaks_into(&win_utf16le(&lower_root)));
-        assert!(ws_lower.leaks_into(stripped_str.as_bytes()));
-        assert_eq!(ws_lower.classify_leak(lower_root.as_bytes()), Some(WorkspaceLeak::Checkout));
-        assert_eq!(ws_lower.classify_leak(stripped_str.as_bytes()), Some(WorkspaceLeak::Hard));
-
-        assert!(ws.cwd_is_root(&root));
-        assert!(!ws.cwd_is_root(&pkg));
-        assert_eq!(ws.remap_cwd_arg(&root), Some(("-Zremap-cwd-prefix=.".into(), true)));
-        assert_eq!(
-            ws.remap_cwd_arg(&pkg),
-            Some(("-Zremap-cwd-prefix=/forge-workspace/crates/app".into(), false))
-        );
-
-        // `Workspace::relative` accepts exact `\` and `/` root spellings, and rejects mixed roots.
-        let win_ws = Workspace {
-            real: r"C:\work\with space".into(),
-            spelled: r"C:\work\with space".into(),
-            manifest_dir: r"C:\work\with space\crates\a".into(),
-        };
-        assert_eq!(win_ws.relative(r"C:\work\with space\crates\a\src\lib.rs"), Some(r"\crates\a\src\lib.rs"));
-        assert_eq!(win_ws.relative(r"C:\work\with space/crates/a/src/lib.rs"), Some("/crates/a/src/lib.rs"));
-        assert_eq!(win_ws.relative("C:/work/with space/crates/a/src/lib.rs"), Some("/crates/a/src/lib.rs"));
-        assert_eq!(win_ws.relative(r"C:/work\with space\crates\a\src\lib.rs"), None);
-        assert_eq!(win_ws.relative(r"C:\work\with space-other\src\lib.rs"), None);
-
-        // `contains_root` / `leaks_into` catches raw, JSON, forward-slash, and UTF-16LE spellings.
-        assert!(win_ws.leaks_into(br"C:\work\with space\src\lib.rs"));
-        assert!(win_ws.leaks_into(br"C:\\work\\with space\\src\\lib.rs"));
-        assert!(win_ws.leaks_into(b"C:/work/with space/src/lib.rs"));
-        assert!(win_ws.leaks_into(&win_utf16le(r"C:\work\with space\src\lib.rs")));
-        assert!(win_ws.leaks_into(&win_utf16le("C:/work/with space/src/lib.rs")));
-        assert!(!win_ws.leaks_into(b"/forge-workspace/src/lib.rs"));
-
-        // Forward-slash workspace paths round-trip through templates and dep-info across checkouts.
-        let paths_a = Paths {
-            target_dir: r"C:\work\with space\target".into(),
-            out_dir: r"C:\work\with space\target\debug\deps".into(),
-            build_out: None,
-            workspace: Some(win_ws),
-            unmap_workspace: None,
-        };
-        let paths_b = Paths {
-            target_dir: r"D:\other repo\target".into(),
-            out_dir: r"D:\other repo\target\debug\deps".into(),
-            build_out: None,
-            workspace: Some(Workspace {
-                real: r"D:\other repo".into(),
-                spelled: r"D:\other repo".into(),
-                manifest_dir: r"D:\other repo\crates\a".into(),
-            }),
-            unmap_workspace: None,
-        };
-        let dep_a = "C:\\work\\with space\\target\\debug\\deps\\a.d: C:/work/with\\ space/src/lib.rs\n\nC:/work/with\\ space/src/lib.rs:\n";
-        let templated = paths_a.depinfo_paths(dep_a, false).unwrap();
-        assert!(templated.contains("$FORGE{WORKSPACE_SLASH}"), "{templated}");
-        assert!(!templated.contains("with space") && !templated.contains(r"with\ space"), "{templated}");
-        let expanded = paths_b.depinfo_paths(&templated, true).unwrap();
-        assert_eq!(expanded, "D:\\other repo\\target\\debug\\deps\\a.d: D:/other\\ repo/src/lib.rs\n\nD:/other\\ repo/src/lib.rs:\n");
-    }
-
-    #[test]
->>>>>>> upstream/main
     fn only_whole_paths_are_replaced() {
         let inputs = |text: &str| replace_path(text, "/tmp/proj", "X", Text::Inputs).into_owned();
         assert_eq!(inputs("/tmp/proj/a.rs /tmp/proj\n/tmp/proj/b.rs:\n/tmp/proj:\n"), "X/a.rs X\nX/b.rs:\nX:\n");
@@ -19957,376 +16759,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
-||||||| 81cc71ec
-    #[cfg(not(windows))]
-    fn cross_msvc_linker_default_respects_explicit_codegen_options() {
-        let f = Fixture::new("msvc-linker");
-        let lib = f.cmdline() + " --target=x86_64-pc-windows-msvc";
-        let bin = lib.replace("--crate-type lib", "--crate-type bin");
-        let step = |cmdline: &str| {
-            let args = args(cmdline);
-            let inv = Invocation::parse(args.iter().map(String::as_str)).unwrap();
-            let mut extra = Vec::new();
-            assert_eq!(link_step(&f.ctx, &inv, &args, &mut extra), None);
-            extra
-        };
-        assert!(step(&lib).is_empty());
-        assert_eq!(step(&bin), ["-Clinker=rust-lld"]);
-        for option in [
-            "-Clinker=lld-link", "-C linker=lld-link", "--codegen=linker=lld-link", "--codegen linker=lld-link",
-            "-Clinker-flavor=msvc", "-C linker-flavor=msvc", "--codegen=linker-flavor=msvc", "--codegen linker-flavor=msvc",
-        ] {
-            assert!(step(&format!("{bin} {option}")).is_empty(), "{option}");
-        }
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn msvc_host_links_write_no_pdb_and_reproducible_stamps() {
-        let f = Fixture::new("msvc-host-link");
-        let step = |cmdline: &str| {
-            let args = args(cmdline);
-            let inv = Invocation::parse(args.iter().map(String::as_str)).unwrap();
-            let mut extra = Vec::new();
-            assert_eq!(link_step(&f.ctx, &inv, &args, &mut extra), None);
-            extra.join(" ")
-        };
-        let lib = f.cmdline();
-        let proc_macro = lib.replace("--crate-type lib", "--crate-type proc-macro") + " -C strip=debuginfo";
-        let script = lib.replace("--crate-type lib", "--crate-type bin").replace("--crate-name foo", "--crate-name build_script_build")
-            + " -C strip=debuginfo";
-        let flags = "-Clink-arg=/DEBUG:NONE -Clink-arg=/Brepro";
-        if !HOST_TARGET.ends_with("-windows-msvc") {
-            assert_eq!(step(&proc_macro), "");
-            return;
-        }
-        assert_eq!(step(&proc_macro), flags);
-        assert_eq!(step(&script), flags);
-        for linker in ["-C linker=rust-lld.exe", "-Clinker=C:/VS/bin/link.exe", "-C linker=lld-link", "-C linker-flavor=msvc"] {
-            assert_eq!(step(&format!("{script} {linker}")), flags, "{linker}");
-        }
-        // Debug info asked for, a library, an executable that ships, another linker.
-        assert_eq!(step(&script.replace(" -C strip=debuginfo", " -C debuginfo=2")), "");
-        assert_eq!(step(&lib), "");
-        assert_eq!(step(&script.replace("build_script_build", "app")), "");
-        for linker in ["-C linker=x86_64-w64-mingw32-gcc", "-C linker-flavor=gnu-lld", "-Clinker=C:/tools/my-linker.exe"] {
-            assert_eq!(step(&format!("{script} {linker}")), "", "{linker}");
-        }
-        assert_eq!(step(&format!("{script} --target x86_64-pc-windows-gnu")), "");
-    }
-
-    #[test]
-    fn msvc_objects_are_named_from_a_fixed_directory() {
-        let f = Fixture::new("msvc-objname");
-        let remap = |cmdline: &str, remap: bool| msvc_object_dir_remap(&parse_invocation(cmdline).unwrap(), remap);
-        let msvc = f.cmdline() + " --target x86_64-pc-windows-msvc";
-        let out_dir = format!("{}/release/deps", f.paths.target_dir);
-        assert_eq!(remap(&msvc, true), Some(format!("--remap-path-prefix={out_dir}=/forge-objects")));
-        // Real paths asked for, or another target.
-        assert_eq!(remap(&msvc, false), None);
-        assert_eq!(remap(&(f.cmdline() + " --target x86_64-unknown-linux-gnu"), true), None);
-        assert_eq!(remap(&(f.cmdline() + " --target x86_64-pc-windows-gnu"), true), None);
-    }
-
-    #[test]
-=======
-    #[cfg(not(windows))]
-    fn cross_msvc_linker_default_respects_explicit_codegen_options() {
-        let f = Fixture::new("msvc-linker");
-        let lib = f.cmdline() + " --target=x86_64-pc-windows-msvc";
-        let bin = lib.replace("--crate-type lib", "--crate-type bin");
-        let step = |cmdline: &str| {
-            let args = args(cmdline);
-            let inv = Invocation::parse(args.iter().map(String::as_str)).unwrap();
-            let mut extra = Vec::new();
-            assert_eq!(link_step(&f.ctx, &inv, &args, &mut extra), None);
-            extra
-        };
-        assert!(step(&lib).is_empty());
-        assert_eq!(step(&bin), ["-Clinker=rust-lld"]);
-        for option in [
-            "-Clinker=lld-link", "-C linker=lld-link", "--codegen=linker=lld-link", "--codegen linker=lld-link",
-            "-Clinker-flavor=msvc", "-C linker-flavor=msvc", "--codegen=linker-flavor=msvc", "--codegen linker-flavor=msvc",
-        ] {
-            assert!(step(&format!("{bin} {option}")).is_empty(), "{option}");
-        }
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn msvc_host_links_get_the_flags_of_their_linker() {
-        let f = Fixture::new("msvc-host-link");
-        let step = |cmdline: &str| {
-            let args = args(cmdline);
-            let inv = Invocation::parse(args.iter().map(String::as_str)).unwrap();
-            let mut extra = Vec::new();
-            assert_eq!(link_step(&f.ctx, &inv, &args, &mut extra), None);
-            extra.join(" ")
-        };
-        let lib = f.cmdline();
-        let proc_macro = lib.replace("--crate-type lib", "--crate-type proc-macro") + " -C strip=debuginfo";
-        let script = lib.replace("--crate-type lib", "--crate-type bin").replace("--crate-name foo", "--crate-name build_script_build")
-            + " -C strip=debuginfo";
-        let flags = "-Clink-arg=/DEBUG:NONE -Clink-arg=/Brepro";
-        if !HOST_TARGET.ends_with("-windows-msvc") {
-            assert_eq!(step(&proc_macro), "");
-            return;
-        }
-        assert_eq!(step(&proc_macro), flags);
-        assert_eq!(step(&script), flags);
-        for linker in ["-C linker=rust-lld.exe", "-Clinker=C:/VS/bin/link.exe", "-C linker=lld-link", "-C linker-flavor=msvc"] {
-            assert_eq!(step(&format!("{script} {linker}")), flags, "{linker}");
-        }
-        // Debug info asked for: the PDB stays, named without its directory.
-        let debug = script.replace(" -C strip=debuginfo", " -C debuginfo=2");
-        assert_eq!(step(&debug), "-Clink-arg=/PDBALTPATH:%_PDB% -Clink-arg=/Brepro");
-        assert_eq!(step(&(debug + " -Clink-arg=/PDBALTPATH:mine.pdb")), "-Clink-arg=/Brepro");
-        // A library, an executable that ships, another linker.
-        assert_eq!(step(&lib), "");
-        assert_eq!(step(&script.replace("build_script_build", "app")), "");
-        for linker in ["-C linker=x86_64-w64-mingw32-gcc", "-C linker-flavor=gnu-lld", "-Clinker=C:/tools/my-linker.exe"] {
-            assert_eq!(step(&format!("{script} {linker}")), "", "{linker}");
-        }
-        assert_eq!(step(&format!("{script} --target x86_64-pc-windows-gnu")), "");
-    }
-
-    #[test]
-    fn msvc_linker_is_the_last_one_named() {
-        let f = Fixture::new("msvc-linker-name");
-        let linker = |options: &str| msvc_linker(parse_invocation(&format!("{} {options}", f.cmdline())).unwrap().hashed.iter().copied());
-        for known in [
-            "", "-C linker=rust-lld.exe", "-Clinker=C:/VS/bin/link.exe", "-Clinker=C:/VS17.2/link.bat", r"-Clinker=C:\VS\bin\LINK.EXE", "-C linker=lld-link",
-            "-C linker-flavor=msvc", "-Clinker=radlink.exe -Clinker=link.exe", "-Clinker=lld-link -Clinker_flavor=lld-link",
-        ] {
-            assert_eq!(linker(known), MsvcLinker::Known, "{known}");
-        }
-        for custom in [
-            "-Clinker=radlink.exe", r"-Clinker=C:\tools\radlink.exe", "-C linker=C:/tools/my-linker.bat", "-Clinker=radlink",
-            "-Clinker=link.exe -Clinker=radlink.exe", "-Clinker=radlink.exe -Clinker-flavor=msvc",
-        ] {
-            assert_eq!(linker(custom), MsvcLinker::Custom, "{custom}");
-        }
-        for foreign in ["-Clinker-flavor=gnu-lld", "-Clinker=radlink.exe -Clinker-flavor=gnu-cc"] {
-            assert_eq!(linker(foreign), MsvcLinker::Foreign, "{foreign}");
-        }
-    }
-
-    #[test]
-    fn msvc_host_tool_link_args_follow_the_debug_info() {
-        let f = Fixture::new("msvc-host-tool-args");
-        let lib = f.cmdline();
-        for tool in [
-            lib.replace("--crate-type lib", "--crate-type proc-macro"),
-            lib.replace("--crate-type lib", "--crate-type bin").replace("--crate-name foo", "--crate-name build_script_build"),
-        ] {
-            let args = |options: &str| msvc_host_tool_link_args(&parse_invocation(&format!("{tool} -Clinker=link.exe {options}")).unwrap());
-            for strip in ["-C strip=debuginfo", "-Cstrip=symbols", "-C debuginfo=1 -C strip=none -C strip=debuginfo"] {
-                assert_eq!(args(strip), ["-Clink-arg=/DEBUG:NONE", "-Clink-arg=/Brepro"], "{strip}");
-            }
-            // Debug info is kept: so is the PDB, named without its directory,
-            // unless the user said how to name it.
-            for kept in ["", "-C debuginfo=line-tables-only", "-C strip=debuginfo -C strip=none", "-C link-arg=/PDB:mine.pdb"] {
-                assert_eq!(args(kept), ["-Clink-arg=/PDBALTPATH:%_PDB%", "-Clink-arg=/Brepro"], "{kept}");
-            }
-            for named in [
-                "-Clink-arg=/PDBALTPATH:mine.pdb", "-C link-arg=-pdbaltpath:mine.pdb", "-Clink-args=/PdbAltPath:%_PDB%",
-                "-Zpre-link-arg=/PDBALTPATH:mine.pdb",
-            ] {
-                assert_eq!(args(named), ["-Clink-arg=/Brepro"], "{named}");
-            }
-        }
-    }
-
-    #[test]
-    fn windows_msvc_host_tools_replace_a_custom_linker() {
-        let f = Fixture::new("windows-msvc-host-linker");
-        let sysroot = f.dir.join("sysroot");
-        let ctx = Ctx { host: WINDOWS_MSVC.into(), sysroot: Some(sysroot.clone()), ..f.ctx.clone() };
-        let keep = Ctx { keep_host_linker: true, ..ctx.clone() };
-        let lib = f.cmdline() + " -Clinker=radlink.exe";
-        let bin = lib.replace("--crate-type lib", "--crate-type bin");
-        let script = bin.replace("--crate-name foo", "--crate-name build_script_build");
-        let proc_macro = lib.replace("--crate-type lib", "--crate-type proc-macro");
-        let select = |ctx: &Ctx, cmdline: &str| select_msvc_host_tool_linker(ctx, &parse_invocation(cmdline).unwrap(), None, false);
-        let flags = |cmdline: &str| select(&ctx, cmdline).map(|sel| sel.flags.join(" ")).unwrap_or_default();
-
-        // Without the bundled `rust-lld`, the configured linker stays.
-        let stripped = format!("{proc_macro} -C strip=debuginfo");
-        assert_eq!(select(&ctx, &stripped), None);
-        let bin_dir = sysroot.join("lib").join("rustlib").join(WINDOWS_MSVC).join("bin");
-        fs::create_dir_all(&bin_dir).unwrap();
-        fs::write(bin_dir.join("rust-lld.exe"), b"fake rust-lld").unwrap();
-
-        for tool in [&script, &proc_macro] {
-            assert_eq!(flags(&format!("{tool} -C strip=debuginfo")), "-Clinker=rust-lld -Clink-arg=/DEBUG:NONE -Clink-arg=/Brepro");
-            assert_eq!(flags(&format!("{tool} -C debuginfo=1")), "-Clinker=rust-lld -Clink-arg=/PDBALTPATH:%_PDB% -Clink-arg=/Brepro");
-            assert_eq!(flags(&format!("{tool} -C debuginfo=1 -Clink-arg=/PDBALTPATH:a.pdb")), "-Clinker=rust-lld -Clink-arg=/Brepro");
-            // rustc would run `rust-lld` as `link.exe` with the user's flavor.
-            assert_eq!(
-                flags(&format!("{tool} -C linker-flavor=msvc -C strip=debuginfo")),
-                "-Clinker=rust-lld -Clinker-flavor=lld-link -Clink-arg=/DEBUG:NONE -Clink-arg=/Brepro"
-            );
-            // `FORGE_LINKER=lld` leaves a configured linker alone; its build tools still change.
-            let lld = Ctx { linker: ForgeLinker::Lld, ..ctx.clone() };
-            assert_eq!(select_host_linker(&lld, &parse_invocation(tool).unwrap(), None), select(&ctx, tool));
-            // Kept on request, or when there is no store to share with.
-            let system = Ctx { linker: ForgeLinker::System { disable_rustc_lld: false }, ..ctx.clone() };
-            let no_lld = Ctx { no_lld: NoLld::SkipForge, ..ctx.clone() };
-            let no_store = Ctx { no_store: true, ..ctx.clone() };
-            for kept in [&keep, &system, &no_lld, &no_store] {
-                assert_eq!(select(kept, tool), None);
-                assert_eq!(select_host_linker(kept, &parse_invocation(tool).unwrap(), None), None);
-            }
-            // Kept for a linker that takes the flags already, for another
-            // flavor, without lld, and on or for another system.
-            for other in [
-                "-Clinker=link.exe", "-Clinker=C:/VS/lld-link.exe", "-Clinker=rust-lld", "-Clinker-flavor=gnu-lld",
-                "-Clinker-features=-lld", "--target=x86_64-unknown-linux-gnu", "--target=x86_64-pc-windows-gnu",
-            ] {
-                assert_eq!(flags(&format!("{tool} {other}")), "", "{other}");
-            }
-            let linux = Ctx { host: "x86_64-unknown-linux-gnu".into(), ..ctx.clone() };
-            assert_eq!(select(&linux, tool), None);
-        }
-        assert_eq!(flags(&script.replace(" -Clinker=radlink.exe", "")), "", "default linker");
-
-        // A retry runs the user's own link: none of Forge's flags is left.
-        let sel = select(&ctx, &stripped).unwrap();
-        let fallback = sel.fallback.unwrap();
-        assert_eq!(fallback.primary_flags, sel.flags);
-        assert!(fallback.fallback_flags.is_empty());
-        assert_eq!((sel.tag.as_str(), fallback.fallback_tag), ("forge:windows-host-linker=rust-lld", None));
-
-        // What the build ships or tests keeps the configured linker: an
-        // executable (even one named like a build script), a test harness, a
-        // dynamic library. A library does not link.
-        for shipped in [
-            bin.clone(), lib.clone(), format!("{script} --test"), format!("{proc_macro} --test"),
-            lib.replace("--crate-type lib", "--crate-type cdylib"), lib.replace("--crate-type lib", "--crate-type dylib"),
-        ] {
-            assert_eq!(flags(&shipped), "", "{shipped}");
-        }
-        assert_eq!(select_msvc_host_tool_linker(&ctx, &parse_invocation(&script).unwrap(), None, true), None);
-
-        // The choice is in the key of the units it is made for, and of no other.
-        let key = |ctx: &Ctx, cmdline: &str| {
-            let inv = parse_invocation(cmdline).unwrap();
-            let tag: Vec<String> = select_host_linker(ctx, &inv, None).map(|sel| sel.tag).into_iter().collect();
-            level1_key(ctx, &inv, "/p", &f.paths, &f.env, &tag, true).0
-        };
-        let system = Ctx { linker: ForgeLinker::System { disable_rustc_lld: false }, ..ctx.clone() };
-        for tool in [&script, &proc_macro] {
-            assert_ne!(key(&ctx, tool), key(&keep, tool));
-            // Two ways to ask for the same link.
-            assert_eq!(key(&system, tool), key(&keep, tool));
-        }
-        for other in [&bin, &lib] {
-            assert_eq!(key(&ctx, other), key(&keep, other));
-            assert_eq!(key(&ctx, other), key(&system, other));
-        }
-    }
-
-    #[test]
-    fn host_linker_setting_stays_out_of_the_keys() {
-        for (raw, keep) in [("keep", Some(true)), (" KEEP ", Some(true)), ("auto", Some(false)), ("", Some(false)), ("1", None), ("link.exe", None)] {
-            assert_eq!(parse_keep_host_linker(raw), keep, "{raw}");
-        }
-        assert!(FRONT_END_ONLY_ENV.contains(&HOST_LINKER_ENV));
-        for name in [HOST_LINKER_ENV, INTERNAL_HOST_LINKER_ENV] {
-            assert!(!tracks_env(name) && !keys_env(name), "{name}");
-        }
-    }
-
-    /// A real proc-macro, linked by rustc in two target directories.
-    #[test]
-    #[cfg(windows)]
-    fn msvc_proc_macro_links_do_not_depend_on_the_target_directory() {
-        if !HOST_TARGET.ends_with("-windows-msvc") {
-            return;
-        }
-        let dir = store::test_dir("msvc-real-host-link");
-        let src = dir.join("lib.rs");
-        fs::write(
-            &src,
-            "extern crate proc_macro;\nuse proc_macro::TokenStream;\n#[proc_macro]\npub fn same(input: TokenStream) -> TokenStream {\n    \
-             input.to_string().parse().unwrap()\n}\n",
-        )
-        .unwrap();
-        let rustc = test_rustc();
-        let sysroot = std::process::Command::new(&rustc).args(["--print", "sysroot"]).output().unwrap().stdout;
-        let ctx = Ctx {
-            host: HOST_TARGET.into(),
-            sysroot: Some(PathBuf::from(String::from_utf8(sysroot).unwrap().trim())),
-            ..Fixture::new("msvc-real-host-link-ctx").ctx.clone()
-        };
-        // The image, and what Forge added to the link.
-        let link = |target: &str, options: &[&str]| {
-            let out = dir.join(target);
-            fs::create_dir_all(&out).unwrap();
-            let mut args = vec!["--crate-name", "same", src.to_str().unwrap(), "--crate-type", "proc-macro", "--emit=dep-info,link"];
-            args.extend(["--out-dir", out.to_str().unwrap(), "-C", "extra-filename=-abc"]);
-            args.extend(options);
-            let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
-            let inv = Invocation::parse(args.iter().map(String::as_str)).unwrap();
-            let mut extra: Vec<String> = select_host_linker(&ctx, &inv, None).map(|sel| sel.flags).unwrap_or_default();
-            assert_eq!(link_step(&ctx, &inv, &args, &mut extra), None);
-            extra.push(msvc_object_dir_remap(&inv, true).unwrap());
-            let run = std::process::Command::new(&rustc).args(&args).args(&extra).output().unwrap();
-            assert!(run.status.success(), "{extra:?}: {}", String::from_utf8_lossy(&run.stderr));
-            // Neither the image nor its import library names the directory.
-            // `link.exe` also writes an export file, which does.
-            let lld = args.iter().chain(&extra).any(|arg| arg == "-Clinker=rust-lld");
-            let needle = out.to_str().unwrap();
-            for entry in fs::read_dir(&out).unwrap().flatten() {
-                let path = entry.path();
-                if !path.extension().is_some_and(|ext| ext == "d" || ext == "pdb" || (ext == "exp" && !lld)) {
-                    let data = fs::read(&path).unwrap();
-                    assert!(!contains(&data, needle.as_bytes()) && !contains(&data, &win_utf16le(needle)), "{}", path.display());
-                }
-            }
-            (fs::read(out.join("same-abc.dll")).unwrap(), extra.join(" "))
-        };
-        // No such linker is installed: these only link because it is replaced.
-        for linker in ["-Clinker=forge-no-such-linker.exe", "-Clinker=rust-lld", "-Cmetadata=default-linker"] {
-            let (a, flags) = link("a", &[linker, "-Cstrip=debuginfo"]);
-            let (b, _) = link("b", &[linker, "-Cstrip=debuginfo"]);
-            assert!(a == b, "{linker}: the target directory changes the image");
-            assert!(!crate::macro_scan::dylib_is_impure(&a), "{linker}");
-            assert_eq!(flags.contains("-Clinker=rust-lld"), linker.contains("no-such"), "{linker}: {flags}");
-            // With debug info, only the image is checked (in `link`).
-            let (image, _) = link("debug", &[linker, "-Cdebuginfo=1"]);
-            assert!(!crate::macro_scan::dylib_is_impure(&image), "{linker}");
-        }
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn msvc_objects_are_named_from_a_fixed_directory() {
-        let f = Fixture::new("msvc-objname");
-        let remap = |cmdline: &str, remap: bool| msvc_object_dir_remap(&parse_invocation(cmdline).unwrap(), remap);
-        let msvc = f.cmdline() + " --target x86_64-pc-windows-msvc";
-        let out_dir = format!("{}/release/deps", f.paths.target_dir);
-        assert_eq!(remap(&msvc, true), Some(format!("--remap-path-prefix={out_dir}=/forge-objects")));
-        // Output directories with spaces still remap CodeView S_OBJNAME.
-        let spaced = f.dir.join("with space").join("release").join("deps");
-        let spaced_str = spaced.to_str().unwrap();
-        let spaced_inv = Invocation::parse([
-            "--crate-name", "foo", "src/lib.rs", "--crate-type", "lib", "--emit=dep-info,link",
-            "--out-dir", spaced_str, "--target", "x86_64-pc-windows-msvc",
-        ]).unwrap();
-        assert_eq!(
-            msvc_object_dir_remap(&spaced_inv, true),
-            Some(format!("--remap-path-prefix={spaced_str}=/forge-objects"))
-        );
-        // Real paths asked for, or another target.
-        assert_eq!(remap(&msvc, false), None);
-        assert_eq!(remap(&(f.cmdline() + " --target x86_64-unknown-linux-gnu"), true), None);
-        assert_eq!(remap(&(f.cmdline() + " --target x86_64-pc-windows-gnu"), true), None);
-    }
-
-    #[test]
->>>>>>> upstream/main
     #[cfg(target_os = "macos")]
     fn link_steps_use_what_the_front_end_found() {
         let mut f = Fixture::new("linkstep");
@@ -20702,55 +17134,10 @@ mod tests {
         let compiler = [String::from("rustc")];
         let extra = ["-Zcodegen-backend=/plugin.dylib".to_string()];
         let ran = |args: &[String]| -> Vec<String> {
-<<<<<<< HEAD
             command(&compiler, args, &extra, None).get_args().map(|a| a.to_string_lossy().into_owned()).collect()
-||||||| 81cc71ec
-            command(&compiler, args, &extra, None, false).get_args().map(|a| a.to_string_lossy().into_owned()).collect()
-=======
-            command(&compiler, args, &extra, None, false).0.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
->>>>>>> upstream/main
         };
         assert_eq!(ran(&args("a.rs")), ["a.rs", "-Zcodegen-backend=/plugin.dylib"]);
         assert_eq!(ran(&args("a.rs -- b.rs")), ["a.rs", "-Zcodegen-backend=/plugin.dylib", "--", "b.rs"]);
-    }
-
-    #[test]
-    fn arguments_too_long_for_a_windows_command_line_go_in_an_argfile() {
-        let compiler = ["C:\\toolchains\\bin\\rustc.exe"];
-        let args: Vec<String> = (0..2000).map(|k| format!("--extern=dep{k}=C:\\target\\release\\deps\\libdep{k}.rlib")).collect();
-        let all: Vec<&str> = args.iter().map(String::as_str).collect();
-        assert!(long_args_file(&compiler, &all[..10], WINDOWS_COMMAND_LINE).is_none(), "a short command line stays as it is");
-        let (dir, at) = long_args_file(&compiler, &all, WINDOWS_COMMAND_LINE).unwrap();
-        let path = at.strip_prefix('@').unwrap();
-        assert!(Path::new(path).starts_with(dir.path()));
-        let text = fs::read_to_string(path).unwrap();
-        assert_eq!(text.lines().collect::<Vec<_>>(), all, "one argument a line, in order");
-        let two_lines = ["a\nb"; 2000];
-        assert!(long_args_file(&compiler, &two_lines, WINDOWS_COMMAND_LINE).is_none(), "an argument of two lines cannot go in the file");
-    }
-
-    #[test]
-    fn long_args_file_skips_nested_at_argfiles_and_counts_compiler_and_quoting() {
-        let compiler = ["C:\\toolchains\\bin\\rustc.exe"];
-        let args: Vec<String> = (0..2000).map(|k| format!("--extern=dep{k}=C:\\target\\release\\deps\\libdep{k}.rlib")).collect();
-        let mut with_at: Vec<&str> = args.iter().map(String::as_str).collect();
-        assert!(windows_command_line_utf16_len(&compiler, &with_at) > WINDOWS_COMMAND_LINE);
-        assert!(long_args_file(&compiler, &with_at, WINDOWS_COMMAND_LINE).is_some());
-        with_at.push("@C:\\extra\\rustc.rsp");
-        assert!(
-            long_args_file(&compiler, &with_at, WINDOWS_COMMAND_LINE).is_none(),
-            "rustc does not expand @file inside an argfile"
-        );
-        // Verify exact Windows quoting length (quotes, escaped quotes, trailing backslashes)
-        // and inclusion of the compiler path in the limit check.
-        assert_eq!(windows_quoted_utf16_len("plain", false), 5);
-        assert_eq!(windows_quoted_utf16_len("plain", true), 7);
-        assert_eq!(windows_quoted_utf16_len("a\\\"b", false), 8); // "a\\\"b"
-        assert_eq!(windows_quoted_utf16_len("dir with space\\", false), 18); // "dir with space\\"
-        let short_args = ["--cfg=foo"];
-        let exact = windows_command_line_utf16_len(&compiler, &short_args);
-        assert!(long_args_file(&compiler, &short_args, exact).is_none());
-        assert!(long_args_file(&compiler, &short_args, exact - 1).is_some());
     }
 
     #[test]
@@ -21164,7 +17551,7 @@ mod tests {
             let lld_ctx = Ctx { linker: ForgeLinker::Default, ..wild_ctx.clone() };
             let key_for = |ctx: &Ctx, inv: &Invocation| {
                 let mut hashed = Vec::new();
-                if let Some(sel) = select_host_linker(ctx, inv, None) {
+                if let Some(sel) = select_linux_gnu_linker(ctx, inv, None) {
                     hashed.push(sel.tag);
                 }
                 level1_key(ctx, inv, "/p", &f.paths, &f.env, &hashed, true).0
@@ -21191,72 +17578,6 @@ mod tests {
         let sel = select_linux_gnu_linker(&degraded_ctx, &inv_bin, None).unwrap();
         assert_eq!(sel.tag, "forge:linux-rust-lld");
         assert!(sel.fallback.is_none());
-    }
-
-    #[test]
-    fn windows_msvc_opt_in_lld_flags_and_keys() {
-        let f = Fixture::new("windows-msvc-lld");
-        let sysroot = f.dir.join("sysroot");
-        let host = WINDOWS_MSVC;
-        let bin_dir = sysroot.join("lib").join("rustlib").join(host).join("bin");
-        let lib = f.cmdline();
-        let bin = lib.replace("--crate-type lib", "--crate-type bin");
-        let proc_macro = lib.replace("--crate-type lib", "--crate-type proc-macro");
-
-        let default_ctx = Ctx { host: host.into(), sysroot: Some(sysroot.clone()), linker: ForgeLinker::Default, ..f.ctx.clone() };
-        let lld_ctx = Ctx { linker: ForgeLinker::Lld, ..default_ctx.clone() };
-        let sys_ctx = Ctx { linker: ForgeLinker::System { disable_rustc_lld: false }, ..default_ctx.clone() };
-
-        let inv_bin = parse_invocation(&bin).unwrap();
-        let inv_lib = parse_invocation(&lib).unwrap();
-        let inv_pm = parse_invocation(&proc_macro).unwrap();
-
-        // Without `rust-lld` in sysroot -> untouched.
-        let mut extra = Vec::new();
-        assert_eq!(default_windows_msvc_linker(&lld_ctx, &inv_bin, None, &mut extra), None);
-        assert!(extra.is_empty());
-
-        fs::create_dir_all(&bin_dir).unwrap();
-        fs::write(bin_dir.join("rust-lld.exe"), b"fake rust-lld").unwrap();
-
-        // Default and `system` stay on `link.exe` (untouched).
-        assert_eq!(default_windows_msvc_linker(&default_ctx, &inv_bin, None, &mut extra), None);
-        assert_eq!(default_windows_msvc_linker(&sys_ctx, &inv_bin, None, &mut extra), None);
-        assert!(extra.is_empty());
-
-        // Opt-in `FORGE_LINKER=lld` injects `-Clinker=rust-lld`, tags `forge:windows-lld-link`,
-        // and sets up fallback to `link.exe`.
-        let sel = select_windows_msvc_linker(&lld_ctx, &inv_bin, None).unwrap();
-        assert_eq!(sel.flags, vec!["-Clinker=rust-lld".to_string()]);
-        assert_eq!(sel.tag, "forge:windows-lld-link");
-        let fb = sel.fallback.as_ref().expect("windows lld must have fallback");
-        assert_eq!(fb.primary_name, "lld-link");
-        assert_eq!(fb.fallback_name, "link.exe");
-        assert!(fb.fallback_flags.is_empty());
-        assert_eq!(fb.fallback_tag, None);
-
-        // Proc-macros also get `-Clinker=rust-lld`; rlibs and explicit linkers stay untouched.
-        assert_eq!(default_windows_msvc_linker(&lld_ctx, &inv_pm, None, &mut extra), Some("forge:windows-lld-link"));
-        assert_eq!(extra, vec!["-Clinker=rust-lld".to_string()]);
-        extra.clear();
-        assert_eq!(default_windows_msvc_linker(&lld_ctx, &inv_lib, None, &mut extra), None);
-        for explicit in ["-Clinker=link.exe", "-Clinker-flavor=msvc", "-Clinker-features=-lld"] {
-            let exp_cmd = format!("{bin} {explicit}");
-            let inv_exp = parse_invocation(&exp_cmd).unwrap();
-            assert_eq!(default_windows_msvc_linker(&lld_ctx, &inv_exp, None, &mut extra), None, "{explicit}");
-        }
-        assert!(extra.is_empty());
-
-        // Store key differentiates Windows `lld` vs `link.exe` on link units, not rlibs.
-        let key_for = |ctx: &Ctx, inv: &Invocation| {
-            let mut hashed = Vec::new();
-            if let Some(sel) = select_host_linker(ctx, inv, None) {
-                hashed.push(sel.tag);
-            }
-            level1_key(ctx, inv, "/p", &f.paths, &f.env, &hashed, true).0
-        };
-        assert_ne!(key_for(&lld_ctx, &inv_bin), key_for(&default_ctx, &inv_bin));
-        assert_eq!(key_for(&lld_ctx, &inv_lib), key_for(&default_ctx, &inv_lib));
     }
 
     #[test]
@@ -21294,9 +17615,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn linker_fallback_retry_handles_wild_and_windows_lld_failures_and_caches_marker() {
+    fn linker_fallback_retry_handles_failures_and_caches_marker() {
         use std::os::unix::fs::PermissionsExt;
 
         let f = Fixture::new("linker-fallback-retry");
@@ -21305,7 +17625,7 @@ mod tests {
         let script_path = f.dir.join("fake-rustc.sh");
 
         // Mock rustc: logs its arguments, fails with a link error when given
-        // `-Clink-arg=-B/shim-wild` or `-Clinker=rust-lld`, and succeeds otherwise.
+        // `-Clink-arg=-B/shim-wild` or `-Clink-arg=-B/shim-mold`, and succeeds otherwise.
         let script = format!(
             "#!/bin/sh\n\
              echo \"$*\" >> \"{}\"\n\
@@ -21314,8 +17634,8 @@ mod tests {
                  echo 'error: linking with `cc` failed: exit status: 1' >&2\n\
                  exit 1\n\
                fi\n\
-               if [ \"$a\" = \"-Clinker=rust-lld\" ]; then\n\
-                 echo 'error: linking with `rust-lld` failed: exit code: 1' >&2\n\
+               if [ \"$a\" = \"-Clink-arg=-B/shim-mold\" ]; then\n\
+                 echo 'error: linking with `cc` failed: exit status: 1' >&2\n\
                  exit 1\n\
                fi\n\
                if [ \"$a\" = \"--fail-compile\" ]; then\n\
@@ -21422,35 +17742,35 @@ mod tests {
         .is_none());
         assert_eq!(unmatched_hashed, vec![wild_fb.spec.primary_tag.clone()]);
 
-        // 2. Windows MSVC `lld-link` fails -> retries once with `link.exe` (empty flags) -> succeeds & writes marker.
+        // 2. `mold` fails -> retries once with the system linker (empty flags) -> succeeds & writes marker.
         let _ = fs::remove_file(&log_file);
-        let win_marker = linker_fallback_marker_path(&cache_dir, &f.ctx, &inv, "forge:windows-lld-link");
-        let win_fb = LinkerFallback {
+        let mold_marker = linker_fallback_marker_path(&cache_dir, &f.ctx, &inv, "forge:linux-mold");
+        let mold_fb = LinkerFallback {
             spec: LinkerFallbackSpec {
-                primary_name: "lld-link",
-                fallback_name: "link.exe",
-                primary_flags: vec!["-Clinker=rust-lld".into()],
+                primary_name: "mold",
+                fallback_name: "system linker",
+                primary_flags: vec!["-Clink-arg=-B/shim-mold".into()],
                 fallback_flags: Vec::new(),
-                primary_tag: "forge:windows-lld-link".into(),
+                primary_tag: "forge:linux-mold".into(),
                 fallback_tag: None,
             },
-            marker_path: win_marker.clone(),
+            marker_path: mold_marker.clone(),
         };
         let (res, _) = unit.compile_with_outcome(
             &compiler,
             &[],
-            &win_fb.spec.primary_flags,
+            &mold_fb.spec.primary_flags,
             Some("test"),
             &HashMap::new(),
-            Some(&win_fb),
+            Some(&mold_fb),
             None,
         );
         assert_eq!(res.code, 0);
-        assert!(has_fresh_linker_fallback_marker(&win_marker));
+        assert!(has_fresh_linker_fallback_marker(&mold_marker));
         let lines: Vec<String> = fs::read_to_string(&log_file).unwrap().lines().map(String::from).collect();
         assert_eq!(lines.len(), 2);
-        assert!(lines[0].contains("-Clinker=rust-lld"));
-        assert!(!lines[1].contains("-Clinker=rust-lld"));
+        assert!(lines[0].contains("-Clink-arg=-B/shim-mold"));
+        assert!(!lines[1].contains("-Clink-arg=-B/shim-mold"));
 
         // 3. Non-linker compile error -> no retry, no marker.
         let _ = fs::remove_file(&log_file);
@@ -21478,8 +17798,8 @@ mod tests {
             "forge: wild link failed; retry with rust-lld also failed"
         );
         assert_eq!(
-            linker_fallback_failed_note(&win_fb.spec),
-            "forge: lld-link failed; retry with link.exe also failed"
+            linker_fallback_failed_note(&mold_fb.spec),
+            "forge: mold link failed; retry with system linker also failed"
         );
         let persist_fb = LinkerFallback { marker_path: persist_marker.clone(), ..wild_fb };
         let (res, outcome) = unit.compile_with_outcome(
@@ -21497,84 +17817,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&log_file).unwrap().lines().count(), 2);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn failed_host_tool_link_is_retried_with_the_configured_linker() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let f = Fixture::new("host-linker-retry");
-        let cache_dir = f.dir.join("cache");
-        let log_file = f.dir.join("invocations.log");
-        let rustc = f.dir.join("fake-rustc.sh");
-        // Mock rustc: the last `-Clinker` counts, and `rust-lld` fails.
-        let script = format!(
-            "#!/bin/sh\necho \"$*\" >> '{}'\nlinker=\nfor a in \"$@\"; do case \"$a\" in -Clinker=*) linker=\"$a\";; esac; done\n\
-             if [ \"$linker\" = -Clinker=rust-lld ]; then echo 'error: linking with `rust-lld` failed: exit code: 1' >&2; exit 1; fi\n",
-            log_file.display()
-        );
-        fs::write(&rustc, script).unwrap();
-        fs::set_permissions(&rustc, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let sysroot = f.dir.join("sysroot");
-        let bin_dir = sysroot.join("lib").join("rustlib").join(WINDOWS_MSVC).join("bin");
-        fs::create_dir_all(&bin_dir).unwrap();
-        fs::write(bin_dir.join("rust-lld.exe"), b"fake rust-lld").unwrap();
-        let ctx = Ctx { host: WINDOWS_MSVC.into(), sysroot: Some(sysroot), ..f.ctx.clone() };
-        let cmdline = f.cmdline().replace("--crate-type lib", "--crate-type bin").replace("--crate-name foo", "--crate-name build_script_build")
-            + " -C strip=debuginfo -Clinker=radlink.exe";
-        let inv = parse_invocation(&cmdline).unwrap();
-        let sel = select_msvc_host_tool_linker(&ctx, &inv, None, false).unwrap();
-        let (tag, spec) = (sel.tag, sel.fallback.unwrap());
-        let marker = linker_fallback_marker_path(&cache_dir, &ctx, &inv, &tag);
-
-        let store = Store::new(&ctx.store_root);
-        let unit = Unit {
-            llvm_only_marker: None,
-            uses_forge: false,
-            inline_retry: false,
-            ctx: &ctx,
-            inv: &inv,
-            paths: &f.paths,
-            store: &store,
-            k1: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
-            complete: true,
-            build_script: None,
-            sdkroot: None,
-            clippy: false,
-            incr: IncrementalPlan::default(),
-            key_parts: None, report: None, guarded: false,
-        };
-        let compiler = [rustc.to_string_lossy().into_owned()];
-        let user_args = ["-Clinker=radlink.exe".to_string()];
-        let compile = |extra: &[String], fallback: Option<&LinkerFallback>| {
-            let _ = fs::remove_file(&log_file);
-            let (res, outcome) = unit.compile_with_outcome(&compiler, &user_args, extra, None, &HashMap::new(), fallback, None);
-            assert_eq!(res.code, 0);
-            (fs::read_to_string(&log_file).unwrap().lines().map(str::to_owned).collect::<Vec<_>>(), outcome)
-        };
-
-        // The replaced linker fails: one retry, exactly as the user asked,
-        // and nothing is stored under the key of the replaced linker.
-        let mut extra = sel.flags.clone();
-        let mut hashed = vec![tag.clone()];
-        let fallback = apply_linker_fallback_if_cached(spec.clone(), marker.clone(), &mut extra, Some(&mut hashed)).unwrap();
-        let (runs, outcome) = compile(&extra, Some(&fallback));
-        assert_eq!(runs, ["-Clinker=radlink.exe -Clinker=rust-lld -Clink-arg=/DEBUG:NONE -Clink-arg=/Brepro", "-Clinker=radlink.exe"]);
-        assert_eq!(outcome, store::InflightOutcome::Unshareable);
-        assert_eq!(linker_fallback_note(&spec), "forge: rust-lld link failed, retried with the configured linker");
-
-        // The next build goes straight to the configured linker, under its key.
-        assert!(has_fresh_linker_fallback_marker(&marker));
-        assert_eq!(apply_linker_fallback_if_cached(spec, marker.clone(), &mut extra, Some(&mut hashed)), None);
-        assert!(extra.is_empty() && hashed.is_empty());
-        assert_eq!(compile(&extra, None).0, ["-Clinker=radlink.exe"]);
-
-        // Another package's build script, of the same crate name, still tries.
-        let other = cmdline.replace("extra-filename=-abc", "extra-filename=-def");
-        assert_ne!(linker_fallback_marker_path(&cache_dir, &ctx, &parse_invocation(&other).unwrap(), &tag), marker);
-    }
-
-    #[cfg(unix)]
     #[test]
     fn dev_dylib_env_exclusion_and_fallback_retry_and_negative_cache() {
         use std::os::unix::fs::PermissionsExt;
@@ -21932,77 +18174,31 @@ mod tests {
         }
     }
 
-    /// Which units have portable sessions, on every host and target.
+    /// Which units have portable sessions.
     #[test]
     fn sessions_are_portable_unless_a_mapping_names_the_target_directory() {
-        const MSVC: &str = "x86_64-pc-windows-msvc";
-        const GNU: &str = "x86_64-pc-windows-gnu";
-        const LINUX: &str = "x86_64-unknown-linux-gnu";
-        let none = [None, None];
-        let map = || Some("--remap-path-prefix=/t/debug/deps=/mapped".to_owned());
-        for (windows_host, target) in [(false, LINUX), (false, MSVC), (false, GNU), (true, MSVC)] {
-            assert_eq!(local_session_reason(windows_host, target, true, &none), None, "{windows_host} {target}");
-            assert!(local_session_reason(windows_host, target, false, &none).unwrap().contains("incr_max_size"));
-            assert!(local_session_reason(windows_host, target, true, &[map(), None]).unwrap().contains("LLVM"));
-            assert!(local_session_reason(windows_host, target, true, &[None, map()]).unwrap().contains("OUT_DIR"));
-        }
-        assert!(local_session_reason(true, GNU, true, &none).unwrap().contains("MSVC"));
+        let mapping = "--remap-path-prefix=/t/debug/build/foo/out=/mapped";
+        assert_eq!(local_session_reason(true, None), None);
+        assert!(local_session_reason(false, None).unwrap().contains("incr_max_size"));
+        assert!(local_session_reason(true, Some(mapping)).unwrap().contains("OUT_DIR"));
     }
 
-    /// Every spelling of a Windows directory is found, on any host.
-    #[test]
-    fn session_leak_scanner_folds_windows_spellings() {
-        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
-        let scanner = SessionLeakScanner::new([r"D:\Temp\Forge-Target-1".to_owned(), r"\\?\C:\Users\Me\Game".to_owned()], true);
-        for hit in [
-            r"D:\Temp\Forge-Target-1",
-            r"d:\temp\forge-target-1\debug\deps",
-            r"D:/Temp/Forge-Target-1/debug",
-            r"d:/temp\forge-target-1",
-            r"\\?\D:\Temp\Forge-Target-1\debug",
-            r"{'path':'D:\\Temp\\Forge-Target-1\\debug'}",
-        ] {
-            let text = format!("\0prefix {hit} suffix");
-            assert_eq!(scanner.find(text.as_bytes()), Some(r"D:\Temp\Forge-Target-1"), "{hit}");
-            assert_eq!(scanner.find(&utf16(&text)), Some(r"D:\Temp\Forge-Target-1"), "UTF-16 {hit}");
-        }
-        for hit in [r"c:\users\me\game\src", "C:/Users/me/game", r"\\?\C:\Users\Me\Game\src"] {
-            assert_eq!(scanner.find(hit.as_bytes()), Some(r"\\?\C:\Users\Me\Game"), "{hit}");
-        }
-        for clean in [r".\crates\game\src\lib.rs", r"D:\Temp\forge-target", r"C:\Users\Me\.cargo\registry", "/rustc/abc/library/core"] {
-            assert_eq!(scanner.find(clean.as_bytes()), None, "{clean}");
-            assert_eq!(scanner.find(&utf16(clean)), None, "UTF-16 {clean}");
-        }
-        // The chunks of a file overlap by the longest spelling.
-        assert_eq!(scanner.max_len(), utf16(r"D:\\Temp\\Forge-Target-1").len());
-
-        // Network shares, and letters whose UTF-16 bytes look like ASCII ones.
-        let share = SessionLeakScanner::new([r"\\?\UNC\Server\Share\target\".to_owned(), "E:\\\u{4142}\u{2f2f}".to_owned()], true);
-        for hit in [r"\\server\share\target\debug", "//SERVER/share/target", r"\\?\unc\server\Share\target"] {
-            assert!(share.find(hit.as_bytes()).is_some() && share.find(&utf16(hit)).is_some(), "{hit}");
-        }
-        for hit in ["e:\\\u{4142}\u{2f2f}\\debug", "E:/\u{4142}\u{2f2f}"] {
-            assert!(share.find(hit.as_bytes()).is_some() && share.find(&utf16(hit)).is_some(), "{hit}");
-        }
-    }
-
-    /// Elsewhere a path has one spelling, and case and `\\` mean something.
+    /// A path has one spelling, and case and `\\` mean something.
     #[test]
     fn session_leak_scanner_takes_unix_paths_as_they_are() {
         let roots = ["/ext/Target", "/ext/Target/debug/incremental/.forge-fresh-1-0", "", "/ws"].map(str::to_owned);
-        let scanner = SessionLeakScanner::new(roots, false);
+        let scanner = SessionLeakScanner::new(roots);
         assert_eq!(scanner.find(b"\0/ext/Target/debug/incremental/.forge-fresh-1-0/x"), Some("/ext/Target"));
         assert_eq!(scanner.find(b"/ws/src/lib.rs"), Some("/ws"));
         assert_eq!(scanner.find(b"/ext/target /EXT/Target \\ext\\Target ./src/lib.rs"), None);
         // A directory below another is found with that one.
         assert_eq!(scanner.max_len(), "/ext/Target".len());
-        assert_eq!(SessionLeakScanner::new([String::new()], false).find(b"anything"), None);
+        assert_eq!(SessionLeakScanner::new([String::new()]).find(b"anything"), None);
     }
 
     /// A target directory behind a link is looked for under both names: rustc
     /// resolves some of the paths it is given.
     #[test]
-    #[cfg(unix)]
     fn session_leak_scanner_knows_the_real_target_directory() {
         let f = Fixture::new("leak-real-target");
         let real = f.dir.join("real-target");
@@ -22347,62 +18543,25 @@ mod tests {
 
     #[test]
     fn warm_portable_incremental_matches_cold_checkout_remap_gate() {
-        // `Invocation::parse` requires an absolute `--out-dir`.
         let out_dir = "/t/debug/deps";
-        let unix_args = [
-            "--crate-name", "foo", "--target", "x86_64-unknown-linux-gnu", "--out-dir", out_dir, "src/lib.rs",
-        ];
-        let unix_inv = Invocation::parse(unix_args).unwrap();
-<<<<<<< HEAD
-||||||| 81cc71ec
-        let msvc_args = [
-            "--crate-name", "foo", "--target", "x86_64-pc-windows-msvc", "--out-dir", out_dir, "src/lib.rs",
-        ];
-        let msvc_inv = Invocation::parse(msvc_args).unwrap();
-=======
-        let msvc = |flags: &[&'static str]| {
-            let mut args = vec!["--crate-name", "foo", "--target", "x86_64-pc-windows-msvc", "--out-dir", out_dir, "src/lib.rs"];
-            args.extend(flags);
-            Invocation::parse(args).unwrap()
-        };
-        let msvc_inv = msvc(&["-C", "debuginfo=2"]);
->>>>>>> upstream/main
         let safe_out = (out_dir.to_string(), "/forge-out-dir/foo".to_string());
 
         // Warm primary package with template-safe `OUT_DIR` (`build.rs`) is gated off just like cold.
-        assert!(checkout_remaps(&unix_inv, Some(&safe_out), true, true, false)[1].is_some());
+        assert!(checkout_remap(Some(&safe_out), true, true).is_some());
         // Non-workspace dependency with spaces in `OUT_DIR` still remaps `OUT_DIR`.
         let spaced_out = (format!("{out_dir} with space"), "/forge-out-dir/foo".to_string());
         assert_eq!(
-            checkout_remaps(&unix_inv, Some(&spaced_out), false, false, false)[1].as_deref(),
+            checkout_remap(Some(&spaced_out), false, false).as_deref(),
             Some(format!("--remap-path-prefix={out_dir} with space=/forge-out-dir/foo").as_str())
         );
         // Template-unsafe `OUT_DIR` is not remapped on cold builds, so it does not gate warm either.
         for bad in ["$bad", "#bad", "\"bad", ": bad"] {
             let unsafe_out = (format!("{out_dir}{bad}"), "/forge-out-dir/foo".to_string());
-            assert_eq!(checkout_remaps(&unix_inv, Some(&unsafe_out), true, true, false), [None, None]);
+            assert_eq!(checkout_remap(Some(&unsafe_out), true, true), None);
         }
-<<<<<<< HEAD
-||||||| 81cc71ec
-        // Warm primary package on MSVC is gated off just like cold.
-        assert!(blocks_portable_incremental_remap(false, true, &msvc_inv, None));
-=======
-        // LLVM names its MSVC objects by path, on warm edits as on cold builds.
-        // Forge does not, and needs no mapping.
-        assert!(checkout_remaps(&msvc_inv, None, true, true, false)[0].is_some());
-        assert_eq!(checkout_remaps(&msvc_inv, None, true, true, true), [None, None]);
-        for flags in [&["-g"][..], &["-Cdebuginfo=line-tables-only"], &["-C", "debuginfo=0", "-C", "debuginfo=1"]] {
-            assert!(checkout_remaps(&msvc(flags), None, true, true, false)[0].is_some(), "{flags:?}");
-        }
-        // Without debug info, LLVM does not name them either.
-        for flags in [&[][..], &["-C", "debuginfo=0"], &["-Cdebuginfo=none"]] {
-            assert_eq!(checkout_remaps(&msvc(flags), None, true, true, false), [None, None], "{flags:?}");
-        }
-        assert!(checkout_remaps(&msvc_inv, Some(&safe_out), true, true, true)[1].is_some());
->>>>>>> upstream/main
-        // Plain warm primary package without `OUT_DIR` on Unix stays eligible.
-        assert_eq!(checkout_remaps(&unix_inv, None, true, true, false), [None, None]);
-        assert_eq!(checkout_remaps(&msvc_inv, Some(&safe_out), false, true, false), [None, None]);
+        // Plain warm primary package without `OUT_DIR` stays eligible.
+        assert_eq!(checkout_remap(None, true, true), None);
+        assert_eq!(checkout_remap(Some(&safe_out), false, true), None);
     }
 
     #[test]
@@ -22467,7 +18626,7 @@ mod tests {
 
         let store = Store::open(&dir.join("store")).unwrap();
         let collect = |budget: u64, roots: &[&str]| {
-            let leaks = SessionLeakScanner::new(roots.iter().map(|r| r.to_string()), cfg!(windows));
+            let leaks = SessionLeakScanner::new(roots.iter().map(|r| r.to_string()));
             collect_incremental_session_for_store(
                 &store,
                 &"1".repeat(64),
@@ -22530,7 +18689,6 @@ mod tests {
 
     /// rustc 1.99 leaves the session it started from next to the new one, and
     /// the files both have are the same.
-    #[cfg(unix)]
     #[test]
     fn only_the_restored_session_is_dropped_before_the_new_one_is_located() {
         use std::os::unix::fs::MetadataExt;
@@ -22578,7 +18736,7 @@ mod tests {
         let source = f.dir.join("source");
         fs::create_dir_all(&source).unwrap();
         fs::write(source.join("dep-graph.bin"), vec![7; 8 << 20]).unwrap();
-        let leaks = SessionLeakScanner::new(std::iter::empty(), cfg!(windows));
+        let leaks = SessionLeakScanner::new(std::iter::empty());
         let (k1, k2) = ("1".repeat(64), "2".repeat(64));
         let staged = collect_incremental_session_for_store(
             &store,
@@ -22767,9 +18925,7 @@ mod tests {
         let target_dir = dir.join("target");
         let deps = target_dir.join("debug/deps");
         fs::create_dir_all(&deps).unwrap();
-        let dylib_ext = if cfg!(windows) {
-            "dll"
-        } else if cfg!(target_os = "macos") {
+        let dylib_ext = if cfg!(target_os = "macos") {
             "dylib"
         } else {
             "so"
@@ -22914,20 +19070,17 @@ mod tests {
         let both = parse(format!("armed {t}\nreuse library local app.x-cgu.0\nreuse library store dep.y-cgu.0\nclean {t}\n"));
         assert_eq!(both.guard, GuardVerdict::Clean);
         assert_eq!(both.reused, [("local".to_owned(), "app.x-cgu.0".to_owned()), ("store".to_owned(), "dep.y-cgu.0".to_owned())]);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            let session = format!("incremental {t} 1 2 demo-123 s-abc-123");
-            let valid = parse(format!("armed {t}\n{session}\nclean {t}\n"));
-            assert_eq!(valid.guard, GuardVerdict::Clean);
-            assert!(valid.incremental.is_some());
-            for text in [
-                format!("{session}\n"),
-                format!("armed {other}\n{session}\n"),
-                format!("armed {t}\n{session}\n{session}\n"),
-                format!("armed {t}\nincremental {other} 1 2 demo-123 s-abc-123\n"),
-            ] {
-                assert!(parse(text).incremental.is_none());
-            }
+        let session = format!("incremental {t} 1 2 demo-123 s-abc-123");
+        let valid = parse(format!("armed {t}\n{session}\nclean {t}\n"));
+        assert_eq!(valid.guard, GuardVerdict::Clean);
+        assert!(valid.incremental.is_some());
+        for text in [
+            format!("{session}\n"),
+            format!("armed {other}\n{session}\n"),
+            format!("armed {t}\n{session}\n{session}\n"),
+            format!("armed {t}\nincremental {other} 1 2 demo-123 s-abc-123\n"),
+        ] {
+            assert!(parse(text).incremental.is_none());
         }
         // A dylib query vetoes wherever it is, and a `clean` cannot undo it.
         for text in [format!("armed {t}\ndylib\t/d/libm.so\nclean {t}\n"), format!("armed {t}\nclean {t}\ndylib\t/d/libm.so\n"), "dylib\t/d/libm.so\n".to_owned()] {
@@ -22954,7 +19107,6 @@ mod tests {
     /// invocation's token or any dylib query keeps it out of the store.
     /// Reused backend code is logged apart from store hits either way.
     #[test]
-    #[cfg(unix)]
     fn guarded_units_are_stored_only_on_a_clean_report() {
         let c = Checkout::new("dylib-guard");
         let inv = parse_invocation(&c.cmd).unwrap();
@@ -23019,13 +19171,12 @@ mod tests {
     }
 
     /// The guard decides for plain libraries the plugin compiles; anything
-    /// that links, clippy, test harnesses, wasm and LLVM units keep
+    /// that links, clippy, test harnesses and LLVM units keep
     /// bypassing the store.
     #[test]
     fn dylib_guard_covers_plain_forge_libraries_only() {
         fn parse<'a>(extra: &[&'a str]) -> Invocation<'a> {
-            let out = if cfg!(windows) { "C:/t/deps" } else { "/t/deps" };
-            let mut cmd = vec!["--crate-name", "quiet", "--edition=2021", "--emit=dep-info,metadata,link", "--out-dir", out];
+            let mut cmd = vec!["--crate-name", "quiet", "--edition=2021", "--emit=dep-info,metadata,link", "--out-dir", "/t/deps"];
             cmd.extend_from_slice(extra);
             cmd.push("src/lib.rs");
             Invocation::parse(cmd).unwrap()
@@ -23040,7 +19191,6 @@ mod tests {
             &["--test"],
             &["--crate-type", "proc-macro"],
             &["--crate-type", "lib", "--crate-type", "cdylib"],
-            &["--crate-type", "lib", "--target", "wasm32-unknown-unknown"],
         ] {
             assert!(!dylib_guard_applies(&parse(extra), true, false), "{extra:?}");
         }
@@ -23118,9 +19268,7 @@ mod tests {
         fs::create_dir_all(&manifest).unwrap();
         fs::write(manifest.join("Cargo.toml"), "[package]\nname=\"pkg\"\n").unwrap();
 
-        let dylib_ext = if cfg!(windows) {
-            "dll"
-        } else if cfg!(target_os = "macos") {
+        let dylib_ext = if cfg!(target_os = "macos") {
             "dylib"
         } else {
             "so"
@@ -23186,7 +19334,6 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(any(unix, windows))]
     #[test]
     fn extern_id_v3_hits_and_invalidates_on_mtime_preserving_rewrite() {
         let dir = store::test_dir("extern-stamp-v3");
@@ -23218,7 +19365,7 @@ mod tests {
         assert_eq!(cached_impure_macro(&rlib), Some(true));
 
         // Same-length, mtime-preserving rewrite must invalidate the v3 stamp
-        // (Unix st_ctime / Windows ChangeTime) and fall back to hashing.
+        // (st_ctime) and fall back to hashing.
         let old_mtime = fs::metadata(&rlib).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(25));
         let mut f = fs::File::options().write(true).truncate(true).open(&rlib).unwrap();
@@ -23237,7 +19384,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(any(unix, windows))]
     #[test]
     fn extern_id_v4_warm_incr_record_falls_back_to_on_demand_hash() {
         let dir = store::test_dir("extern-v4-fallback");
@@ -23349,7 +19495,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn warm_incremental_fast_lane_retires_stale_records_and_writes_rmeta_in_before_line() {
         use std::os::unix::fs::PermissionsExt;

@@ -1271,7 +1271,6 @@ fn build_dev_dylib(
     compiler: &[String],
     sdkroot: Option<&str>,
     uses_forge: bool,
-    bootstrap: bool,
     linker_flags: &[String],
     members: &[ThirdPartyMember],
     native_dirs: &[(String, String)],
@@ -1375,9 +1374,6 @@ fn build_dev_dylib(
     }
     cmd.arg(&src_path);
 
-    if bootstrap {
-        cmd.env("RUSTC_BOOTSTRAP", "1");
-    }
     if let Some(sdk) = sdkroot {
         cmd.env("SDKROOT", sdk);
     }
@@ -1386,7 +1382,6 @@ fn build_dev_dylib(
     for name in FRONT_END_ONLY_ENV {
         cmd.env_remove(name);
     }
-    crate::s3::strip_child_env(&mut cmd);
 
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let output = cmd.output().map_err(|e| BuildError::Local(format!("failed to spawn rustc: {e}")))?;
@@ -1434,7 +1429,6 @@ pub(crate) fn prepare_link(
     extra: &[String],
     sdkroot: Option<&str>,
     uses_forge: bool,
-    bootstrap: bool,
     clippy: bool,
     cache_dir: &Path,
 ) -> PrepareOutcome {
@@ -1442,7 +1436,7 @@ pub(crate) fn prepare_link(
         return PrepareOutcome::Inactive;
     }
     let has_cargo_bin_name = std::env::var_os("CARGO_BIN_NAME").is_some();
-    let can_use_unstable = ctx.can_use_dev_dylib_unstable(uses_forge);
+    let can_use_unstable = ctx.can_use_dev_dylib_unstable();
     let sysroot = rustc_sysroot(ctx, inv, compiler.last().map(String::as_str));
     let forge_lto = std::env::var("FORGE_LTO").ok();
     let preflight = match check_preflight(&PreflightInput {
@@ -1546,7 +1540,6 @@ pub(crate) fn prepare_link(
                     compiler,
                     sdkroot,
                     uses_forge,
-                    bootstrap,
                     &linker_flags,
                     &members,
                     &native_dirs,
@@ -1609,7 +1602,7 @@ mod tests {
     }
 
     /// `<temp>/proj/target/debug/<sub>`: `Invocation::parse` needs an
-    /// absolute `--out-dir`, and `/tmp/...` is not one on Windows.
+    /// absolute `--out-dir`.
     fn proj_out_dir(sub: &str) -> String {
         std::env::temp_dir()
             .join("proj")
@@ -1734,8 +1727,8 @@ mod tests {
         assert!(check("macos", "aarch64-apple-darwin", &[], true).is_ok());
         assert!(check("macos", "aarch64-apple-darwin", &["-C", "opt-level=1"], true).is_ok());
 
-        // Windows & Linux musl & cross targets are rejected.
-        assert_eq!(check("windows", "x86_64-pc-windows-msvc", &[], true), Err("unsupported host OS"));
+        // Other hosts, Linux musl and cross targets are rejected.
+        assert_eq!(check("freebsd", "x86_64-unknown-freebsd", &[], true), Err("unsupported host OS"));
         assert_eq!(check("linux", "x86_64-unknown-linux-musl", &[], true), Err("only Linux GNU supported"));
         assert_eq!(
             check("macos", "aarch64-apple-darwin", &["--target", "x86_64-unknown-linux-gnu"], true),

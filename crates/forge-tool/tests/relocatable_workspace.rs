@@ -108,8 +108,6 @@ impl Sandbox {
         match backend {
             Some(plugin) => {
                 cmd.env("FORGE_BACKEND", plugin);
-                #[cfg(windows)]
-                cmd.env("FORGE_EXPERIMENTAL_WINDOWS", "1");
             }
             None => drop(cmd.arg("--llvm")),
         }
@@ -118,7 +116,6 @@ impl Sandbox {
         cmd.envs(env.iter().copied()).output().unwrap()
     }
 
-    #[cfg(unix)]
     fn forge_cmd(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_forge"));
         for (name, _) in std::env::vars_os() {
@@ -171,28 +168,13 @@ fn names(misses: &[(String, String)]) -> BTreeSet<String> {
 }
 
 fn plain_canonical(path: &Path) -> PathBuf {
-    let canon = path.canonicalize().unwrap();
-    #[cfg(windows)]
-    if let Some(rest) = canon.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
-        && !rest.starts_with(r"UNC\")
-    {
-        return PathBuf::from(rest);
-    }
-    canon
+    path.canonicalize().unwrap()
 }
 
-/// Spelling Cargo receives from `current_dir(path)`: Unix `chdir` resolves
-/// symlinks (such as macOS `/var` -> `/private/var`), whereas Windows keeps
-/// junctions and 8.3 short `%TEMP%` names (such as `RUNNER~1`) unexpanded.
+/// Spelling Cargo receives from `current_dir(path)`: `chdir` resolves
+/// symlinks (such as macOS `/var` -> `/private/var`).
 fn cwd_spelling(path: &Path) -> PathBuf {
-    #[cfg(unix)]
-    {
-        path.canonicalize().unwrap()
-    }
-    #[cfg(windows)]
-    {
-        path.to_path_buf()
-    }
+    path.canonicalize().unwrap()
 }
 
 fn norm_slashes(s: &str) -> String {
@@ -216,71 +198,27 @@ fn a_second_checkout_reuses_unchanged_crates_and_never_another_s_path() {
     let (hits, misses) = sandbox.build(&a, &["build", "--release"], &[]);
     assert_eq!(hits, set(&[]));
     let fate = |name: &str| misses.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name}: {misses:?}")).1.as_str();
-    let msvc = cfg!(target_env = "msvc");
-    // On MSVC, regular release binaries embed their PDB path inside target_dir,
-    // and default `link.exe` also embeds target_dir in proc-macro `.dll.exp`
-    // (`lld-link` / `rust-lld` does not).
-    let reader_shared = if msvc {
-        let f = fate("reader");
-        assert!(matches!(f, "stored" | "output embeds the target directory"), "reader: {f}");
-        f == "stored"
-    } else {
-        true
-    };
-    let mut shared = vec!["base", "generated", "build_script_build"];
-    if !msvc {
-        shared.push("tool");
-    }
-    if reader_shared {
-        shared.push("reader");
-    }
-    for &name in &shared {
+    let shared = ["base", "generated", "build_script_build", "tool", "reader"];
+    for name in shared {
         assert_eq!(fate(name), "stored", "{name}");
     }
     assert_eq!(fate("place"), "stored for this checkout only");
     assert_ne!(fate("length"), "stored");
-    if msvc {
-        assert_eq!(fate("tool"), "output embeds the target directory");
-        assert_eq!(fate("locate"), "output embeds the target directory");
-    } else {
-        assert_eq!(fate("locate"), "stored for this checkout only");
-    }
+    assert_eq!(fate("locate"), "stored for this checkout only");
 
     // Rebuilding checkout A into a fresh target directory reuses its
     // checkout-scoped units too.
     let fresh_a = sandbox.0.join("fresh-a-target");
     let (hits_a, misses_a) = sandbox.build(&a, &["build", "--release"], &[("CARGO_TARGET_DIR", fresh_a.to_str().unwrap())]);
-    if msvc {
-        let mut expected_hits = vec!["base", "generated", "build_script_build", "place", "middle", "length"];
-        let mut expected_misses = vec!["tool", "locate"];
-        if reader_shared {
-            expected_hits.push("reader");
-        } else {
-            expected_misses.push("reader");
-        }
-        assert_eq!(hits_a, set(&expected_hits), "{hits_a:?} {misses_a:?}");
-        assert_eq!(names(&misses_a), set(&expected_misses), "{misses_a:?}");
-        assert!(misses_a.iter().all(|(_, why)| why == "output embeds the target directory"), "{misses_a:?}");
-    } else {
-        assert!(hits_a.is_superset(&set(&["place", "middle", "length", "locate"])), "{hits_a:?} {misses_a:?}");
-        assert!(misses_a.is_empty(), "{misses_a:?}");
-    }
+    assert!(hits_a.is_superset(&set(&["place", "middle", "length", "locate"])), "{hits_a:?} {misses_a:?}");
+    assert!(misses_a.is_empty(), "{misses_a:?}");
 
     // From another directory, through a path that is not canonical.
     let manifest = b.join("Cargo.toml");
     let build_b = ["build", "--release", "--manifest-path", manifest.to_str().unwrap()];
     let (hits, misses) = sandbox.build(&sandbox.0, &build_b, &[]);
-    if msvc {
-        assert_eq!(hits, set(&shared), "{hits:?} {misses:?}");
-        let mut expected_misses = vec!["place", "middle", "length", "tool", "locate"];
-        if !reader_shared {
-            expected_misses.push("reader");
-        }
-        assert_eq!(names(&misses), set(&expected_misses), "{misses:?}");
-    } else {
-        assert!(hits.is_superset(&set(&shared)), "{hits:?} {misses:?}");
-        assert_eq!(names(&misses), set(&["place", "middle", "length", "locate"]), "{misses:?}");
-    }
+    assert!(hits.is_superset(&set(&shared)), "{hits:?} {misses:?}");
+    assert_eq!(names(&misses), set(&["place", "middle", "length", "locate"]), "{misses:?}");
 
     let (tool_a, tool_b) = (norm_slashes(&run(&a.join("target/release/tool"))), norm_slashes(&run(&b.join("target/release/tool"))));
     assert_eq!(tool_a, "crates/base/src/lib.rs part one 42");
@@ -308,12 +246,7 @@ fn a_second_checkout_reuses_unchanged_crates_and_never_another_s_path() {
     assert_eq!(norm_slashes(&run(&a.join("target/release/tool"))), "crates/base/src/lib.rs part one 42");
     fs::write(a.join("crates/base/src/part.rs"), "pub fn part() -> &'static str { \"part two\" }\n").unwrap();
     let (hits, misses) = sandbox.build(&a, &["build", "--release"], &[]);
-    if msvc {
-        assert_eq!(hits, set(&["base"]), "{hits:?} {misses:?}");
-        assert_eq!(misses, vec![("tool".into(), "output embeds the target directory".into())]);
-    } else {
-        assert_eq!((hits, misses), (set(&["base", "tool"]), vec![]));
-    }
+    assert_eq!((hits, misses), (set(&["base", "tool"]), vec![]));
     assert_eq!(norm_slashes(&run(&a.join("target/release/tool"))), "crates/base/src/lib.rs part two 42");
 
     // Off: crates are tied to their checkout, as they were.
@@ -325,7 +258,6 @@ fn a_second_checkout_reuses_unchanged_crates_and_never_another_s_path() {
 /// The macro, not build.rs, embeds the directory listing. Neither the
 /// transcript, OUT_DIR nor rustc's list of source files changes between builds.
 #[test]
-#[cfg(unix)]
 fn warm_store_tracks_added_renamed_and_removed_migrations() {
     // `store::settled` uses Unix ctime, which backdating mtime cannot
     // change. Wait past the latest deadline, including coarse filesystems.
@@ -438,7 +370,6 @@ fn the_first_dev_build_of_a_checkout_uses_the_store_and_the_next_ones_are_increm
 }
 
 #[test]
-#[cfg(unix)]
 fn cold_dev_builds_keep_incremental_for_checkout_only_units_while_shareable_crates_hit_store() {
     let sandbox = Sandbox::new("dev-cold-incremental");
     let (a, b) = (sandbox.checkout("first"), sandbox.checkout("second"));
@@ -602,7 +533,6 @@ fn the_first_dev_build_keeps_the_user_s_incremental_directory() {
 }
 
 /// A unit in the store: its manifest, crate, mark, and the blobs it names.
-#[cfg(unix)]
 struct StoredUnit {
     path: PathBuf,
     crate_name: String,
@@ -610,7 +540,6 @@ struct StoredUnit {
     blobs: BTreeSet<String>,
 }
 
-#[cfg(unix)]
 fn stored_units(store: &Path) -> Vec<StoredUnit> {
     let mut units = Vec::new();
     for shard in fs::read_dir(store.join("v2/units")).unwrap().flatten() {
@@ -638,7 +567,6 @@ fn stored_units(store: &Path) -> Vec<StoredUnit> {
 }
 
 /// Bytes of the files under `dir`, at any depth.
-#[cfg(unix)]
 fn bytes_under(dir: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else { return 0 };
     entries.flatten().map(|e| if e.file_type().unwrap().is_dir() { bytes_under(&e.path()) } else { e.metadata().unwrap().len() }).sum()
@@ -647,7 +575,6 @@ fn bytes_under(dir: &Path) -> u64 {
 /// Bytes of the whole-program objects `--max-size` counts
 /// (`v2/lto/<key>/<file>` of the kinds `Store::lto_objects` names), and not
 /// the hints next to them.
-#[cfg(unix)]
 fn lto_object_bytes(store: &Path) -> u64 {
     const KINDS: [&str; 7] = ["o", "bodies", "codegen", "early", "pruned", "library", "linked-drop"];
     let Ok(dirs) = fs::read_dir(store.join("v2/lto")) else { return 0 };
@@ -662,21 +589,18 @@ fn lto_object_bytes(store: &Path) -> u64 {
 
 /// What `--max-size` counts for these units: their manifests and the blobs
 /// they name, each once.
-#[cfg(unix)]
 fn footprint(store: &Path, units: &[&StoredUnit]) -> u64 {
     let blobs: BTreeSet<&String> = units.iter().flat_map(|u| &u.blobs).collect();
     units.iter().map(|u| fs::metadata(&u.path).unwrap().len()).sum::<u64>()
         + blobs.iter().map(|id| fs::metadata(store.join("v2/blobs").join(&id[..2]).join(id)).unwrap().len()).sum::<u64>()
 }
 
-#[cfg(unix)]
 fn set_mtime(path: &Path, seconds_ago: u64) {
     let at = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds_ago);
     fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
 }
 
 #[test]
-#[cfg(unix)]
 fn max_size_evicts_programs_and_test_harnesses_before_the_libraries_checkouts_share() {
     let sandbox = Sandbox::new("gc-final-links");
     let (a, b) = (sandbox.checkout("first"), sandbox.checkout("second"));
@@ -985,7 +909,6 @@ fn find_hashed_rlib(dir: &Path, name: &str) -> Option<PathBuf> {
     })
 }
 
-#[cfg(unix)]
 fn find_dylib(dir: &Path, name: &str) -> Option<PathBuf> {
     fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).find_map(|path| {
         if path.is_dir() {
@@ -1007,7 +930,6 @@ fn find_dylib(dir: &Path, name: &str) -> Option<PathBuf> {
     })
 }
 
-#[cfg(unix)]
 fn set_tree_mtime(root: &Path, mtime: std::time::SystemTime) {
     for entry in fs::read_dir(root).unwrap().flatten() {
         let path = entry.path();
@@ -1024,7 +946,6 @@ fn set_tree_mtime(root: &Path, mtime: std::time::SystemTime) {
 /// freshly copied (`0644`/`0755`), so Cargo's first no-op rebuild in `wt3` and
 /// `wt4` sees 0 stale units even when source mtimes predate the shared blob.
 #[test]
-#[cfg(unix)]
 fn fourth_worktree_hardlink_noop_rebuild_is_fresh() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::time::{Duration, SystemTime};
@@ -1102,7 +1023,6 @@ fn fourth_worktree_hardlink_noop_rebuild_is_fresh() {
 /// its `.manifest-reader` sidecar as `1` so downstream crates stay
 /// checkout-scoped and reflect `Cargo.toml` changes.
 #[test]
-#[cfg(unix)]
 fn rust_dylib_reexporting_manifest_reader_is_tracked_and_invalidates() {
     const WORKSPACE: &[(&str, &str)] = &[
         ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n"),
@@ -1235,7 +1155,6 @@ fn collect_store_records(store_root: &Path, kind: &str) -> Vec<String> {
     out
 }
 
-#[cfg(unix)]
 fn collect_store_manifests(store_root: &Path) -> Vec<String> {
     collect_store_records(store_root, "units")
 }
@@ -1280,7 +1199,6 @@ fn pending_ptrs_under(incr_root: &Path) -> Vec<String> {
     out
 }
 
-#[cfg(unix)]
 fn count_store_blobs(store_root: &Path) -> usize {
     let mut count = 0;
     let blobs = store_root.join("v2/blobs");
@@ -1317,7 +1235,6 @@ fn write_multi_mod(root: &Path) {
     }
 }
 
-#[cfg(unix)]
 fn run_portable_incremental_e2e(label: &str, forge_cargo: Option<&str>, check_rustc_log_cgu_reuse: bool) {
     let sandbox = Sandbox::new(&format!("portable-incr-{label}"));
     let wt1 = sandbox.0.join("wt1");
@@ -1495,7 +1412,6 @@ fn run_portable_incremental_e2e(label: &str, forge_cargo: Option<&str>, check_ru
 }
 
 #[test]
-#[cfg(unix)]
 fn automatic_chunks_repair_and_restore_across_checkouts() {
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
@@ -1667,7 +1583,6 @@ fn automatic_chunks_repair_and_restore_across_checkouts() {
 }
 
 #[test]
-#[cfg(unix)]
 fn portable_incremental_warm_first_edit_across_worktrees() {
     let default_rustc_vv = Command::new("rustc").arg("-vV").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let is_nightly = default_rustc_vv.contains("nightly") || default_rustc_vv.contains("dev");
@@ -1683,7 +1598,6 @@ fn portable_incremental_warm_first_edit_across_worktrees() {
 /// no lazy `.forge-pending` incremental pointer is staged. The same build
 /// without the option stages one there.
 #[test]
-#[cfg(unix)]
 fn no_llvm_fallback_refused_build_stages_no_pending_incremental() {
     let rustc_vv = Command::new("rustc").arg("-vV").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     // `-Zcodegen-backend` and the portable sessions' `-Zremap-cwd-prefix`.
@@ -1742,85 +1656,6 @@ fn no_llvm_fallback_refused_build_stages_no_pending_incremental() {
 }
 
 #[test]
-<<<<<<< HEAD
-fn forge_store_incremental_default_off_and_opt_in_interoperate() {
-    let sandbox = Sandbox::new("store-incr-default-off");
-||||||| 81cc71ec
-fn stable_llvm_with_store_incremental_never_enables_rustc_bootstrap() {
-    let stable_cargo = Command::new("rustup")
-        .args(["which", "--toolchain", "1.100.1", "cargo"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let Some(cargo) = stable_cargo else {
-        return;
-    };
-    let sandbox = Sandbox::new("stable-llvm-no-bootstrap");
-    let ws = sandbox.0.join("ws");
-    fs::create_dir_all(ws.join("src")).unwrap();
-    fs::write(ws.join("Cargo.toml"), "[package]\nname = \"unstable_check\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
-    fs::write(ws.join("src/lib.rs"), "#![feature(specialization)]\npub trait Foo { fn f(&self) -> i32; }\nimpl<T> Foo for T { default fn f(&self) -> i32 { 1 } }\n").unwrap();
-
-    let out = sandbox.forge(
-        &ws,
-        &["build", "--llvm"],
-        &[("FORGE_CARGO", &cargo), ("FORGE_STORE_INCREMENTAL", "1")],
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "stable --llvm with FORGE_STORE_INCREMENTAL=1 must NEVER enable RUSTC_BOOTSTRAP=1:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("E0554") || stderr.contains("may not be used on the stable release channel"),
-        "expected stable feature error E0554, got:\n{stderr}"
-    );
-}
-
-#[test]
-fn forge_store_incremental_default_off_and_opt_in_interoperate() {
-    let sandbox = Sandbox::new("store-incr-default-off");
-=======
-#[cfg(unix)]
-fn stable_llvm_with_store_incremental_never_enables_rustc_bootstrap() {
-    let stable_cargo = Command::new("rustup")
-        .args(["which", "--toolchain", "1.100.1", "cargo"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let Some(cargo) = stable_cargo else {
-        return;
-    };
-    let sandbox = Sandbox::new("stable-llvm-no-bootstrap");
-    let ws = sandbox.0.join("ws");
-    fs::create_dir_all(ws.join("src")).unwrap();
-    fs::write(ws.join("Cargo.toml"), "[package]\nname = \"unstable_check\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
-    fs::write(ws.join("src/lib.rs"), "#![feature(specialization)]\npub trait Foo { fn f(&self) -> i32; }\nimpl<T> Foo for T { default fn f(&self) -> i32 { 1 } }\n").unwrap();
-
-    let out = sandbox.forge(
-        &ws,
-        &["build", "--llvm"],
-        &[("FORGE_CARGO", &cargo), ("FORGE_STORE_INCREMENTAL", "1")],
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "stable --llvm with FORGE_STORE_INCREMENTAL=1 must NEVER enable RUSTC_BOOTSTRAP=1:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("E0554") || stderr.contains("may not be used on the stable release channel"),
-        "expected stable feature error E0554, got:\n{stderr}"
-    );
-}
-
-#[test]
-#[cfg(unix)]
 fn forge_store_incremental_default_local_and_explicit_modes_interoperate() {
     let plugin = std::env::var_os("FORGE_BACKEND").is_some();
     let rustc_vv = Command::new("rustc")
@@ -1832,7 +1667,6 @@ fn forge_store_incremental_default_local_and_explicit_modes_interoperate() {
     let can_remap_cwd = plugin || rustc_vv.contains("nightly") || rustc_vv.contains("dev");
 
     let sandbox = Sandbox::new("store-incr-modes");
->>>>>>> upstream/main
     let wt1 = sandbox.0.join("wt1");
     let wt2 = sandbox.0.join("wt2");
     let wt3 = sandbox.0.join("wt3");
@@ -1966,7 +1800,6 @@ fn forge_store_incremental_default_local_and_explicit_modes_interoperate() {
 /// Non-workspace dependencies (path deps outside the workspace and registry
 /// deps) MUST NEVER enter `v2/incr/` or `v2/incr-packs/`.
 #[test]
-#[cfg(unix)]
 fn non_workspace_dependencies_never_enter_incr_packs() {
     let plugin = std::env::var_os("FORGE_BACKEND").is_some();
     let rustc_vv = Command::new("rustc")
@@ -2019,7 +1852,6 @@ fn non_workspace_dependencies_never_enter_incr_packs() {
 }
 
 #[test]
-#[cfg(unix)]
 fn store_hit_never_clobbers_existing_local_incremental_session() {
     let sandbox = Sandbox::new("no-clobber-incr");
     let wt1 = sandbox.0.join("wt1");
@@ -2063,7 +1895,6 @@ fn store_hit_never_clobbers_existing_local_incremental_session() {
 
 /// The `.o` object files of the finalized sessions of the crates named
 /// `<name>-<hash>` under `incr_root`, by device and inode.
-#[cfg(unix)]
 fn session_object_files(incr_root: &Path, name: &str) -> BTreeSet<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let prefix = format!("{name}-");
@@ -2129,8 +1960,7 @@ fn assert_no_pack_names(store_root: &Path, dir: &Path) {
 
 /// #1546: with `CARGO_TARGET_DIR` outside the workspace, a cold build stores
 /// its sessions, and the first edit in another checkout with another target
-/// directory starts from them. Nothing stored names either directory. Runs on
-/// Windows too, where LLVM's objects have no path without debug info.
+/// directory starts from them. Nothing stored names either directory.
 #[test]
 fn outside_target_dirs_share_incremental_packs_between_checkouts() {
     if !portable_sessions_available() {
@@ -2139,7 +1969,6 @@ fn outside_target_dirs_share_incremental_packs_between_checkouts() {
     let sandbox = Sandbox::new("outside-target-packs");
     let outside = plain_canonical(&sandbox.0);
     let (wt1, wt2) = (outside.join("wt1"), outside.join("wt2"));
-    // The second as `%TEMP%` spells it: a short name (`RUNNER~1`) on Windows CI.
     let (target1, target2) = (outside.join("ext1"), sandbox.0.join("ext2"));
     let store_root = sandbox.0.join("home/store");
     for wt in [&wt1, &wt2] {
@@ -2206,7 +2035,6 @@ fn outside_target_dirs_share_incremental_packs_between_checkouts() {
 /// outside of it is never stored, even when the crate itself is, and the log
 /// says why.
 #[test]
-#[cfg(unix)]
 fn outside_target_dirs_never_store_a_session_that_names_them() {
     if !portable_sessions_available() {
         return;
@@ -2303,7 +2131,6 @@ fn outside_target_dirs_never_store_a_session_that_names_them() {
 /// store, and serves the same target directory once it is emptied.
 /// Explicitly disabling the option leaves no session.
 #[test]
-#[cfg(unix)]
 fn store_incremental_with_an_outside_target_dir_warms_the_first_edit() {
     let use_llvm_only = std::env::var_os("FORGE_BACKEND").is_none();
     if !portable_sessions_available() {
@@ -2423,7 +2250,6 @@ fn store_incremental_with_an_outside_target_dir_warms_the_first_edit() {
 }
 
 #[test]
-#[cfg(unix)]
 fn cargo_config_comments_do_not_disable_cold_detection_or_incr_packs() {
     let default_rustc_vv = Command::new("rustc").arg("-vV").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let is_nightly = default_rustc_vv.contains("nightly") || default_rustc_vv.contains("dev");
@@ -2476,7 +2302,6 @@ fn cargo_config_comments_do_not_disable_cold_detection_or_incr_packs() {
 }
 
 #[test]
-#[cfg(unix)]
 fn build_dir_in_cargo_config_and_env_resolves_for_cold_detection_and_incr_packs() {
     let default_rustc_vv = Command::new("rustc").arg("-vV").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let is_nightly = default_rustc_vv.contains("nightly") || default_rustc_vv.contains("dev");
@@ -2600,7 +2425,6 @@ fn build_dir_in_cargo_config_and_env_resolves_for_cold_detection_and_incr_packs(
 }
 
 #[test]
-#[cfg(unix)]
 fn target_dir_config_and_env_resolve_for_cold_detection_and_incr_packs() {
     let default_rustc_vv = Command::new("rustc").arg("-vV").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let is_nightly = default_rustc_vv.contains("nightly") || default_rustc_vv.contains("dev");
@@ -2691,7 +2515,6 @@ fn target_dir_config_and_env_resolve_for_cold_detection_and_incr_packs() {
 }
 
 #[test]
-#[cfg(unix)]
 fn unresolved_build_dir_emits_concise_note_and_respects_quiet() {
     let sandbox = Sandbox::new("unresolved-bd-note");
     let cargo_home = sandbox.0.join("cargo-home");
@@ -2714,7 +2537,6 @@ fn unresolved_build_dir_emits_concise_note_and_respects_quiet() {
 }
 
 #[test]
-#[cfg(unix)]
 fn untracked_build_script_still_warms_the_first_edit() {
     let plugin = std::env::var_os("FORGE_BACKEND").is_some();
     if !plugin && !Command::new("rustc").arg("-vV").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("nightly")) {
@@ -2995,7 +2817,6 @@ fn debug_info_with_store_incremental_has_no_checkout_path_leak() {
 ///     resolve absolute-path breakpoints + `source list` in `lldb` from `wt2`
 ///     with zero `.lldbinit` and zero `source-map`.
 #[test]
-#[cfg(unix)]
 fn zero_config_debug_paths_across_worktrees_and_warm_edits() {
     let sandbox = Sandbox::new("zero-config-debug");
     let wt1 = sandbox.0.join("wt1");

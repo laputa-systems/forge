@@ -3,18 +3,14 @@
 //! `-Aclippy::forge_config_<id>` so stale CGU objects are never reused, while
 //! preserving full incremental reuse when the config id is unchanged.
 
-#[cfg(unix)]
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(unix)]
 use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(unix)]
 use std::time::Duration;
 
-#[cfg(unix)]
 const FORGE: &str = env!("CARGO_BIN_EXE_forge");
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
@@ -26,12 +22,11 @@ fn toolchain_rustc() -> PathBuf {
             return p;
         }
     }
-    let exe = if cfg!(windows) { "rustc.exe" } else { "rustc" };
+    let exe = "rustc";
     let sibling = Path::new(env!("CARGO")).parent().unwrap().join(exe);
     if sibling.is_file() { sibling } else { PathBuf::from(exe) }
 }
 
-#[cfg(unix)]
 fn find_matching_backend() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("FORGE_BACKEND") {
         let p = PathBuf::from(p);
@@ -181,7 +176,6 @@ fn rustc_incremental_session_drops_on_forge_config_lint_change_and_accepts_deny_
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
 #[test]
 fn wrapper_passes_forge_config_lint_flag_only_to_non_clippy_forge_units() {
     use std::os::unix::fs::PermissionsExt;
@@ -278,12 +272,10 @@ fn wrapper_passes_forge_config_lint_flag_only_to_non_clippy_forge_units() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
 struct TwoModSandbox {
     root: PathBuf,
 }
 
-#[cfg(unix)]
 impl TwoModSandbox {
     fn new(tag: &str) -> Self {
         let root = temp_dir(tag);
@@ -354,7 +346,6 @@ impl TwoModSandbox {
     }
 }
 
-#[cfg(unix)]
 impl Drop for TwoModSandbox {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
@@ -362,7 +353,6 @@ impl Drop for TwoModSandbox {
 }
 
 /// Extracts lowered CGU names from `[forge] cgu <name>: MIR->IR ...` lines.
-#[cfg(unix)]
 fn lowered_cgus(stderr: &str) -> BTreeSet<String> {
     stderr
         .lines()
@@ -374,7 +364,6 @@ fn lowered_cgus(stderr: &str) -> BTreeSet<String> {
         .collect()
 }
 
-#[cfg(unix)]
 #[test]
 fn forge_opt_change_relowers_all_cgus_and_same_opt_reuses() {
     let Some(plugin) = find_matching_backend() else {

@@ -85,13 +85,6 @@ fn parse_store_hits(stderr: &str) -> u64 {
     0
 }
 
-/// On Windows MSVC, linked proc-macro DLLs can embed target/PDB paths or rely
-/// on untracked MSVC linker search paths and may not be stored, while non-link
-/// units (`rlib`, `check` metadata) still hit the store.
-fn proc_macro_links_cached() -> bool {
-    !cfg!(all(windows, target_env = "msvc"))
-}
-
 fn find_impure_sidecar(dir: &Path, needle: &str) -> Option<PathBuf> {
     let mut stack = vec![dir.to_path_buf()];
     while let Some(cur) = stack.pop() {
@@ -191,7 +184,7 @@ fn pure_proc_macro_hits_shared_store_across_clean_and_second_checkout() {
     assert!(out1.status.success(), "first build failed: {stderr1}");
 
     // Clean rebuild in the same checkout must hit the store for app (and pure_mac when proc-macro links are cached).
-    let expected_pure_hits = if proc_macro_links_cached() { 2 } else { 1 };
+    let expected_pure_hits = 2;
     fs::remove_dir_all(&target1).unwrap();
     let out2 = run_forge(&ws1, &home, &store, &target1, &["check", "--llvm", "-p", "app"], &[]);
     let stderr2 = String::from_utf8_lossy(&out2.stderr);
@@ -229,7 +222,7 @@ fn pure_proc_macro_hits_shared_store_across_clean_and_second_checkout() {
     let out5 = run_forge(&ws1, &home, &store, &target1, &["check", "--llvm", "-p", "app"], &[]);
     let stderr5 = String::from_utf8_lossy(&out5.stderr);
     assert!(out5.status.success(), "reader build 2 failed: {stderr5}");
-    let expected_reader_hits = if proc_macro_links_cached() { 3 } else { 1 };
+    let expected_reader_hits = 3;
     assert!(
         parse_store_hits(&stderr5) >= expected_reader_hits,
         "expected >= {expected_reader_hits} store hit(s) on same-checkout clean rebuild, got: {stderr5}"
@@ -287,7 +280,7 @@ pub fn cargo_ok(_input: TokenStream) -> TokenStream {
         .unwrap();
     }
 
-    let expected_hits = if proc_macro_links_cached() { 2 } else { 1 };
+    let expected_hits = 2;
     let target1 = ws1.join("target");
     let out1 = run_forge(&ws1, &home, &store, &target1, &["check", "--llvm", "-p", "app"], &[]);
     let stderr1 = String::from_utf8_lossy(&out1.stderr);
@@ -436,7 +429,7 @@ pub fn live_value(_input: TokenStream) -> TokenStream {
         "impure network proc-macro served stale cached artifact: {stderr2}"
     );
     assert_eq!(hit_count.load(Ordering::SeqCst), 2);
-    let expected_hits = if proc_macro_links_cached() { 2 } else { 1 };
+    let expected_hits = 2;
     assert!(
         parse_store_hits(&stderr2) >= expected_hits,
         "expected >= {expected_hits} store hit(s) for unrelated (+ net_mac when cached): {stderr2}"
@@ -564,7 +557,7 @@ pub fn emit_artifact(_input: TokenStream) -> TokenStream {
         fs::read_to_string(side_effect_dir.join("query.json")).unwrap().trim(),
         "{\"run\":2}"
     );
-    let expected_hits = if proc_macro_links_cached() { 2 } else { 1 };
+    let expected_hits = 2;
     assert!(
         parse_store_hits(&stderr2) >= expected_hits,
         "expected >= {expected_hits} store hit(s) for unrelated (+ writer_mac when cached): {stderr2}"
@@ -663,7 +656,7 @@ fn main() -> ExitCode {
 
     // Workspace with:
     // - `prep_mac`: stripped proc-macro writing side-effect output into `target/customprep/`
-    //   (caught cross-platform including Windows MSVC by `SideEffectSnapshot`).
+    //   (caught by `SideEffectSnapshot`).
     // - `reader_mac`: read-only manifest-reading proc-macro (must keep hitting the store even
     //   under a forwarded plugin, and verifies `__FORGE_FROM_PLUGIN` does not leak into cargo).
     // - `unrelated`, `app` (uses `prep_mac`), and `reader_app` (uses `reader_mac`).
@@ -812,7 +805,7 @@ pub fn manifest_len(_input: TokenStream) -> TokenStream {
         "impure macro did not execute fresh during second forwarded subcommand: {stderr2}"
     );
     assert_eq!(fs::read_to_string(prep_out.join("prep.txt")).unwrap().trim(), "2");
-    let expected_hits = if proc_macro_links_cached() { 2 } else { 1 };
+    let expected_hits = 2;
     assert!(
         parse_store_hits(&stderr2) >= expected_hits,
         "expected >= {expected_hits} Forge wrapper store hit(s) inside forwarded subcommand: {stderr2}"
@@ -843,7 +836,7 @@ pub fn manifest_len(_input: TokenStream) -> TokenStream {
     );
     let stderr4 = String::from_utf8_lossy(&out4.stderr);
     assert!(out4.status.success(), "customprep reader 2 failed: {stderr4}");
-    let expected_reader_hits = if proc_macro_links_cached() { 3 } else { 2 };
+    let expected_reader_hits = 3;
     assert!(
         parse_store_hits(&stderr4) >= expected_reader_hits,
         "expected >= {expected_reader_hits} store hit(s) for read-only manifest reader under forwarded plugin: {stderr4}"
@@ -1009,7 +1002,7 @@ pub fn pure_val(_input: TokenStream) -> TokenStream {
         "2",
         "mutating unit was unexpectedly served from store after removing target/debug: {stderr2}"
     );
-    let expected_hits = if proc_macro_links_cached() { 2 } else { 1 };
+    let expected_hits = 2;
     assert!(
         parse_store_hits(&stderr2) >= expected_hits,
         "expected >= {expected_hits} store hit(s) for unrelated (+ stripped_mac when cached): {stderr2}"
@@ -1160,7 +1153,7 @@ pub fn val(_input: TokenStream) -> TokenStream {
     );
 
     // Clean rebuild in the same checkout AND second checkout must both hit the store!
-    let expected_hits = if proc_macro_links_cached() { 2 } else { 1 };
+    let expected_hits = 2;
     fs::remove_dir_all(&target1).unwrap();
     let out2 = run_forge(&ws1, &home, &store, &target1, &["check", "--llvm", "-p", "app"], &[]);
     let stderr2 = String::from_utf8_lossy(&out2.stderr);

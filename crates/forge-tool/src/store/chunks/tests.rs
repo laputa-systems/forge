@@ -151,14 +151,11 @@ fn rejects_bad_records_and_frames_without_installing_partial_files() {
     let good = fs::read(&last).unwrap();
     fs::remove_file(&last).unwrap();
     f.assert_cold(&session);
-    #[cfg(unix)]
-    {
-        let copy = f.dir.join("copy");
-        fs::write(&copy, &good).unwrap();
-        std::os::unix::fs::symlink(&copy, &last).unwrap();
-        f.assert_cold(&session);
-        fs::remove_file(&last).unwrap();
-    }
+    let copy = f.dir.join("copy");
+    fs::write(&copy, &good).unwrap();
+    std::os::unix::fs::symlink(&copy, &last).unwrap();
+    f.assert_cold(&session);
+    fs::remove_file(&last).unwrap();
     for bad in [
         good[..good.len() - 1].to_vec(),
         [good.as_slice(), &zstd::bulk::compress(&[], 1).unwrap()].concat(),
@@ -994,7 +991,6 @@ fn sampling_selects_shared_blocks_whatever_their_damage() {
 }
 
 // Never replace what cannot be read, and still store the session.
-#[cfg(unix)]
 #[test]
 fn unusable_blocks_fall_back_to_solid_packs_and_stay_untouched() {
     for kind in ["unreadable", "link", "directory"] {
@@ -1111,12 +1107,9 @@ fn transient_failures_skip_one_session_without_a_fallback() {
     ] {
         assert!(!persists(kind.into()), "{kind:?}");
     }
-    #[cfg(unix)]
-    {
-        assert!(persists(io::Error::from_raw_os_error(libc::EIO)));
-        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOMEM, libc::ENOSPC] {
-            assert!(!persists(io::Error::from_raw_os_error(errno)), "{errno}");
-        }
+    assert!(persists(io::Error::from_raw_os_error(libc::EIO)));
+    for errno in [libc::EMFILE, libc::ENFILE, libc::ENOMEM, libc::ENOSPC] {
+        assert!(!persists(io::Error::from_raw_os_error(errno)), "{errno}");
     }
 }
 

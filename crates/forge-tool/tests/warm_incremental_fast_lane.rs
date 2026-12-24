@@ -27,7 +27,7 @@ fn toolchain_rustc() -> PathBuf {
             return p;
         }
     }
-    let exe = if cfg!(windows) { "rustc.exe" } else { "rustc" };
+    let exe = "rustc";
     let sibling = Path::new(env!("CARGO")).parent().unwrap().join(exe);
     if sibling.is_file() { sibling } else { PathBuf::from(exe) }
 }
@@ -93,8 +93,7 @@ impl ChainSandbox {
     }
 
     fn bin_path(&self) -> PathBuf {
-        let name = if cfg!(windows) { "c.exe" } else { "c" };
-        self.ws().join("target/debug").join(name)
+        self.ws().join("target/debug/c")
     }
 
     fn clean_env(cmd: &mut Command) {

@@ -73,24 +73,19 @@ impl Fixture {
                  FILE *a = fopen(\"{}\", \"a\");\n\
                  for (int i = 1; i < argc; i++) {{ fprintf(a, \"%s%s\", i > 1 ? \" \" : \"\", argv[i]); }}\n\
                  fprintf(a, \"\\n\"); fclose(a);\n\
-<<<<<<< HEAD
+                 const char *hook = getenv(\"FORGE_TEST_AFTER_COMPILE\");\n\
                  char *args[argc + 2];\n\
                  memcpy(args, argv, argc * sizeof *argv); args[argc] = args[argc + 1] = NULL;\n\
                  {compression}\
-                 args[0] = \"/usr/bin/cc\"; execv(args[0], args); return 127; }}\n",
-||||||| 81cc71ec
-                 argv[0] = \"/usr/bin/cc\"; execv(argv[0], argv); return 127; }}\n",
-=======
-                 const char *hook = getenv(\"FORGE_TEST_AFTER_COMPILE\");\n\
+                 args[0] = (char *)real;\n\
                  if (hook && !strcmp(kind, \"compile\")) {{\n\
                    pid_t p = fork();\n\
-                   if (p == 0) {{ argv[0] = (char *)real; execv(argv[0], argv); _exit(127); }}\n\
+                   if (p == 0) {{ execv(args[0], args); _exit(127); }}\n\
                    int st = 0; waitpid(p, &st, 0);\n\
                    int rc = system(hook); (void)rc;\n\
                    return WIFEXITED(st) ? WEXITSTATUS(st) : 1;\n\
                  }}\n\
-                 argv[0] = (char *)real; execv(argv[0], argv); return 127; }}\n",
->>>>>>> upstream/main
+                 execv(args[0], args); return 127; }}\n",
                 dir.join("runs").display(),
                 dir.join("argvs").display(),
             ),

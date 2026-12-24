@@ -300,406 +300,6 @@ fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
     result
 }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// Block clone on volumes that share blocks between files (ReFS, which a
-/// Dev Drive uses): the new file points at the same clusters until either
-/// side writes to them.
-#[cfg(windows)]
-fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
-    if link_mode() == LinkMode::Copy {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    block_clone::clone(src, dst)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn clone_file(_src: &Path, _dst: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
-#[cfg(windows)]
-mod block_clone {
-    use std::ffi::c_void;
-    use std::fs;
-    use std::io;
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::windows::io::AsRawHandle;
-    use std::path::Path;
-
-    unsafe extern "system" {
-        fn GetVolumeInformationByHandleW(
-            file: *mut c_void, name: *mut u16, name_len: u32, serial: *mut u32,
-            max_component: *mut u32, flags: *mut u32, fs_name: *mut u16, fs_name_len: u32,
-        ) -> i32;
-        fn DeviceIoControl(
-            device: *mut c_void, code: u32, input: *const c_void, input_len: u32,
-            output: *mut c_void, output_len: u32, returned: *mut u32, overlapped: *mut c_void,
-        ) -> i32;
-    }
-
-    const FILE_SUPPORTS_BLOCK_REFCOUNTING: u32 = 0x0800_0000;
-    const FSCTL_GET_INTEGRITY_INFORMATION: u32 = 0x0009_027C;
-    const FSCTL_SET_INTEGRITY_INFORMATION: u32 = 0x0009_C280;
-    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
-    const FSCTL_DUPLICATE_EXTENTS_TO_FILE: u32 = 0x0009_8344;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-    const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x0200;
-    /// A volume's serial number and whether it shares blocks between
-    /// files, if it could be asked.
-    pub(super) type Volume = Option<(u32, bool)>;
-    /// `ERROR_NOT_SAME_DEVICE`: what [`super::is_exdev`] looks for.
-    pub(super) const ERROR_NOT_SAME_DEVICE: i32 = 17;
-    /// One request clones less than 4 GiB. A whole number of clusters.
-    const CHUNK: u64 = 1 << 30;
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct IntegrityInformation {
-        checksum_algorithm: u16,
-        reserved: u16,
-        flags: u32,
-        checksum_chunk_size: u32,
-        cluster_size: u32,
-    }
-
-    #[repr(C)]
-    struct SetIntegrityInformation {
-        checksum_algorithm: u16,
-        reserved: u16,
-        flags: u32,
-    }
-
-    #[repr(C)]
-    struct DuplicateExtentsData {
-        file_handle: *mut c_void,
-        source_offset: i64,
-        target_offset: i64,
-        byte_count: i64,
-    }
-
-    fn control<I, O>(file: &fs::File, code: u32, input: Option<&I>, output: Option<&mut O>) -> io::Result<()> {
-        let (input, input_len) = input.map_or((std::ptr::null(), 0), |i| (i as *const I as *const c_void, size_of::<I>() as u32));
-        let (output, output_len) = output.map_or((std::ptr::null_mut(), 0), |o| (o as *mut O as *mut c_void, size_of::<O>() as u32));
-        let mut returned = 0;
-        // SAFETY: the buffers match the lengths passed and outlive the
-        // synchronous call; the handle stays open for its duration.
-        let ok = unsafe {
-            DeviceIoControl(file.as_raw_handle(), code, input, input_len, output, output_len, &mut returned, std::ptr::null_mut())
-        };
-        if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-    }
-
-    /// The serial number of the volume holding `file`, and whether that
-    /// volume can share blocks between files.
-    fn volume(file: &fs::File) -> io::Result<(u32, bool)> {
-        let (mut serial, mut flags) = (0, 0);
-        // SAFETY: the handle is open, and the call writes only the two
-        // integers passed; every other buffer is null with a zero length.
-        let ok = unsafe {
-            GetVolumeInformationByHandleW(
-                file.as_raw_handle(), std::ptr::null_mut(), 0, &mut serial,
-                std::ptr::null_mut(), &mut flags, std::ptr::null_mut(), 0,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok((serial, flags & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0))
-    }
-
-    /// [`volume`] for the nearest existing ancestor of `path` (links followed).
-    pub(super) fn path_volume(path: &Path) -> Option<(u32, bool)> {
-        let abs = std::path::absolute(path).ok()?;
-        let dir = abs.ancestors().find_map(|p| {
-            fs::File::options().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(p).ok()
-        })?;
-        volume(&dir).ok()
-    }
-
-    fn integrity(file: &fs::File) -> io::Result<IntegrityInformation> {
-        let mut info = IntegrityInformation::default();
-        control::<(), _>(file, FSCTL_GET_INTEGRITY_INFORMATION, None, Some(&mut info))?;
-        Ok(info)
-    }
-
-    /// Clones the regular file `src` (never what a link at it points to)
-    /// into a new file `dst` on the same volume, with `src`'s modification
-    /// time and read-only attribute. Fails with `Unsupported` where either
-    /// volume cannot share blocks, and with `ERROR_NOT_SAME_DEVICE` across
-    /// two volumes that both can. Leaves nothing at `dst` on failure.
-    pub(super) fn clone(src: &Path, dst: &Path) -> io::Result<()> {
-        let from = fs::File::options().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(src)?;
-        let md = from.metadata()?;
-        if !md.is_file() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a regular file"));
-        }
-        let (serial, shares_blocks) = volume(&from)?;
-        if !shares_blocks {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        let source = integrity(&from)?;
-        let to = fs::File::options().read(true).write(true).create_new(true).open(dst)?;
-        let result = (|| {
-            let (to_serial, to_shares_blocks) = volume(&to)?;
-            if to_serial != serial {
-                return Err(if to_shares_blocks {
-                    io::Error::from_raw_os_error(ERROR_NOT_SAME_DEVICE)
-                } else {
-                    io::ErrorKind::Unsupported.into()
-                });
-            }
-            // Both files must agree on sparseness and integrity streams,
-            // and the target needs its final size before the clone.
-            if md.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
-                control::<(), ()>(&to, FSCTL_SET_SPARSE, None, None)?;
-            }
-            let target = integrity(&to)?;
-            if (target.checksum_algorithm, target.flags) != (source.checksum_algorithm, source.flags) {
-                let set = SetIntegrityInformation { checksum_algorithm: source.checksum_algorithm, reserved: 0, flags: source.flags };
-                control::<_, ()>(&to, FSCTL_SET_INTEGRITY_INFORMATION, Some(&set), None)?;
-            }
-            let len = md.len();
-            to.set_len(len)?;
-            // Offsets and lengths are whole clusters. The last one may run
-            // past the end of the file; the file keeps the length set above.
-            let cluster = u64::from(source.cluster_size);
-            if !CHUNK.is_multiple_of(cluster) {
-                return Err(io::ErrorKind::Unsupported.into());
-            }
-            let end = len.div_ceil(cluster) * cluster;
-            let mut offset = 0;
-            while offset < end {
-                let count = (end - offset).min(CHUNK);
-                let request = DuplicateExtentsData {
-                    file_handle: from.as_raw_handle(),
-                    source_offset: offset as i64,
-                    target_offset: offset as i64,
-                    byte_count: count as i64,
-                };
-                control::<_, ()>(&to, FSCTL_DUPLICATE_EXTENTS_TO_FILE, Some(&request), None)?;
-                offset += count;
-            }
-            // Like `clonefile`, keep the modification time: callers rely on it.
-            to.set_modified(md.modified()?)?;
-            to.set_permissions(md.permissions())
-        })();
-        if result.is_err() {
-            drop(to);
-            let _ = fs::remove_file(dst);
-        }
-        result
-    }
-}
-
-=======
-/// Block clone on volumes that share blocks between files (ReFS, which a
-/// Dev Drive uses): the new file points at the same clusters until either
-/// side writes to them.
-#[cfg(windows)]
-fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
-    if link_mode() == LinkMode::Copy {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    block_clone::clone(src, dst)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn clone_file(_src: &Path, _dst: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
-/// Opens `path` (file or directory, following symlinks) for metadata queries
-/// only (`FILE_READ_ATTRIBUTES`), sharing full access with concurrent readers
-/// and writers.
-#[cfg(windows)]
-fn open_attributes(path: &Path) -> io::Result<fs::File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-    const FILE_SHARE_ALL: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    fs::File::options()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_ALL)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)
-}
-
-#[cfg(windows)]
-mod block_clone {
-    use std::ffi::c_void;
-    use std::fs;
-    use std::io;
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::windows::io::AsRawHandle;
-    use std::path::Path;
-
-    unsafe extern "system" {
-        fn GetVolumeInformationByHandleW(
-            file: *mut c_void, name: *mut u16, name_len: u32, serial: *mut u32,
-            max_component: *mut u32, flags: *mut u32, fs_name: *mut u16, fs_name_len: u32,
-        ) -> i32;
-        fn DeviceIoControl(
-            device: *mut c_void, code: u32, input: *const c_void, input_len: u32,
-            output: *mut c_void, output_len: u32, returned: *mut u32, overlapped: *mut c_void,
-        ) -> i32;
-    }
-
-    const FILE_SUPPORTS_BLOCK_REFCOUNTING: u32 = 0x0800_0000;
-    const FSCTL_GET_INTEGRITY_INFORMATION: u32 = 0x0009_027C;
-    const FSCTL_SET_INTEGRITY_INFORMATION: u32 = 0x0009_C280;
-    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
-    const FSCTL_DUPLICATE_EXTENTS_TO_FILE: u32 = 0x0009_8344;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x0200;
-    /// A volume's serial number and whether it shares blocks between
-    /// files, if it could be asked.
-    pub(super) type Volume = Option<(u32, bool)>;
-    /// `ERROR_NOT_SAME_DEVICE`: what [`super::is_exdev`] looks for.
-    pub(super) const ERROR_NOT_SAME_DEVICE: i32 = 17;
-    /// One request clones less than 4 GiB. A whole number of clusters.
-    const CHUNK: u64 = 1 << 30;
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct IntegrityInformation {
-        checksum_algorithm: u16,
-        reserved: u16,
-        flags: u32,
-        checksum_chunk_size: u32,
-        cluster_size: u32,
-    }
-
-    #[repr(C)]
-    struct SetIntegrityInformation {
-        checksum_algorithm: u16,
-        reserved: u16,
-        flags: u32,
-    }
-
-    #[repr(C)]
-    struct DuplicateExtentsData {
-        file_handle: *mut c_void,
-        source_offset: i64,
-        target_offset: i64,
-        byte_count: i64,
-    }
-
-    fn control<I, O>(file: &fs::File, code: u32, input: Option<&I>, output: Option<&mut O>) -> io::Result<()> {
-        let (input, input_len) = input.map_or((std::ptr::null(), 0), |i| (i as *const I as *const c_void, size_of::<I>() as u32));
-        let (output, output_len) = output.map_or((std::ptr::null_mut(), 0), |o| (o as *mut O as *mut c_void, size_of::<O>() as u32));
-        let mut returned = 0;
-        // SAFETY: the buffers match the lengths passed and outlive the
-        // synchronous call; the handle stays open for its duration.
-        let ok = unsafe {
-            DeviceIoControl(file.as_raw_handle(), code, input, input_len, output, output_len, &mut returned, std::ptr::null_mut())
-        };
-        if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-    }
-
-    /// The serial number of the volume holding `file`, and whether that
-    /// volume can share blocks between files.
-    fn volume(file: &fs::File) -> io::Result<(u32, bool)> {
-        let (mut serial, mut flags) = (0, 0);
-        // SAFETY: the handle is open, and the call writes only the two
-        // integers passed; every other buffer is null with a zero length.
-        let ok = unsafe {
-            GetVolumeInformationByHandleW(
-                file.as_raw_handle(), std::ptr::null_mut(), 0, &mut serial,
-                std::ptr::null_mut(), &mut flags, std::ptr::null_mut(), 0,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok((serial, flags & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0))
-    }
-
-    /// [`volume`] for the nearest existing ancestor of `path` (links followed).
-    pub(super) fn path_volume(path: &Path) -> Option<(u32, bool)> {
-        let abs = std::path::absolute(path).ok()?;
-        let dir = abs.ancestors().find_map(|p| super::open_attributes(p).ok())?;
-        volume(&dir).ok()
-    }
-
-    fn integrity(file: &fs::File) -> io::Result<IntegrityInformation> {
-        let mut info = IntegrityInformation::default();
-        control::<(), _>(file, FSCTL_GET_INTEGRITY_INFORMATION, None, Some(&mut info))?;
-        Ok(info)
-    }
-
-    /// Clones the regular file `src` (never what a link at it points to)
-    /// into a new file `dst` on the same volume, with `src`'s modification
-    /// time and read-only attribute. Fails with `Unsupported` where either
-    /// volume cannot share blocks, and with `ERROR_NOT_SAME_DEVICE` across
-    /// two volumes that both can. Leaves nothing at `dst` on failure.
-    pub(super) fn clone(src: &Path, dst: &Path) -> io::Result<()> {
-        let from = fs::File::options().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(src)?;
-        let md = from.metadata()?;
-        if !md.is_file() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a regular file"));
-        }
-        let (serial, shares_blocks) = volume(&from)?;
-        if !shares_blocks {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        let source = integrity(&from)?;
-        let to = fs::File::options().read(true).write(true).create_new(true).open(dst)?;
-        let result = (|| {
-            let (to_serial, to_shares_blocks) = volume(&to)?;
-            if to_serial != serial {
-                return Err(if to_shares_blocks {
-                    io::Error::from_raw_os_error(ERROR_NOT_SAME_DEVICE)
-                } else {
-                    io::ErrorKind::Unsupported.into()
-                });
-            }
-            // Both files must agree on sparseness and integrity streams,
-            // and the target needs its final size before the clone.
-            if md.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
-                control::<(), ()>(&to, FSCTL_SET_SPARSE, None, None)?;
-            }
-            let target = integrity(&to)?;
-            if (target.checksum_algorithm, target.flags) != (source.checksum_algorithm, source.flags) {
-                let set = SetIntegrityInformation { checksum_algorithm: source.checksum_algorithm, reserved: 0, flags: source.flags };
-                control::<_, ()>(&to, FSCTL_SET_INTEGRITY_INFORMATION, Some(&set), None)?;
-            }
-            let len = md.len();
-            to.set_len(len)?;
-            // Offsets and lengths are whole clusters. The last one may run
-            // past the end of the file; the file keeps the length set above.
-            let cluster = u64::from(source.cluster_size);
-            if !CHUNK.is_multiple_of(cluster) {
-                return Err(io::ErrorKind::Unsupported.into());
-            }
-            let end = len.div_ceil(cluster) * cluster;
-            let mut offset = 0;
-            while offset < end {
-                let count = (end - offset).min(CHUNK);
-                let request = DuplicateExtentsData {
-                    file_handle: from.as_raw_handle(),
-                    source_offset: offset as i64,
-                    target_offset: offset as i64,
-                    byte_count: count as i64,
-                };
-                control::<_, ()>(&to, FSCTL_DUPLICATE_EXTENTS_TO_FILE, Some(&request), None)?;
-                offset += count;
-            }
-            // Like `clonefile`, keep the modification time: callers rely on it.
-            to.set_modified(md.modified()?)?;
-            to.set_permissions(md.permissions())
-        })();
-        if result.is_err() {
-            drop(to);
-            let _ = fs::remove_file(dst);
-        }
-        result
-    }
-}
-
->>>>>>> upstream/main
 #[cfg(target_os = "macos")]
 fn can_replace_clone(path: &Path) -> bool {
     use std::ffi::{c_char, c_int, c_void};
@@ -873,18 +473,10 @@ pub fn settled(md: &fs::Metadata, at: SystemTime) -> bool {
         let Ok(secs) = u64::try_from(md.ctime()) else { return false };
         UNIX_EPOCH + Duration::new(secs, md.ctime_nsec() as u32)
     };
-<<<<<<< HEAD
-||||||| 81cc71ec
-    #[cfg(not(unix))]
-    let Ok(changed) = md.modified() else { return false };
-=======
-    #[cfg(not(unix))]
-    let Ok(changed) = md.modified() else { return false };
     settled_time(changed, at)
 }
 
 fn settled_time(changed: SystemTime, at: SystemTime) -> bool {
->>>>>>> upstream/main
     let nanos = changed.duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     let margin = match nanos {
         0 => Duration::from_secs(2),
@@ -894,14 +486,8 @@ fn settled_time(changed: SystemTime, at: SystemTime) -> bool {
     changed + margin < at
 }
 
-/// Stable per-file identity (device/volume, 128-bit file id / inode, size, mtime, ctime).
-///
-/// On Unix, reads `(st_dev, st_ino, st_size, mtime, ctime)` from `fs::Metadata`.
-/// On Windows, queries `GetFileInformationByHandleEx` for `FileIdInfo` (128-bit
-/// file ID, required for uniqueness on ReFS Dev Drives) and `FileBasicInfo`
-/// (`ChangeTime` is the NTFS/ReFS kernel-maintained equivalent of POSIX `ctime`)
-/// using a metadata-only handle (`FILE_READ_ATTRIBUTES`), returning `None` on
-/// filesystems without stable file IDs or `ChangeTime`.
+/// Stable per-file identity (device, inode, size, mtime, ctime), read from
+/// `fs::Metadata`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct FileIdentity {
     pub dev: u64,
@@ -923,7 +509,6 @@ pub(crate) enum DirIdentity {
 }
 
 impl FileIdentity {
-    #[cfg(unix)]
     pub(crate) fn from_metadata(md: &fs::Metadata) -> Option<Self> {
         Some(Self {
             dev: md.dev(),
@@ -937,77 +522,29 @@ impl FileIdentity {
     }
 
     pub(crate) fn from_file(file: &fs::File) -> Option<Self> {
-        #[cfg(unix)]
-        {
-            Self::from_metadata(&file.metadata().ok()?)
-        }
-        #[cfg(windows)]
-        {
-            win_file_id::from_file(file)
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = file;
-            None
-        }
+        Self::from_metadata(&file.metadata().ok()?)
     }
 
     pub(crate) fn from_path(path: &Path) -> Option<Self> {
-        #[cfg(unix)]
-        {
-            Self::from_metadata(&fs::metadata(path).ok()?)
-        }
-        #[cfg(windows)]
-        {
-            win_file_id::from_path(path)
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = path;
-            None
-        }
+        Self::from_metadata(&fs::metadata(path).ok()?)
     }
 
     /// Checks whether `path` is a directory and captures its `FileIdentity` in
-    /// a single `stat` on Unix or a single metadata-only handle open on Windows.
+    /// a single `stat`.
     pub(crate) fn dir_from_path(path: &Path) -> DirIdentity {
-        #[cfg(unix)]
-        {
-            match fs::metadata(path) {
-                Ok(md) if md.is_dir() => DirIdentity::Dir(Self::from_metadata(&md)),
-                Ok(_) => DirIdentity::NotDir,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => DirIdentity::NotFound,
-                Err(_) => DirIdentity::OtherError,
-            }
-        }
-        #[cfg(windows)]
-        {
-            win_file_id::dir_from_path(path)
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            match fs::metadata(path) {
-                Ok(md) if md.is_dir() => DirIdentity::Dir(None),
-                Ok(_) => DirIdentity::NotDir,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => DirIdentity::NotFound,
-                Err(_) => DirIdentity::OtherError,
-            }
+        match fs::metadata(path) {
+            Ok(md) if md.is_dir() => DirIdentity::Dir(Self::from_metadata(&md)),
+            Ok(_) => DirIdentity::NotDir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => DirIdentity::NotFound,
+            Err(_) => DirIdentity::OtherError,
         }
     }
 
     /// Reuses an existing `fs::Metadata` on Unix (zero extra `stat` syscalls)
     /// and queries by path on non-Unix platforms.
     pub(crate) fn from_path_with_metadata(path: &Path, md: &fs::Metadata) -> Option<Self> {
-        #[cfg(unix)]
-        {
-            let _ = path;
-            Self::from_metadata(md)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = md;
-            Self::from_path(path)
-        }
+        let _ = path;
+        Self::from_metadata(md)
     }
 
     pub(crate) fn same_file(&self, other: &Self) -> bool {
@@ -1018,20 +555,10 @@ impl FileIdentity {
     /// Contains only ASCII digits/hex (plus optional leading `-` on pre-1970
     /// timestamps) and `:`, never tabs or newlines.
     pub(crate) fn stamp_string(&self) -> String {
-        #[cfg(windows)]
-        {
-            format!(
-                "{}:{:032x}:{}:{}:{}:{}:{}",
-                self.dev, self.ino, self.len, self.mtime, self.mtime_nsec, self.ctime, self.ctime_nsec,
-            )
-        }
-        #[cfg(not(windows))]
-        {
-            format!(
-                "{}:{}:{}:{}:{}:{}:{}",
-                self.dev, self.ino, self.len, self.mtime, self.mtime_nsec, self.ctime, self.ctime_nsec,
-            )
-        }
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}",
+            self.dev, self.ino, self.len, self.mtime, self.mtime_nsec, self.ctime, self.ctime_nsec,
+        )
     }
 
     pub(crate) fn settled(&self, at: SystemTime) -> bool {
@@ -1041,153 +568,8 @@ impl FileIdentity {
             Some(UNIX_EPOCH + Duration::new(secs, nsec))
         };
         let Some(ctime) = to_time(self.ctime, self.ctime_nsec) else { return false };
-        #[cfg(windows)]
-        let changed = match to_time(self.mtime, self.mtime_nsec) {
-            Some(mtime) => ctime.max(mtime),
-            None => return false,
-        };
-        #[cfg(not(windows))]
         let changed = ctime;
         settled_time(changed, at)
-    }
-}
-
-#[cfg(windows)]
-mod win_file_id {
-    use std::ffi::c_void;
-    use std::fs;
-    use std::io;
-    use std::os::windows::io::AsRawHandle;
-    use std::path::Path;
-
-    use super::{DirIdentity, FileIdentity};
-
-    const FILE_BASIC_INFO_CLASS: u32 = 0;
-    const FILE_STANDARD_INFO_CLASS: u32 = 1;
-    const FILE_ID_INFO_CLASS: u32 = 18;
-    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
-    /// 100-nanosecond ticks between 1601-01-01 and 1970-01-01.
-    const WINDOWS_TO_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct FileBasicInfo {
-        creation_time: i64,
-        last_access_time: i64,
-        last_write_time: i64,
-        change_time: i64,
-        file_attributes: u32,
-        _pad: u32,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct FileStandardInfo {
-        allocation_size: i64,
-        end_of_file: i64,
-        number_of_links: u32,
-        delete_pending: u8,
-        directory: u8,
-        _pad: [u8; 2],
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct FileIdInfo {
-        volume_serial_number: u64,
-        file_id: [u8; 16],
-    }
-
-    unsafe extern "system" {
-        fn GetFileInformationByHandleEx(
-            file: *mut c_void,
-            info_class: u32,
-            info: *mut c_void,
-            buffer_size: u32,
-        ) -> i32;
-    }
-
-    /// # Safety
-    ///
-    /// `T` must match the exact Win32 structure layout expected by `info_class`.
-    unsafe fn query<T: Default>(file: &fs::File, info_class: u32) -> Option<T> {
-        let mut out = T::default();
-        // SAFETY: `file` is a valid open handle, the caller guarantees `T`
-        // matches `info_class`, and `out` lives for the synchronous Win32 call.
-        let ok = unsafe {
-            GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                info_class,
-                (&mut out as *mut T).cast::<c_void>(),
-                size_of::<T>() as u32,
-            )
-        };
-        (ok != 0).then_some(out)
-    }
-
-    fn filetime_to_unix(ticks: i64) -> Option<(i64, i64)> {
-        if ticks <= 0 {
-            return None;
-        }
-        let unix_ticks = ticks.checked_sub(WINDOWS_TO_UNIX_EPOCH_TICKS)?;
-        let secs = unix_ticks.div_euclid(10_000_000);
-        let nsec = unix_ticks.rem_euclid(10_000_000) * 100;
-        Some((secs, nsec))
-    }
-
-    fn finish_identity(file: &fs::File, basic: &FileBasicInfo, is_dir: bool) -> Option<FileIdentity> {
-        // SAFETY: `FILE_ID_INFO_CLASS` (18) fills `FILE_ID_INFO`, matching `FileIdInfo`.
-        let id_info: FileIdInfo = unsafe { query(file, FILE_ID_INFO_CLASS)? };
-        let ino = u128::from_le_bytes(id_info.file_id);
-        if id_info.volume_serial_number == 0 || ino == 0 {
-            return None;
-        }
-        let (mtime, mtime_nsec) = filetime_to_unix(basic.last_write_time)?;
-        let (ctime, ctime_nsec) = filetime_to_unix(basic.change_time)?;
-        let len = if is_dir {
-            0
-        } else {
-            // SAFETY: `FILE_STANDARD_INFO_CLASS` (1) fills `FILE_STANDARD_INFO`, matching `FileStandardInfo`.
-            let standard: FileStandardInfo = unsafe { query(file, FILE_STANDARD_INFO_CLASS)? };
-            u64::try_from(standard.end_of_file).ok()?
-        };
-        Some(FileIdentity {
-            dev: id_info.volume_serial_number,
-            ino,
-            len,
-            mtime,
-            mtime_nsec,
-            ctime,
-            ctime_nsec,
-        })
-    }
-
-    pub(super) fn from_file(file: &fs::File) -> Option<FileIdentity> {
-        // SAFETY: `FILE_BASIC_INFO_CLASS` (0) fills `FILE_BASIC_INFO`, matching `FileBasicInfo`.
-        let basic: FileBasicInfo = unsafe { query(file, FILE_BASIC_INFO_CLASS)? };
-        let is_dir = basic.file_attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-        finish_identity(file, &basic, is_dir)
-    }
-
-    pub(super) fn from_path(path: &Path) -> Option<FileIdentity> {
-        let file = super::open_attributes(path).ok()?;
-        from_file(&file)
-    }
-
-    pub(super) fn dir_from_path(path: &Path) -> DirIdentity {
-        let file = match super::open_attributes(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return DirIdentity::NotFound,
-            Err(_) => return DirIdentity::OtherError,
-        };
-        // SAFETY: `FILE_BASIC_INFO_CLASS` (0) fills `FILE_BASIC_INFO`, matching `FileBasicInfo`.
-        let Some(basic) = (unsafe { query::<FileBasicInfo>(&file, FILE_BASIC_INFO_CLASS) }) else {
-            return DirIdentity::OtherError;
-        };
-        if basic.file_attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
-            return DirIdentity::NotDir;
-        }
-        DirIdentity::Dir(finish_identity(&file, &basic, true))
     }
 }
 
@@ -1542,31 +924,7 @@ fn retry_raw_or_compressed<T>(
     Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "blob not found")))
 }
 
-<<<<<<< HEAD
 /// Checks whether a raw `<sha>` blob is live.
-||||||| 81cc71ec
-/// Checks whether a raw `<sha>` blob is genuinely live (not a Windows NTFS
-/// delete-pending directory entry whose metadata is still visible via
-/// `FindFirstFileW` while `CreateFileW` fails with `ERROR_ACCESS_DENIED`).
-=======
-/// Renames a directory whose files were just written, with `rename`. Windows
-/// may refuse for a moment, while a virus scanner or an indexer has one of them
-/// open (rust-lang/rust#86929): on `PermissionDenied`, and while `retry` says
-/// so, it is tried three more times, 50 ms apart.
-fn retry_denied(retry: impl Fn() -> bool, mut rename: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    for _ in 0..3 {
-        match rename() {
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && retry() => std::thread::sleep(Duration::from_millis(50)),
-            done => return done,
-        }
-    }
-    rename()
-}
-
-/// Checks whether a raw `<sha>` blob is genuinely live (not a Windows NTFS
-/// delete-pending directory entry whose metadata is still visible via
-/// `FindFirstFileW` while `CreateFileW` fails with `ERROR_ACCESS_DENIED`).
->>>>>>> upstream/main
 fn raw_blob_live(raw: &Path, expected_size: Option<u64>) -> bool {
     fs::symlink_metadata(raw).is_ok_and(|md| md.is_file() && expected_size.is_none_or(|sz| md.len() == sz))
 }
@@ -2441,7 +1799,6 @@ fn extract_incremental_stream(
                 }
                 let mut opts = fs::File::options();
                 opts.write(true).create_new(true);
-                #[cfg(unix)]
                 std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o644);
                 Some(io::BufWriter::new(opts.open(&dest)?))
             }
@@ -2947,8 +2304,6 @@ pub(super) struct StagedOutput {
     method: Method,
     published: bool,
     verified_metadata: Option<fs::Metadata>,
-    #[cfg(windows)]
-    verified_identity: Option<FileIdentity>,
 }
 
 fn same_file_version(a: &fs::Metadata, b: &fs::Metadata) -> bool {
@@ -3104,62 +2459,15 @@ impl StagedOutput {
         } else {
             None
         };
-<<<<<<< HEAD
-||||||| 81cc71ec
-        #[cfg(not(unix))]
-        let md = None;
-=======
-        #[cfg(windows)]
-        if let Some(verified) = self.verified_identity.take()
-            && FileIdentity::from_path(&self.tmp) != Some(verified)
-        {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "staged output changed before publication"));
-        }
-        #[cfg(not(unix))]
-        let md = None;
->>>>>>> upstream/main
         fs::rename(&self.tmp, &self.dest)?;
         self.published = true;
         Ok((std::mem::take(&mut self.dest), self.method, md))
     }
 
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    pub(crate) fn publish_with_identity(mut self) -> io::Result<(PathBuf, Method, Option<FileIdentity>)> {
-        #[cfg(unix)]
-        {
-            let (dest, method, md) = self.publish_with_metadata()?;
-            let id = md.as_ref().and_then(FileIdentity::from_metadata);
-            Ok((dest, method, id))
-        }
-        #[cfg(windows)]
-        {
-            let verified = self.verified_identity.take();
-            if let Some(verified) = verified
-                && FileIdentity::from_path(&self.tmp) != Some(verified)
-            {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "staged output changed before publication"));
-            }
-            fs::rename(&self.tmp, &self.dest)?;
-            self.published = true;
-            let dest = std::mem::take(&mut self.dest);
-            // NTFS rename updates ChangeTime without altering file content or LastWriteTime.
-            // Accept the post-rename identity only if it still refers to the exact verified
-            // file (`dev` + `ino`) with matching length and modification time.
-            let identity = verified.and_then(|v| {
-                FileIdentity::from_path(&dest).filter(|now| {
-                    now.same_file(&v)
-                        && now.len == v.len
-                        && now.mtime == v.mtime
-                        && now.mtime_nsec == v.mtime_nsec
-                })
-            });
-            Ok((dest, self.method, identity))
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let (dest, method, _) = self.publish_with_metadata()?;
-            Ok((dest, method, None))
-        }
+    pub(crate) fn publish_with_identity(self) -> io::Result<(PathBuf, Method, Option<FileIdentity>)> {
+        let (dest, method, md) = self.publish_with_metadata()?;
+        let id = md.as_ref().and_then(FileIdentity::from_metadata);
+        Ok((dest, method, id))
     }
 }
 
@@ -3212,22 +2520,9 @@ pub struct StoreConfig {
     /// `store.max_size`: after a build, a store above this many bytes is
     /// collected in the background to 90% of it (see [`Store::auto_gc`]).
     pub max_size: Option<u64>,
-<<<<<<< HEAD
-||||||| 81cc71ec
-    /// `[store.s3]`: optional S3-compatible remote L2 build cache settings.
-    pub s3: Option<crate::s3::S3StoreConfig>,
-    /// Parse error from `[store.s3]`, kept isolated so `[store]` (`path`,
-    /// `projects`, `max_size`) remains active even if `[store.s3]` is invalid.
-    pub s3_error: Option<String>,
-=======
     /// `store.incr_max_size`: maximum bytes kept in `v2/incr-packs/`
     /// (default: [`DEFAULT_INCR_MAX_BYTES`]; `0` disables incremental pack caching).
     pub incr_max_size: Option<u64>,
-    /// `[store.s3]`: optional S3-compatible remote L2 build cache settings.
-    pub s3: Option<crate::s3::S3StoreConfig>,
-    /// Parse error from `[store.s3]`, kept isolated so `[store]` (`path`,
-    /// `projects`, `max_size`, `incr_max_size`) remains active even if `[store.s3]` is invalid.
-    pub s3_error: Option<String>,
     /// `[build] linker`: optional default linker mode (`auto`, `wild`, `mold`, `lld`, `system`).
     pub build_linker: Option<String>,
     /// Parse error from `[build]`, kept isolated so `[store]` remains active
@@ -3280,7 +2575,6 @@ pub fn resolve_incr_max_size(home: &Path) -> u64 {
 pub fn resolve_incr_max_size_with_source(home: &Path) -> (u64, IncrMaxSizeSource) {
     let env_val = std::env::var("FORGE_STORE_INCR_MAX_SIZE").ok();
     resolve_incr_max_size_with(home, env_val.as_deref())
->>>>>>> upstream/main
 }
 
 /// `N[K|M|G]` (decimal units, fractions allowed) in bytes.
@@ -3401,26 +2695,6 @@ impl StoreConfig {
                 _ => return Err("`store.max_size` must be a size above 0 such as \"8G\", \"500M\" or a number of bytes".to_string()),
             }
         }
-<<<<<<< HEAD
-||||||| 81cc71ec
-        if let Some(s3_item) = store_table.get("s3") {
-            match s3_item.as_table_like() {
-                Some(s3_table) => match crate::s3::S3StoreConfig::parse_table(s3_table) {
-                    Ok(s3_cfg) => {
-                        if !s3_cfg.is_empty() {
-                            cfg.s3 = Some(s3_cfg);
-                        }
-                    }
-                    Err(err) => {
-                        cfg.s3_error = Some(err);
-                    }
-                },
-                None => {
-                    cfg.s3_error = Some("`[store.s3]` must be a table".to_string());
-                }
-            }
-        }
-=======
         if let Some(item) = store_table.get("incr_max_size") {
             let bytes = match (item.as_str(), item.as_integer()) {
                 (Some(text), _) => parse_size(text),
@@ -3432,24 +2706,6 @@ impl StoreConfig {
                 None => return Err("`store.incr_max_size` must be a size such as \"384M\", \"1G\", \"0\" or a number of bytes".to_string()),
             }
         }
-        if let Some(s3_item) = store_table.get("s3") {
-            match s3_item.as_table_like() {
-                Some(s3_table) => match crate::s3::S3StoreConfig::parse_table(s3_table) {
-                    Ok(s3_cfg) => {
-                        if !s3_cfg.is_empty() {
-                            cfg.s3 = Some(s3_cfg);
-                        }
-                    }
-                    Err(err) => {
-                        cfg.s3_error = Some(err);
-                    }
-                },
-                None => {
-                    cfg.s3_error = Some("`[store.s3]` must be a table".to_string());
-                }
-            }
-        }
->>>>>>> upstream/main
         Ok(cfg)
     }
 
@@ -3481,15 +2737,6 @@ impl StoreConfig {
                 );
             }
         }
-<<<<<<< HEAD
-||||||| 81cc71ec
-        if let Some(s3) = &self.s3 {
-            s3.write_toml(&mut out, escape_toml_basic_string);
-        }
-=======
-        if let Some(s3) = &self.s3 {
-            s3.write_toml(&mut out, escape_toml_basic_string);
-        }
         if let Some(linker) = &self.build_linker {
             if !out.is_empty() {
                 out.push('\n');
@@ -3497,7 +2744,6 @@ impl StoreConfig {
             out.push_str("[build]\n");
             let _ = writeln!(out, "linker = {}", escape_toml_basic_string(linker));
         }
->>>>>>> upstream/main
         out
     }
 }
@@ -3617,77 +2863,6 @@ pub fn load_trusted_config_strict(home: &Path) -> Result<Option<(String, StoreCo
     Ok(Some((text, cfg)))
 }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// Loads only `[store.s3]` from `$FORGE_HOME/config.toml` when the file is
-/// trusted and explicitly defines `[store.s3]`.
-///
-/// Returns `Ok(None)` when `home` is relative, `config.toml` is missing or
-/// untrusted (e.g. bad permissions), the file fails top-level TOML parsing, or
-/// `[store.s3]` is absent (even if unrelated `[store]` keys such as `max_size`
-/// are invalid). Returns `Err` only when `[store.s3]` IS present and invalid.
-pub fn load_trusted_s3_config(home: &Path) -> Result<Option<crate::s3::S3StoreConfig>, String> {
-    if !home.is_absolute() {
-        return Ok(None);
-    }
-    let path = config_path(home);
-    let Ok(Some(text)) = read_trusted_config(&path) else {
-        return Ok(None);
-    };
-    let Ok(doc) = toml_edit::Document::parse(&text) else {
-        return Ok(None);
-    };
-    let Some(s3_item) = doc
-        .get("store")
-        .and_then(|s| s.as_table_like())
-        .and_then(|t| t.get("s3"))
-    else {
-        return Ok(None);
-    };
-    match s3_item.as_table_like() {
-        Some(s3_table) => {
-            let s3_cfg = crate::s3::S3StoreConfig::parse_table(s3_table)?;
-            Ok((!s3_cfg.is_empty()).then_some(s3_cfg))
-        }
-        None => Err("`[store.s3]` must be a table".to_string()),
-    }
-}
-
-=======
-/// Loads only `[store.s3]` from `$FORGE_HOME/config.toml` when the file is
-/// trusted and explicitly defines `[store.s3]`.
-///
-/// Returns `Ok(None)` when `home` is relative, `config.toml` is missing or
-/// untrusted (e.g. bad permissions), the file fails top-level TOML parsing, or
-/// `[store.s3]` is absent (even if unrelated `[store]` keys such as `max_size`
-/// are invalid). Returns `Err` only when `[store.s3]` IS present and invalid.
-pub fn load_trusted_s3_config(home: &Path) -> Result<Option<crate::s3::S3StoreConfig>, String> {
-    if !home.is_absolute() {
-        return Ok(None);
-    }
-    let path = config_path(home);
-    let Ok(Some(text)) = read_trusted_config(&path) else {
-        return Ok(None);
-    };
-    let Ok(doc) = toml_edit::Document::parse(&text) else {
-        return Ok(None);
-    };
-    let Some(s3_item) = doc
-        .get("store")
-        .and_then(|s| s.as_table_like())
-        .and_then(|t| t.get("s3"))
-    else {
-        return Ok(None);
-    };
-    match s3_item.as_table_like() {
-        Some(s3_table) => {
-            let s3_cfg = crate::s3::S3StoreConfig::parse_table(s3_table)?;
-            Ok((!s3_cfg.is_empty()).then_some(s3_cfg))
-        }
-        None => Err("`[store.s3]` must be a table".to_string()),
-    }
-}
-
 /// Loads only `[build] linker` from `$FORGE_HOME/config.toml` when the file is
 /// trusted and explicitly defines `[build] linker`.
 ///
@@ -3722,7 +2897,6 @@ pub fn load_trusted_build_linker(home: &Path) -> Result<Option<String>, String> 
     Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
 }
 
->>>>>>> upstream/main
 /// Writes `$FORGE_HOME/config.toml` atomically (`0600` temp file in
 /// `$FORGE_HOME` + rename), creating `$FORGE_HOME` as `0700` if absent,
 /// tightening an existing group- or world-writable `$FORGE_HOME` owned by the
@@ -4494,7 +3668,6 @@ impl Store {
     /// still cloned and verified so the output and store share blocks. When
     /// cloning is unavailable, `data` is written directly to a private staging
     /// file and published without re-reading or re-hashing `file`.
-    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
     pub fn ingest_hashed_file(&self, file: &Path, data: &HashedBytes) -> io::Result<Method> {
         self.ingest_file_inner(file, data.sha(), Some(data.bytes()), IngestPolicy::NoHardlink, None)
     }
@@ -5307,8 +4480,7 @@ impl Store {
             }
             IncrementalPayload::V2(pack) => {
                 // Hold shared `v2/incr.lock` across open + streaming decode so
-                // concurrent `gc_incremental` cannot unlink the pack on Windows
-                // (STATUS_DELETE_PENDING) or race a rebuild.
+                // concurrent `gc_incremental` cannot race a rebuild.
                 let Some(_incr_lock) = self.try_incr_lock_shared_bounded(Duration::from_secs(2))? else {
                     return Ok(false);
                 };
@@ -5349,9 +4521,8 @@ impl Store {
             }
         }
         let final_dir = crate_path.join(&session.session_dir);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         crate::cache_disk::record_install(&staging.path, &final_dir);
-        match retry_denied(|| cfg!(windows) && !final_dir.exists(), || fs::rename(&staging.path, &final_dir)) {
+        match fs::rename(&staging.path, &final_dir) {
             Ok(()) => {
                 staging.published = true;
                 Ok(true)
@@ -5693,177 +4864,6 @@ impl Store {
         Ok(staged)
     }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-    #[cfg(not(unix))]
-    fn stage_verified_with_policy(
-        &self,
-        output: &Output,
-        dest: PathBuf,
-        bytes: &mut Vec<u8>,
-        _policy: RestorePolicy,
-        _min_mtime: Option<SystemTime>,
-    ) -> io::Result<StagedOutput> {
-        let blob = self.blob_path(&output.sha);
-        self.check_parent(&blob)?;
-        let have_raw = match store_file_metadata(&blob, Some(output.size)) {
-            Ok(_) => true,
-            Err(e) if is_missing_or_win_delete_pending(&e) => {
-                match self.promote_compressed_blob(&output.sha, Some(output.size)) {
-                    Ok(PromoteResult::Promoted) => match store_file_metadata(&blob, Some(output.size)) {
-                        Ok(_) => true,
-                        Err(e) if is_missing_or_win_delete_pending(&e) => false,
-                        Err(e) => return Err(e),
-                    },
-                    Ok(PromoteResult::GcBusy) => false,
-                    Err(promote_err) if promotion_failure_can_stream(&promote_err) => false,
-                    Ok(PromoteResult::NotFound) => return Err(e),
-                    Err(promote_err) => return Err(promote_err),
-                }
-            }
-            Err(e) => return Err(e),
-        };
-        let (tmp, new_file) = loop {
-            let tmp = temp_sibling(&dest);
-            if tmp == dest { continue; }
-            if have_raw {
-                match with_parent(&tmp, || self.clone_into(&blob, &tmp, &dest)) {
-                    Ok(()) => break (tmp, None),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(e) if is_exdev(&e) => self.note_cross_device(),
-                    Err(_) => {}
-                }
-            }
-            match with_parent(&tmp, || fs::File::create_new(&tmp)) {
-                Ok(file) => break (tmp, Some(file)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        };
-        let method = if new_file.is_some() { Method::Copy } else { Method::Clone };
-        let staged = StagedOutput {
-            tmp,
-            dest,
-            method,
-            published: false,
-        };
-        if let Some(mut to) = new_file {
-            // Stream-copy (or direct zstd decompress when `gc` holds the
-            // exclusive lock or promotion could not write the store) and
-            // verify BLAKE3 in a single pass directly into
-            // the newly created temporary file (including `.exe` and `.dll` on
-            // Windows) so non-cloned restores avoid a double read and never
-            // publish unverified bytes.
-            self.stream_blob_to_file(&blob, &output.sha, output.size, &mut to, bytes)?;
-            #[cfg(windows)]
-            touch_file_now(&to)?;
-        } else {
-            let mut file = open_regular(&staged.tmp)?;
-            if file.metadata()?.len() != output.size {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "store file truncated or incorrect size"));
-            }
-            verify_file_stream(&mut file, &output.sha, output.size, bytes)?;
-            drop(file);
-            #[cfg(windows)]
-            touch_file_now(&fs::File::options().write(true).open(&staged.tmp)?)?;
-        }
-        Ok(staged)
-    }
-
-=======
-    #[cfg(not(unix))]
-    fn stage_verified_with_policy(
-        &self,
-        output: &Output,
-        dest: PathBuf,
-        bytes: &mut Vec<u8>,
-        _policy: RestorePolicy,
-        _min_mtime: Option<SystemTime>,
-    ) -> io::Result<StagedOutput> {
-        let blob = self.blob_path(&output.sha);
-        self.check_parent(&blob)?;
-        let have_raw = match store_file_metadata(&blob, Some(output.size)) {
-            Ok(_) => true,
-            Err(e) if is_missing_or_win_delete_pending(&e) => {
-                match self.promote_compressed_blob(&output.sha, Some(output.size)) {
-                    Ok(PromoteResult::Promoted) => match store_file_metadata(&blob, Some(output.size)) {
-                        Ok(_) => true,
-                        Err(e) if is_missing_or_win_delete_pending(&e) => false,
-                        Err(e) => return Err(e),
-                    },
-                    Ok(PromoteResult::GcBusy) => false,
-                    Err(promote_err) if promotion_failure_can_stream(&promote_err) => false,
-                    Ok(PromoteResult::NotFound) => return Err(e),
-                    Err(promote_err) => return Err(promote_err),
-                }
-            }
-            Err(e) => return Err(e),
-        };
-        let (tmp, new_file) = loop {
-            let tmp = temp_sibling(&dest);
-            if tmp == dest { continue; }
-            if have_raw {
-                match with_parent(&tmp, || self.clone_into(&blob, &tmp, &dest)) {
-                    Ok(()) => break (tmp, None),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(e) if is_exdev(&e) => self.note_cross_device(),
-                    Err(_) => {}
-                }
-            }
-            match with_parent(&tmp, || fs::File::create_new(&tmp)) {
-                Ok(file) => break (tmp, Some(file)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        };
-        let method = if new_file.is_some() { Method::Copy } else { Method::Clone };
-        #[cfg_attr(not(windows), allow(unused_mut))]
-        let mut staged = StagedOutput {
-            tmp,
-            dest,
-            method,
-            published: false,
-            #[cfg(windows)]
-            verified_identity: None,
-        };
-        if let Some(mut to) = new_file {
-            // Stream-copy (or direct zstd decompress when `gc` holds the
-            // exclusive lock or promotion could not write the store) and
-            // verify BLAKE3 in a single pass directly into
-            // the newly created temporary file (including `.exe` and `.dll` on
-            // Windows) so non-cloned restores avoid a double read and never
-            // publish unverified bytes.
-            self.stream_blob_to_file(&blob, &output.sha, output.size, &mut to, bytes)?;
-            #[cfg(windows)]
-            {
-                touch_file_now(&to)?;
-                drop(to);
-                staged.verified_identity = FileIdentity::from_path(&staged.tmp).filter(|id| id.len == output.size);
-            }
-        } else {
-            let mut file = open_regular(&staged.tmp)?;
-            if file.metadata()?.len() != output.size {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "store file truncated or incorrect size"));
-            }
-            #[cfg(windows)]
-            let before_id = FileIdentity::from_file(&file);
-            verify_file_stream(&mut file, &output.sha, output.size, bytes)?;
-            drop(file);
-            #[cfg(windows)]
-            {
-                let f = fs::File::options().read(true).write(true).open(&staged.tmp)?;
-                if before_id.is_some() && FileIdentity::from_file(&f) != before_id {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "staged output changed during verification"));
-                }
-                touch_file_now(&f)?;
-                drop(f);
-                staged.verified_identity = FileIdentity::from_path(&staged.tmp).filter(|id| id.len == output.size);
-            }
-        }
-        Ok(staged)
-    }
-
->>>>>>> upstream/main
     fn unit_dir(&self, k1: &str) -> PathBuf {
         let shard = k1.get(..2).filter(|_| valid_blob_id(k1)).unwrap_or("invalid");
         self.root.join("units").join(shard).join(k1)
@@ -5929,7 +4929,6 @@ impl Store {
         self.write_file(&self.unit_dir(k1).join(k2), m.to_text().as_bytes())
     }
 
-    #[cfg(unix)]
     fn direct_path(&self, key: &str) -> PathBuf {
         let shard = key.get(..2).filter(|_| valid_blob_id(key)).unwrap_or("invalid");
         self.root.join("direct").join(shard).join(key)
@@ -5937,7 +4936,6 @@ impl Store {
 
     /// Reads a direct-mode manifest if it is a regular file within the store
     /// and does not exceed `max_bytes`.
-    #[cfg(unix)]
     pub(crate) fn read_direct(&self, key: &str, max_bytes: usize) -> Option<String> {
         if !valid_blob_id(key) {
             return None;
@@ -5960,7 +4958,6 @@ impl Store {
     }
 
     /// Atomically writes a direct-mode manifest under `v2/direct/<ab>/<key>`.
-    #[cfg(unix)]
     pub(crate) fn write_direct(&self, key: &str, text: &str) -> io::Result<()> {
         if !valid_blob_id(key) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad store key"));
@@ -6236,7 +5233,7 @@ impl Store {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 // Content-addressed dedup: keep an existing non-empty regular
-                // pack without touching it (avoids Windows sharing conflicts).
+                // pack without touching it.
                 if !fs::symlink_metadata(&pack_dest).is_ok_and(|md| md.is_file() && md.len() > 0) {
                     self.with_store_parent(&pack_dest, || fs::rename(&tmp.path, &pack_dest))?;
                     tmp.disarm();
@@ -6831,41 +5828,9 @@ impl Store {
                             st.put_bytes_cloned += bytes;
                         }
                     }
-<<<<<<< HEAD
-||||||| 81cc71ec
-                    "s3-hit" => {
-                        st.s3_hits += 1;
-                        st.s3_hit_bytes += bytes;
-                    }
-                    "s3-miss" => {
-                        st.s3_misses += 1;
-                    }
-                    "s3-put" => {
-                        st.s3_puts += 1;
-                        st.s3_put_bytes += bytes;
-                    }
-                    "s3-err" => {
-                        st.s3_errors += 1;
-                    }
-=======
-                    "s3-hit" => {
-                        st.s3_hits += 1;
-                        st.s3_hit_bytes += bytes;
-                    }
-                    "s3-miss" => {
-                        st.s3_misses += 1;
-                    }
-                    "s3-put" => {
-                        st.s3_puts += 1;
-                        st.s3_put_bytes += bytes;
-                    }
-                    "s3-err" => {
-                        st.s3_errors += 1;
-                    }
                     crate::wrapper::BACKEND_REUSE_EVENT => {
                         st.backend_reuses += 1;
                     }
->>>>>>> upstream/main
                     _ => {}
                 }
             }
@@ -8341,25 +7306,9 @@ pub struct Status {
     pub hit_ms: u64,
     pub puts: u64,
     pub put_bytes_cloned: u64,
-<<<<<<< HEAD
-||||||| 81cc71ec
-    pub s3_hits: u64,
-    pub s3_hit_bytes: u64,
-    pub s3_misses: u64,
-    pub s3_puts: u64,
-    pub s3_put_bytes: u64,
-    pub s3_errors: u64,
-=======
-    pub s3_hits: u64,
-    pub s3_hit_bytes: u64,
-    pub s3_misses: u64,
-    pub s3_puts: u64,
-    pub s3_put_bytes: u64,
-    pub s3_errors: u64,
     /// Compiled units whose optimized code came from the backend's records
     /// (not counted in `hits`).
     pub backend_reuses: u64,
->>>>>>> upstream/main
 }
 
 impl Status {
@@ -12211,7 +11160,6 @@ mod tests {
         let dir = test_dir("store-unit-report-gc");
         let store = Store::new(&dir.join("store"));
         let live = store.unit_report_path("live").unwrap();
-        #[cfg(unix)]
         assert_eq!(fs::metadata(live.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         let stale = store.unit_report_path("stale").unwrap();
         let scratch = store.root.join("tmp").join("123-0");
@@ -12223,14 +11171,11 @@ mod tests {
         assert!(live.is_file(), "an in-flight report must survive gc");
         assert!(!stale.exists() && !scratch.exists());
 
-        #[cfg(unix)]
-        {
-            let elsewhere = dir.join("elsewhere");
-            fs::create_dir_all(&elsewhere).unwrap();
-            fs::remove_dir_all(store.root.join("tmp")).unwrap();
-            std::os::unix::fs::symlink(&elsewhere, store.root.join("tmp")).unwrap();
-            assert!(store.unit_report_path("linked").is_err());
-        }
+        let elsewhere = dir.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::remove_dir_all(store.root.join("tmp")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, store.root.join("tmp")).unwrap();
+        assert!(store.unit_report_path("linked").is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -12690,7 +11635,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn cold_zst_hit_streams_when_promotion_cannot_stage_in_tmp() {
         if running_as_root() {
@@ -13187,34 +12131,7 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn raw_or_compressed_fallback_preserves_permission_denied() {
-||||||| 81cc71ec
-    fn raw_or_compressed_fallback_handles_win_delete_pending_and_preserves_permission_denied() {
-=======
-    fn a_denied_rename_is_tried_again_only_while_it_may_pass() {
-        let tries = |denied: usize, kind: io::ErrorKind, retry: bool| {
-            let mut tries = 0;
-            let done = retry_denied(
-                || retry,
-                || {
-                    tries += 1;
-                    if tries > denied { Ok(()) } else { Err(kind.into()) }
-                },
-            );
-            (tries, done.map_err(|e| e.kind()))
-        };
-        let denied = io::ErrorKind::PermissionDenied;
-        assert_eq!(tries(0, denied, true), (1, Ok(())));
-        assert_eq!(tries(3, denied, true), (4, Ok(())));
-        assert_eq!(tries(9, denied, true), (4, Err(denied)));
-        assert_eq!(tries(9, denied, false), (1, Err(denied)));
-        assert_eq!(tries(9, io::ErrorKind::AlreadyExists, true), (1, Err(io::ErrorKind::AlreadyExists)));
-    }
-
-    #[test]
-    fn raw_or_compressed_fallback_handles_win_delete_pending_and_preserves_permission_denied() {
->>>>>>> upstream/main
         let not_found = || io::Error::new(io::ErrorKind::NotFound, "missing");
         let perm_denied = || io::Error::new(io::ErrorKind::PermissionDenied, "access denied");
         let invalid_data = || io::Error::new(io::ErrorKind::InvalidData, "corrupt");
@@ -13378,12 +12295,9 @@ mod tests {
         assert_eq!(fs::read(restored.join("cgu0.o")).unwrap(), obj_data);
         assert_eq!(fs::read(restored.join("nested/work-products.bin")).unwrap(), sub_data);
         assert!(incr_dir.join("demo-1abc/s-1000-2000.lock").is_file());
-        #[cfg(unix)]
-        {
-            let md = fs::symlink_metadata(restored.join("cgu0.o")).unwrap();
-            assert_eq!(md.permissions().mode() & 0o777, 0o644);
-            assert_eq!(md.nlink(), 1);
-        }
+        let md = fs::symlink_metadata(restored.join("cgu0.o")).unwrap();
+        assert_eq!(md.permissions().mode() & 0o777, 0o644);
+        assert_eq!(md.nlink(), 1);
 
         // Verify passes cleanly on V2 pack.
         let v = store.verify(true);
@@ -13430,7 +12344,7 @@ mod tests {
         assert_eq!(refusal, Some(PackRefusal::TooLarge));
 
         // 4. Leak detection across 256 KiB chunk boundaries rejects staging,
-        //    including needles longer than 4096 bytes (e.g. long Windows/UTF-16 paths).
+        //    including needles longer than 4096 bytes (e.g. long paths).
         let big_file = src.join("big.bin");
         let mut big_bytes = vec![b'x'; 260 * 1024];
         let marker = b"/leaked/checkout/path";
@@ -13852,7 +12766,6 @@ mod tests {
         let dir = test_dir("incr-max-size-cfg");
         let home = dir.join("home");
         fs::create_dir_all(&home).unwrap();
-        #[cfg(unix)]
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
 
         // Default when unset.
@@ -13904,7 +12817,7 @@ mod tests {
         assert!(id_a.settled(SystemTime::now() + Duration::from_secs(3)));
 
         // Rewriting with the same length while restoring the original mtime
-        // must still change the identity (Unix st_ctime / Windows ChangeTime).
+        // must still change the identity (st_ctime).
         let old_mtime = fs::metadata(&a).unwrap().modified().unwrap();
         std::thread::sleep(Duration::from_millis(25));
         let mut f = fs::File::options().write(true).truncate(true).open(&a).unwrap();

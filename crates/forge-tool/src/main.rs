@@ -8,14 +8,8 @@
 //! forge <any other cargo command>    # passed to cargo unchanged
 //! forge watch [-x CMD]... [-w PATH]  # run forge commands again when sources change
 //! forge test --fast [-j N] ...       # every test in its own process, in parallel
-<<<<<<< HEAD
 //! forge store status | gc | verify | explain | path | config  # the shared build store
-||||||| 81cc71ec
-//! forge store status | gc | verify | explain | path | config | s3 check  # the shared build store
-=======
-//! forge store status | gc | verify | explain | path | config | s3 check  # the shared build store
 //! forge cache doctor                 # local incremental sessions and shared store disk usage
->>>>>>> upstream/main
 //! forge worktree seed [FROM]         # reuse another worktree's target dir
 //! forge du [DIR]                     # real disk use of a target dir
 //! forge setup [--backend PATH]       # install plugin + binary in ~/.forge
@@ -43,26 +37,11 @@
 //! output is stdout.
 
 mod audit;
-<<<<<<< HEAD
 mod build_info;
-||||||| 81cc71ec
-=======
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod cache_disk;
->>>>>>> upstream/main
 mod child;
-#[cfg(windows)]
-mod child_job;
 mod deps;
-<<<<<<< HEAD
-||||||| 81cc71ec
-mod dist;
-mod docker;
-=======
 mod dev_dylib;
-mod dist;
-mod docker;
->>>>>>> upstream/main
 mod doctor;
 mod explain;
 mod file_lock;
@@ -73,13 +52,7 @@ mod front;
 mod fuzz;
 mod hash;
 mod install;
-<<<<<<< HEAD
-||||||| 81cc71ec
-#[cfg(unix)]
-=======
 mod macro_scan;
-#[cfg(unix)]
->>>>>>> upstream/main
 mod native_cache;
 mod native_objects;
 mod noop_seal;
@@ -92,13 +65,7 @@ mod size;
 mod store;
 mod test_runner;
 mod timings;
-<<<<<<< HEAD
-||||||| 81cc71ec
-#[cfg(unix)]
-=======
 mod toolchain_id;
-#[cfg(unix)]
->>>>>>> upstream/main
 mod trust;
 mod watch;
 mod worktree;
@@ -146,7 +113,6 @@ fn usage_text() -> &'static str {
          \x20     --explain-misses  record what went into the key of each unit stored or reused, and end\n\
          \x20                  with why units were compiled instead of taken from the store (also\n\
          \x20                  FORGE_EXPLAIN_MISSES=1; off by default, and then free)\n\
-<<<<<<< HEAD
          \x20     --no-host-macros  compile proc-macros, and the host libraries of a cross build or a\n\
          \x20                  panic = \"abort\" build, with LLVM (also FORGE_HOST_MACROS=0). By default\n\
          \x20                  Forge compiles them too on macOS and Linux glibc hosts, and one that rustc\n\
@@ -156,25 +122,8 @@ fn usage_text() -> &'static str {
          \x20                  build for this machine (cargo's default, and tests) every unit but a\n\
          \x20                  proc-macro, build scripts included, is target code: Forge's either way.\n\
          \x20                  Elsewhere (musl Linux) LLVM compiles them whatever the option says\n\
-         \x20     --no-llvm-fallback  fail instead of compiling target code with LLVM (also\n\
-         \x20                  FORGE_NO_LLVM_FALLBACK=1; for CI and release gates)\n\
-||||||| 81cc71ec
-         \x20     --no-host-macros  compile proc-macros and host libraries with LLVM (also\n\
-         \x20                  FORGE_HOST_MACROS=0). By default Forge compiles them too on macOS and\n\
-         \x20                  Linux glibc hosts, and one that rustc cannot load, or that crashes it,\n\
-         \x20                  goes back to LLVM by itself; --host-macros turns it on again (the last\n\
-         \x20                  flag wins, and a flag wins over FORGE_HOST_MACROS)\n\
-         \x20     --no-llvm-fallback  fail instead of compiling target code with LLVM (also\n\
-         \x20                  FORGE_NO_LLVM_FALLBACK=1; for CI and release gates)\n\
-=======
-         \x20     --no-host-macros  compile proc-macros and host libraries with LLVM (also\n\
-         \x20                  FORGE_HOST_MACROS=0). By default Forge compiles them too on macOS and\n\
-         \x20                  Linux glibc hosts, and one that rustc cannot load, or that crashes it,\n\
-         \x20                  goes back to LLVM by itself; --host-macros turns it on again (the last\n\
-         \x20                  flag wins, and a flag wins over FORGE_HOST_MACROS)\n\
          \x20     --no-llvm-fallback  fail instead of falling back to LLVM for target code, proc-macros\n\
          \x20                  or host libraries (also FORGE_NO_LLVM_FALLBACK=1; for CI and release gates)\n\
->>>>>>> upstream/main
          \x20     --power auto|eco|max  how much of the machine to use (also FORGE_POWER): auto leaves up to\n\
          \x20                  4 cores free on AC, and is eco on battery: half the P-cores, low clocks\n\
          \x20 forge <any other cargo command>   (passed to cargo unchanged)\n\
@@ -222,8 +171,7 @@ fn usage_text() -> &'static str {
          \x20 FORGE_TURBO=true|1 (enable preview speedups: FORGE_FAST_NOOP=1, FORGE_CGU_CACHE=1, FORGE_LINKER=auto; explicit flags override),\n\
          \x20 FORGE_FAST_NOOP=1|shadow|0 (skip spawning cargo on provably clean build/check no-ops; shadow logs disagreements),\n\
          \x20 FORGE_CGU_CACHE=1|verify|0 (per-CGU function opt/codegen cache at O1+; verify checks byte parity),\n\
-         \x20 FORGE_LINKER=auto|wild|mold|lld|system (select linker on Linux GNU, or lld on Windows MSVC; also [build] linker in config.toml),\n\
-         \x20 FORGE_HOST_LINKER=keep (Windows MSVC: link build scripts and proc-macros with the configured linker, not rust-lld),\n\
+         \x20 FORGE_LINKER=auto|wild|mold|lld|system (select linker on Linux GNU; also [build] linker in config.toml),\n\
          \x20 FORGE_DEV_DYLIB=1 (Linux GNU and macOS dev bin/test links: bundle third-party deps into a cached dylib),\n\
          \x20 FORGE_TRACE=front (print front-end startup timing spans to stderr),\n\
          \x20 FORGE_ALLOW_UNTRUSTED_BACKEND=1 (load a plugin that other users could have replaced)\n\n\
@@ -977,29 +925,9 @@ fn main() -> ExitCode {
         return child_exit_code(wrapper::run(&argv));
     }
     let argv = help_for_forge_command(&argv).unwrap_or(argv);
-<<<<<<< HEAD
-    if let Some(verbose) = version_request(&argv) {
-||||||| 81cc71ec
-    if let Some((cmd, args)) = dist_or_cross_args(&argv) {
-        return child_exit_code(match cmd {
-            "dist" => dist::dist_cmd(&args),
-            "cross" => dist::cross_cmd(&args),
-            _ => unreachable!(),
-        });
-    }
-    if let Some(verbose) = version_request(&argv) {
-=======
-    if let Some((cmd, args)) = dist_or_cross_args(&argv) {
-        return child_exit_code(match cmd {
-            "dist" => dist::dist_cmd(&args),
-            "cross" => dist::cross_cmd(&args),
-            _ => unreachable!(),
-        });
-    }
     if !front::from_plugin()
         && let Some(verbose) = version_request(&argv)
     {
->>>>>>> upstream/main
         return version(&argv, verbose);
     }
     if argv.is_empty() {
@@ -1019,19 +947,7 @@ fn main() -> ExitCode {
         // but not after `--`, which hands the rest to Cargo.
         Some("bench") if tc_name.is_none() && argv.iter().skip(1).take_while(|a| *a != "--").any(|a| a.ends_with(".fir")) => {}
         Some("store") => return child_exit_code(front::store_cmd(&rest[1..])),
-<<<<<<< HEAD
-||||||| 81cc71ec
-        #[cfg(unix)]
-=======
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("cache") if rest.get(1).is_some_and(|s| s == "doctor") => return child_exit_code(cache_disk::cmd(&rest[1..])),
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        Some("cache") if rest.get(1).is_some_and(|s| s == "doctor") => {
-            eprintln!("forge: `forge cache doctor` is only available on Linux and macOS");
-            return ExitCode::FAILURE;
-        }
-        #[cfg(unix)]
->>>>>>> upstream/main
         Some("worktree") => return child_exit_code(worktree::cmd(&rest[1..])),
         // Not cargo's either: cargo would only say it has no such command.
         Some("du") => return child_exit_code(front::du_cmd(&rest[1..])),

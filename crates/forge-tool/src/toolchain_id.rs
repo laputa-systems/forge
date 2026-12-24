@@ -7,7 +7,7 @@
 //! that output, nor a name, nor rustup's manifests prove that two compilers
 //! are the same, so [`identify`] hashes the files themselves:
 //!
-//! * `bin/rustc` and the libraries it loads (`lib`, or `bin/*.dll`);
+//! * `bin/rustc` and the libraries it loads (`lib`);
 //! * everything rustc reads for host code: `lib/rustlib/<host>` (the
 //!   standard library, `rust-lld`, `rust-objcopy`) and `lib/rustlib/etc`.
 //!
@@ -141,12 +141,6 @@ fn scan(root: &Path, host: &str) -> Option<Vec<(String, FileIdentity)>> {
         }
     }
     let mut names = Vec::new();
-    // Windows loads the libraries of `bin/rustc.exe` from there.
-    for (name, kind) in entries(&root.join("bin"))? {
-        if kind.is_file() && Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")) {
-            names.push(format!("bin/{name}"));
-        }
-    }
     walk(root, "lib", "lib/rustlib", &mut names)?;
     walk(root, &rustlib, "", &mut names)?;
     if root.join("lib/rustlib/etc").exists() {
@@ -321,8 +315,7 @@ impl Installation {
     pub(crate) fn named_in(&self, data: &[u8]) -> bool {
         let Some(name) = self.root.file_name().and_then(OsStr::to_str) else { return true };
         let found = |needle: &[u8]| memchr::memmem::find(data, needle).is_some();
-        // PDBs and resources.
-        found(name.as_bytes()) || (cfg!(windows) && found(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
+        found(name.as_bytes())
     }
 }
 
@@ -462,7 +455,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn links_have_no_identity() {
         use std::os::unix::fs::symlink;
         let dir = store::test_dir("toolchain-links");

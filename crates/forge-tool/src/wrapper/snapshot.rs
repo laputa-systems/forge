@@ -133,12 +133,11 @@ pub(super) fn restore(unit: &Unit<'_>, fresh: &FreshIncrementalDir) -> Option<(P
                     })
             })
             || !manifest.env.iter().all(|(name, expected)| {
-                !crate::s3::is_s3_env(name)
-                    && match std::env::var(name) {
-                        Ok(value) => Some(unit.paths.norm(&value).as_ref()) == expected.as_deref(),
-                        Err(std::env::VarError::NotPresent) => expected.is_none(),
-                        Err(std::env::VarError::NotUnicode(_)) => false,
-                    }
+                match std::env::var(name) {
+                    Ok(value) => Some(unit.paths.norm(&value).as_ref()) == expected.as_deref(),
+                    Err(std::env::VarError::NotPresent) => expected.is_none(),
+                    Err(std::env::VarError::NotUnicode(_)) => false,
+                }
             })
             || unit.revalidate_watches(None).is_err()
         {

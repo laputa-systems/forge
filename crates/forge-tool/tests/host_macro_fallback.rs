@@ -1,7 +1,7 @@
 //! End-to-end regression test for automatic host-macro LLVM fallback in native
 //! unwinding builds (`dev` profile), where Cargo shares unwinding library
 //! crates between the host proc-macro graph and the target graph.
-#![cfg(unix)]
+#![cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
 
 mod common;
 

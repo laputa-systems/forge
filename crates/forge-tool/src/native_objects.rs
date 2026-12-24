@@ -42,12 +42,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Instant, SystemTime};
 
-<<<<<<< HEAD
 use object::{CompressionFormat, Object as _, ObjectSection as _};
-||||||| 81cc71ec
-=======
-use base64::Engine as _;
->>>>>>> upstream/main
 
 use crate::hash::{self, Hasher};
 use crate::store::{self, Manifest, Output, Store};
@@ -57,7 +52,6 @@ pub(super) const STORE: &str = "__FORGE_NATIVE_STORE";
 const TARGET_VIRTUAL: &str = "/forge-target";
 const TARGET_PLACEHOLDER: &str = "$FORGE{TARGET}";
 const CWD_PLACEHOLDER: &str = "$FORGE{CWD}";
-const BASE64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 const MAX_DIRECT_ENTRIES: usize = 8;
 const MAX_DIRECT_MANIFEST_BYTES: usize = 512 * 1024;
@@ -990,22 +984,8 @@ fn save<'a>(
     // What cannot be read may name anything.
     let holds = |needle: &[u8]| inflated.as_ref().is_none_or(|sections| std::iter::once(&object).chain(sections).any(|bytes| find(bytes, needle)));
     // Debug information can hold a path in two parts, cut anywhere.
-<<<<<<< HEAD
     let described = key.moved.iter().any(|name| holds(name.as_encoded_bytes()));
-    let local = described || prefixes.iter().any(|(path, _)| holds(path.as_bytes()) || find(stderr, path.as_bytes()));
-    let key = if local { &key.exact } else { &key.shared };
-||||||| 81cc71ec
-    let described = key.moved.iter().any(|name| memchr::memmem::find(&object, name.as_encoded_bytes()).is_some());
-    let local = described || prefixes.iter().any(|(path, _)| {
-        let find = |bytes: &[u8]| memchr::memmem::find(bytes, path.as_bytes()).is_some();
-        find(&object) || find(stderr)
-    });
-    let key = if local { &key.exact } else { &key.shared };
-=======
-    let described = key.moved.iter().any(|name| memchr::memmem::find(&object, name.as_encoded_bytes()).is_some());
-    let object_local = described || prefixes.iter().any(|(path, _)| {
-        memchr::memmem::find(&object, path.as_bytes()).is_some()
-    });
+    let object_local = described || prefixes.iter().any(|(path, _)| holds(path.as_bytes()));
     let (stored_key, stored_stderr, is_shared) = if object_local {
         (key.exact.as_str(), Cow::Borrowed(stderr), false)
     } else if let Some(norm_stderr) = normalize_target_bytes(stderr, prefixes) {
@@ -1013,7 +993,6 @@ fn save<'a>(
     } else {
         (key.exact.as_str(), Cow::Borrowed(stderr), false)
     };
->>>>>>> upstream/main
     let hashed = store::HashedBytes::new(object);
     // Until the manifest names it, `gc` must not take the object. While a
     // `gc` runs, the object is not stored rather than waited for.
@@ -1335,10 +1314,7 @@ fn parse_direct_manifest(text: &str) -> Option<Vec<DirectEntry>> {
                         _ => return None,
                     };
                 }
-                "dep" => {
-                    let bytes = BASE64.decode(rest).ok()?;
-                    dep_content = Some(bytes);
-                }
+                "dephex" => dep_content = Some(unhex(rest)?),
                 "sdir" => {
                     let mut parts = rest.split('\t');
                     let kind = match parts.next()? {
@@ -1414,6 +1390,12 @@ fn parse_direct_manifest(text: &str) -> Option<Vec<DirectEntry>> {
     Some(entries)
 }
 
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let digit = |b: u8| char::from(b).to_digit(16).map(|d| d as u8);
+    let (pairs, []) = text.as_bytes().as_chunks::<2>() else { return None };
+    pairs.iter().map(|&[high, low]| Some(digit(high)? << 4 | digit(low)?)).collect()
+}
+
 fn serialize_direct_manifest(entries: &[DirectEntry]) -> String {
     use std::fmt::Write as _;
 
@@ -1427,8 +1409,8 @@ fn serialize_direct_manifest(entries: &[DirectEntry]) -> String {
         out.push(if entry.object_shared { '1' } else { '0' });
         out.push('\n');
         if let Some(dep) = &entry.dep_content {
-            out.push_str("dep\t");
-            out.push_str(&BASE64.encode(dep));
+            out.push_str("dephex\t");
+            out.push_str(&hash::hex(dep));
             out.push('\n');
         }
         for sdir in &entry.search_dirs {

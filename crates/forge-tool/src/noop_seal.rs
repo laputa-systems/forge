@@ -20,7 +20,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-#[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use crate::hash::Hasher;
@@ -456,7 +455,7 @@ pub(crate) enum EntryExpect {
     Present(FileIdentity),
     PresentDir(FileIdentity),
     /// Uplifted artifact copy directly under `<profile>/` or `<profile>/examples/`
-    /// (and its sibling `.d`/`.pdb`). Cargo re-links/re-clones these on every
+    /// (and its sibling `.d`). Cargo re-links/re-clones these on every
     /// no-op, so their inode/ctime refreshes during a Cargo run, while the
     /// backing artifact in `out/`/`deps/` and all fingerprints stay strictly
     /// settled `< run_started`. On the fast path, `PresentUplift` is verified
@@ -798,9 +797,7 @@ fn read_capped(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// Rebuild a path from its components so `/` separators become native `\` on
-/// Windows (important when a path carries a `\\?\` verbatim prefix where Win32
-/// does not normalize forward slashes).
+/// Rebuild a path from its components, dropping redundant separators.
 fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
@@ -809,8 +806,7 @@ fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
-/// Join `rel` onto `base`, normalizing path separators across platforms so
-/// relative paths containing `/` never break `\\?\` verbatim prefixes on Windows.
+/// Join `rel` onto `base`, dropping `.` components.
 fn join_rel_normalized(base: &Path, rel: &Path) -> PathBuf {
     if rel.is_absolute() {
         return normalize_path(rel);
@@ -1095,7 +1091,6 @@ fn should_use_color(cli_color: Option<ColorChoice>, config_color: ColorChoice) -
             }
             match std::env::var_os("TERM") {
                 Some(t) if t == "dumb" => return false,
-                #[cfg(unix)]
                 None => return false,
                 _ => {}
             }
@@ -2580,13 +2575,6 @@ fn record_output_and_siblings_with_uplift(b: &mut SealBuilder, artifact: &Path, 
             record(b, &rmeta);
         }
     }
-    // Windows `.pdb` next to `.exe` / `.dll`.
-    if cfg!(windows) {
-        let pdb = artifact.with_extension("pdb");
-        if pdb != artifact && pdb.is_file() {
-            record(b, &pdb);
-        }
-    }
 }
 
 /// On Cargo's classic layout (`!unit.fine_grained`), uplifted binaries/examples/
@@ -2874,8 +2862,8 @@ fn candidate_backing_path(u: &IndexedFpUnit, uplift_name: &OsStr, is_example: bo
             return Some(p_raw_hashed);
         }
     }
-    // 2. Classic unhashed backing file (path-package dylib/cdylib units and MSVC
-    //    executables omit `-<hash>` in `deps/`, e.g. `deps/libfoo.dylib`, `deps/my_bin.exe`).
+    // 2. Classic unhashed backing file (path-package dylib/cdylib units omit
+    //    `-<hash>` in `deps/`, e.g. `deps/libfoo.dylib`).
     let p_direct = dir.join(uplift_name);
     if p_direct.is_file() {
         return Some(p_direct);
@@ -3800,12 +3788,11 @@ fn parse_debug_str(s: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Returns `true` only on filesystems known to maintain reliable, unforgeable
-/// file IDs and `ctime`/`ChangeTime` semantics.
+/// file IDs and `ctime` semantics.
 ///
 /// Allowlist:
 /// - macOS: APFS, HFS+
 /// - Linux: ext2/3/4, XFS, Btrfs, ZFS, tmpfs, overlayfs, bcachefs
-/// - Windows: NTFS, ReFS
 /// - Everything else (FAT/exFAT, SMB/NFS, 9p/drvfs, FUSE): fail closed (`false`).
 pub(crate) fn is_identity_capable_fs(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
@@ -3851,68 +3838,6 @@ pub(crate) fn is_identity_capable_fs(path: &Path) -> bool {
                 | BCACHEFS_SUPER_MAGIC
         )
     }
-    #[cfg(windows)]
-    {
-        win_fs_allowlist::is_ntfs_or_refs(path)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    {
-        let _ = path;
-        false
-    }
-}
-
-#[cfg(windows)]
-mod win_fs_allowlist {
-    use std::ffi::c_void;
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use std::path::Path;
-
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-
-    unsafe extern "system" {
-        fn GetVolumeInformationByHandleW(
-            file: *mut c_void,
-            vol_name: *mut u16,
-            vol_name_size: u32,
-            vol_serial: *mut u32,
-            max_comp_len: *mut u32,
-            fs_flags: *mut u32,
-            fs_name: *mut u16,
-            fs_name_size: u32,
-        ) -> i32;
-    }
-
-    pub(super) fn is_ntfs_or_refs(path: &Path) -> bool {
-        let Ok(file) = std::fs::OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path)
-        else {
-            return false;
-        };
-        let mut fs_name = [0u16; 64];
-        let ok = unsafe {
-            GetVolumeInformationByHandleW(
-                file.as_raw_handle(),
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                fs_name.as_mut_ptr(),
-                fs_name.len() as u32,
-            )
-        };
-        if ok == 0 {
-            return false;
-        }
-        let len = fs_name.iter().position(|&c| c == 0).unwrap_or(fs_name.len());
-        let name = String::from_utf16_lossy(&fs_name[..len]);
-        name.eq_ignore_ascii_case("NTFS") || name.eq_ignore_ascii_case("ReFS")
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3920,25 +3845,11 @@ mod win_fs_allowlist {
 // ---------------------------------------------------------------------------
 
 fn encode_os_bytes(s: &OsStr) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        s.as_bytes().to_vec()
-    }
-    #[cfg(not(unix))]
-    {
-        s.to_string_lossy().as_bytes().to_vec()
-    }
+    s.as_bytes().to_vec()
 }
 
 fn decode_os_bytes(raw: &[u8]) -> Option<OsString> {
-    #[cfg(unix)]
-    {
-        Some(OsString::from_vec(raw.to_vec()))
-    }
-    #[cfg(not(unix))]
-    {
-        std::str::from_utf8(raw).ok().map(OsString::from)
-    }
+    Some(OsString::from_vec(raw.to_vec()))
 }
 
 fn encode_bytes(raw: &[u8], out: &mut Vec<u8>) -> Option<()> {
@@ -3952,14 +3863,7 @@ fn encode_str(s: &str, out: &mut Vec<u8>) -> Option<()> {
 }
 
 fn encode_path(p: &Path, out: &mut Vec<u8>) -> Option<()> {
-    #[cfg(unix)]
-    {
-        encode_bytes(p.as_os_str().as_bytes(), out)
-    }
-    #[cfg(not(unix))]
-    {
-        encode_bytes(p.to_str()?.as_bytes(), out)
-    }
+    encode_bytes(p.as_os_str().as_bytes(), out)
 }
 
 fn encode_identity(id: &FileIdentity, out: &mut Vec<u8>) {
@@ -4622,7 +4526,7 @@ f = { path = "crates/f" }
             Some(hashed_bin.clone())
         );
 
-        // 2. Unhashed backing file (`deps/libfoo.dylib` and `deps/my_bin.exe`).
+        // 2. Unhashed backing file (`deps/libfoo.dylib`, `deps/my_bin.exe`).
         let unhashed_dylib = deps_dir.join("libfoo.dylib");
         let uplifted_dylib = profile_dir.join("libfoo.dylib");
         fs::write(&unhashed_dylib, b"dylib").unwrap();
@@ -4790,7 +4694,6 @@ f = { path = "crates/f" }
         assert!(cargo_stderr_is_clean_noop(&cap).is_ok());
     }
 
-    #[cfg(unix)]
     #[test]
     fn external_linker_shim_in_seal_invalidates_on_upgrade_or_removal() {
         let dir = store::test_dir("noop-seal-linker-shim");
@@ -4828,12 +4731,5 @@ f = { path = "crates/f" }
     #[test]
     fn forge_dev_dylib_is_tracked_in_noop_seal_env() {
         assert!(!ENV_DENYLIST.contains(&crate::dev_dylib::ENV_FLAG));
-    }
-
-    /// Cargo must run again to link the build scripts and proc-macros anew.
-    #[test]
-    fn forge_host_linker_is_tracked_in_noop_seal_env() {
-        let digest = |vars: &[(&str, &str)]| compute_env_digest(vars.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))));
-        assert_ne!(digest(&[]), digest(&[(crate::wrapper::HOST_LINKER_ENV, "keep")]));
     }
 }
