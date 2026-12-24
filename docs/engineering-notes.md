@@ -914,13 +914,9 @@ the paths of its own checkout, so cargo notices the next edit there.
 A unit that knows where it was compiled is never given to another checkout:
 
 * an output that still holds the root's path is not stored (`FORGE_VERBOSE=1`
-  says `output embeds the workspace path`). The path counts as a whole: the
-  root itself or a path below it, not another path that starts or ends with
-  the same bytes. With the checkout at `/work`, `indexed_run/work_list.rs`,
-  `.github/workflows` and `/home/u/work` are not the root; `/work`,
-  `/work/src/lib.rs`, `"/work"` and a NUL-terminated `/work` are. Where a
-  byte cannot be told (a dot at the end of a sentence), the text is taken to
-  hold the path. The target directory is matched the same way;
+  says `output embeds the workspace path`). The middle of a longer name
+  (`/work` in `src/work_list.rs`) is not the root, where the format of the
+  output says where the string ends;
 * a crate that reads `env!("CARGO_MANIFEST_DIR")` is stored for its checkout
   only, and so is one that can load a proc-macro which looks that variable
   up when it runs (it may read files of the package that rustc knows nothing
