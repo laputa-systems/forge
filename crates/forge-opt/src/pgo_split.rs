@@ -21,6 +21,10 @@
 //! function with standard prologue/epilogue/FDE/compact-unwind and normal
 //! `bl`/`call rel32` calls, eliminating cross-section branch-range hazards on
 //! AArch64 (`b.cond`/`tbz`/`cbz`) and x86-64.
+//!
+//! The name says where the code is from. Later passes can still merge or
+//! rename `<fn>` and its fragments, so the object writer decides the final
+//! symbol: `<fn>.cold.<N>` only while `<fn>` exists and alone enters it.
 
 use forge_ir::analysis::{Cfg, DomTree, LoopInfo};
 use forge_ir::*;
@@ -108,7 +112,9 @@ struct RegionPlan {
     nounwind: bool,
 }
 
-/// Outlines qualifying zero-count cold regions from hot functions across `m`.
+/// Outlines qualifying zero-count cold regions from hot functions across `m`,
+/// skipping `OptSize::MinSize` (`-Oz`) functions while preserving splitting for
+/// `OptSize::None` and `OptSize::Size` (`-Os`) functions.
 pub fn run(m: &mut Module) -> PgoSplitStats {
     let mut stats = PgoSplitStats::default();
     if disabled() {
@@ -122,9 +128,11 @@ pub fn run(m: &mut Module) -> PgoSplitStats {
         .filter_map(|(i, b)| {
             let f = b.as_ref()?;
             if crate::pgo::has_hot_pgo(f)
+                && f.opt_size.level() < 2
                 && f.layout.len() >= 3
                 && f.sig.variadic_from.is_none()
                 && !m.decls.funcs[i].name.contains(".cold.")
+                && !crate::is_forge_cold_helper(&m.decls.funcs[i].name)
             {
                 Some(FuncId::new(i))
             } else {
@@ -269,6 +277,7 @@ fn find_cold_regions(f: &Function, decls: &ModuleDecls, proven_nounwind: &[bool]
                     let d = decls.func(callee);
                     if d.name == "_Unwind_Resume"
                         || d.name.contains(".cold.")
+                        || crate::is_forge_cold_helper(&d.name)
                         || crate::util::is_inline_asm_call(decls, callee)
                     {
                         has_forbidden[b.index()] = true;
@@ -706,6 +715,7 @@ fn build_cold_function(f: &Function, plan: &RegionPlan, cold_name: &str) -> (Fun
     let mut cold = Function::new(cold_name, sig.clone());
     cold.aarch64_fp16 = f.aarch64_fp16;
     cold.stack_protector = f.stack_protector;
+    cold.opt_cap = f.opt_cap;
     cold.opt_size = f.opt_size;
 
     let mut slot_map: SmallVec<[(StackSlot, StackSlot); 2]> = SmallVec::new();
@@ -1373,5 +1383,238 @@ block4:
         let cid = m.decls.func_by_name("hot_priv.cold.0").unwrap();
         assert!(m.body(cid).unwrap().slots.is_empty(), "cold helper must not privatize ss1");
         assert_eq!(eval(&m), before);
+    }
+
+    #[test]
+    fn skips_forge_cold_helpers_as_split_targets_and_callees() {
+        let make_ir = |func_name: &str, callee_name: &str| {
+            format!(
+                r#"
+decl @{callee_name}(i64) -> i64 import
+func @{func_name}(i64, i8) -> i64 export {{
+block0(x: i64, fail: i8):
+  brif fail, block1, block2
+block1:
+  k = iconst.i64 5
+  a1 = iadd x, k
+  a2 = imul a1, k
+  a3 = bxor a2, x
+  a4 = iadd a3, a1
+  a5 = imul a4, k
+  a6 = isub a5, x
+  a7 = iadd a6, a3
+  a8 = bxor a7, a5
+  a9 = iadd a8, k
+  r = call @{callee_name}(a9)
+  return r
+block2:
+  return x
+}}
+"#
+            )
+        };
+        let run_case = |func_name: &str, callee_name: &str| -> PgoSplitStats {
+            let mut m = parse_module(&make_ir(func_name, callee_name)).unwrap();
+            verify_module(&m).unwrap();
+            let fid = m.decls.func_by_name(func_name).unwrap();
+            let f = m.bodies[fid.index()].as_mut().unwrap();
+            f.pgo_entry_count = Some(1000);
+            let mut counts = vec![0u64; f.blocks.len()];
+            let by_layout = [1000, 0, 1000];
+            for (i, &b) in f.layout.iter().enumerate() {
+                counts[b.index()] = by_layout[i];
+            }
+            f.pgo_block_counts = counts;
+            let stats = run(&mut m);
+            verify_module(&m).unwrap();
+            stats
+        };
+
+        // Baseline: normal names outline the cold region.
+        assert_eq!(run_case("hot_fn", "cold_sink").regions_outlined, 1);
+
+        // Standalone forge cold helpers must neither be split nor re-outlined as callees.
+        for helper in ["forge_cold_return_0", "forge_cold_args_0"] {
+            assert_eq!(
+                run_case(helper, "cold_sink").regions_outlined,
+                0,
+                "{helper} must not be split by pgo_split"
+            );
+            assert_eq!(
+                run_case("hot_fn", helper).regions_outlined,
+                0,
+                "cold block calling {helper} must not be re-outlined by pgo_split"
+            );
+        }
+    }
+
+    #[test]
+    fn skips_minsize_functions_while_splitting_speed_functions() {
+        let ir = r#"
+decl @cold_sink(i64) -> i64 import
+func @hot_fn(i64, i8) -> i64 export {
+block0(x: i64, fail: i8):
+  brif fail, block1, block2
+block1:
+  k = iconst.i64 5
+  a1 = iadd x, k
+  a2 = imul a1, k
+  a3 = bxor a2, x
+  a4 = iadd a3, a1
+  a5 = imul a4, k
+  a6 = isub a5, x
+  a7 = iadd a6, a3
+  a8 = bxor a7, a5
+  a9 = iadd a8, k
+  r = call @cold_sink(a9)
+  return r
+block2:
+  return x
+}
+"#;
+        let run_direct = |opt_size: OptSize| -> (PgoSplitStats, bool) {
+            let mut m = parse_module(ir).unwrap();
+            verify_module(&m).unwrap();
+            let fid = m.decls.func_by_name("hot_fn").unwrap();
+            let f = m.bodies[fid.index()].as_mut().unwrap();
+            f.opt_size = opt_size;
+            f.pgo_entry_count = Some(1000);
+            let mut counts = vec![0u64; f.blocks.len()];
+            let by_layout = [1000, 0, 1000];
+            for (i, &b) in f.layout.iter().enumerate() {
+                counts[b.index()] = by_layout[i];
+            }
+            f.pgo_block_counts = counts;
+            let stats = run(&mut m);
+            verify_module(&m).unwrap();
+            (stats, m.decls.func_by_name("hot_fn.cold.0").is_some())
+        };
+
+        let (speed_stats, speed_has_cold) = run_direct(OptSize::None);
+        assert_eq!(speed_stats.funcs_split, 1, "OptSize::None hot function must still split");
+        assert_eq!(speed_stats.regions_outlined, 1);
+        assert!(speed_has_cold);
+
+        // `pgo_split` only skips `-Oz` (`OptSize::MinSize`); `-Os` (`OptSize::Size`) still splits.
+        let (size_stats, size_has_cold) = run_direct(OptSize::Size);
+        assert_eq!(size_stats.funcs_split, 1, "OptSize::Size (-Os) hot function must still split");
+        assert_eq!(size_stats.regions_outlined, 1);
+        assert!(size_has_cold);
+
+        let (minsize_stats, minsize_has_cold) = run_direct(OptSize::MinSize);
+        assert_eq!(minsize_stats.funcs_split, 0, "OptSize::MinSize hot function must not split");
+        assert_eq!(minsize_stats.regions_outlined, 0);
+        assert!(!minsize_has_cold);
+
+        // Mixed-profile module under Default/Size policy splits OptSize::None and OptSize::Size
+        // while skipping OptSize::MinSize; whole-module MinSize policy (-Oz) skips splitting on all functions.
+        let mixed_ir = r#"
+decl @hot_work(i64) -> i64 import
+decl @cold_sink(i64) -> i64 import
+func @hot_speed(i64, i8) -> i64 export {
+block0(x: i64, fail: i8):
+  brif fail, block1, block2
+block1:
+  k = iconst.i64 5
+  a1 = iadd x, k
+  a2 = imul a1, k
+  a3 = bxor a2, x
+  a4 = iadd a3, a1
+  a5 = imul a4, k
+  a6 = isub a5, x
+  a7 = iadd a6, a3
+  a8 = bxor a7, a5
+  a9 = iadd a8, k
+  r = call @cold_sink(a9)
+  return r
+block2:
+  h = call @hot_work(x)
+  return h
+}
+func @hot_size(i64, i8) -> i64 export {
+  opt_size s
+block0(x: i64, fail: i8):
+  brif fail, block1, block2
+block1:
+  k = iconst.i64 6
+  a1 = iadd x, k
+  a2 = imul a1, k
+  a3 = bxor a2, x
+  a4 = iadd a3, a1
+  a5 = imul a4, k
+  a6 = isub a5, x
+  a7 = iadd a6, a3
+  a8 = bxor a7, a5
+  a9 = iadd a8, k
+  r = call @cold_sink(a9)
+  return r
+block2:
+  h = call @hot_work(x)
+  return h
+}
+func @hot_minsize(i64, i8) -> i64 export {
+  opt_size z
+block0(x: i64, fail: i8):
+  brif fail, block1, block2
+block1:
+  k = iconst.i64 7
+  a1 = iadd x, k
+  a2 = imul a1, k
+  a3 = bxor a2, x
+  a4 = iadd a3, a1
+  a5 = imul a4, k
+  a6 = isub a5, x
+  a7 = iadd a6, a3
+  a8 = bxor a7, a5
+  a9 = iadd a8, k
+  r = call @cold_sink(a9)
+  return r
+block2:
+  h = call @hot_work(x)
+  return h
+}
+"#;
+        let run_pipeline = |policy: crate::InlinePolicy| -> (bool, bool, bool) {
+            let mut m = parse_module(mixed_ir).unwrap();
+            for name in ["hot_speed", "hot_size", "hot_minsize"] {
+                let fid = m.decls.func_by_name(name).unwrap();
+                let f = m.bodies[fid.index()].as_mut().unwrap();
+                f.pgo_entry_count = Some(1000);
+                let mut counts = vec![0u64; f.blocks.len()];
+                for (i, &b) in f.layout.iter().enumerate() {
+                    counts[b.index()] = [1000, 0, 1000][i];
+                }
+                f.pgo_block_counts = counts;
+            }
+            crate::optimize_module_hooked_for_target(
+                &mut m,
+                crate::OptLevel::O2,
+                None,
+                "x86_64-unknown-linux-gnu",
+                policy,
+            );
+            verify_module(&m).unwrap();
+            (
+                m.decls.func_by_name("hot_speed.cold.0").is_some(),
+                m.decls.func_by_name("hot_size.cold.0").is_some(),
+                m.decls.func_by_name("hot_minsize.cold.0").is_some(),
+            )
+        };
+
+        assert_eq!(
+            run_pipeline(crate::InlinePolicy::Default),
+            (true, true, false),
+            "mixed module at O2 must split OptSize::None and OptSize::Size and skip OptSize::MinSize"
+        );
+        assert_eq!(
+            run_pipeline(crate::InlinePolicy::Size),
+            (true, true, false),
+            "Size (-Os) policy must still split non-MinSize functions and skip OptSize::MinSize"
+        );
+        assert_eq!(
+            run_pipeline(crate::InlinePolicy::MinSize),
+            (false, false, false),
+            "whole-module MinSize (-Oz) must skip pgo_split on all functions"
+        );
     }
 }

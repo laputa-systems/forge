@@ -20,7 +20,8 @@
 //!   scalar floats, SSE vectors with a lane-wise fallback).
 //! * [`emit`]: frame layout (rbp frames, described by DWARF CFI that the
 //!   ELF writer puts into `.eh_frame`), allocator edits,
-//!   encoding ([`encode`]), RIP-relative literal pool, call sites of
+//!   encoding ([`encode`]), RIP-relative constants (placed in read-only data
+//!   by the object writer), call sites of
 //!   invoking calls for the LSDA (`panic=unwind` on ELF).
 //!
 //! Baseline: x86-64-v2 (SSSE3, SSE4.1/4.2, POPCNT) for the code the backend
@@ -59,6 +60,7 @@ pub mod regs;
 mod upper;
 
 use forge_codegen::{CodegenContext, CodegenError, CompiledFunction, FramePointers, RegEnv, TargetIsa, TlsOptions, Triple};
+use forge_codegen::regalloc::RaOptions;
 use forge_ir::{Function, ModuleDecls};
 
 /// The x86-64 ISA.
@@ -72,6 +74,9 @@ pub struct X64Isa {
     upper_envs: [RegEnv; 3],
     tls: TlsOptions,
     frame_pointers: FramePointers,
+    /// See [`X64Isa::with_rbp_gpr`].
+    rbp_gpr: bool,
+    ra_options: RaOptions,
 }
 
 #[derive(Default)]
@@ -89,10 +94,20 @@ struct Scratch {
 /// implies `avx512f`).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct X86Features {
+    /// BMI1 scalar bit manipulation (ANDN, BLSI, BLSR, TZCNT).
+    pub bmi1: bool,
+    /// BMI2 scalar shifts and zero-high-bits.
+    pub bmi2: bool,
+    /// Leading-zero count.
+    pub lzcnt: bool,
+    /// Population count (also part of Forge's x86-64-v2 baseline).
+    pub popcnt: bool,
     /// AVX, or a feature that implies it.
     pub avx: bool,
     /// AVX2, or a feature that implies it.
     pub avx2: bool,
+    /// VEX-encoded AVX-VNNI dot products (distinct from AVX512-VNNI).
+    pub avxvnni: bool,
     /// FMA3.
     pub fma: bool,
     /// F16C.
@@ -111,6 +126,12 @@ pub struct X86Features {
     pub avx512ifma: bool,
     /// AVX-512 byte permutes (`vpermb`, `vpermi2b`) and `vpmultishiftqb`.
     pub avx512vbmi: bool,
+    /// AVX-512 packed dword and qword population count.
+    pub avx512vpopcntdq: bool,
+    /// AVX-512 BF16 dot products and conversions.
+    pub avx512bf16: bool,
+    /// AVX-512 conflict detection and packed leading-zero count.
+    pub avx512cd: bool,
 }
 
 impl X86Features {
@@ -119,8 +140,13 @@ impl X86Features {
         let mut f = X86Features::default();
         for name in names {
             match name {
+                "bmi1" => f.bmi1 = true,
+                "bmi2" => f.bmi2 = true,
+                "lzcnt" => f.lzcnt = true,
+                "popcnt" => f.popcnt = true,
                 "avx" => f.avx = true,
                 "avx2" => f.avx2 = true,
+                "avxvnni" => f.avxvnni = true,
                 "fma" => f.fma = true,
                 "f16c" => f.f16c = true,
                 "vpclmulqdq" => f.vpclmulqdq = true,
@@ -131,6 +157,9 @@ impl X86Features {
                 "avx512bw" => f.avx512bw = true,
                 "avx512dq" => f.avx512dq = true,
                 "avx512ifma" => f.avx512ifma = true,
+                "avx512vpopcntdq" => f.avx512vpopcntdq = true,
+                "avx512bf16" => f.avx512bf16 = true,
+                "avx512cd" => f.avx512cd = true,
                 // AVX512VBMI implies AVX512BW.
                 "avx512vbmi" => {
                     f.avx512vbmi = true;
@@ -139,8 +168,8 @@ impl X86Features {
                 _ => {}
             }
         }
-        f.avx512f |= f.avx512vl | f.avx512bw | f.avx512dq | f.avx512ifma | f.avx512vbmi;
-        f.avx2 |= f.avx512f;
+        f.avx512f |= f.avx512vl | f.avx512bw | f.avx512dq | f.avx512ifma | f.avx512vbmi | f.avx512vpopcntdq | f.avx512bf16 | f.avx512cd;
+        f.avx2 |= f.avx512f | f.avxvnni;
         f.fma |= f.avx512f;
         f.f16c |= f.avx512f;
         f.avx |= f.avx2 | f.fma | f.f16c | f.vpclmulqdq;
@@ -204,6 +233,8 @@ impl X64Isa {
             upper_envs,
             tls: TlsOptions::default(),
             frame_pointers: FramePointers::default(),
+            rbp_gpr: false,
+            ra_options: RaOptions::default(),
         }
     }
 
@@ -232,6 +263,21 @@ impl X64Isa {
         self
     }
 
+    /// Where frame pointers may be omitted, every function that calls gets
+    /// rbp as a sixth callee-saved register (as LLVM does), not only those
+    /// with a call in a loop and few stack accesses. Off by default:
+    /// `[rsp + disp32]` encodings make the code larger.
+    pub fn with_rbp_gpr(mut self, on: bool) -> Self {
+        self.rbp_gpr = on;
+        self
+    }
+
+    /// The register allocator's opt-in choices.
+    pub fn with_ra_options(mut self, options: RaOptions) -> Self {
+        self.ra_options = options;
+        self
+    }
+
     fn elf(&self) -> bool {
         self.triple.format == forge_codegen::BinaryFormat::Elf
     }
@@ -246,7 +292,7 @@ impl TargetIsa for X64Isa {
     }
     fn cache_features(&self) -> Option<u64> {
         // SIMD features are encoded in the input IR. The triple selects the ABI.
-        Some(if self.elf() { self.tls.cache_bits() | self.frame_pointers.cache_bits() << 16 } else { 0 })
+        Some(self.tls.cache_bits() | self.frame_pointers.cache_bits() << 16 | u64::from(self.rbp_gpr) << 18 | self.ra_options.cache_bits() << 24)
     }
     fn compile_function(
         &self,
@@ -288,6 +334,7 @@ impl TargetIsa for X64Isa {
         let rebased = (!ctx.fast).then(|| rebase::rebase(func)).flatten();
         let func = rebased.as_ref().unwrap_or(func);
         let mut s = ctx.take_isa_scratch::<Scratch>();
+        s.emit.regalloc.set_options(self.ra_options);
         let r = (|| {
             s.lower.bare_metal = bare_metal;
             s.lower.set_features(features, vregs.ymm, vregs.zmm);
@@ -295,9 +342,102 @@ impl TargetIsa for X64Isa {
             s.lower.tls = if self.elf() { Some(self.tls) } else { None };
             s.lower.frame_pointers = self.frame_pointers;
             s.lower.fast = ctx.fast;
+            s.emit.relocatable_jump_tables = ctx.relocatable_jump_tables;
             let mut l = lower::Lower { f: func, decls, c: &mut s.lower, cur_block: 0, cur_pos: 0 };
             l.run()?;
-            let env = self.select_env(vregs, upper::enabled(&features));
+            let max_stack_align = func
+                .slots
+                .iter()
+                .map(|sl| sl.align)
+                .chain(s.lower.extra_slots.iter().map(|&(_, align)| align))
+                .fold(s.lower.outgoing_align, u32::max);
+            // Sound upper bound on `Frame::locals` for the frameless-`rbp`
+            // path (no canary, `max_stack_align <= 16`):
+            // - outgoing args rounded up to 16 bytes;
+            // - each IR/extra slot adds at most `size + (align - 1)` even
+            //   after lifetime coloring merges groups or reorders items;
+            // - each scalar vreg takes at most one 8 B unit (+ 7 B align <=
+            //   16 B), each vector vreg takes `vec_bytes` (+ align <= 2 *
+            //   vec_bytes, which also covers untied 8 B units), plus at most
+            //   one scalar alignment-hole unit and one vector scratch slot;
+            // - final 16-byte frame alignment adds at most 15 B (<= 16 B).
+            let vec_spill_bound: u64 = if vregs.zmm {
+                128
+            } else if vregs.ymm {
+                64
+            } else {
+                32
+            };
+            let spill_bound = s.lower.vreg_class.iter().fold(16u64 + vec_spill_bound, |acc, &c| {
+                let per_vreg = match c {
+                    forge_codegen::RegClass::Vector => vec_spill_bound,
+                    forge_codegen::RegClass::Int | forge_codegen::RegClass::Float => 16,
+                };
+                acc.saturating_add(per_vreg)
+            });
+            let slot_bound = func
+                .slots
+                .iter()
+                .map(|sl| u64::from(sl.size).saturating_add(u64::from(sl.align.max(1) - 1)))
+                .chain(
+                    s.lower
+                        .extra_slots
+                        .iter()
+                        .map(|&(size, align)| u64::from(size).saturating_add(u64::from(align.max(1) - 1))),
+                )
+                .fold(0u64, u64::saturating_add);
+            let outgoing_bound = u64::from(s.lower.outgoing_size).next_multiple_of(16);
+            let stack_bound = outgoing_bound
+                .saturating_add(slot_bound)
+                .saturating_add(spill_bound)
+                .saturating_add(16);
+            // A frameless function with a call inside a non-cold loop can
+            // allocate rbp as a sixth callee-saved GPR. One whose loops make no
+            // call only does if they spill without it (`rbp_on_loop_spill`):
+            // the caller-saved GPRs usually cover them. Only where any function
+            // may go without a record: under `NonLeaf` a leaf has none either,
+            // but rbp must still hold its caller's frame, as in LLVM, for stack
+            // walkers that follow frame pointers. Skip size-optimized
+            // builds (which rely on the `[rbp - disp8]` window and `fp_bias`)
+            // and stack-heavy functions where losing `[rbp - disp8]` turns many
+            // stack accesses into `[rsp + disp32]` / SIB encodings. Over-aligned
+            // frames, stack protectors, inline asm that uses the stack and
+            // frames that could reach 64 KiB (where Linux < 4.20 refuses to
+            // expand the stack on a negative-offset probe below rsp) also keep
+            // the frame record.
+            let rbp_ok = !s.lower.opt_size
+                && self.frame_pointers == FramePointers::MayOmit
+                && (self.rbp_gpr || !s.lower.loop_parent.is_empty())
+                && s.lower.canary_slot.is_none()
+                && !s.lower.asm_stack
+                && max_stack_align <= 16
+                && stack_bound <= emit::FRAMELESS_RBP_STACK_MAX
+                && {
+                    let slot_accesses = s.lower.insts.iter().filter(|mi| emit::slot_of(mi).is_some()).count();
+                    let max_accesses = if outgoing_bound.saturating_add(slot_bound) <= 128 { 16 } else { 8 };
+                    self.rbp_gpr || slot_accesses <= max_accesses
+                };
+            let allow_rbp = rbp_ok
+                && s.lower.has_calls
+                && (self.rbp_gpr || s.lower.mblocks.iter().any(|mb| {
+                    !mb.cold
+                        && mb.ir_block != u32::MAX
+                        && s.lower.loop_of.get(mb.ir_block as usize).copied().unwrap_or(u32::MAX) != u32::MAX
+                        && (mb.start..mb.end).any(|i| {
+                            matches!(
+                                s.lower.insts[i as usize],
+                                inst::MInst::Call { .. }
+                                    | inst::MInst::RawCall { .. }
+                                    | inst::MInst::CallInd { .. }
+                                    | inst::MInst::Invoke { .. }
+                            )
+                        })
+                }));
+            s.lower.rbp_on_loop_spill = rbp_ok && !allow_rbp;
+            s.lower.allow_rbp = allow_rbp;
+            let base_env = self.select_env(vregs, upper::enabled(&features));
+            let env_owned = allow_rbp.then(|| regs::with_rbp(base_env));
+            let env = env_owned.as_ref().unwrap_or(base_env);
             emit::finish(&mut s.lower, &mut s.emit, env, func, decls)
         })();
         ctx.put_isa_scratch(s);
@@ -428,6 +568,20 @@ mod wide_vector_tests {
         assert!(!features(&["avx512bw", "avx512vl"]).avx512vbmi);
     }
 
+    #[test]
+    fn scalar_bit_features_are_independent() {
+        for (name, want) in [
+            ("bmi1", X86Features { bmi1: true, ..Default::default() }),
+            ("bmi2", X86Features { bmi2: true, ..Default::default() }),
+            ("lzcnt", X86Features { lzcnt: true, ..Default::default() }),
+            ("popcnt", X86Features { popcnt: true, ..Default::default() }),
+        ] {
+            assert_eq!(features(&[name]), want, "{name}");
+        }
+        let f = features(&["avx2"]);
+        assert!(!f.bmi1 && !f.bmi2 && !f.lzcnt && !f.popcnt);
+    }
+
     /// The flags that select code before AVX-512 (`avx`, `avx2`, `fma`,
     /// `vpclmulqdq`) read the feature names they read before the struct
     /// existed, so no function without an AVX-512 feature compiles
@@ -444,7 +598,7 @@ mod wide_vector_tests {
             ("vpclmulqdq", true, false, false, false, true),
             ("sse4.2", false, false, false, false, false),
             ("pclmulqdq", false, false, false, false, false),
-            ("bmi2", false, false, false, false, false),
+
         ];
         for (name, avx, avx2, fma, f16c, vpclmulqdq) in table {
             let want = X86Features { avx, avx2, fma, f16c, vpclmulqdq, ..X86Features::default() };

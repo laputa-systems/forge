@@ -7,11 +7,13 @@
 //! ([`lower`]) -> register allocation (`forge_codegen::regalloc`) -> frame
 //! layout and encoding ([`emit`]). See `README.md` for the invariants.
 
-/// Name prefix of the imported functions that stand for single aarch64
-/// instructions without an IR operation (CRC32 and crypto extensions):
-/// `__forge_a64_crc32x(i32, i64) -> i32`, `__forge_a64_sha256h(v128, v128,
-/// v128) -> v128`, ... The backend emits the instruction in place of a call.
-pub const A64_INTRINSIC_PREFIX: &str = "__forge_a64_";
+/// Shared registry of `__forge_a64_*` backend pseudo-op intrinsics and the
+/// `__forge_a64_asm_` inline-assembly prefix.
+///
+/// Calls to imported functions with this prefix are single aarch64
+/// instructions the backend emits in place of the call: CRC32 and crypto
+/// extensions, raw encodings, vector load/stores, and inline assembly.
+pub use forge_ir::a64_intrinsic::{A64_ASM_PREFIX, A64_INTRINSIC_PREFIX};
 
 /// `FORGE_NO_NARROW_PEEPHOLE=1` turns off the narrow-operation cleanups:
 /// the bit-width tracking that drops redundant `uxtb` / `uxth`
@@ -30,6 +32,7 @@ pub mod lower;
 pub mod regs;
 
 use forge_codegen::{CodegenContext, CodegenError, CompiledFunction, RegEnv, TargetIsa, Triple};
+use forge_codegen::regalloc::RaOptions;
 use forge_ir::{Function, ModuleDecls};
 
 /// The AArch64 ISA.
@@ -51,6 +54,7 @@ pub struct Aarch64Isa {
     fp16_override: Option<bool>,
     /// x18 is free for the program on Linux; Darwin reserves it.
     x18: bool,
+    ra_options: RaOptions,
 }
 
 #[derive(Default)]
@@ -76,7 +80,13 @@ impl Aarch64Isa {
         };
         let x18 = triple.os == forge_codegen::OperatingSystem::Linux;
         let fp16_override = std::env::var("FORGE_AARCH64_FP16").ok().map(|v| v != "0");
-        Aarch64Isa { triple, env: regs::reg_env(x18), platform, apple_silicon, lse, crc: apple_silicon, dotprod, fp16: fp16_override.unwrap_or(apple_silicon), fp16_override, x18 }
+        Aarch64Isa { triple, env: regs::reg_env(x18), platform, apple_silicon, lse, crc: apple_silicon, dotprod, fp16: fp16_override.unwrap_or(apple_silicon), fp16_override, x18, ra_options: RaOptions::default() }
+    }
+
+    /// The register allocator's opt-in choices.
+    pub fn with_ra_options(mut self, options: RaOptions) -> Self {
+        self.ra_options = options;
+        self
     }
 }
 
@@ -88,7 +98,10 @@ impl TargetIsa for Aarch64Isa {
         &self.triple
     }
     fn cache_features(&self) -> Option<u64> {
-        Some(u64::from(self.lse) | u64::from(self.crc) << 1 | u64::from(self.x18) << 2 | u64::from(self.fp16) << 3 | u64::from(self.dotprod) << 4)
+        Some(u64::from(self.lse) | u64::from(self.crc) << 1 | u64::from(self.x18) << 2 | u64::from(self.fp16) << 3 | u64::from(self.dotprod) << 4 | self.ra_options.cache_bits() << 8)
+    }
+    fn dot_product(&self) -> bool {
+        self.dotprod
     }
     fn compile_function(
         &self,
@@ -124,6 +137,7 @@ impl TargetIsa for Aarch64Isa {
         let canary_slot = protected.as_ref().map(|(_, slot)| slot.0);
         let func = protected.as_ref().map_or(func, |(f, _)| f);
         let mut s = ctx.take_isa_scratch::<Scratch>();
+        s.emit.regalloc.set_options(self.ra_options);
         let r = (|| {
             s.lower.darwin = self.apple_silicon;
             s.lower.canary_slot = canary_slot;

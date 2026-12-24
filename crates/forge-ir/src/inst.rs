@@ -395,7 +395,8 @@ impl FloatCC {
 ///   `sqdmulh sqrdmulh` on `i16x8`/`i32x4`, `swizzle` on `i8x16`.
 /// * `VBinary`, float shapes: `fadd fsub fmul fdiv fmin fmax fcopysign`
 ///   (`fmin`/`fmax` are IEEE minNum/maxNum like the scalar ops).
-/// * `VUnary`, integer shapes: `ineg bnot`, and `popcnt` on `i8x16` only.
+/// * `VUnary`, integer shapes: `ineg bnot`, `popcnt` on `i8x16`, and `clz`
+///   on `i8x16`/`i16x8`/`i32x4` (currently emitted by AArch64 only).
 /// * `VUnary`, float shapes: `fneg fabs sqrt floor ceil ftrunc nearest round`.
 /// * `VUnary` conversions between same-width lanes, `shape` = result shape:
 ///   `stof utof` (result `f32x4`/`f64x2`/`f32x8`/`f64x4`), `ftos_sat ftou_sat` (result
@@ -430,6 +431,8 @@ pub enum VecShape {
 impl VecShape {
     /// Shuffle two low i32 lanes with a zero vector to produce two i64 lanes.
     pub const WIDEN_LOW_U32: [u8; 16] = [0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 16, 17, 18, 19];
+    /// Shuffle two high i32 lanes with a zero vector to produce two i64 lanes.
+    pub const WIDEN_HIGH_U32: [u8; 16] = [8, 9, 10, 11, 16, 17, 18, 19, 12, 13, 14, 15, 16, 17, 18, 19];
 
     /// All 128-bit vector shapes.
     pub const ALL: &'static [VecShape] =
@@ -630,6 +633,8 @@ impl MemFlags {
     pub const SCOPED: MemFlags = MemFlags(32);
     /// The loaded value is 0 or 1 (a Rust `bool`: validity invariant).
     pub const BOOL: MemFlags = MemFlags(64);
+    /// The address is aligned to at least 16 bytes.
+    pub const ALIGN16: MemFlags = MemFlags(128);
 
     pub const NAMES: &'static [(&'static str, MemFlags)] = &[
         ("notrap", MemFlags::NOTRAP),
@@ -639,6 +644,7 @@ impl MemFlags {
         ("stack", MemFlags::STACK),
         ("scoped", MemFlags::SCOPED),
         ("bool", MemFlags::BOOL),
+        ("align16", MemFlags::ALIGN16),
     ];
 
     #[inline]
@@ -658,7 +664,17 @@ impl MemFlags {
     }
     /// Scalar alignment and the scalar boolean range do not cover a wide access.
     pub fn widened(self) -> MemFlags {
-        self.without(Self::ALIGNED).without(Self::BOOL)
+        self.without(Self::ALIGNED).without(Self::BOOL).without(Self::ALIGN16)
+    }
+    /// Adjust alignment guarantees when shifting an access by `delta` bytes:
+    /// `ALIGN16` only survives shifts that are multiples of 16 bytes.
+    #[inline]
+    pub const fn shifted(self, delta: i64) -> MemFlags {
+        if delta.rem_euclid(16) == 0 {
+            self
+        } else {
+            MemFlags(self.0 & !Self::ALIGN16.0)
+        }
     }
     pub fn trusted() -> Self {
         MemFlags(MemFlags::NOTRAP.0 | MemFlags::ALIGNED.0)
@@ -967,6 +983,7 @@ impl InstData {
             | InstData::VBitmask { .. }
             | InstData::VConcat { .. }
             | InstData::VHalf { .. } => true,
+            InstData::TlsAddr { .. } => true,
             InstData::Binary { op, .. } => !op.can_trap(),
             _ => false,
         }
@@ -1093,3 +1110,44 @@ impl InstData {
 }
 
 const _: () = assert!(std::mem::size_of::<InstData>() <= 32);
+
+#[cfg(test)]
+mod tests {
+    use super::MemFlags;
+
+    #[test]
+    fn mem_flags_align16_roundtrip_and_widened() {
+        let ir = r#"func @f(i64) -> f32 export {
+block0(p: i64):
+  v = load.f32 notrap aligned align16 p
+  return v
+}
+"#;
+        let m = crate::parse::parse_module(ir).unwrap();
+        crate::verify::verify_module(&m).unwrap();
+        let printed = m.to_string();
+        assert!(printed.contains("align16"), "printed IR missing align16:\n{printed}");
+        let m2 = crate::parse::parse_module(&printed).unwrap();
+        crate::verify::verify_module(&m2).unwrap();
+        let f = m2.bodies[0].as_ref().unwrap();
+        let has_align16 = f.layout_insts().any(|(_, i)| {
+            matches!(*f.inst(i), crate::InstData::Load { flags, .. } if flags.contains(MemFlags::ALIGN16))
+        });
+        assert!(has_align16);
+        let wide = MemFlags::NOTRAP.with(MemFlags::ALIGNED).with(MemFlags::ALIGN16).with(MemFlags::BOOL).widened();
+        assert!(wide.contains(MemFlags::NOTRAP));
+        assert!(!wide.contains(MemFlags::ALIGNED));
+        assert!(!wide.contains(MemFlags::ALIGN16));
+        assert!(!wide.contains(MemFlags::BOOL));
+
+        let a16 = MemFlags::NOTRAP.with(MemFlags::ALIGNED).with(MemFlags::ALIGN16);
+        assert!(a16.shifted(0).contains(MemFlags::ALIGN16));
+        assert!(a16.shifted(16).contains(MemFlags::ALIGN16));
+        assert!(a16.shifted(-16).contains(MemFlags::ALIGN16));
+        for delta in [4, 8, 12, -4, -8, 1] {
+            let s = a16.shifted(delta);
+            assert!(!s.contains(MemFlags::ALIGN16), "delta={delta} must clear ALIGN16");
+            assert!(s.contains(MemFlags::NOTRAP) && s.contains(MemFlags::ALIGNED));
+        }
+    }
+}

@@ -73,6 +73,7 @@ pub(crate) fn gen_loop_kernel(seed: u64) -> String {
     let ptr_iv = g.rng.chance(1, 4);
     let nred = if int { g.rng.below(3) } else { 0 };
     let float_red = !int && g.rng.chance(1, 5);
+    let float_red_op = ["fadd", "fmin", "fmax"][g.rng.below(3) as usize];
     let cc = ["ult", "slt", "ne"][g.rng.below(3) as usize];
     let mut src = String::from("decl @malloc(i64) -> i64 import\n\nfunc @kern(i64, i64, i64, i64, ");
     write!(src, "{ty}) -> i64 local {{\nblock0(v0: i64, v1: i64, v2: i64, v3: i64, v4: {ty}):\n").unwrap();
@@ -242,7 +243,8 @@ pub(crate) fn gen_loop_kernel(seed: u64) -> String {
     }
     if let Some(fr) = &fred {
         let x = leaves[leaves.len() - 1].clone();
-        largs.push(g.ins(format!("fadd {fr}, {x}")));
+        let r = format!("{float_red_op} {fr}, {x}");
+        largs.push(g.ins(r));
     }
     g.line(format!("jump block1({})", largs.join(", ")));
     src.push_str(&g.out);
@@ -853,6 +855,19 @@ fn run_loop_vec_for_target(src: &str, x86_64: bool, level: OptLevel) -> (Module,
     (orig, opt, changed)
 }
 
+fn run_loop_vec_for_arch(src: &str, arch: &str, level: OptLevel) -> (Module, Module, bool) {
+    let orig = parse_module(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    verify_module(&orig).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    let mut opt = orig.clone();
+    opt.decls.x86_64 = arch == "x86_64";
+    opt.decls.aarch64 = arch == "aarch64";
+    let id = opt.decls.func_by_name("kernel").unwrap();
+    let cx = PassCtx { decls: &opt.decls, level, attrs: None };
+    let changed = run_pass("loop_vectorize", opt.bodies[id.index()].as_mut().unwrap(), &cx);
+    verify_module(&opt).unwrap_or_else(|e| panic!("{e}\n{}", opt.body(id).unwrap()));
+    (orig, opt, changed)
+}
+
 fn has_v256(m: &Module, name: &str) -> bool {
     let f = m.body(m.decls.func_by_name(name).unwrap()).unwrap();
     f.uses_v256()
@@ -971,12 +986,16 @@ block6:
     let drv = orig.decls.func_by_name("drive").unwrap();
     check_refines(&run_outcome(&orig, drv, &[Val::i64(4)], 50_000), &run_outcome(&opt, drv, &[Val::i64(4)], 50_000)).unwrap();
 
-    // Op without native AVX2 v256 lowering (i64 smin): falls back cleanly to v128.
-    let no_v256_src = make(" target_features \"avx2\"", "i64", 3, "c = iconst.i64 100\n  y = smin x, c", "iadd n, zero");
+    // Op without native AVX2 v256 lowering (i64 sshr by constant): falls back cleanly to v128.
+    let no_v256_src = make(" target_features \"avx2\"", "i64", 3, "c = iconst.i64 3\n  y = sshr x, c", "iadd n, zero");
     let (_, opt_fb, changed_fb) = run_loop_vec_for_target(&no_v256_src, true, OptLevel::O3);
     assert!(changed_fb);
-    assert!(!has_v256(&opt_fb, "kernel"), "i64 smin must fall back to v128 on AVX2");
+    assert!(!has_v256(&opt_fb, "kernel"), "i64 sshr must fall back to v128 on AVX2");
     assert!(has_v128(&opt_fb, "kernel"));
+    // 64-bit lane min/max is declined on x86-64 (lowered scalarized through the stack).
+    let i64_smin_src = make(" target_features \"avx2\"", "i64", 3, "c = iconst.i64 100\n  y = smin x, c", "iadd n, zero");
+    let (_, _, changed_smin) = run_loop_vec_for_target(&i64_smin_src, true, OptLevel::O3);
+    assert!(!changed_smin, "i64 smin must be declined on x86-64");
 }
 
 #[test]
@@ -2396,4 +2415,2908 @@ fn fuzz_mixed_width_loop_vectorize() {
     assert!(vec_avx2 >= 60, "too few AVX2 mixed-width loops vectorized: {vec_avx2}");
     assert!(vec_v256 >= 30, "too few AVX2 v256 mixed-width loops vectorized: {vec_v256}");
     assert!(vec_arm >= 60, "too few AArch64 mixed-width loops vectorized: {vec_arm}");
+}
+
+fn has_load_ty(m: &Module, name: &str, want: Type) -> bool {
+    let f = m.body(m.decls.func_by_name(name).unwrap()).unwrap();
+    f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Load { ty, .. } if ty == want))
+}
+
+#[test]
+fn conditional_count_widening_mask_all_widths_and_targets() {
+    let make_int_count = |feat: &str, elem_ty: &str, shift: u32, cc: &str, acc_ty: &str, form: &str, red_op: &str, init: u64| {
+        let count_expr = match form {
+            "uext" => format!("  w = uext.{acc_ty} c"),
+            "sext" => format!("  w = sext.{acc_ty} c"),
+            "sel10" => format!("  k1 = iconst.{acc_ty} 1\n  k0 = iconst.{acc_ty} 0\n  w = select c, k1, k0"),
+            "sel01" => format!("  k1 = iconst.{acc_ty} 1\n  k0 = iconst.{acc_ty} 0\n  w = select c, k0, k1"),
+            _ => unreachable!(),
+        };
+        let init_elem = match elem_ty {
+            "i8" => "  v0 = trunc.i8 m\n  store v0, at",
+            "i16" => "  v0 = trunc.i16 m\n  store v0, at",
+            "i32" => "  v0 = trunc.i32 m\n  store v0, at",
+            _ => unreachable!(),
+        };
+        let thresh = match elem_ty {
+            "i8" => "-12",
+            "i16" => "1000",
+            "i32" => "-500000",
+            _ => unreachable!(),
+        };
+        let ret_cast = if acc_ty == "i64" {
+            "  return acc"
+        } else {
+            "  r = uext.i64 acc\n  return r"
+        };
+        format!(
+            r#"
+data @buf local data align 32 zero 2048
+func @kernel(i64, i64, {elem_ty}) -> i64 local{feat} {{
+  noalias_args 0
+block0(p: i64, n: i64, thresh: {elem_ty}):
+  z = iconst.i64 0
+  init = iconst.{acc_ty} {init}
+  sh = iconst.i64 {shift}
+  one = iconst.i64 1
+  jump block1(z, init)
+block1(i: i64, acc: {acc_ty}):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd p, off
+  x = load.{elem_ty} notrap at
+  c = icmp {cc} x, thresh
+{count_expr}
+  nacc = {red_op} acc, w
+  ni = iadd i, one
+  jump block1(ni, nacc)
+block3:
+{ret_cast}
+}}
+func @drive(i64) -> i64 export {{
+block0(n: i64):
+  base = symbol_addr @buf
+  z = iconst.i64 0
+  one = iconst.i64 1
+  lim = iconst.i64 256
+  sh = iconst.i64 {shift}
+  mul = iconst.i64 1103515245
+  add = iconst.i64 12345
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, lim
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd base, off
+  p0 = imul i, mul
+  m = iadd p0, add
+{init_elem}
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  th = iconst.{elem_ty} {thresh}
+  r = call @kernel(base, n, th)
+  return r
+}}
+"#
+        )
+    };
+
+    let cases = [
+        ("i8", 0, "eq", "i16", "uext", "iadd", 7),
+        ("i8", 0, "ugt", "i32", "uext", "iadd", 0xffff_fffcu64),
+        ("i8", 0, "slt", "i64", "uext", "iadd", 0),
+        ("i8", 0, "sge", "i64", "sext", "isub", 1000),
+        ("i8", 0, "ne", "i64", "sel10", "iadd", 5),
+        ("i8", 0, "eq", "i64", "sel01", "isub", 500),
+        ("i16", 1, "slt", "i32", "uext", "iadd", 11),
+        ("i16", 1, "sgt", "i64", "uext", "iadd", 0),
+        ("i16", 1, "ule", "i64", "sel01", "iadd", 19),
+        ("i32", 2, "sgt", "i64", "uext", "iadd", 0),
+        ("i32", 2, "slt", "i64", "sext", "isub", 42),
+        ("i32", 2, "eq", "i64", "sel10", "iadd", 99),
+        ("i32", 2, "ne", "i64", "sel01", "isub", 99),
+    ];
+    let counts = [0i64, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65, 129];
+    for (elem_ty, shift, cc, acc_ty, form, red_op, init) in cases {
+        for (label, feat, x86_64, want_v256) in [
+            ("aarch64", "", false, false),
+            ("sse", "", true, false),
+            ("avx2", " target_features \"avx2\"", true, true),
+        ] {
+            let src = make_int_count(feat, elem_ty, shift, cc, acc_ty, form, red_op, init);
+            let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+            assert!(changed, "{label} {elem_ty}->{acc_ty} {form} {red_op}: not vectorized");
+            if want_v256 {
+                assert!(
+                    has_load_ty(&opt, "kernel", Type::V256),
+                    "{label} {elem_ty}->{acc_ty} {form} {red_op}: expected full load.v256\n{}",
+                    opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap()
+                );
+            } else {
+                assert!(
+                    has_load_ty(&opt, "kernel", Type::V128),
+                    "{label} {elem_ty}->{acc_ty} {form} {red_op}: expected full load.v128\n{}",
+                    opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap()
+                );
+            }
+            let drv = orig.decls.func_by_name("drive").unwrap();
+            for &n in &counts {
+                let before = run_outcome(&orig, drv, &[Val::i64(n)], 200_000);
+                let after = run_outcome(&opt, drv, &[Val::i64(n)], 200_000);
+                check_refines(&before, &after).unwrap_or_else(|e| {
+                    panic!(
+                        "{label} {elem_ty}->{acc_ty} {form} {red_op} n={n}: {e}\n{}",
+                        opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap()
+                    )
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn conditional_count_f32_and_f64_with_nans_and_signs_refines() {
+    // Buffer of f32 values including +NaN, -NaN, -0.0, +0.0, -inf, +inf, negatives, positives.
+    let f32_bits: [u32; 16] = [
+        0x7fc0_0000, // qNaN
+        0xffc0_0000, // -qNaN
+        0x8000_0000, // -0.0
+        0x0000_0000, // +0.0
+        0xff80_0000, // -inf
+        0x7f80_0000, // +inf
+        (-3.5f32).to_bits(),
+        (0.25f32).to_bits(),
+        (1.0f32).to_bits(),
+        (1.5f32).to_bits(),
+        (2.0f32).to_bits(),
+        (-0.001f32).to_bits(),
+        0x7f80_0001, // sNaN
+        (100.0f32).to_bits(),
+        (-100.0f32).to_bits(),
+        (1.0f32).to_bits(),
+    ];
+    let mut raw = String::new();
+    for _ in 0..8 {
+        for &b in &f32_bits {
+            for byte in b.to_le_bytes() {
+                raw.push_str(&format!("\\{byte:02x}"));
+            }
+        }
+    }
+    for (cc, acc_ty, form) in [
+        ("gt", "i32", "uext"),
+        ("gt", "i64", "uext"),
+        ("ne", "i64", "uext"),
+        ("le", "i64", "sel01"),
+        ("eq", "i64", "sel10"),
+    ] {
+        let count_expr = match form {
+            "uext" => format!("  w = uext.{acc_ty} c"),
+            "sel10" => format!("  k1 = iconst.{acc_ty} 1\n  k0 = iconst.{acc_ty} 0\n  w = select c, k1, k0"),
+            "sel01" => format!("  k1 = iconst.{acc_ty} 1\n  k0 = iconst.{acc_ty} 0\n  w = select c, k0, k1"),
+            _ => unreachable!(),
+        };
+        let ret = if acc_ty == "i64" { "  return acc".to_string() } else { "  r = uext.i64 acc\n  return r".to_string() };
+        for (label, feat, x86_64, want_v256) in [
+            ("aarch64", "", false, false),
+            ("sse", "", true, false),
+            ("avx2", " target_features \"avx2\"", true, true),
+        ] {
+            let src = format!(
+                r#"
+data @vals local rodata align 32 = "{raw}"
+func @kernel(i64, i64, f32) -> i64 local{feat} {{
+  noalias_args 0
+block0(p: i64, n: i64, thresh: f32):
+  z = iconst.i64 0
+  init = iconst.{acc_ty} 3
+  sh = iconst.i64 2
+  one = iconst.i64 1
+  jump block1(z, init)
+block1(i: i64, acc: {acc_ty}):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd p, off
+  x = load.f32 notrap at
+  c = fcmp {cc} x, thresh
+{count_expr}
+  nacc = iadd acc, w
+  ni = iadd i, one
+  jump block1(ni, nacc)
+block3:
+{ret}
+}}
+func @drive(i64) -> i64 export {{
+block0(n: i64):
+  p = symbol_addr @vals
+  th = fconst.f32 0x3f800000
+  r = call @kernel(p, n, th)
+  return r
+}}
+"#
+            );
+            let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+            assert!(changed, "{label} f32 {cc}->{acc_ty} {form}");
+            let want_load = if want_v256 { Type::V256 } else { Type::V128 };
+            assert!(has_load_ty(&opt, "kernel", want_load), "{label} f32 {cc}->{acc_ty} {form}: expected {want_load}");
+            let drv = orig.decls.func_by_name("drive").unwrap();
+            for n in [0i64, 1, 3, 4, 7, 8, 15, 16, 17, 33, 65, 128] {
+                let before = run_outcome(&orig, drv, &[Val::i64(n)], 200_000);
+                let after = run_outcome(&opt, drv, &[Val::i64(n)], 200_000);
+                check_refines(&before, &after).unwrap_or_else(|e| panic!("{label} f32 {cc}->{acc_ty} {form} n={n}: {e}"));
+            }
+        }
+    }
+
+    // Narrowing f64 -> i32 with NaN values (partial_mask must zero inactive lanes).
+    let f64_bits: [u64; 8] = [
+        0x7ff8_0000_0000_0000, // qNaN
+        0xfff8_0000_0000_0000, // -qNaN
+        (-0.0f64).to_bits(),
+        (0.0f64).to_bits(),
+        (2.5f64).to_bits(),
+        (-2.5f64).to_bits(),
+        f64::INFINITY.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+    ];
+    let mut raw64 = String::new();
+    for _ in 0..8 {
+        for &b in &f64_bits {
+            for byte in b.to_le_bytes() {
+                raw64.push_str(&format!("\\{byte:02x}"));
+            }
+        }
+    }
+    for (label, feat, x86_64) in [
+        ("aarch64", "", false),
+        ("sse", "", true),
+        ("avx2", " target_features \"avx2\"", true),
+    ] {
+        let src = format!(
+            r#"
+data @vals local rodata align 32 = "{raw64}"
+func @kernel(i64, i64, f64) -> i32 local{feat} {{
+  noalias_args 0
+block0(p: i64, n: i64, thresh: f64):
+  z = iconst.i64 0
+  init = iconst.i32 5
+  sh = iconst.i64 3
+  one = iconst.i64 1
+  jump block1(z, init)
+block1(i: i64, acc: i32):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd p, off
+  x = load.f64 notrap at
+  c = fcmp gt x, thresh
+  w = uext.i32 c
+  nacc = iadd acc, w
+  ni = iadd i, one
+  jump block1(ni, nacc)
+block3:
+  return acc
+}}
+func @drive(i64) -> i32 export {{
+block0(n: i64):
+  p = symbol_addr @vals
+  th = fconst.f64 0x0000000000000000
+  r = call @kernel(p, n, th)
+  return r
+}}
+"#
+        );
+        let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+        assert!(changed, "{label} f64->i32");
+        let drv = orig.decls.func_by_name("drive").unwrap();
+        for n in [0i64, 1, 2, 3, 4, 7, 8, 9, 17, 33, 64] {
+            let before = run_outcome(&orig, drv, &[Val::i64(n)], 200_000);
+            let after = run_outcome(&opt, drv, &[Val::i64(n)], 200_000);
+            check_refines(&before, &after).unwrap_or_else(|e| panic!("{label} f64->i32 n={n}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn conditional_count_large_trip_counts_never_overflow_narrow_lanes() {
+    // All elements match (zero buffer compared equal to 0): trip counts > 256 and > 65536
+    // immediately catch any bug that accumulates in narrow i8 or i16 lanes across iterations.
+    for (elem_ty, shift, acc_ty, trip_counts) in [
+        ("i8", 0u32, "i32", &[260i64, 513, 66_000][..]),
+        ("i8", 0u32, "i64", &[260i64, 513, 66_000][..]),
+        ("i16", 1u32, "i64", &[260i64, 66_000][..]),
+    ] {
+        let ret = if acc_ty == "i64" { "  return acc".to_string() } else { "  r = uext.i64 acc\n  return r".to_string() };
+        for (label, feat, x86_64) in [
+            ("aarch64", "", false),
+            ("sse", "", true),
+            ("avx2", " target_features \"avx2\"", true),
+        ] {
+            let src = format!(
+                r#"
+data @big local rodata align 32 zero 132096
+func @kernel(i64, i64, {elem_ty}) -> i64 local{feat} {{
+  noalias_args 0
+block0(p: i64, n: i64, target: {elem_ty}):
+  z = iconst.i64 0
+  init = iconst.{acc_ty} 0
+  sh = iconst.i64 {shift}
+  one = iconst.i64 1
+  jump block1(z, init)
+block1(i: i64, acc: {acc_ty}):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd p, off
+  x = load.{elem_ty} notrap at
+  c = icmp eq x, target
+  w = uext.{acc_ty} c
+  nacc = iadd acc, w
+  ni = iadd i, one
+  jump block1(ni, nacc)
+block3:
+{ret}
+}}
+func @drive(i64) -> i64 export {{
+block0(n: i64):
+  p = symbol_addr @big
+  t = iconst.{elem_ty} 0
+  r = call @kernel(p, n, t)
+  return r
+}}
+"#
+            );
+            let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+            assert!(changed, "{label} {elem_ty}->{acc_ty} large");
+            let drv = opt.decls.func_by_name("drive").unwrap();
+            for &n in trip_counts {
+                let after = run_outcome(&opt, drv, &[Val::i64(n)], 500_000);
+                assert_eq!(
+                    after.result,
+                    Ok(vec![Val::i64(n)]),
+                    "{label} {elem_ty}->{acc_ty} n={n}: expected exact count {n}"
+                );
+                if n <= 1024 {
+                    let before = run_outcome(&orig, orig.decls.func_by_name("drive").unwrap(), &[Val::i64(n)], 500_000);
+                    check_refines(&before, &after).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn conditional_count_mask_combinators_masked_widening_and_fixpoint_demotion() {
+    // 1. Mask combinators (`band`, `bor`, `bxor`, `bxor(_, 1)`, `select(m1, m2, 0)`, `select(m1, 1, m2)`)
+    // feeding widening `uext.i64` keep full `i32` width (`load.v128` / `load.v256`).
+    let comb_forms = [
+        ("band", "  m = band c1, c2"),
+        ("bor", "  m = bor c1, c2"),
+        ("bxor", "  m = bxor c1, c2"),
+        ("bnot", "  k1 = iconst.i8 1\n  m = bxor c1, k1"),
+        ("sel_and", "  k0 = iconst.i8 0\n  m = select c1, c2, k0"),
+        ("sel_or", "  k1 = iconst.i8 1\n  m = select c1, k1, c2"),
+        ("sel_andnot", "  k0 = iconst.i8 0\n  m = select c1, k0, c2"),
+        ("sel_ornot", "  k1 = iconst.i8 1\n  m = select c1, c2, k1"),
+    ];
+    for (name, comb) in comb_forms {
+        for (label, feat, x86_64, want_v256) in [
+            ("aarch64", "", false, false),
+            ("sse", "", true, false),
+            ("avx2", " target_features \"avx2\"", true, true),
+        ] {
+            let src = format!(
+                r#"
+data @buf local data align 32 zero 1024
+func @kernel(i64, i64, i32, i32) -> i64 local{feat} {{
+  noalias_args 0
+block0(p: i64, n: i64, lo: i32, hi: i32):
+  z = iconst.i64 0
+  sh = iconst.i64 2
+  one = iconst.i64 1
+  jump block1(z, z)
+block1(i: i64, acc: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd p, off
+  x = load.i32 notrap at
+  c1 = icmp sgt x, lo
+  c2 = icmp slt x, hi
+{comb}
+  w = uext.i64 m
+  nacc = iadd acc, w
+  ni = iadd i, one
+  jump block1(ni, nacc)
+block3:
+  return acc
+}}
+func @drive(i64) -> i64 export {{
+block0(n: i64):
+  base = symbol_addr @buf
+  z = iconst.i64 0
+  one = iconst.i64 1
+  lim = iconst.i64 128
+  sh = iconst.i64 2
+  c37 = iconst.i32 37
+  c64 = iconst.i32 64
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, lim
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd base, off
+  iv = trunc.i32 i
+  v0 = imul iv, c37
+  v1 = isub v0, c64
+  store v1, at
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  lo = iconst.i32 100
+  hi = iconst.i32 2500
+  r = call @kernel(base, n, lo, hi)
+  return r
+}}
+"#
+            );
+            let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+            assert!(changed, "{label} {name}");
+            let want_load = if want_v256 { Type::V256 } else { Type::V128 };
+            assert!(has_load_ty(&opt, "kernel", want_load), "{label} {name}: expected {want_load}");
+            let drv = orig.decls.func_by_name("drive").unwrap();
+            for n in [0i64, 1, 3, 4, 7, 8, 15, 16, 33, 65, 100] {
+                let before = run_outcome(&orig, drv, &[Val::i64(n)], 200_000);
+                let after = run_outcome(&opt, drv, &[Val::i64(n)], 200_000);
+                check_refines(&before, &after).unwrap_or_else(|e| panic!("{label} {name} n={n}: {e}"));
+            }
+        }
+    }
+
+    // 2. Conditional masked widening (`select(mask, sext/uext.i64(x), 0)` and inverted).
+    for (ext, sel_line, want_avx2_v256) in [
+        ("sext", "  w = select c, e, zero", true),
+        ("sext", "  w = select c, zero, e", true),
+        ("uext", "  w = select c, e, zero", true),
+        ("uext", "  w = select c, zero, e", true),
+    ] {
+        for (label, feat, x86_64, expect_v256) in [
+            ("aarch64", "", false, false),
+            ("sse", "", true, false),
+            ("avx2", " target_features \"avx2\"", true, want_avx2_v256),
+        ] {
+            let src = format!(
+                r#"
+data @buf local data align 32 zero 1024
+func @kernel(i64, i64, i32) -> i64 local{feat} {{
+  noalias_args 0
+block0(p: i64, n: i64, th: i32):
+  z = iconst.i64 0
+  sh = iconst.i64 2
+  one = iconst.i64 1
+  jump block1(z, z)
+block1(i: i64, acc: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd p, off
+  x = load.i32 notrap at
+  c = icmp sgt x, th
+  e = {ext}.i64 x
+  zero = iconst.i64 0
+{sel_line}
+  nacc = iadd acc, w
+  ni = iadd i, one
+  jump block1(ni, nacc)
+block3:
+  return acc
+}}
+func @drive(i64) -> i64 export {{
+block0(n: i64):
+  base = symbol_addr @buf
+  z = iconst.i64 0
+  one = iconst.i64 1
+  lim = iconst.i64 128
+  sh = iconst.i64 2
+  c_min = iconst.i32 -2147483648
+  c_step = iconst.i32 50000000
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, lim
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd base, off
+  iv = trunc.i32 i
+  v0 = imul iv, c_step
+  v1 = iadd v0, c_min
+  store v1, at
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  th = iconst.i32 -1000000000
+  r = call @kernel(base, n, th)
+  return r
+}}
+"#
+            );
+            let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+            assert!(changed, "{label} {ext} {sel_line}");
+            let want_load = if expect_v256 { Type::V256 } else { Type::V128 };
+            assert!(has_load_ty(&opt, "kernel", want_load), "{label} {ext} {sel_line}: expected {want_load}");
+            let kf = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
+            if x86_64 {
+                assert!(
+                    !kf.layout_insts().any(|(_, i)| matches!(
+                        *kf.inst(i),
+                        InstData::VBinary { op: BinaryOp::Sshr, shape: VecShape::I64x2 | VecShape::I64x4, .. }
+                    )),
+                    "{label} {ext} {sel_line}: x86-64 must not emit 64-bit vsshr\n{kf}"
+                );
+            }
+            let drv = orig.decls.func_by_name("drive").unwrap();
+            for n in [0i64, 1, 3, 4, 7, 8, 15, 16, 33, 65, 100] {
+                let before = run_outcome(&orig, drv, &[Val::i64(n)], 200_000);
+                let after = run_outcome(&opt, drv, &[Val::i64(n)], 200_000);
+                check_refines(&before, &after).unwrap_or_else(|e| panic!("{label} {ext} {sel_line} n={n}: {e}"));
+            }
+        }
+    }
+
+    // 3. Fixpoint demotion: an `i8` mask count paired with an `i64` load reduction
+    // demotes `Widen::ExtendMask` cleanly to fixed-VF and still refines scalar.
+    for (label, feat, x86_64) in [
+        ("aarch64", "", false),
+        ("sse", "", true),
+        ("avx2", " target_features \"avx2\"", true),
+    ] {
+        let src = format!(
+            r#"
+data @b8 local data align 32 zero 256
+data @b64 local data align 32 zero 2048
+func @kernel(i64, i64, i64) -> i64 local{feat} {{
+  noalias_args 0 1
+block0(p8: i64, p64: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  sh3 = iconst.i64 3
+  th = iconst.i8 5
+  jump block1(z, z, z)
+block1(i: i64, cnt: i64, sum: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  a8 = iadd p8, i
+  x8 = load.i8 notrap a8
+  c = icmp ugt x8, th
+  w = uext.i64 c
+  ncnt = iadd cnt, w
+  o64 = ishl i, sh3
+  a64 = iadd p64, o64
+  x64 = load.i64 notrap a64
+  nsum = iadd sum, x64
+  ni = iadd i, one
+  jump block1(ni, ncnt, nsum)
+block3:
+  r = bxor cnt, sum
+  return r
+}}
+func @drive(i64) -> i64 export {{
+block0(n: i64):
+  p8 = symbol_addr @b8
+  p64 = symbol_addr @b64
+  z = iconst.i64 0
+  one = iconst.i64 1
+  lim = iconst.i64 100
+  sh3 = iconst.i64 3
+  c13 = iconst.i64 13
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, lim
+  brif go, block2, block3
+block2:
+  a8 = iadd p8, i
+  v8 = trunc.i8 i
+  store v8, a8
+  o64 = ishl i, sh3
+  a64 = iadd p64, o64
+  v64 = imul i, c13
+  store v64, a64
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  r = call @kernel(p8, p64, n)
+  return r
+}}
+"#
+        );
+        let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+        assert!(changed, "{label} demote");
+        let drv = orig.decls.func_by_name("drive").unwrap();
+        for n in [0i64, 1, 2, 3, 4, 7, 8, 9, 17, 33, 65] {
+            let before = run_outcome(&orig, drv, &[Val::i64(n)], 200_000);
+            let after = run_outcome(&opt, drv, &[Val::i64(n)], 200_000);
+            check_refines(&before, &after).unwrap_or_else(|e| panic!("{label} demote n={n}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn conditional_count_same_width_narrowing_bottom_tested_and_psadbw_shape() {
+    // 1. Same-width mask counts (uext, sext, select 1/0, select 0/1; iadd and isub)
+    // avoid dead `vband` when single-use and refine scalar across all widths.
+    for (ty, shift, form, red_op) in [
+        ("i8", 0u32, "uext", "iadd"),
+        ("i16", 1, "sext", "iadd"),
+        ("i32", 2, "uext", "iadd"),
+        ("i32", 2, "sel10", "iadd"),
+        ("i32", 2, "sel01", "isub"),
+        ("i64", 3, "uext", "isub"),
+        ("i64", 3, "sel01", "iadd"),
+    ] {
+        let expr = match form {
+            "uext" if ty == "i8" => "  w = bxor c, z8".to_string(),
+            "uext" => format!("  w = uext.{ty} c"),
+            "sext" => format!("  w = sext.{ty} c"),
+            "sel10" => format!("  k1 = iconst.{ty} 1\n  k0 = iconst.{ty} 0\n  w = select c, k1, k0"),
+            "sel01" => format!("  k1 = iconst.{ty} 1\n  k0 = iconst.{ty} 0\n  w = select c, k0, k1"),
+            _ => unreachable!(),
+        };
+        let init_elem = match ty {
+            "i8" => "  v0 = trunc.i8 m\n  store v0, at",
+            "i16" => "  v0 = trunc.i16 m\n  store v0, at",
+            "i32" => "  v0 = trunc.i32 m\n  store v0, at",
+            "i64" => "  store m, at",
+            _ => unreachable!(),
+        };
+        let ret = if ty == "i64" { "  return acc".to_string() } else { "  r = uext.i64 acc\n  return r".to_string() };
+        for (label, feat, x86_64) in [
+            ("aarch64", "", false),
+            ("sse", "", true),
+            ("avx2", " target_features \"avx2\"", true),
+        ] {
+            let src = format!(
+                r#"
+data @buf local data align 32 zero 2048
+func @kernel(i64, i64, {ty}) -> i64 local{feat} {{
+  noalias_args 0
+block0(p: i64, n: i64, th: {ty}):
+  z = iconst.i64 0
+  z8 = iconst.i8 0
+  init = iconst.{ty} 13
+  sh = iconst.i64 {shift}
+  one = iconst.i64 1
+  jump block1(z, init)
+block1(i: i64, acc: {ty}):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd p, off
+  x = load.{ty} notrap at
+  c = icmp sgt x, th
+{expr}
+  nacc = {red_op} acc, w
+  ni = iadd i, one
+  jump block1(ni, nacc)
+block3:
+{ret}
+}}
+func @drive(i64) -> i64 export {{
+block0(n: i64):
+  base = symbol_addr @buf
+  z = iconst.i64 0
+  one = iconst.i64 1
+  lim = iconst.i64 128
+  sh = iconst.i64 {shift}
+  mul = iconst.i64 2654435761
+  sub = iconst.i64 50
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, lim
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd base, off
+  d = isub i, sub
+  m = imul d, mul
+{init_elem}
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  th = iconst.{ty} 0
+  r = call @kernel(base, n, th)
+  return r
+}}
+"#
+            );
+            let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+            assert!(changed, "{label} same {ty} {form} {red_op}");
+            if ty != "i8" {
+                let kf = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
+                assert!(
+                    !kf.layout_insts().any(|(_, i)| matches!(*kf.inst(i), InstData::VBinary { op: BinaryOp::Band, .. })),
+                    "{label} same {ty} {form} {red_op}: unexpected dead vband\n{kf}"
+                );
+            }
+            let drv = orig.decls.func_by_name("drive").unwrap();
+            for n in [0i64, 1, 2, 3, 4, 7, 8, 15, 16, 33, 65] {
+                let before = run_outcome(&orig, drv, &[Val::i64(n)], 200_000);
+                let after = run_outcome(&opt, drv, &[Val::i64(n)], 200_000);
+                check_refines(&before, &after).unwrap_or_else(|e| panic!("{label} same {ty} {form} {red_op} n={n}: {e}"));
+            }
+        }
+    }
+
+    // 2. Bottom-tested loop (`slice::Iter::filter().count()` shape) for `u8 -> u64` and `i32 -> u64`,
+    // plus x86-64 `u8 -> u32`/`u64` 3-step unsigned widening shape for `psadbw`/`vpsadbw`.
+    for (elem_ty, shift, acc_ty) in [("i8", 0u32, "i64"), ("i8", 0, "i32"), ("i32", 2, "i64")] {
+        let ret = if acc_ty == "i64" { "  return r".to_string() } else { "  e = uext.i64 r\n  return e".to_string() };
+        let init_elem = if elem_ty == "i8" {
+            "  v0 = trunc.i8 i\n  store v0, at"
+        } else {
+            "  v0 = trunc.i32 i\n  store v0, at"
+        };
+        for (label, feat, x86_64, want_v256) in [
+            ("aarch64", "", false, false),
+            ("sse", "", true, false),
+            ("avx2", " target_features \"avx2\"", true, true),
+        ] {
+            let src = format!(
+                r#"
+data @buf local data align 32 zero 1024
+func @kernel(i64, i64, {elem_ty}) -> i64 local{feat} {{
+  noalias_args 0
+block0(p: i64, n: i64, th: {elem_ty}):
+  z = iconst.i64 0
+  init = iconst.{acc_ty} 0
+  sh = iconst.i64 {shift}
+  one = iconst.i64 1
+  empty = icmp eq n, z
+  brif empty, block2(init), block1(z, init)
+block1(i: i64, acc: {acc_ty}):
+  off = ishl i, sh
+  at = iadd p, off
+  x = load.{elem_ty} notrap at
+  c = icmp ugt x, th
+  w = uext.{acc_ty} c
+  nacc = iadd acc, w
+  ni = iadd i, one
+  done = icmp eq ni, n
+  brif done, block2(nacc), block1(ni, nacc)
+block2(r: {acc_ty}):
+{ret}
+}}
+func @drive(i64) -> i64 export {{
+block0(n: i64):
+  base = symbol_addr @buf
+  z = iconst.i64 0
+  one = iconst.i64 1
+  lim = iconst.i64 140
+  sh = iconst.i64 {shift}
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, lim
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd base, off
+{init_elem}
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  th = iconst.{elem_ty} 25
+  r = call @kernel(base, n, th)
+  return r
+}}
+"#
+            );
+            let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+            assert!(changed, "{label} bottom {elem_ty}->{acc_ty}");
+            let kf = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
+            if x86_64 && elem_ty == "i8" {
+                let want_shape = if want_v256 { VecShape::I64x4 } else { VecShape::I64x2 };
+                assert!(
+                    kf.layout_insts().any(|(_, i)| matches!(
+                        *kf.inst(i),
+                        InstData::VBinary { op: BinaryOp::Ushr, shape, .. } if shape == want_shape
+                    )),
+                    "{label} bottom {elem_ty}->{acc_ty}: expected {want_shape:?} ushr for psadbw\n{kf}"
+                );
+            }
+            let drv = orig.decls.func_by_name("drive").unwrap();
+            for n in [0i64, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 64, 129] {
+                let before = run_outcome(&orig, drv, &[Val::i64(n)], 200_000);
+                let after = run_outcome(&opt, drv, &[Val::i64(n)], 200_000);
+                check_refines(&before, &after).unwrap_or_else(|e| panic!("{label} bottom {elem_ty}->{acc_ty} n={n}: {e}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn x86_64_signed_widening_to_i64_avoids_64bit_sshr_and_refines() {
+    // Signed i8/i16/i32 -> i64 masked sums (and plain sums) on x86-64 SSE2/AVX2
+    // must widen via the branchless bias trick (no 64-bit `vsshr`, full `v256` on
+    // AVX2), while AArch64 keeps `vsshr.i64x2` for `sadalp` fusion.
+    for (elem_ty, shift, thresh, min_val, max_val) in [
+        ("i8", 0u32, "-50", "-128", "127"),
+        ("i16", 1, "-10000", "-32768", "32767"),
+        ("i32", 2, "-1000000000", "-2147483648", "2147483647"),
+    ] {
+        let init_elem = match elem_ty {
+            "i8" => "  v0 = trunc.i8 m\n  store v0, at",
+            "i16" => "  v0 = trunc.i16 m\n  store v0, at",
+            "i32" => "  v0 = trunc.i32 m\n  store v0, at",
+            _ => unreachable!(),
+        };
+        for (red_op, init_acc, inverted) in [("iadd", 0i64, false), ("iadd", -9876543210i64, true), ("isub", 123456789i64, false)] {
+            let sel_line = if inverted { "  w = select c, zero, e" } else { "  w = select c, e, zero" };
+            for (label, feat, x86_64, want_v256) in [
+                ("aarch64", "", false, false),
+                ("sse", "", true, false),
+                ("avx2", " target_features \"avx2\"", true, true),
+            ] {
+                let src = format!(
+                    r#"
+data @buf local data align 32 zero 2048
+func @kernel(i64, i64, {elem_ty}) -> i64 local{feat} {{
+  noalias_args 0
+block0(p: i64, n: i64, th: {elem_ty}):
+  z = iconst.i64 0
+  init = iconst.i64 {init_acc}
+  sh = iconst.i64 {shift}
+  one = iconst.i64 1
+  jump block1(z, init)
+block1(i: i64, acc: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd p, off
+  x = load.{elem_ty} notrap at
+  c = icmp sgt x, th
+  e = sext.i64 x
+  zero = iconst.i64 0
+{sel_line}
+  nacc = {red_op} acc, w
+  ni = iadd i, one
+  jump block1(ni, nacc)
+block3:
+  return acc
+}}
+func @drive(i64) -> i64 export {{
+block0(n: i64):
+  base = symbol_addr @buf
+  z = iconst.i64 0
+  one = iconst.i64 1
+  lim = iconst.i64 300
+  sh = iconst.i64 {shift}
+  mul = iconst.i64 1664525
+  add = iconst.i64 1013904223
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, lim
+  brif go, block2, block3
+block2:
+  off = ishl i, sh
+  at = iadd base, off
+  p0 = imul i, mul
+  m = iadd p0, add
+{init_elem}
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  c0 = iconst.i64 0
+  c1 = iconst.i64 1
+  c2 = iconst.i64 2
+  c3 = iconst.i64 3
+  c4 = iconst.i64 4
+  o1 = ishl c1, sh
+  o2 = ishl c2, sh
+  o3 = ishl c3, sh
+  o4 = ishl c4, sh
+  a0 = iadd base, c0
+  a1 = iadd base, o1
+  a2 = iadd base, o2
+  a3 = iadd base, o3
+  a4 = iadd base, o4
+  vmin = iconst.{elem_ty} {min_val}
+  vmax = iconst.{elem_ty} {max_val}
+  vm1 = iconst.{elem_ty} -1
+  vz = iconst.{elem_ty} 0
+  vp1 = iconst.{elem_ty} 1
+  store vmin, a0
+  store vmax, a1
+  store vm1, a2
+  store vz, a3
+  store vp1, a4
+  th = iconst.{elem_ty} {thresh}
+  r = call @kernel(base, n, th)
+  return r
+}}
+"#
+                );
+                let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+                assert!(changed, "{label} {elem_ty}->i64 {red_op} inv={inverted}: not vectorized");
+                let want_load = if want_v256 { Type::V256 } else { Type::V128 };
+                assert!(
+                    has_load_ty(&opt, "kernel", want_load),
+                    "{label} {elem_ty}->i64 {red_op} inv={inverted}: expected {want_load}\n{}",
+                    opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap()
+                );
+                let kf = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
+                let has_i64_sshr = kf.layout_insts().any(|(_, i)| {
+                    matches!(*kf.inst(i), InstData::VBinary { op: BinaryOp::Sshr, shape: VecShape::I64x2 | VecShape::I64x4, .. })
+                });
+                if x86_64 {
+                    assert!(!has_i64_sshr, "{label} {elem_ty}->i64: unexpected 64-bit vsshr\n{kf}");
+                } else {
+                    assert!(has_i64_sshr, "{label} {elem_ty}->i64: expected vsshr.i64x2 for AArch64 sadalp\n{kf}");
+                }
+                let drv = orig.decls.func_by_name("drive").unwrap();
+                for n in (0i64..=33).chain([63, 64, 65, 128, 257]) {
+                    let before = run_outcome(&orig, drv, &[Val::i64(n)], 400_000);
+                    let after = run_outcome(&opt, drv, &[Val::i64(n)], 400_000);
+                    check_refines(&before, &after)
+                        .unwrap_or_else(|e| panic!("{label} {elem_ty}->i64 {red_op} inv={inverted} n={n}: {e}\n{kf}"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stride2_planar_rotation_blend_bounds_checked_refines_and_prunes_guards() {
+    // Interleaved stride-2 planar rotation + linear blend with full slice bounds checks:
+    //   for i in 0..half {
+    //       let x0 = x[2*i]; let x1 = x[2*i + 1];
+    //       let c = cos[i]; let s = sin[i];
+    //       let r0 = c * x0 - s * x1;
+    //       let r1 = s * x0 + c * x1;
+    //       out[2*i] = alpha * r0 + beta * y[2*i];
+    //       out[2*i + 1] = alpha * r1 + beta * y[2*i + 1];
+    //   }
+    let make = |feat: &str, noalias: &str| {
+        format!(
+            r#"
+decl @malloc(i64) -> i64 import
+decl @panic_bounds(i64, i64) import cold noreturn
+func @kernel(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, f32, f32) local{feat} {{
+{noalias}block0(cos_p: i64, half: i64, sin_p: i64, sin_len: i64, x_p: i64, x_len: i64, y_p: i64, y_len: i64, out_p: i64, out_len: i64, alpha: f32, beta: f32):
+  z = iconst.i64 0
+  jump block1(z)
+block1(i: i64):
+  go = icmp ugt half, i
+  brif go, block9, block10
+block9:
+  one = iconst.i64 1
+  ni = iadd i, one
+  i2 = ishl i, one
+  ok_x0 = icmp ugt x_len, i2
+  brif ok_x0, block2, block17
+block2:
+  three = iconst.i64 3
+  off8 = ishl i, three
+  px0 = iadd x_p, off8
+  x0 = load.f32 notrap px0
+  i2p1 = iadd one, i2
+  ok_x1 = icmp ugt x_len, i2p1
+  brif ok_x1, block3, block11
+block3:
+  two = iconst.i64 2
+  off_odd = ishl i2p1, two
+  px1 = iadd x_p, off_odd
+  x1 = load.f32 notrap px1
+  off4 = ishl i, two
+  pc = iadd cos_p, off4
+  c = load.f32 notrap pc
+  ok_sin = icmp ugt sin_len, i
+  brif ok_sin, block4, block12
+block4:
+  ps = iadd sin_p, off4
+  s = load.f32 notrap ps
+  t0 = fmul c, x0
+  t1 = fmul s, x1
+  r0 = fsub t0, t1
+  t2 = fmul s, x0
+  t3 = fmul c, x1
+  r1 = fadd t2, t3
+  ar0 = fmul alpha, r0
+  ok_y0 = icmp ugt y_len, i2
+  brif ok_y0, block5, block13
+block5:
+  py0 = iadd y_p, off8
+  y0 = load.f32 notrap py0
+  by0 = fmul beta, y0
+  ok_o0 = icmp ugt out_len, i2
+  brif ok_o0, block6, block14
+block6:
+  po0 = iadd out_p, off8
+  res0 = fadd ar0, by0
+  store notrap res0, po0
+  ar1 = fmul alpha, r1
+  ok_y1 = icmp ugt y_len, i2p1
+  brif ok_y1, block7, block15
+block7:
+  py1 = iadd y_p, off_odd
+  y1 = load.f32 notrap py1
+  by1 = fmul beta, y1
+  ok_o1 = icmp ugt out_len, i2p1
+  brif ok_o1, block8, block16
+block8:
+  po1 = iadd out_p, off_odd
+  res1 = fadd ar1, by1
+  store notrap res1, po1
+  jump block1(ni)
+block10:
+  return
+block11: cold
+  call @panic_bounds(i2p1, x_len)
+  trap 1
+block12: cold
+  call @panic_bounds(i, sin_len)
+  trap 1
+block13: cold
+  call @panic_bounds(i2, y_len)
+  trap 1
+block14: cold
+  call @panic_bounds(i2, out_len)
+  trap 1
+block15: cold
+  call @panic_bounds(i2p1, y_len)
+  trap 1
+block16: cold
+  call @panic_bounds(i2p1, out_len)
+  trap 1
+block17: cold
+  call @panic_bounds(i2, x_len)
+  trap 1
+}}
+func @drive(i64, i64, i64, i64, i64, i64) -> i64 export {{
+block0(half: i64, sin_len: i64, x_len: i64, y_len: i64, out_len: i64, alias_mode: i64):
+  c1 = iconst.i64 1
+  c4 = iconst.i64 4
+  n_cos = umax half, c1
+  n_sin = umax sin_len, c1
+  n_x = umax x_len, c1
+  n_y = umax y_len, c1
+  n_out = umax out_len, c1
+  b_cos = imul n_cos, c4
+  b_sin = imul n_sin, c4
+  b_x = imul n_x, c4
+  b_y = imul n_y, c4
+  b_out = imul n_out, c4
+  cos_p = call @malloc(b_cos)
+  sin_p = call @malloc(b_sin)
+  x_p = call @malloc(b_x)
+  y_p = call @malloc(b_y)
+  out_p = call @malloc(b_out)
+  z = iconst.i64 0
+  two = iconst.i64 2
+  jump block1(z)
+block1(i: i64):
+  go1 = icmp ult i, n_cos
+  brif go1, block2, block3
+block2:
+  off = ishl i, two
+  pc = iadd cos_p, off
+  i32v = trunc.i32 i
+  cf = stof.f32 i32v
+  k0 = fconst.f32 0x3dcccccd
+  v = fmul cf, k0
+  store v, pc
+  ni = iadd i, c1
+  jump block1(ni)
+block3:
+  jump block4(z)
+block4(j: i64):
+  go2 = icmp ult j, n_sin
+  brif go2, block5, block6
+block5:
+  off2 = ishl j, two
+  ps = iadd sin_p, off2
+  j32 = trunc.i32 j
+  jf = stof.f32 j32
+  k1 = fconst.f32 0xbe4ccccd
+  sv = fmul jf, k1
+  store sv, ps
+  nj = iadd j, c1
+  jump block4(nj)
+block6:
+  jump block7(z)
+block7(k: i64):
+  go3 = icmp ult k, n_x
+  brif go3, block8, block9
+block8:
+  off3 = ishl k, two
+  px = iadd x_p, off3
+  k32 = trunc.i32 k
+  kf = stof.f32 k32
+  k2 = fconst.f32 0x3e800000
+  xv = fmul kf, k2
+  store xv, px
+  nk = iadd k, c1
+  jump block7(nk)
+block9:
+  ; Seed special IEEE-754 bit patterns (-0.0, subnormal, NaN, +inf) when buffer fits
+  c8 = iconst.i64 8
+  has8 = icmp uge n_x, c8
+  brif has8, block10, block11
+block10:
+  neg_zero = iconst.i32 -2147483648
+  subnorm = iconst.i32 1
+  qnan = iconst.i32 2143289344
+  pos_inf = iconst.i32 2139095040
+  store neg_zero, x_p
+  store subnorm, x_p+4
+  store qnan, x_p+8
+  store pos_inf, x_p+12
+  jump block11
+block11:
+  jump block12(z)
+block12(m: i64):
+  go4 = icmp ult m, n_y
+  brif go4, block13, block14
+block13:
+  off4 = ishl m, two
+  py = iadd y_p, off4
+  m32 = trunc.i32 m
+  mf = stof.f32 m32
+  k3 = fconst.f32 0xbf000000
+  yv = fmul mf, k3
+  store yv, py
+  nm = iadd m, c1
+  jump block12(nm)
+block14:
+  jump block15(z)
+block15(q: i64):
+  go5 = icmp ult q, n_out
+  brif go5, block16, block17
+block16:
+  off5 = ishl q, two
+  po = iadd out_p, off5
+  seed = iconst.i32 1065353216
+  store seed, po
+  nq = iadd q, c1
+  jump block15(nq)
+block17:
+  ; alias_mode: 0 = disjoint, 1 = out == x, 2 = out == x + 1 element
+  c2 = iconst.i64 2
+  is_m1 = icmp eq alias_mode, c1
+  is_m2 = icmp eq alias_mode, c2
+  x_p4 = iadd x_p, c4
+  use_out1 = select is_m1, x_p, out_p
+  use_out = select is_m2, x_p4, use_out1
+  eff_out_len1 = select is_m1, x_len, out_len
+  x_len_m1 = isub x_len, c1
+  eff_out_len = select is_m2, x_len_m1, eff_out_len1
+  alpha = fconst.f32 0x3f333333
+  beta = fconst.f32 0x3e99999a
+  call @kernel(cos_p, half, sin_p, sin_len, x_p, x_len, y_p, y_len, use_out, eff_out_len, alpha, beta)
+  jump block18(z, z)
+block18(r: i64, hash: i64):
+  go6 = icmp ult r, eff_out_len
+  brif go6, block19, block20
+block19:
+  off6 = ishl r, two
+  pr = iadd use_out, off6
+  bits = load.i32 pr
+  b64 = uext.i64 bits
+  prime = iconst.i64 1315423911
+  h1 = imul hash, prime
+  h2 = bxor h1, b64
+  nr = iadd r, c1
+  jump block18(nr, h2)
+block20:
+  return hash
+}}
+"#
+        )
+    };
+
+    for (label, x86_64, feat, expect_v256, noalias) in [
+        ("aarch64", false, "", false, "  noalias_args 0 2 4 6 8\n"),
+        ("x86_64-sse2", true, "", false, "  noalias_args 0 2 4 6 8\n"),
+        ("x86_64-avx2", true, " target_features \"avx2\"", true, "  noalias_args 0 2 4 6 8\n"),
+        ("aarch64-aliasing", false, "", false, ""),
+    ] {
+        let src = make(feat, noalias);
+        let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+        assert!(changed, "{label}: rotation_blend should vectorize");
+        assert_eq!(has_v256(&opt, "kernel"), expect_v256, "{label}: unexpected v256 state");
+        let kf = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
+        let has_shuffle = kf.layout_insts().any(|(_, i)| matches!(*kf.inst(i), InstData::Shuffle { .. }));
+        assert!(has_shuffle, "{label}: expected deinterleave/interleave shuffles\n{kf}");
+
+        // Verify dominated `2*i < len` guards were pruned (only 4 range guards: x, sin, y, out).
+        // Each `SideGuard::Range` emits `x0 < len` and `span < len - x0`, so 4 guards produce
+        // at most 12 icmps in the guard block (7 unpruned guards would produce >= 21).
+        let guard_blk = kf.layout[1];
+        let guard_icmps = kf
+            .block_insts(guard_blk)
+            .iter()
+            .filter(|&&i| matches!(*kf.inst(i), InstData::Icmp { .. }))
+            .count();
+        let max_guard_icmps = if noalias.is_empty() { 22 } else { 14 };
+        assert!(
+            guard_icmps <= max_guard_icmps,
+            "{label}: expected dominated 2*i guards to be pruned (got {guard_icmps} icmps in guard)\n{kf}"
+        );
+
+        let drv = orig.decls.func_by_name("drive").unwrap();
+        // Exact bit-for-bit IEEE-754 parity across edge lengths (including odd/small/large).
+        for &half in &[0i64, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64] {
+            let n2 = 2 * half;
+            let args = [Val::i64(half), Val::i64(half), Val::i64(n2), Val::i64(n2), Val::i64(n2), Val::i64(0)];
+            let before = run_outcome(&orig, drv, &args, 500_000);
+            assert!(before.result.is_ok(), "{label} half={half}: {:?}", before.result);
+            let after = run_outcome(&opt, drv, &args, 500_000);
+            check_refines(&before, &after).unwrap_or_else(|e| panic!("{label} half={half}: {e}\n{kf}"));
+        }
+
+        // Out-of-bounds panic parity (odd lengths and short slices for x, y, out, sin).
+        for &(half, sl, xl, yl, ol) in &[
+            (5i64, 5, 9, 10, 10),
+            (5, 5, 10, 9, 10),
+            (5, 5, 10, 10, 9),
+            (5, 4, 10, 10, 10),
+            (9, 9, 17, 18, 18),
+            (9, 9, 18, 18, 17),
+            (1, 1, 1, 2, 2),
+            (8, 8, 0, 16, 16),
+        ] {
+            let args = [Val::i64(half), Val::i64(sl), Val::i64(xl), Val::i64(yl), Val::i64(ol), Val::i64(0)];
+            let before = run_outcome(&orig, drv, &args, 500_000);
+            let after = run_outcome(&opt, drv, &args, 500_000);
+            check_refines(&before, &after)
+                .unwrap_or_else(|e| panic!("{label} oob=({half},{sl},{xl},{yl},{ol}): {e}\n{kf}"));
+        }
+
+        // Runtime aliasing parity when `noalias_args` is absent (`out == x` and `out == x + 1`).
+        if noalias.is_empty() {
+            for &mode in &[1i64, 2] {
+                for &half in &[0i64, 1, 4, 8, 9, 16, 17] {
+                    let n2 = 2 * half + 2;
+                    let args = [Val::i64(half), Val::i64(half), Val::i64(n2), Val::i64(n2), Val::i64(n2), Val::i64(mode)];
+                    let before = run_outcome(&orig, drv, &args, 500_000);
+                    assert!(before.result.is_ok(), "{label} mode={mode} half={half}: {:?}", before.result);
+                    let after = run_outcome(&opt, drv, &args, 500_000);
+                    check_refines(&before, &after)
+                        .unwrap_or_else(|e| panic!("{label} mode={mode} half={half}: {e}\n{kf}"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stride2_interleaved_stores_types_inplace_and_hazards() {
+    // 1. Complex multiply in-place on f64 (reversed store order: odd before even) + i32 + mixed-width i32->i16/i8.
+    let inplace_f64 = r#"
+decl @malloc(i64) -> i64 import
+func @kernel(i64, i64, f64, f64) local {
+  noalias_args 0
+block0(buf: i64, n: i64, cr: f64, ci: f64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  four = iconst.i64 4
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off = ishl i, four
+  p = iadd buf, off
+  re = load.f64 notrap p
+  im = load.f64 notrap p+8
+  t0 = fmul re, cr
+  t1 = fmul im, ci
+  nre = fsub t0, t1
+  t2 = fmul re, ci
+  t3 = fmul im, cr
+  nim = fadd t2, t3
+  ; Write odd before even to exercise reversed store ordering
+  store notrap nim, p+8
+  store notrap nre, p
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  return
+}
+func @drive(i64) -> i64 export {
+block0(n: i64):
+  c1 = iconst.i64 1
+  c16 = iconst.i64 16
+  bytes = imul n, c16
+  safe = umax bytes, c1
+  buf = call @malloc(safe)
+  z = iconst.i64 0
+  two = iconst.i64 2
+  three = iconst.i64 3
+  n2 = imul n, two
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n2
+  brif go, block2, block3
+block2:
+  off = ishl i, three
+  p = iadd buf, off
+  v = stof.f64 i
+  k = fconst.f64 0x3fd0000000000000
+  f = fmul v, k
+  store f, p
+  ni = iadd i, c1
+  jump block1(ni)
+block3:
+  cr = fconst.f64 0x3fe3333333333333
+  ci = fconst.f64 0x3fe999999999999a
+  call @kernel(buf, n, cr, ci)
+  jump block4(z, z)
+block4(j: i64, h: i64):
+  go2 = icmp ult j, n2
+  brif go2, block5, block6
+block5:
+  off2 = ishl j, three
+  p2 = iadd buf, off2
+  bits = load.i64 p2
+  prime = iconst.i64 131
+  h1 = imul h, prime
+  h2 = bxor h1, bits
+  nj = iadd j, c1
+  jump block4(nj, h2)
+block6:
+  return h
+}
+"#;
+    for x86_64 in [false, true] {
+        let (orig, opt, changed) = run_loop_vec_for_target(inplace_f64, x86_64, OptLevel::O3);
+        assert!(changed, "in-place f64 stride-2 complex scale should vectorize (x86_64={x86_64})");
+        let drv = orig.decls.func_by_name("drive").unwrap();
+        for &n in &[0i64, 1, 2, 3, 4, 5, 7, 8, 9, 16, 17] {
+            let before = run_outcome(&orig, drv, &[Val::i64(n)], 300_000);
+            assert!(before.result.is_ok(), "f64 n={n}: {:?}", before.result);
+            check_refines(&before, &run_outcome(&opt, drv, &[Val::i64(n)], 300_000)).unwrap();
+        }
+    }
+
+    // 2. Mixed-width i32 -> i8 stride-2 store (`store_bits = 64 <= 128` on v128, `128` on AVX2 v256).
+    let mixed_i32_to_i8 = r#"
+decl @malloc(i64) -> i64 import
+func @kernel(i64, i64, i64) local target_features "avx2" {
+  noalias_args 0 1
+block0(src: i64, dst: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  three = iconst.i64 3
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off8 = ishl i, three
+  ps = iadd src, off8
+  a = load.i32 notrap ps
+  b = load.i32 notrap ps+4
+  s = iadd a, b
+  d = isub a, b
+  sb = trunc.i8 s
+  db = trunc.i8 d
+  off2 = ishl i, one
+  pd = iadd dst, off2
+  store notrap sb, pd
+  store notrap db, pd+1
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  return
+}
+func @drive(i64) -> i64 export {
+block0(n: i64):
+  c1 = iconst.i64 1
+  c2 = iconst.i64 2
+  c8 = iconst.i64 8
+  sb = imul n, c8
+  db = imul n, c2
+  safe_s = umax sb, c1
+  safe_d = umax db, c1
+  src = call @malloc(safe_s)
+  dst = call @malloc(safe_d)
+  z = iconst.i64 0
+  n2 = imul n, c2
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n2
+  brif go, block2, block3
+block2:
+  off = ishl i, c2
+  p = iadd src, off
+  v = trunc.i32 i
+  c17 = iconst.i32 17
+  m = imul v, c17
+  store m, p
+  ni = iadd i, c1
+  jump block1(ni)
+block3:
+  call @kernel(src, dst, n)
+  jump block4(z, z)
+block4(j: i64, h: i64):
+  go2 = icmp ult j, n2
+  brif go2, block5, block6
+block5:
+  p2 = iadd dst, j
+  b = load.i8 p2
+  b64 = uext.i64 b
+  c31 = iconst.i64 31
+  h1 = imul h, c31
+  h2 = iadd h1, b64
+  nj = iadd j, c1
+  jump block4(nj, h2)
+block6:
+  return h
+}
+"#;
+    for x86_64 in [false, true] {
+        let (orig, opt, changed) = run_loop_vec_for_target(mixed_i32_to_i8, x86_64, OptLevel::O3);
+        assert!(changed, "mixed-width i32->i8 stride-2 store should vectorize (x86_64={x86_64})");
+        let drv = orig.decls.func_by_name("drive").unwrap();
+        for &n in &[0i64, 1, 3, 4, 5, 7, 8, 9, 15, 16, 17, 32, 33] {
+            let before = run_outcome(&orig, drv, &[Val::i64(n)], 300_000);
+            assert!(before.result.is_ok(), "i32->i8 n={n}: {:?}", before.result);
+            check_refines(&before, &run_outcome(&opt, drv, &[Val::i64(n)], 300_000)).unwrap();
+        }
+    }
+
+    // 3. Interleaved in-place (even load -> even store -> odd load -> odd store) is sound and vectorizes.
+    let interleaved_inplace = r#"
+decl @malloc(i64) -> i64 import
+func @kernel(i64, i64) local {
+  noalias_args 0
+block0(buf: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  three = iconst.i64 3
+  k1 = iconst.i32 5
+  k2 = iconst.i32 3
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off = ishl i, three
+  p = iadd buf, off
+  e = load.i32 notrap p
+  ne = iadd e, k1
+  store notrap ne, p
+  o = load.i32 notrap p+4
+  no = imul o, k2
+  store notrap no, p+4
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  return
+}
+func @drive(i64) -> i64 export {
+block0(n: i64):
+  c1 = iconst.i64 1
+  c2 = iconst.i64 2
+  c8 = iconst.i64 8
+  bytes = imul n, c8
+  safe = umax bytes, c1
+  buf = call @malloc(safe)
+  z = iconst.i64 0
+  n2 = imul n, c2
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n2
+  brif go, block2, block3
+block2:
+  off = ishl i, c2
+  p = iadd buf, off
+  v = trunc.i32 i
+  store v, p
+  ni = iadd i, c1
+  jump block1(ni)
+block3:
+  call @kernel(buf, n)
+  jump block4(z, z)
+block4(j: i64, h: i64):
+  go2 = icmp ult j, n2
+  brif go2, block5, block6
+block5:
+  off2 = ishl j, c2
+  p2 = iadd buf, off2
+  v2 = load.i32 p2
+  e2 = uext.i64 v2
+  c37 = iconst.i64 37
+  h1 = imul h, c37
+  h2 = bxor h1, e2
+  nj = iadd j, c1
+  jump block4(nj, h2)
+block6:
+  return h
+}
+"#;
+    let (orig, opt, changed) = run_loop_vec_for_target(interleaved_inplace, false, OptLevel::O3);
+    assert!(changed, "interleaved in-place even-before-odd should vectorize");
+    let drv = orig.decls.func_by_name("drive").unwrap();
+    for &n in &[0i64, 1, 3, 4, 5, 8, 9, 16, 17] {
+        let before = run_outcome(&orig, drv, &[Val::i64(n)], 300_000);
+        check_refines(&before, &run_outcome(&opt, drv, &[Val::i64(n)], 300_000)).unwrap();
+    }
+
+    // 4. Hazards that MUST be refused:
+    // 4a. Unpaired stride-2 store (writes only even lanes).
+    let unpaired_store = r#"
+func @kernel(i64, i64, i64) local {
+  noalias_args 0 1
+block0(src: i64, dst: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  two = iconst.i64 2
+  three = iconst.i64 3
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off4 = ishl i, two
+  ps = iadd src, off4
+  v = load.f32 notrap ps
+  off8 = ishl i, three
+  pd = iadd dst, off8
+  store notrap v, pd
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  return
+}
+"#;
+    assert!(!run_loop_vec_for_target(unpaired_store, false, OptLevel::O3).2, "unpaired stride-2 store must stay scalar");
+
+    // 4b. Duplicate stride-2 store at the same even offset.
+    let dup_store = r#"
+func @kernel(i64, i64, i64) local {
+  noalias_args 0 1
+block0(src: i64, dst: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  three = iconst.i64 3
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off8 = ishl i, three
+  ps = iadd src, off8
+  a = load.i32 notrap ps
+  b = load.i32 notrap ps+4
+  pd = iadd dst, off8
+  store notrap a, pd
+  store notrap b, pd
+  store notrap b, pd+4
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  return
+}
+"#;
+    assert!(!run_loop_vec_for_target(dup_store, false, OptLevel::O3).2, "duplicate stride-2 store must stay scalar");
+
+    // 4c. Same-lane read-after-write hazard (reloads even lane after writing it).
+    let raw_hazard = r#"
+func @kernel(i64, i64) local {
+  noalias_args 0
+block0(buf: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  three = iconst.i64 3
+  k = iconst.i32 7
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off8 = ishl i, three
+  p = iadd buf, off8
+  e0 = load.i32 notrap p
+  e1 = iadd e0, k
+  store notrap e1, p
+  e_after = load.i32 notrap p
+  o0 = load.i32 notrap p+4
+  o1 = iadd e_after, o0
+  store notrap o1, p+4
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  return
+}
+"#;
+    assert!(
+        !run_loop_vec_for_target(raw_hazard, false, OptLevel::O3).2,
+        "same-lane read-after-write stride-2 hazard must stay scalar"
+    );
+}
+
+#[test]
+fn guard_prune_wrap_after_wide_loop_u16() {
+    // Regression test: when `uf >= WIDE_UF`, the vector loop emits a second
+    // (tail) guard site after `K1` wide-loop iterations. If a pruned range
+    // guard `4*i + ci <u l` and its dominator `4*i + cj <u l` lie in different
+    // stride-aligned buckets (`ci >> lg != cj >> lg`), `4*i + cj` can wrap to
+    // 0 at the end of the wide loop while `4*i + ci` is still `0xFFFF`,
+    // inverting `xi <=u xj` at the tail guard.
+    let template = r#"
+decl @malloc(i64) -> i64 import
+func @kernel(i64, i16, i16) -> i32 local{FEAT} {
+block0(src: i64, n: i16, l: i16):
+  z16 = iconst.i16 0
+  z32 = iconst.i32 0
+  jump block1(z16, src, z32)
+block1(i: i16, p: i64, acc: i32):
+  go = icmp ult i, n
+  brif go, block2, block4
+block2:
+  two = iconst.i16 2
+  ci = iconst.i16 {CI}
+  cj = iconst.i16 {CJ}
+  m = ishl i, two
+  xi = iadd m, ci
+  oki = icmp ult xi, l
+  brif oki, block3, block5
+block3:
+  xj = iadd m, cj
+  okj = icmp ult xj, l
+  brif okj, block6, block5
+block6:
+  v = load.i32 notrap p
+  acc1 = iadd acc, v
+  c4 = iconst.i64 4
+  p1 = iadd p, c4
+  one = iconst.i16 1
+  i1 = iadd i, one
+  jump block1(i1, p1, acc1)
+block4:
+  return acc
+block5:
+  bad = iconst.i32 -7
+  return bad
+}
+func @drive(i64, i64) -> i32 export {
+block0(n64: i64, l64: i64):
+  cnt = iconst.i64 17000
+  bytes = iconst.i64 68000
+  buf = call @malloc(bytes)
+  z = iconst.i64 0
+  c1 = iconst.i64 1
+  c2 = iconst.i64 2
+  one = iconst.i32 1
+  jump block1(z)
+block1(j: i64):
+  go = icmp ult j, cnt
+  brif go, block2, block3
+block2:
+  off = ishl j, c2
+  pj = iadd buf, off
+  store one, pj
+  nj = iadd j, c1
+  jump block1(nj)
+block3:
+  n = trunc.i16 n64
+  l = trunc.i16 l64
+  r = call @kernel(buf, n, l)
+  return r
+}
+"#;
+
+    for (ci, cj) in [(127i64, 128i64), (63, 64), (3, 4), (0, 1)] {
+        for (label, x86_64, feat) in [
+            ("aarch64", false, ""),
+            ("x86_64-sse2", true, ""),
+            ("x86_64-avx2", true, " target_features \"avx2\""),
+        ] {
+            let src = template
+                .replace("{CI}", &ci.to_string())
+                .replace("{CJ}", &cj.to_string())
+                .replace("{FEAT}", feat);
+            let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+            assert!(changed, "{label} ci={ci} cj={cj}: expected vectorization");
+            let drv = orig.decls.func_by_name("drive").unwrap();
+            let wrap_i = (65536 - cj) / 4;
+            let (ns, ls): (Vec<i64>, &[i64]) = if ci == 127 && cj == 128 {
+                let mut ns: Vec<i64> = (16356..=16391).collect();
+                ns.extend([0, 1, 5, 16, 17, wrap_i - 1, wrap_i - 16]);
+                (ns, &[0xFFFF, 65532])
+            } else {
+                (
+                    vec![0, 1, 16, 17, wrap_i - 1, wrap_i, wrap_i + 1, wrap_i + 4, wrap_i + 15, wrap_i + 16, wrap_i + 17],
+                    &[0xFFFF, 65534],
+                )
+            };
+            for n in ns {
+                for &l in ls {
+                    let args = [Val::i64(n), Val::i64(l)];
+                    let before = run_outcome(&orig, drv, &args, 50_000_000);
+                    let after = run_outcome(&opt, drv, &args, 50_000_000);
+                    check_refines(&before, &after)
+                        .unwrap_or_else(|e| panic!("{label} ci={ci} cj={cj} n={n} l={l}: {e}"));
+                }
+            }
+        }
+    }
+}
+
+fn triple_split_source() -> String {
+    r#"
+decl @malloc(i64) -> i64 import
+func @kernel(i64, i64, i64, i64, i64) local noinline {
+  noalias_args 0 1 2 3
+block0(src: i64, r: i64, g: i64, b: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  three = iconst.i64 3
+  sn = nonnull.i64 src
+  rn = nonnull.i64 r
+  gn = nonnull.i64 g
+  bn = nonnull.i64 b
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  next = iadd i, one
+  i3 = imul i, three
+  sp = iadd sn, i3
+  rp = iadd rn, i
+  gp = iadd gn, i
+  bp = iadd bn, i
+  v0 = load.i8 notrap aligned sp
+  v1 = load.i8 notrap aligned sp+1
+  v2 = load.i8 notrap aligned sp+2
+  store notrap aligned v0, rp
+  store notrap aligned v1, gp
+  store notrap aligned v2, bp
+  jump block1(next)
+block3:
+  return
+}
+func @drive(i64) -> i64 export {
+block0(n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  three = iconst.i64 3
+  n1 = umax n, one
+  n3 = imul n, three
+  s3 = umax n3, one
+  src = call @malloc(s3)
+  r = call @malloc(n1)
+  g = call @malloc(n1)
+  b = call @malloc(n1)
+  jump block1(z)
+block1(i: i64):
+  go0 = icmp ult i, n3
+  brif go0, block2, block3
+block2:
+  v = trunc.i8 i
+  k = iconst.i8 37
+  x = imul v, k
+  c = iconst.i8 11
+  y = iadd x, c
+  p = iadd src, i
+  store y, p
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  jump block4(z)
+block4(j: i64):
+  go1 = icmp ult j, n
+  brif go1, block5, block6
+block5:
+  rp1 = iadd r, j
+  gp1 = iadd g, j
+  bp1 = iadd b, j
+  sentinel = iconst.i8 170
+  store sentinel, rp1
+  store sentinel, gp1
+  store sentinel, bp1
+  nj = iadd j, one
+  jump block4(nj)
+block6:
+  call @kernel(src, r, g, b, n)
+  jump block7(z, z)
+block7(j2: i64, acc: i64):
+  go2 = icmp ult j2, n
+  brif go2, block8, block9
+block8:
+  rp2 = iadd r, j2
+  gp2 = iadd g, j2
+  bp2 = iadd b, j2
+  b0 = load.i8 rp2
+  b1 = load.i8 gp2
+  b2 = load.i8 bp2
+  f0 = uext.i64 b0
+  f1 = uext.i64 b1
+  f2 = uext.i64 b2
+  prime = iconst.i64 257
+  h0 = imul acc, prime
+  h1 = iadd h0, f0
+  h2 = imul h1, prime
+  h3 = iadd h2, f1
+  h4 = imul h3, prime
+  acc2 = iadd h4, f2
+  nj2 = iadd j2, one
+  jump block7(nj2, acc2)
+block9:
+  return acc
+}
+"#
+    .to_string()
+}
+
+fn triple_merge_source() -> String {
+    r#"
+decl @malloc(i64) -> i64 import
+func @kernel(i64, i64, i64, i64, i64) local noinline {
+  noalias_args 0 1 2 3
+block0(r: i64, g: i64, b: i64, dst: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  three = iconst.i64 3
+  rn = nonnull.i64 r
+  gn = nonnull.i64 g
+  bn = nonnull.i64 b
+  dn = nonnull.i64 dst
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  next = iadd i, one
+  i3 = imul i, three
+  dp = iadd dn, i3
+  rp = iadd rn, i
+  gp = iadd gn, i
+  bp = iadd bn, i
+  v0 = load.i8 notrap aligned rp
+  v1 = load.i8 notrap aligned gp
+  v2 = load.i8 notrap aligned bp
+  store notrap aligned v0, dp
+  store notrap aligned v1, dp+1
+  store notrap aligned v2, dp+2
+  jump block1(next)
+block3:
+  return
+}
+func @drive(i64) -> i64 export {
+block0(n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  three = iconst.i64 3
+  n1 = umax n, one
+  n3 = imul n, three
+  s3 = umax n3, one
+  dst = call @malloc(s3)
+  r = call @malloc(n1)
+  g = call @malloc(n1)
+  b = call @malloc(n1)
+  jump block1(z)
+block1(i: i64):
+  go0 = icmp ult i, n
+  brif go0, block2, block3
+block2:
+  v = trunc.i8 i
+  k1 = iconst.i8 37
+  k2 = iconst.i8 91
+  k3 = iconst.i8 163
+  x1 = imul v, k1
+  x2 = imul v, k2
+  x3 = imul v, k3
+  c1 = iconst.i8 11
+  c2 = iconst.i8 29
+  c3 = iconst.i8 47
+  y1 = iadd x1, c1
+  y2 = iadd x2, c2
+  y3 = iadd x3, c3
+  rp1 = iadd r, i
+  gp1 = iadd g, i
+  bp1 = iadd b, i
+  store y1, rp1
+  store y2, gp1
+  store y3, bp1
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  jump block4(z)
+block4(j: i64):
+  go1 = icmp ult j, n3
+  brif go1, block5, block6
+block5:
+  dj = iadd dst, j
+  c4 = iconst.i8 170
+  store c4, dj
+  nj = iadd j, one
+  jump block4(nj)
+block6:
+  call @kernel(r, g, b, dst, n)
+  jump block7(z, z)
+block7(j2: i64, acc: i64):
+  go2 = icmp ult j2, n3
+  brif go2, block8, block9
+block8:
+  dj2 = iadd dst, j2
+  b0 = load.i8 dj2
+  e0 = uext.i64 b0
+  prime = iconst.i64 257
+  hash = imul acc, prime
+  acc2 = iadd hash, e0
+  nj2 = iadd j2, one
+  jump block7(nj2, acc2)
+block9:
+  return acc
+}
+"#
+    .to_string()
+}
+
+#[test]
+fn triple_structural_gate_and_non_vacuous_refinement() {
+    for (label, src) in [("split", triple_split_source()), ("merge", triple_merge_source())] {
+        for (arch, expect) in [("aarch64", true), ("x86_64", false), ("", false)] {
+            let (orig, opt, changed) = run_loop_vec_for_arch(&src, arch, OptLevel::O3);
+            assert_eq!(changed, expect, "{label} {arch}");
+            let f = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
+            let vloads = f.layout_insts().filter(|&(_, i)| matches!(*f.inst(i), InstData::Load { ty: Type::V128, .. })).count();
+            let vstores = f.layout_insts().filter(|&(_, i)| matches!(*f.inst(i), InstData::Store { value, .. } if f.value_type(value) == Type::V128)).count();
+            let shuffles = f.layout_insts().filter(|&(_, i)| matches!(*f.inst(i), InstData::Shuffle { .. })).count();
+            let selects = f.layout_insts().filter(|&(_, i)| matches!(*f.inst(i), InstData::VSelect { .. })).count();
+            let scalar_loads = f.layout_insts().filter(|&(_, i)| matches!(*f.inst(i), InstData::Load { ty: Type::I8, .. })).count();
+            if expect {
+                assert_eq!((vloads, vstores, shuffles, selects, scalar_loads), (3, 3, 6, 0, 3), "{label} {arch}:\n{f}");
+                assert!(!f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Call { .. } | InstData::CallIndirect { .. })), "{label} introduced a call:\n{f}");
+                // Guard keeps the exact scalar tail loop for up to 15 remaining iterations.
+                let guard = f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Binary { op: BinaryOp::Band, .. }));
+                assert!(guard, "{label} missing vector guard:\n{f}");
+            } else {
+                assert_eq!((vloads, vstores, shuffles, selects), (0, 0, 0, 0), "{label} {arch}:\n{f}");
+            }
+            if expect {
+                let drv = orig.decls.func_by_name("drive").unwrap();
+                for &n in &[0i64, 1, 2, 3, 15, 16, 17, 31, 32, 33, 47, 48, 49, 64, 65] {
+                    let before = run_outcome(&orig, drv, &[Val::i64(n)], 2_000_000);
+                    assert!(before.result.is_ok(), "{label} n={n}: {:?}", before.result);
+                    let after = run_outcome(&opt, drv, &[Val::i64(n)], 2_000_000);
+                    check_refines(&before, &after).unwrap_or_else(|e| panic!("{label} n={n}: {e}"));
+                    if n >= 16 {
+                        // Non-vacuous: the result depends on every output byte.
+                        let expected: i64 = if label == "split" {
+                            (0..3 * n)
+                                .map(|j| ((j * 37 + 11) as u8) as i64)
+                                .fold(0i64, |h, x| h.wrapping_mul(257).wrapping_add(x))
+                        } else {
+                            (0..n)
+                                .flat_map(|j| {
+                                    [
+                                        ((j * 37 + 11) as u8) as i64,
+                                        ((j * 91 + 29) as u8) as i64,
+                                        ((j * 163 + 47) as u8) as i64,
+                                    ]
+                                })
+                                .fold(0i64, |h, x| h.wrapping_mul(257).wrapping_add(x))
+                        };
+                        assert_eq!(before.result.as_ref().unwrap(), &[Val::i64(expected)], "{label} driver n={n}");
+                        assert_eq!(after.result.as_ref().unwrap(), &[Val::i64(expected)], "{label} opt n={n}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn triple_permuted_lanes_vectorize_and_refine() {
+    let src = triple_split_source()
+        .replacen("  store notrap aligned v0, rp\n  store notrap aligned v1, gp\n", "  store notrap aligned v0, gp\n  store notrap aligned v1, rp\n", 1);
+    let (orig, opt, changed) = run_loop_vec_for_arch(&src, "aarch64", OptLevel::O2);
+    assert!(changed, "permuted split should vectorize at O2:\n{opt}");
+    verify_module(&opt).unwrap();
+    let f = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
+    assert!(f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Load { ty: Type::V128, .. })), "{f}");
+    let drv = orig.decls.func_by_name("drive").unwrap();
+    for &n in &[0i64, 1, 15, 16, 17, 33] {
+        let before = run_outcome(&orig, drv, &[Val::i64(n)], 2_000_000);
+        assert!(before.result.is_ok(), "{:?}", before.result);
+        let after = run_outcome(&opt, drv, &[Val::i64(n)], 2_000_000);
+        check_refines(&before, &after).unwrap_or_else(|e| panic!("n={n}: {e}"));
+    }
+}
+
+#[test]
+fn triple_negatives_reject_partial_holes_stride_alias_flags_overflow_effects() {
+    let split = triple_split_source();
+    let merge = triple_merge_source();
+    let cases: Vec<(&str, String)> = vec![
+        ("split-noalias-unknown", split.replacen("  noalias_args 0 1 2 3\n", "", 1)),
+        ("merge-noalias-unknown", merge.replacen("  noalias_args 0 1 2 3\n", "", 1)),
+        (
+            "split-partial-triple",
+            split
+                .replacen("  v1 = load.i8 notrap aligned sp+1\n", "", 1)
+                .replacen("  store notrap aligned v1, gp\n", "", 1),
+        ),
+        ("split-hole", split.replacen("load.i8 notrap aligned sp+2", "load.i8 notrap aligned sp+3", 1)),
+        ("merge-hole", merge.replacen("store notrap aligned v2, dp+2", "store notrap aligned v2, dp+3", 1)),
+        (
+            "split-source-stride-4",
+            split
+                .replacen("three = iconst.i64 3", "four = iconst.i64 4", 1)
+                .replacen("i3 = imul i, three", "i3 = imul i, four", 1),
+        ),
+        (
+            "split-planar-stride-2",
+            split.replacen(
+                "  rp = iadd rn, i\n",
+                "  two = iconst.i64 2\n  i2 = imul i, two\n  rp = iadd rn, i2\n",
+                1,
+            ),
+        ),
+        ("split-no-notrap", split.replacen("load.i8 notrap aligned sp", "load.i8 aligned sp", 1)),
+        ("split-mixed-flags", split.replacen("store notrap aligned v1, gp", "store notrap v1, gp", 1)),
+        ("merge-mixed-flags", merge.replacen("store notrap aligned v2, dp+2", "store notrap v2, dp+2", 1)),
+        ("split-volatile", split.replacen("load.i8 notrap aligned sp+1", "load.i8 notrap volatile sp+1", 1)),
+        (
+            "split-shared-load",
+            split.replacen("store notrap aligned v1, gp", "store notrap aligned v0, gp", 1),
+        ),
+        (
+            "split-overlapping-source-dest",
+            split.replacen("rp = iadd rn, i", "rp = iadd sn, i", 1),
+        ),
+        (
+            "split-overlapping-planar-stores",
+            split.replacen("gp = iadd gn, i", "gp = iadd rn, i", 1),
+        ),
+        (
+            "merge-overlapping-source-dest",
+            merge.replacen("dp = iadd dn, i3", "dp = iadd rn, i3", 1),
+        ),
+        (
+            "split-offset-overflow",
+            split
+                .replacen("load.i8 notrap aligned sp\n", "load.i8 notrap aligned sp+2147483645\n", 1)
+                .replacen("load.i8 notrap aligned sp+1\n", "load.i8 notrap aligned sp+2147483646\n", 1)
+                .replacen("load.i8 notrap aligned sp+2\n", "load.i8 notrap aligned sp+2147483647\n", 1),
+        ),
+        (
+            "split-side-effect-call",
+            split.replacen("  v0 = load.i8 notrap aligned sp\n", "  dummy = call @malloc(one)\n  v0 = load.i8 notrap aligned sp\n", 1),
+        ),
+        (
+            "split-extra-store",
+            split.replacen("  jump block1(next)\n", "  store notrap aligned v0, rp\n  jump block1(next)\n", 1),
+        ),
+        (
+            "bottom-tested-triple",
+            r#"
+func @kernel(i64, i64, i64, i64, i64) local noinline {
+  noalias_args 0 1 2 3
+block0(src: i64, r: i64, g: i64, b: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  three = iconst.i64 3
+  sn = nonnull.i64 src
+  rn = nonnull.i64 r
+  gn = nonnull.i64 g
+  bn = nonnull.i64 b
+  jump block1(z)
+block1(i: i64):
+  i3 = imul i, three
+  sp = iadd sn, i3
+  rp = iadd rn, i
+  gp = iadd gn, i
+  bp = iadd bn, i
+  v0 = load.i8 notrap aligned sp
+  v1 = load.i8 notrap aligned sp+1
+  v2 = load.i8 notrap aligned sp+2
+  store notrap aligned v0, rp
+  store notrap aligned v1, gp
+  store notrap aligned v2, bp
+  next = iadd i, one
+  go = icmp ult next, n
+  brif go, block1(next), block2
+block2:
+  return
+}
+"#
+            .to_string(),
+        ),
+    ];
+    for (label, src) in cases {
+        let (_, opt, changed) = run_loop_vec_for_arch(&src, "aarch64", OptLevel::O3);
+        let f = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
+        assert!(!changed, "{label} must stay scalar:\n{f}");
+        assert!(
+            !f.layout_insts().any(|(_, i)| match *f.inst(i) {
+                InstData::Load { ty: Type::V128, .. } => true,
+                InstData::Store { value, .. } => f.value_type(value) == Type::V128,
+                _ => false,
+            }),
+            "{label} emitted vectors:\n{f}"
+        );
+    }
+}
+
+#[test]
+fn triple_o2_o3_pipeline_gate_and_scalar_controls() {
+    for (label, src) in [("split", triple_split_source()), ("merge", triple_merge_source())] {
+        for level in [OptLevel::O2, OptLevel::O3] {
+            let mut m = parse_module(&src).unwrap();
+            crate::optimize_module_hooked_for_target(&mut m, level, None, "aarch64-unknown-linux-gnu", crate::InlinePolicy::Default);
+            verify_module(&m).unwrap();
+            let f = m.body(m.decls.func_by_name("kernel").unwrap()).unwrap();
+            assert!(
+                f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Load { ty: Type::V128, .. })),
+                "{label} {level:?} did not vectorize:\n{f}"
+            );
+            let drv = m.decls.func_by_name("drive").unwrap();
+            let before = run_outcome(&m, drv, &[Val::i64(33)], 2_000_000);
+            assert!(before.result.is_ok());
+        }
+        for level in [OptLevel::O0, OptLevel::O1] {
+            let mut m = parse_module(&src).unwrap();
+            crate::optimize_module_hooked_for_target(&mut m, level, None, "aarch64-unknown-linux-gnu", crate::InlinePolicy::Default);
+            verify_module(&m).unwrap();
+            let f = m.body(m.decls.func_by_name("kernel").unwrap()).unwrap();
+            assert!(
+                !f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Load { ty: Type::V128, .. })),
+                "{label} {level:?} must not vectorize:\n{f}"
+            );
+        }
+        // Function-level size controls also keep the vectorizer off.
+        let sized = src.replacen("func @kernel(i64, i64, i64, i64, i64) local noinline {\n", "func @kernel(i64, i64, i64, i64, i64) local noinline {\n  opt_size z\n", 1);
+        let mut m = parse_module(&sized).unwrap();
+        crate::optimize_module_hooked_for_target(&mut m, OptLevel::O3, None, "aarch64-unknown-linux-gnu", crate::InlinePolicy::Default);
+        verify_module(&m).unwrap();
+        let f = m.body(m.decls.func_by_name("kernel").unwrap()).unwrap();
+        assert!(!f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Load { ty: Type::V128, .. })), "{label} opt_size z vectorized:\n{f}");
+    }
+}
+
+
+#[test]
+fn triple_min_lengths_offsets_and_exact_tail_refine() {
+    let src = r#"
+decl @malloc(i64) -> i64 import
+func @kernel(i64, i64, i64, i64, i64, i64, i64, i64) local noinline {
+  noalias_args 0 2 4 6
+block0(src: i64, sl: i64, r: i64, rl: i64, g: i64, gl: i64, b: i64, bl: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  three = iconst.i64 3
+  sn = nonnull.i64 src
+  rn = nonnull.i64 r
+  gn = nonnull.i64 g
+  bn = nonnull.i64 b
+  m1 = umin sl, rl
+  m2 = umin gl, m1
+  m3 = umin bl, m2
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, m3
+  brif go, block2, block3
+block2:
+  next = iadd i, one
+  i3 = imul i, three
+  sp = iadd sn, i3
+  rp = iadd rn, i
+  gp = iadd gn, i
+  bp = iadd bn, i
+  v0 = load.i8 notrap aligned sp
+  v1 = load.i8 notrap aligned sp+1
+  v2 = load.i8 notrap aligned sp+2
+  store notrap aligned v0, rp
+  store notrap aligned v1, gp
+  store notrap aligned v2, bp
+  jump block1(next)
+block3:
+  return
+}
+func @drive(i64) -> i64 export {
+block0(n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  two = iconst.i64 2
+  three = iconst.i64 3
+  five = iconst.i64 5
+  sl = iadd n, five
+  rl = iadd n, two
+  bl = iadd n, three
+  n3 = imul n, three
+  sbytes = imul sl, three
+  salloc = iadd sbytes, one
+  ralloc = iadd rl, one
+  galloc = iadd n, one
+  balloc = iadd bl, one
+  sbase = call @malloc(salloc)
+  rbase = call @malloc(ralloc)
+  gbase = call @malloc(galloc)
+  bbase = call @malloc(balloc)
+  sp = iadd sbase, one
+  r = iadd rbase, one
+  g = iadd gbase, one
+  b = iadd bbase, one
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  p0 = iadd r, i
+  p1 = iadd g, i
+  p2 = iadd b, i
+  c = iconst.i8 170
+  store c, p0
+  store c, p1
+  store c, p2
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  jump block4(z)
+block4(j: i64):
+  go2 = icmp ult j, sbytes
+  brif go2, block5, block6
+block5:
+  v = trunc.i8 j
+  k = iconst.i8 37
+  x = imul v, k
+  c2 = iconst.i8 11
+  y = iadd x, c2
+  ps = iadd sp, j
+  store y, ps
+  nj = iadd j, one
+  jump block4(nj)
+block6:
+  call @kernel(sp, sl, r, rl, g, n, b, bl)
+  jump block7(z, z)
+block7(j2: i64, acc: i64):
+  go3 = icmp ult j2, n
+  brif go3, block8, block9
+block8:
+  q0 = iadd r, j2
+  q1 = iadd g, j2
+  q2 = iadd b, j2
+  a0 = load.i8 q0
+  a1 = load.i8 q1
+  a2 = load.i8 q2
+  e0 = uext.i64 a0
+  e1 = uext.i64 a1
+  e2 = uext.i64 a2
+  s0 = iadd e0, e1
+  s1 = iadd s0, e2
+  acc2 = iadd acc, s1
+  nj2 = iadd j2, one
+  jump block7(nj2, acc2)
+block9:
+  return acc
+}
+"#;
+    let (orig, opt, changed) = run_loop_vec_for_arch(src, "aarch64", OptLevel::O3);
+    assert!(changed, "unequal-length offset split should vectorize:\n{opt}");
+    verify_module(&opt).unwrap();
+    let f = opt.body(opt.decls.func_by_name("kernel").unwrap()).unwrap();
+    assert!(
+        f.layout_insts().filter(|&(_, i)| matches!(*f.inst(i), InstData::Load { ty: Type::V128, .. })).count() == 3,
+        "{f}"
+    );
+    let drv = orig.decls.func_by_name("drive").unwrap();
+    for &n in &[0i64, 1, 2, 15, 16, 17, 31, 32, 33] {
+        let before = run_outcome(&orig, drv, &[Val::i64(n)], 2_000_000);
+        assert!(before.result.is_ok(), "n={n}: {:?}", before.result);
+        let after = run_outcome(&opt, drv, &[Val::i64(n)], 2_000_000);
+        check_refines(&before, &after).unwrap_or_else(|e| panic!("n={n}: {e}"));
+        let expected: i64 = (0..3 * n).map(|j| ((j * 37 + 11) as u8) as i64).sum();
+        assert_eq!(before.result.as_ref().unwrap(), &[Val::i64(expected)], "n={n}");
+        assert_eq!(after.result.as_ref().unwrap(), &[Val::i64(expected)], "n={n}");
+    }
+}
+
+// ------------------------------------------------- records of 3 or 4 elements
+
+/// A loop over `n` records of `factor` elements of type `ty`. It loads the
+/// fields `fields` of record `i` (in that order, as `f0`, `f1`, ..; a field
+/// past `factor` belongs to a later record), computes `r` with `compute`, and
+/// stores `r` to `dst[i]`, or adds it to an ordered sum.
+struct Records<'a> {
+    ty: &'a str,
+    factor: i64,
+    fields: &'a [i64],
+    compute: &'a str,
+    sum: bool,
+    /// Function attributes, `noalias_args` line, flags of the loads.
+    feat: &'a str,
+    noalias: &'a str,
+    flags: &'a str,
+    /// The loop stops at record `len` too, as a bounds check does.
+    checked: bool,
+}
+
+const NOALIAS: &str = "  noalias_args 0 1\n";
+
+impl Default for Records<'_> {
+    fn default() -> Self {
+        Records {
+            ty: "f32",
+            factor: 3,
+            fields: &[0, 1, 2],
+            compute: NORM3,
+            sum: false,
+            feat: "",
+            noalias: NOALIAS,
+            flags: "notrap aligned",
+            checked: false,
+        }
+    }
+}
+
+/// `(f0*f0 + f1*f1 + f2*f2).sqrt()`, and the same of four fields (`T` is the
+/// element type).
+const NORM3: &str = "a = fmul f0, f0\n  b = fmul f1, f1\n  c = fmul f2, f2\n  ab = fadd a, b\n  s = fadd ab, c\n  r = sqrt.T s";
+const NORM4: &str = "a = fmul f0, f0\n  b = fmul f1, f1\n  c = fmul f2, f2\n  d = fmul f3, f3\n  ab = fadd a, b\n  cd = fadd c, d\n  s = fadd ab, cd\n  r = sqrt.T s";
+const DOT3: &str = "a = fmul f0, f0\n  b = fmul f1, f1\n  c = fmul f2, f2\n  ab = fadd a, b\n  r = fadd ab, c";
+
+impl Records<'_> {
+    fn bytes(&self) -> i64 {
+        if self.ty.ends_with("64") { 8 } else { 4 }
+    }
+
+    /// `@kernel(dst, src, n, len)`, then two drivers. `@drive(n, len)` gives
+    /// it heap blocks that end with the last element the scalar loop reads or
+    /// writes over `len` records: one byte further is a trap. `@overlap(n, d)`
+    /// puts `dst` `d` bytes after `src` in one block.
+    fn source(&self) -> String {
+        let Records { ty, factor, compute, feat, noalias, flags, .. } = *self;
+        let b = self.bytes();
+        let record = factor * b;
+        let loads: String =
+            self.fields.iter().enumerate().map(|(k, f)| format!("  f{k} = load.{ty} {flags} p+{}\n", f * b)).collect();
+        let compute = compute.replace(".T ", &format!(".{ty} "));
+        let sink = if self.sum { "  acc2 = fadd acc, r\n" } else { "  q4 = imul i, size\n  q = iadd dst, q4\n  store notrap aligned r, q\n" };
+        let next = if self.sum { "acc2" } else { "acc" };
+        let check = if self.checked { "  ok = icmp ult i, len\n  brif ok, block4, block3(acc)\nblock4:\n" } else { "" };
+        // Bytes from the start of the first record to the end of the last field read.
+        let end = (self.fields.iter().max().unwrap() + 1) * b - record;
+        let (int, conv) = if ty.starts_with('f') { ("i64", format!("utof.{ty} m")) } else { (ty, "iadd m, m".to_string()) };
+        let trunc = if int == "i32" { "trunc.i32 k" } else { "iadd k, z" };
+        let c63 = format!("iconst.{int} 63");
+        format!(
+            r#"
+decl @malloc(i64) -> i64 import
+func @kernel(i64, i64, i64, i64) -> {ty} local{feat} {{
+{noalias}block0(dst: i64, src: i64, n: i64, len: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  size = iconst.i64 {b}
+  record = iconst.i64 {record}
+  init = {konst}.{ty} 0x0
+  jump block1(z, init)
+block1(i: i64, acc: {ty}):
+  go = icmp ult i, n
+  brif go, block2, block3(acc)
+block2:
+{check}  off = imul i, record
+  p = iadd src, off
+{loads}  {compute}
+{sink}  ni = iadd i, one
+  jump block1(ni, {next})
+block3(res: {ty}):
+  return res
+}}
+func @fill(i64, i64) local noinline {{
+block0(p: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  size = iconst.i64 {b}
+  mul = iconst.i64 37
+  c63 = {c63}
+  jump block1(z)
+block1(i: i64):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  k = imul i, mul
+  t = {trunc}
+  m = band t, c63
+  v = {conv}
+  off = imul i, size
+  q = iadd p, off
+  store v, q
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  return
+}}
+func @drive(i64, i64) -> {ty} export {{
+block0(n: i64, len: i64):
+  z = iconst.i64 0
+  size = iconst.i64 {b}
+  record = iconst.i64 {record}
+  end = iconst.i64 {end}
+  all = imul len, record
+  e = iadd all, end
+  none = icmp eq len, z
+  src_bytes = select none, z, e
+  dst_bytes = imul n, size
+  src = call @malloc(src_bytes)
+  dst = call @malloc(dst_bytes)
+  elems = udiv src_bytes, size
+  call @fill(src, elems)
+  r = call @kernel(dst, src, n, len)
+  return r
+}}
+func @overlap(i64, i64) -> {ty} export {{
+block0(n: i64, d: i64):
+  bytes = iconst.i64 2048
+  size = iconst.i64 {b}
+  mid = iconst.i64 512
+  buf = call @malloc(bytes)
+  elems = udiv bytes, size
+  call @fill(buf, elems)
+  src = iadd buf, mid
+  dst = iadd src, d
+  r = call @kernel(dst, src, n, n)
+  return r
+}}
+"#,
+            konst = if ty.starts_with('f') { "fconst" } else { "iconst" },
+        )
+    }
+
+    /// Vectorizes `@kernel` (it must) and compares both programs on every
+    /// length in `lens`. Returns the optimized module.
+    fn check(&self, x86_64: bool, lens: std::ops::RangeInclusive<i64>) -> Module {
+        let src = self.source();
+        let (orig, opt, changed) = run_loop_vec_for_target(&src, x86_64, OptLevel::O3);
+        assert!(changed, "not vectorized:\n{src}");
+        let f = kernel_of(&opt);
+        assert!(count(f, |d| matches!(d, InstData::Shuffle { .. })) > 0, "{f}");
+        // The whole pipeline as well: what the other passes make of the result.
+        let mut full = orig.clone();
+        full.decls.x86_64 = x86_64;
+        optimize_module(&mut full, OptLevel::O3);
+        verify_module(&full).unwrap();
+        let drv = orig.decls.func_by_name("drive").unwrap();
+        for n in lens {
+            let spare = if self.checked { -2..=2 } else { 0..=0 };
+            for len in spare.map(|s| (n + s).max(0)) {
+                let args = [Val::i64(n), Val::i64(len)];
+                let before = run_outcome(&orig, drv, &args, 200_000);
+                assert!(before.result.is_ok(), "n={n} len={len}: {:?}\n{src}", before.result);
+                for (what, m) in [("loop_vectorize", &opt), ("O3", &full)] {
+                    let drv = m.decls.func_by_name("drive").unwrap();
+                    check_refines(&before, &run_outcome(m, drv, &args, 200_000))
+                        .unwrap_or_else(|e| panic!("{what} n={n} len={len}: {e}\n{src}\n--- {}", kernel_of(&opt)));
+                }
+            }
+        }
+        opt
+    }
+
+    fn vectorizes(&self, x86_64: bool) -> bool {
+        run_loop_vec_for_target(&self.source(), x86_64, OptLevel::O3).2
+    }
+}
+
+fn kernel_of(m: &Module) -> &Function {
+    m.body(m.decls.func_by_name("kernel").unwrap()).unwrap()
+}
+
+fn count(f: &Function, is: impl Fn(&InstData) -> bool) -> usize {
+    f.layout_insts().filter(|&(_, i)| is(f.inst(i))).count()
+}
+
+/// The flags of every `v128` load.
+fn v128_load_flags(f: &Function) -> Vec<MemFlags> {
+    f.layout_insts()
+        .filter_map(|(_, i)| match *f.inst(i) {
+            InstData::Load { ty: Type::V128, flags, .. } => Some(flags),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The shuffles of two different vectors, as 32-bit lanes (`4..8` are the
+/// second's), then the number of those that permute one vector.
+fn shuffles32(f: &Function) -> (Vec<[u8; 4]>, usize) {
+    let (mut two, mut one) = (Vec::new(), 0);
+    for (_, i) in f.layout_insts() {
+        if let InstData::Shuffle { args, idx } = *f.inst(i) {
+            if args[0] == args[1] {
+                one += 1;
+            } else {
+                two.push(std::array::from_fn(|k| idx[4 * k] / 4));
+            }
+        }
+    }
+    (two, one)
+}
+
+/// Every way to read one to three fields of `[f32; 3]`, with a loop body that
+/// is worth vectorizing.
+const F32X3_FIELDS: [(&[i64], &str); 7] = [
+    (&[0], "r = fmul f0, f0"),
+    (&[1], "r = fmul f0, f0"),
+    (&[2], "r = fmul f0, f0"),
+    (&[0, 1], "a = fmul f0, f1\n  r = fsub a, f0"),
+    (&[2, 0], "a = fmul f0, f1\n  r = fsub a, f0"),
+    (&[1, 2], "a = fmul f0, f1\n  r = fsub a, f0"),
+    (&[0, 1, 2], "a = fmul f0, f1\n  r = fsub a, f2"),
+];
+
+#[test]
+fn f32x3_fields_take_one_shufps_a_step_on_x86_64() {
+    // A lone field is the first of its record, whichever it is.
+    for ((fields, compute), shuffles) in F32X3_FIELDS.into_iter().zip([2, 2, 2, 4, 4, 4, 5]) {
+        let opt = Records { fields, compute, ..Default::default() }.check(true, 0..=25);
+        let f = kernel_of(&opt);
+        let parts = v128_load_flags(f).len() / 3;
+        let (two, one) = shuffles32(f);
+        assert_eq!((two.len(), one), (shuffles * parts, 0), "{fields:?}\n{f}");
+        for lanes in two {
+            // Two lanes of one input, then two of the other.
+            let [a, b, c, d] = lanes.map(|l| l < 4);
+            assert!(a == b && c == d && a != c, "{fields:?} {lanes:?}\n{f}");
+        }
+    }
+}
+
+#[test]
+fn f32x3_fields_gather_one_lane_a_step_elsewhere() {
+    for (fields, compute) in F32X3_FIELDS {
+        let opt = Records { fields, compute, ..Default::default() }.check(false, 0..=25);
+        let f = kernel_of(&opt);
+        let parts = v128_load_flags(f).len() / 3;
+        let (two, one) = shuffles32(f);
+        assert_eq!((two.len(), one), (2 * fields.len() * parts, fields.len() * parts), "{fields:?}\n{f}");
+        for lanes in two {
+            // All lanes but one stay where they are: an `ins`, not a `tbl` of
+            // two vectors.
+            assert_eq!((0..4).filter(|&k| lanes[k as usize] != k).count(), 1, "{fields:?} {lanes:?}\n{f}");
+        }
+    }
+}
+
+#[test]
+fn f32x3_length_vectorizes_and_refines() {
+    for fields in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
+        let opt = Records { fields: &fields, ..Default::default() }.check(false, 0..=25);
+        let f = kernel_of(&opt);
+        let sqrt = |d: &InstData| matches!(d, InstData::VUnary { op: UnaryOp::Sqrt, shape: VecShape::F32x4, .. });
+        assert_eq!(count(f, sqrt), 2, "{f}");
+        assert_eq!(v128_load_flags(f).len(), 6, "two parts of three vectors\n{f}");
+        assert_eq!(count(f, |d| matches!(d, InstData::Shuffle { .. })), 18, "nine shuffles a part\n{f}");
+        // Every byte is read by the scalar loop too: no iteration is held back.
+        assert_eq!(count(f, |d| matches!(d, InstData::Binary { op: BinaryOp::Isub, .. })), 1, "{f}");
+    }
+    let opt = Records::default().check(true, 0..=25);
+    let f = kernel_of(&opt);
+    assert_eq!(shuffles32(f).0.len() * 3, v128_load_flags(f).len() * 5, "five shuffles a part\n{f}");
+}
+
+#[test]
+fn aarch64_f32x3_keeps_portable_deinterleave_ir_and_refines() {
+    // The AArch64 LD3 fast path lives in lowering, not in the optimizer: the
+    // portable three-load/nine-shuffle IR must stay and refine.
+    let src = Records::default().source();
+    let (orig, opt, changed) = run_loop_vec_for_arch(&src, "aarch64", OptLevel::O3);
+    assert!(changed, "aarch64 f32x3 record loop should vectorize:\n{opt}");
+    let f = kernel_of(&opt);
+    assert_eq!(v128_load_flags(f).len(), 6, "two parts of three vectors\n{f}");
+    assert_eq!(count(f, |d| matches!(d, InstData::Shuffle { .. })), 18, "{f}");
+    let mut full = orig.clone();
+    crate::optimize_module_hooked_for_target(&mut full, OptLevel::O3, None, "aarch64-unknown-linux-gnu", crate::InlinePolicy::Default);
+    verify_module(&full).unwrap();
+    let drv = orig.decls.func_by_name("drive").unwrap();
+    for n in [0i64, 1, 2, 3, 4, 5, 7, 8, 9, 16, 17, 25] {
+        let args = [Val::i64(n), Val::i64(n)];
+        let before = run_outcome(&orig, drv, &args, 200_000);
+        assert!(before.result.is_ok(), "n={n}: {:?}", before.result);
+        for (what, m) in [("loop", &opt), ("O3", &full)] {
+            let drv = m.decls.func_by_name("drive").unwrap();
+            check_refines(&before, &run_outcome(m, drv, &args, 200_000)).unwrap_or_else(|e| panic!("{what} n={n}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn f64x3_length_vectorizes_and_refines() {
+    for fields in [[0, 1, 2], [2, 0, 1]] {
+        let opt = Records { ty: "f64", fields: &fields, ..Default::default() }.check(false, 0..=15);
+        let f = kernel_of(&opt);
+        let sqrt = |d: &InstData| matches!(d, InstData::VUnary { op: UnaryOp::Sqrt, shape: VecShape::F64x2, .. });
+        assert_eq!(count(f, sqrt), 2, "{f}");
+        assert_eq!(count(f, |d| matches!(d, InstData::Shuffle { .. })), 6, "one shuffle a field\n{f}");
+    }
+}
+
+#[test]
+fn f32x3_ordered_dot_product_vectorizes_and_refines() {
+    for x86_64 in [false, true] {
+        let opt = Records { compute: DOT3, sum: true, ..Default::default() }.check(x86_64, 0..=25);
+        let f = kernel_of(&opt);
+        assert!(count(f, |d| matches!(d, InstData::VBinary { op: BinaryOp::Fmul, shape: VecShape::F32x4, .. })) > 0, "{f}");
+        // The sum keeps its order: no vector accumulator.
+        assert_eq!(count(f, |d| matches!(d, InstData::VReduce { .. })), 0, "{f}");
+    }
+}
+
+#[test]
+fn records_of_four_vectorize_and_refine() {
+    let fields = [0, 1, 2, 3];
+    for (ty, shuffles) in [("f32", 8), ("f64", 4)] {
+        let opt = Records { ty, factor: 4, fields: &fields, compute: NORM4, ..Default::default() }.check(false, 0..=25);
+        let f = kernel_of(&opt);
+        assert_eq!(count(f, |d| matches!(d, InstData::Shuffle { .. })), 2 * shuffles, "{f}");
+    }
+    // An alpha nobody reads, and a colour without its green.
+    Records { factor: 4, ..Default::default() }.check(false, 0..=25);
+    Records { factor: 4, fields: &[3, 0, 2], ..Default::default() }.check(false, 0..=25);
+    Records { ty: "f64", factor: 4, fields: &[1, 3, 0], ..Default::default() }.check(false, 0..=15);
+    // `b` of two records is in two of the four vectors.
+    let opt = Records { ty: "f64", factor: 4, fields: &[1], compute: "r = fmul f0, f0", ..Default::default() }.check(false, 0..=15);
+    assert_eq!(v128_load_flags(kernel_of(&opt)).len(), 4);
+}
+
+#[test]
+fn integer_records_and_avx2_vectorize_and_refine() {
+    let mix = "a = imul f0, f1\n  b = bxor f2, f0\n  r = iadd a, b";
+    let mix64 = "a = iadd f0, f1\n  b = bxor f2, f0\n  c = isub b, a\n  d = bor c, f1\n  e = iadd d, f2\n  r = bxor e, a";
+    let avx2 = " target_features \"avx2\"";
+    Records { ty: "i32", compute: mix, ..Default::default() }.check(true, 0..=25);
+    Records { ty: "i64", compute: mix64, ..Default::default() }.check(true, 0..=15);
+    for (ty, factor, fields) in [("f32", 3, [0, 1, 2]), ("f32", 4, [2, 0, 1]), ("f64", 3, [1, 2, 0]), ("f64", 4, [3, 0, 2])] {
+        let opt = Records { ty, factor, fields: &fields, feat: avx2, ..Default::default() }.check(true, 0..=33);
+        assert!(has_v256(&opt, "kernel"), "{ty} {factor}");
+    }
+}
+
+#[test]
+fn partial_records_never_read_past_the_last_field() {
+    // The vector loads of `x, y` cover the `z` of their last record, which the
+    // block handed to the kernel does not have.
+    let product = "a = fmul f0, f1\n  r = fadd a, f0";
+    let mul_add = "a = fmul f0, f0\n  b = fmul f1, f1\n  c = fadd a, b\n  d = fsub c, f0\n  r = sqrt.T d";
+    for (ty, factor, fields, compute) in [
+        ("f32", 3, [0, 1], product),
+        ("f32", 3, [1, 2], product),
+        ("f32", 3, [1, 0], product),
+        ("f32", 4, [0, 1], product),
+        ("f32", 4, [1, 2], product),
+        ("f64", 3, [0, 1], mul_add),
+        ("f64", 4, [1, 2], mul_add),
+    ] {
+        for checked in [false, true] {
+            let records = Records { ty, factor, fields: &fields, compute, checked, ..Default::default() };
+            for x86_64 in [false, true] {
+                let opt = records.check(x86_64, 0..=25);
+                let f = kernel_of(&opt);
+                assert!(count(f, |d| matches!(d, InstData::Binary { op: BinaryOp::Umax, .. })) >= 2, "{f}");
+            }
+        }
+    }
+    // The last field is there, the one before it is not: nothing to hold back.
+    let opt = Records { fields: &[0, 2], compute: product, ..Default::default() }.check(false, 0..=25);
+    let f = kernel_of(&opt);
+    assert_eq!(count(f, |d| matches!(d, InstData::Binary { op: BinaryOp::Umax, .. })), 1, "{f}");
+}
+
+#[test]
+fn neighbouring_records_are_two_groups() {
+    // The length of `v[i + 1] - v[i]`.
+    let compute = "x = fsub f3, f0\n  y = fsub f4, f1\n  w = fsub f5, f2\n  a = fmul x, x\n  b = fmul y, y\n  c = fmul w, w\n  ab = fadd a, b\n  s = fadd ab, c\n  r = sqrt.T s";
+    let opt = Records { fields: &[0, 1, 2, 3, 4, 5], compute, ..Default::default() }.check(false, 0..=25);
+    assert_eq!(v128_load_flags(kernel_of(&opt)).len(), 12);
+    // Without the last `z` the second group is partial.
+    let partial = "x = fsub f3, f0\n  y = fsub f4, f1\n  a = fmul x, x\n  b = fmul y, y\n  ab = fadd a, b\n  s = fadd ab, f2\n  r = sqrt.T s";
+    Records { fields: &[0, 1, 2, 3, 4], compute: partial, ..Default::default() }.check(false, 0..=25);
+}
+
+#[test]
+fn records_overlapping_the_output_run_scalar() {
+    let product = "a = fmul f0, f1\n  r = fadd a, f0";
+    for (ty, factor, fields, compute) in
+        [("f32", 3, &[0, 1, 2][..], NORM3), ("f32", 3, &[0, 1][..], product), ("f64", 3, &[2, 0, 1][..], NORM3), ("f32", 4, &[0, 1, 2][..], NORM3)]
+    {
+        let records = Records { ty, factor, fields, compute, noalias: "", ..Default::default() };
+        records.check(false, 0..=25);
+        let src = records.source();
+        let (orig, opt, changed) = run_loop_vec_for_target(&src, true, OptLevel::O3);
+        assert!(changed);
+        let b = records.bytes();
+        let drv = orig.decls.func_by_name("overlap").unwrap();
+        for n in [0, 1, 2, 4, 5, 8, 9, 12, 16, 17, 20] {
+            // Around both ends of what the loop reads: `n * factor * b` bytes.
+            let ends = [0, n * b, n * factor * b, -n * b];
+            for d in ends.iter().flat_map(|e| (-5..=5).map(move |k| e + k * b)) {
+                let args = [Val::i64(n), Val::i64(d)];
+                let before = run_outcome(&orig, drv, &args, 200_000);
+                assert!(before.result.is_ok(), "n={n} d={d}: {:?}", before.result);
+                check_refines(&before, &run_outcome(&opt, drv, &args, 200_000))
+                    .unwrap_or_else(|e| panic!("n={n} d={d}: {e}\n{}", kernel_of(&opt)));
+            }
+        }
+    }
+}
+
+#[test]
+fn wide_record_loads_keep_only_the_flags_they_can() {
+    let flags_of = |fields: &[i64], flags: &str| {
+        let opt = Records { fields, flags, compute: if fields.len() == 3 { NORM3 } else { "a = fmul f0, f1\n  r = fadd a, f0" }, ..Default::default() }
+            .check(false, 0..=9);
+        v128_load_flags(kernel_of(&opt))
+    };
+    // `[f32; 3]` is aligned to 4 bytes, and even a record aligned to 16 says
+    // nothing about the vectors after the first.
+    for flags in flags_of(&[0, 1, 2], "notrap aligned align16 readonly") {
+        assert_eq!(flags, MemFlags::NOTRAP.with(MemFlags::READONLY));
+    }
+    for flags in flags_of(&[0, 1, 2], "aligned") {
+        assert_eq!(flags, MemFlags::default());
+    }
+    // Somebody else may write the fields in between.
+    for flags in flags_of(&[0, 1], "notrap aligned readonly") {
+        assert_eq!(flags, MemFlags::NOTRAP);
+    }
+    // One load that may trap makes the whole record one that may.
+    let src = Records::default().source().replace("f1 = load.f32 notrap aligned", "f1 = load.f32 aligned");
+    let (_, opt, changed) = run_loop_vec_for_target(&src, true, OptLevel::O3);
+    assert!(changed);
+    assert!(v128_load_flags(kernel_of(&opt)).iter().all(|&flags| flags == MemFlags::default()));
+}
+
+#[test]
+fn unprofitable_record_loops_stay_scalar() {
+    let copy = "a = bitcast.i32 f0\n  r = bitcast.f32 a";
+    let scale = "r = fmul f0, f0";
+    let product = "r = fmul f0, f1";
+    let add3 = "a = fadd f0, f1\n  r = fadd a, f2";
+    let on = |records: Records| [true, false].map(|x86_64| records.vectorizes(x86_64));
+    // One field of four takes four loads and three shuffles for four lanes.
+    // A shuffle counts twice on x86-64.
+    assert_eq!(on(Records { factor: 4, fields: &[1], compute: copy, ..Default::default() }), [false, false]);
+    assert_eq!(on(Records { factor: 4, fields: &[1], compute: scale, ..Default::default() }), [false, true]);
+    assert_eq!(on(Records { fields: &[1], compute: copy, ..Default::default() }), [false, true]);
+    assert_eq!(on(Records { ty: "f64", fields: &[0, 1], compute: product, ..Default::default() }), [false, true]);
+    assert_eq!(on(Records { fields: &[0, 1], compute: product, ..Default::default() }), [true, true]);
+    assert_eq!(on(Records { compute: add3, ..Default::default() }), [true, true]);
+    assert_eq!(on(Records::default()), [true, true]);
+    // An ordered sum takes its lanes apart again.
+    assert_eq!(on(Records { fields: &[0, 1], compute: product, sum: true, ..Default::default() }), [false, false]);
+    assert_eq!(on(Records { ty: "f64", fields: &[1], compute: scale, sum: true, ..Default::default() }), [false, false]);
+    // Longer records.
+    assert_eq!(on(Records { factor: 5, ..Default::default() }), [false, false]);
+    assert_eq!(on(Records { factor: 6, ..Default::default() }), [false, false]);
+}
+
+#[test]
+fn records_next_to_a_widening_product_stay_scalar() {
+    // `acc += x[i] as i64 * y[i] as i64` takes vectors that fill whole parts,
+    // which a sum of the fields of records in the same loop does not give it.
+    // Either of the two may be classified first.
+    let kernel = |params: &str, init: &str, next: &str, records: bool| {
+        let stride = if records { 12 } else { 4 };
+        format!(
+            r#"
+func @kernel(i64, i64, i64, i64) -> i64 local {{
+block0(a: i64, b: i64, src: i64, n: i64):
+  z = iconst.i64 0
+  z32 = iconst.i32 0
+  one = iconst.i64 1
+  four = iconst.i64 4
+  record = iconst.i64 {stride}
+  jump block1(z, {init})
+block1(i: i64, {params}):
+  go = icmp ult i, n
+  brif go, block2, block3
+block2:
+  off = imul i, four
+  pa = iadd a, off
+  pb = iadd b, off
+  x = load.i32 notrap aligned pa
+  y = load.i32 notrap aligned pb
+  wx = sext.i64 x
+  wy = sext.i64 y
+  prod = imul wx, wy
+  acc2 = iadd acc, prod
+  roff = imul i, record
+  p = iadd src, roff
+  f0 = load.i32 notrap aligned p
+  f1 = load.i32 notrap aligned p+4
+  f2 = load.i32 notrap aligned p+8
+  s01 = iadd f0, f1
+  s = iadd s01, f2
+  sum2 = iadd sum, s
+  ni = iadd i, one
+  jump block1(ni, {next})
+block3:
+  t = sext.i64 sum
+  r = iadd acc, t
+  return r
+}}
+"#
+        )
+    };
+    for (params, init, next) in [("acc: i64, sum: i32", "z, z32", "acc2, sum2"), ("sum: i32, acc: i64", "z32, z", "sum2, acc2")] {
+        for records in [false, true] {
+            let src = kernel(params, init, next, records);
+            let changed = run_loop_vec_for_arch(&src, "aarch64", OptLevel::O3).2;
+            // Contiguous loads instead of the records do vectorize.
+            assert_eq!(changed, !records, "{src}");
+        }
+    }
+}
+
+#[test]
+fn avx2_joins_the_halves_of_records_only_when_it_pays() {
+    let feat = " target_features \"avx2\"";
+    let is_join = |d: &InstData| matches!(d, InstData::VConcat { .. });
+    // Seven operations on three fields: 256-bit vectors save more than the
+    // three joins cost.
+    let opt = Records { feat, ..Default::default() }.check(true, 0..=33);
+    let f = kernel_of(&opt);
+    assert!(has_v256(&opt, "kernel"), "{f}");
+    assert_eq!(count(f, is_join) * 6, v128_load_flags(f).len() * 3, "a join a field\n{f}");
+    // Two additions and a store do not: 128-bit vectors.
+    let opt = Records { compute: "a = fadd f0, f1\n  r = fadd a, f2", feat, ..Default::default() }.check(true, 0..=33);
+    let f = kernel_of(&opt);
+    assert!(!has_v256(&opt, "kernel"), "{f}");
+    assert_eq!(count(f, is_join), 0, "{f}");
+}
+
+#[test]
+fn fuzz_record_loops() {
+    let mut vectorized = 0;
+    for seed in 0..150u64 {
+        let mut rng = Rng::new(seed ^ 0x3a05);
+        let ty = ["f32", "f64", "i32", "i64"][rng.below(4) as usize];
+        let factor = 3 + rng.below(2) as i64;
+        // Any fields in any order, some of the next record, some twice.
+        let reach = if rng.chance(1, 4) { 2 * factor } else { factor };
+        let fields: Vec<i64> = (0..2 + rng.below(4)).map(|_| rng.below(reach as u64) as i64).collect();
+        let ops: &[&str] = if ty.starts_with('f') { &["fadd", "fsub", "fmul"] } else { &["iadd", "isub", "bxor", "umin"] };
+        let mut compute = String::from("t0 = ") + ops[0] + " f0, f1\n";
+        let steps = 4 + rng.below(6);
+        for k in 1..=steps {
+            let op = ops[rng.below(ops.len() as u64) as usize];
+            let f = rng.below(fields.len() as u64);
+            writeln!(compute, "  t{k} = {op} t{}, f{f}", k - 1).unwrap();
+        }
+        write!(compute, "  r = {} t{steps}, f0", ops[1]).unwrap();
+        let records = Records {
+            ty,
+            factor,
+            fields: &fields,
+            compute: &compute,
+            sum: ty.starts_with('f') && rng.chance(1, 4),
+            feat: if rng.chance(1, 3) { " target_features \"avx2\"" } else { "" },
+            noalias: if rng.chance(1, 2) { NOALIAS } else { "" },
+            checked: rng.chance(1, 3),
+            ..Default::default()
+        };
+        // It may decline: `umin` of 64-bit lanes has no x86-64 form.
+        let x86_64 = rng.chance(1, 2);
+        if records.vectorizes(x86_64) {
+            vectorized += 1;
+            records.check(x86_64, 0..=20);
+        }
+    }
+    assert!(vectorized >= 75, "only {vectorized} of 150 record loops vectorized");
 }

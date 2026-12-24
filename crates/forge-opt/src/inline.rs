@@ -18,9 +18,8 @@
 //! * Under `InlinePolicy::Size`/`MinSize` (`-Copt-level=s`/`z`, at O2),
 //!   callees shared by more than `SIZE_FEW_SITES` call sites have a
 //!   threshold about the size of their call (`SIZE_THRESHOLD`,
-//!   `MIN_SIZE_THRESHOLD`), and on native targets a callee with one call site
-//!   moves in up to `SIZE_SINGLE_SITE_THRESHOLD` only (wasm32 keeps the O2
-//!   single-site budget).
+//!   `MIN_SIZE_THRESHOLD`), and a callee with one call site
+//!   moves in up to `SIZE_SINGLE_SITE_THRESHOLD` only.
 //! * At O3, a call site estimated to run in at most one call of its
 //!   function out of eight (`rare_blocks`) gets the O2 threshold.
 //! * At O3, large callers have tighter limits outside loops (`BIG_CALLER`).
@@ -52,7 +51,7 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
 use forge_ir::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::{OptLevel, PassCtx, run_passes};
@@ -540,6 +539,14 @@ const RARE_SHARED_THRESHOLD: usize = 20;
 /// them 1.1x). Such sites still answer to the caller's size limits, and to
 /// this one outside loops, where the calls of a run are paid once.
 const REPEAT_MAX: u32 = 2;
+/// At O3 on native targets, compact small-stack `#[inline]` helpers called in
+/// non-rare loop blocks (`lvl_depth > 0 && lrtier == 0`) get the `VeryHot`
+/// repeat-copy budget (`REPEAT_MAX + 2`), keeping hot multi-call search and
+/// iterator loops (`str::find(char)`, `SplitInternal::next`, `CharIndices::next`)
+/// free of out-of-line calls without bloating non-loop callers or rare switch arms.
+const REPEAT_HINT_LOOP_COST: usize = O3_THRESHOLD;
+const REPEAT_HINT_LOOP_MAX_SLOTS: u32 = 64;
+const REPEAT_HINT_LOOP_MAX_CALLS: u8 = 2;
 /// A callee up to this many times the threshold is walked for what its
 /// constant arguments leave of it (see [`pruned_cost`]).
 const PRUNED_MAX: usize = 4;
@@ -587,7 +594,10 @@ struct ModInfo {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PgoSite {
     Unknown,
-    Cold,
+    /// Call site inside an untrained / PGO-cold function (`pgo_entry_count == Some(0)`).
+    ColdFunc,
+    /// Zero-count block inside a PGO-executed function (`pgo_entry_count > Some(0)`).
+    ColdBlock,
     Warm,
     Hot,
     VeryHot,
@@ -597,6 +607,11 @@ impl PgoSite {
     #[inline]
     fn is_hot(self) -> bool {
         matches!(self, PgoSite::Hot | PgoSite::VeryHot)
+    }
+
+    #[inline]
+    fn is_cold(self) -> bool {
+        matches!(self, PgoSite::ColdFunc | PgoSite::ColdBlock)
     }
 }
 
@@ -675,7 +690,7 @@ fn compute_pgo_cutoffs(m: &Module) -> (u64, u64) {
 #[inline]
 fn classify_pgo_site(f: &Function, b: Block, info: &ModInfo) -> PgoSite {
     if f.pgo_entry_count == Some(0) {
-        return PgoSite::Cold;
+        return PgoSite::ColdFunc;
     }
     if f.pgo_entry_count.is_none() || f.pgo_block_counts.is_empty() {
         return PgoSite::Unknown;
@@ -684,7 +699,7 @@ fn classify_pgo_site(f: &Function, b: Block, info: &ModInfo) -> PgoSite {
     if c == crate::pgo::PGO_COUNT_UNKNOWN {
         PgoSite::Unknown
     } else if c == 0 {
-        PgoSite::Cold
+        PgoSite::ColdBlock
     } else if c >= info.pgo_very_hot_cutoff {
         PgoSite::VeryHot
     } else if c >= info.pgo_hot_cutoff {
@@ -765,7 +780,7 @@ struct Done {
     /// lanes (see [`has_simd_or_intrinsic`]).
     is_simd_leaf: bool,
     /// Passes clean at the end of `pipeline_early` (bitmask over `PASSES`).
-    early_clean: u64,
+    early_clean: crate::PassMask,
 }
 
 /// Both stage 1 schedules may read only direct or transitive dependencies.
@@ -966,7 +981,7 @@ fn body_has_feature_blocked_calls(
         {
             let gd = decls.func(callee);
             inline_body_eligible(gd, &cd.body)
-                && (!target_features_compatible(fid_decl, body, gd, &cd.body)
+                && (!target_features_compatible(fid_decl, body, gd, &cd.body, decls)
                     || cd.has_feature_blocked_calls)
         } else {
             false
@@ -1327,6 +1342,7 @@ fn break_cycles(
     succ: Vec<Vec<FuncId>>,
     sizes: &[usize],
     single: &[bool],
+    always: &[bool],
 ) -> (Vec<u32>, BitSet, Vec<Vec<FuncId>>) {
     let mut head = BitSet::new(nf);
     let mut cur = succ;
@@ -1344,7 +1360,12 @@ fn break_cycles(
         for &c in &scc {
             count[c as usize] += 1;
         }
-        let big: Vec<bool> = (0..nf).map(|f| count[scc[f] as usize] > 1 && sizes[f] > SMALL && !(single[f] && sizes[f] <= SINGLE)).collect();
+        // Never cut an `#[inline(always)]` member: its callers still need
+        // its body. Cutting another member of its cycle keeps the remaining
+        // graph acyclic without blocking the requested inlining.
+        let big: Vec<bool> = (0..nf)
+            .map(|f| count[scc[f] as usize] > 1 && sizes[f] > SMALL && !(single[f] && sizes[f] <= SINGLE) && !always[f])
+            .collect();
         for (f, &is_big) in big.iter().enumerate() {
             if is_big {
                 head.insert(f);
@@ -1369,7 +1390,14 @@ fn break_cycles(
             if count[c] < 2 {
                 continue;
             }
-            if pick[c].is_none_or(|g| sizes[f] > sizes[g] || (sizes[f] == sizes[g] && f < g)) {
+            // When a small cycle still needs a cut, prefer a member without
+            // the always-inline hint so an always member can stay ordered.
+            let better = match pick[c] {
+                None => true,
+                Some(g) if always[g] != always[f] => !always[f],
+                Some(g) => sizes[f] > sizes[g] || (sizes[f] == sizes[g] && f < g),
+            };
+            if better {
                 pick[c] = Some(f);
             }
         }
@@ -1512,6 +1540,13 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
     let keep_dead = std::env::var_os("FORGE_OPT_DEAD_FUNCTIONS").is_some();
     if m.decls.whole_program && !keep_dead {
         remove_dead_functions(m);
+    }
+    // Merge identical local helpers before counting call sites. Otherwise a
+    // large match can inline a separate single-use copy into every arm before
+    // the pre-late merge gets a chance to share the body.
+    let few_limit = level >= OptLevel::O3 && crate::options().few_sites_limit;
+    if level >= OptLevel::O2 && std::env::var_os("FORGE_NO_ICF").is_none() {
+        crate::merge_funcs::merge_dispatch_helpers(m, few_sites(few_limit) as usize);
     }
     // Indirect calls of known functions become direct calls before the
     // call graph is built, so that they are edges of it: the scheduler then
@@ -1768,7 +1803,8 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
         }
         propagate_wrappers(&mut loop_called);
     }
-    let (scc, head, mut succ) = break_cycles(nf, succ, &sizes, &single);
+    let always: Vec<bool> = (0..nf).map(|i| decls.funcs[i].inline == InlineHint::Always).collect();
+    let (scc, head, mut succ) = break_cycles(nf, succ, &sizes, &single, &always);
     // AttrView hides all address-taken functions. Callees can also check
     // the caller's exact dependencies, so it can still inline a known
     // direct call to a function whose address is taken elsewhere.
@@ -1798,7 +1834,6 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
         && crate::options().inline_threshold.is_none();
     let footprint = level >= OptLevel::O3 && crate::options().inline_footprint && crate::options().inline_threshold.is_none();
     let benefit = level >= OptLevel::O3 && crate::options().inline_benefit && crate::options().inline_threshold.is_none();
-    let few_limit = level >= OptLevel::O3 && crate::options().few_sites_limit;
     let few_gate = few_limit && crate::options().inline_threshold.is_none();
     let size = if level == OptLevel::O2 { policy.size_level() } else { 0 };
     let (pgo_hot_cutoff, pgo_very_hot_cutoff) = compute_pgo_cutoffs(m);
@@ -1837,6 +1872,8 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
 
     free_later((0..nf).filter(|&i| unreferenced.contains(i)).filter_map(|i| m.bodies[i].take()).collect());
     let early_cache = forge_ir::body_cache::FunctionCache::open(m, "early", || ("early-v2", level as u8 | info.size << 4));
+    let early_hot = if level >= OptLevel::O2 { pgo_early_hot() } else { HotRound { limit: 0, depth: 0, caller_max: 0 } };
+    let early_snapshot = hot_snapshot(m, early_hot.limit);
     let inputs: Vec<Mutex<Option<Function>>> = m.bodies.iter_mut().map(|b| Mutex::new(b.take())).collect();
     let done: Vec<OnceLock<Done>> = (0..nf).map(|_| OnceLock::new()).collect();
 
@@ -1856,7 +1893,25 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
         let mut out = InlineOut::default();
         let before_inline = inline_into(&mut body, decls, &callees, level, func_size, &mut out);
         let InlineOut { mut late, repeat_capped } = out;
-        let inlined = before_inline.is_some();
+        // Hot sites take what is known when this caller starts, whatever
+        // the thread timing: the bodies of its dependencies, done before
+        // it, and otherwise those from before the round. A body that calls
+        // a function that may or may not be done by then stays out.
+        let hot_ran = !early_snapshot.is_empty() && crate::pgo::has_hot_pgo(&body) && {
+            let cone = dependency_cone(fid, &succ);
+            let known = |b: &Function| direct_callees(b).all(|h| h == fid || !info.ordered_bodies.contains(h.index()) || cone.contains(h.index()));
+            inline_calls_of(&mut body, fid, decls, early_hot.depth, true, false, Some(early_hot.caller_max), Some(info.pgo_hot_cutoff), &|g, _| {
+                let b = if g == fid {
+                    None
+                } else if info.ordered_bodies.contains(g.index()) && cone.contains(g.index()) {
+                    done[g.index()].get().filter(|d| hot_body_ok(g, &d.body, d.cost, early_hot.limit, decls)).map(|d| &d.body)
+                } else {
+                    early_snapshot.get(g.index()).and_then(Option::as_ref)
+                };
+                b.filter(|b| known(b))
+            })
+        };
+        let inlined = before_inline.is_some() || hot_ran;
         crate::INLINE_NANOS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
         if inlined && crate::options().print_after.as_deref().is_some_and(|p| p == "inline" || p == "all") && crate::options().prints(&body.name) {
             eprintln!("; after inline\n{}", forge_ir::print::function_to_string(&body, Some(decls)));
@@ -1909,7 +1964,7 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
         }
         // Each site of a shared callee pays its unrolled copies; few-site limits were tuned on rolled bodies.
         let eff_sites = info.effective_sites(fid, decls.func(fid));
-        let shared = info.call_sites[fid.index()] > if info.few_limit { O3_FEW_SITES } else { O3_FEW_SITES_WIDE };
+        let shared = info.call_sites[fid.index()] > few_sites(info.few_limit);
         let unrolled = if shared && crate::pipeline_late(level).contains(&"unroll") {
             crate::unroll::copies_cost(&body, decls, level, &crate::unroll::limits(level), inst_cost)
         } else {
@@ -1953,7 +2008,7 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
                         {
                             let gd = decls.func(callee);
                             if inline_body_eligible(gd, &cd.body)
-                                && (!target_features_compatible(fid_decl, &body, gd, &cd.body)
+                                && (!target_features_compatible(fid_decl, &body, gd, &cd.body, decls)
                                     || cd.has_feature_blocked_calls)
                             {
                                 has_feature_blocked_calls = true;
@@ -2005,7 +2060,7 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
         let predicate_path = predicate_path_cost(&body);
         let costly_to_duplicate = refine_large_inlining
             && decls.func(fid).inline == InlineHint::None
-            && (2..=if info.few_limit { O3_FEW_SITES } else { O3_FEW_SITES_WIDE }).contains(&eff_sites)
+            && (2..=few_sites(info.few_limit)).contains(&eff_sites)
             && (O3_DUPLICATE_COST..=O3_FEW_THRESHOLD).contains(&cost)
             && predicate_path.is_none()
             && costly_to_duplicate(&body, decls, before_inline.is_some_and(|before| before <= cost / 2));
@@ -2197,7 +2252,7 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
 
     if let Some(c) = early_cache { c.publish(); }
     let mut lates: Vec<(FuncId, SmallVec<[FuncId; 2]>)> = Vec::new();
-    let mut early_clean = vec![0u64; nf];
+    let mut early_clean: Vec<crate::PassMask> = vec![0; nf];
     let mut deferred_wide = BitSet::new(nf);
     for (i, d) in done.into_iter().enumerate() {
         if let Some(d) = d.into_inner() {
@@ -2316,6 +2371,14 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
         crate::argfacts::run(m);
         crate::ARGFACTS_NANOS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
+    // Calls of functions that only return do nothing, even when they are
+    // `noinline`: drop them as LLVM does once function attributes are known.
+    // Not at O0, which keeps every call it did not have to inline.
+    if level >= OptLevel::O1 {
+        for i in elide_empty_calls(m).iter() {
+            early_clean[i] = 0;
+        }
+    }
     // Phase 2: the rest of the pipeline on the surviving functions. Their
     // bodies are all known now: the summaries are solved again as a whole,
     // which settles the recursive families.
@@ -2356,13 +2419,41 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
     // round from it.
     let tiny = if level >= OptLevel::O1 { tiny_callees(m) } else { Vec::new() };
     let any_tiny = tiny.iter().any(|t| t.is_some());
-    let cache = forge_ir::body_cache::FunctionCache::open(m, "bodies", || {
-        let attrs: Vec<_> = (0..nf).map(|i| {
-            let id = FuncId::new(i);
-            (summaries.get(id).map_or(0, |s| s.encode()), summaries.nounwind(id))
-        }).collect();
-        (level as u8 | size << 4, attrs)
-    });
+    // Hot sites take the bodies the first round made (see `HotRound`).
+    // Whole-program PGO knows both the actual hot sites and the remaining
+    // call sites. Let a single-use local helper move into a repeatedly
+    // executed caller after the recursive-family scheduling restrictions of
+    // the first round no longer apply. Keep the broader tuning rounds opt-in.
+    let automatic_hot = level == OptLevel::O3
+        && size == 0
+        && m.decls.whole_program
+        && m.decls.target_arch() == Some(TargetArch::X86_64)
+        && std::env::var_os("FORGE_PGO_LATE_HOT").is_none()
+        && m.bodies.iter().flatten().any(crate::pgo::has_hot_pgo);
+    let (late_hot, very) = if automatic_hot {
+        (HotRound { limit: 2000, depth: 0, caller_max: MAX_CALLER_SIZE }, false)
+    } else if level >= OptLevel::O2 {
+        pgo_late_hot()
+    } else {
+        (HotRound { limit: 0, depth: 0, caller_max: 0 }, true)
+    };
+    let (late_snapshot, late_owners, late_cutoff) = if automatic_hot {
+        let (hot, _) = compute_pgo_cutoffs(m);
+        let (snapshot, owners) = single_hot_snapshot(m, late_hot.limit, hot);
+        (snapshot, owners, hot)
+    } else {
+        let snapshot = hot_snapshot(m, late_hot.limit);
+        let cutoff = if snapshot.is_empty() {
+            u64::MAX
+        } else {
+            let (hot, very_hot) = compute_pgo_cutoffs(m);
+            if very { very_hot } else { hot }
+        };
+        (snapshot, Vec::new(), cutoff)
+    };
+    // Each key covers the summaries of the functions its body reaches
+    // (`facts` below), not the module's.
+    let cache = forge_ir::body_cache::FunctionCache::open(m, "bodies", || ("bodies-v2", level as u8 | size << 4));
     let mut bodies: Vec<(FuncId, &mut Function)> = m.bodies.iter_mut().enumerate().filter_map(|(i, b)| b.as_mut().map(|b| (FuncId::new(i), b))).collect();
     let total: usize = bodies.iter().map(|(_, b)| b.insts.len()).sum();
     let threads = pipeline_threads(bodies.len(), total);
@@ -2389,26 +2480,52 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
             run_passes(cleanup, f, &PassCtx { level: lv, ..cx });
             clean = 0;
         }
-        let use_cache = f.pgo_entry_count.is_none() && f.pgo_block_counts.is_empty();
-        let key = if use_cache { cache.as_ref().and_then(|c| c.key(f, decls)) } else { None };
-        if let (Some(c), Some(k)) = (&cache, key)
-            && let Some(saved) = c.restore_function(fid, k) {
-            *f = saved;
-            return;
+        if !late_snapshot.is_empty()
+            && (!automatic_hot || (lv == OptLevel::O3 && fsize == 0))
+            && crate::pgo::has_hot_pgo(f)
+            && inline_hot_snapshot(f, fid, decls, late_hot, late_cutoff, &late_snapshot, &late_owners)
+        {
+            run_passes(LATE_CLEANUP, f, &PassCtx { level: lv, ..cx });
+            clean = 0;
         }
+        // Passes that read summaries are not known clean when one this body
+        // calls (or its own) is better now than the early pipeline saw it.
+        // The mask decides which passes run, so the key covers it: computed
+        // first, it can never restore a body the passes of another mask made.
         if clean & attrs_mask != 0
             && direct_callees(f).any(|g| attr_changed.contains(g.index()) || (g == fid && has_useful_summary(&summaries, fid)))
         {
             clean &= !attrs_mask;
         }
-        if lv != level || fsize != size {
-            let (_, late) = crate::pipeline_indices_sized(lv, fsize);
-            crate::run_pass_indices_with_clean(late.iter().copied(), f, &PassCtx { level: lv, ..cx }, clean);
-        } else {
-            crate::run_pass_indices_with_clean(late.iter().copied(), f, &cx, clean);
+        let use_cache = f.pgo_entry_count.is_none() && f.pgo_block_counts.is_empty();
+        let facts = |g: FuncId| (summaries.get(g).map_or(0, |s| s.encode()), summaries.nounwind(g));
+        let key = if use_cache { cache.as_ref().and_then(|c| c.key_with_state(fid, f, decls, clean, Some(&facts))) } else { None };
+        if let (Some(c), Some(k)) = (&cache, &key)
+            && let Some(saved) = c.restore_function(k) {
+            *f = saved;
+            return;
         }
-        if let (Some(c), Some(k)) = (&cache, key) {
-            c.record_function(fid, k, f);
+        let run = |f: &mut Function| {
+            if lv != level || fsize != size {
+                let (_, late) = crate::pipeline_indices_sized(lv, fsize);
+                crate::run_pass_indices_with_clean(late.iter().copied(), f, &PassCtx { level: lv, ..cx }, clean);
+            } else {
+                crate::run_pass_indices_with_clean(late.iter().copied(), f, &cx, clean);
+            }
+        };
+        match &key {
+            Some(k) => {
+                // A summary read outside the key's functions is one it does
+                // not cover: the result is not recorded.
+                let ((), queried) = k.track(|| crate::fnattr::track_queries(|| run(f)));
+                if queried.into_iter().any(|g| !k.covers(Symbol::Func(g))) {
+                    k.escape();
+                }
+            }
+            None => run(f),
+        }
+        if let (Some(c), Some(k)) = (&cache, &key) {
+            c.record_function(k, f);
         }
     };
     if threads <= 1 {
@@ -2432,8 +2549,8 @@ pub fn optimize_module_staged(m: &mut Module, level: OptLevel, after_inline: Opt
     if let Some(c) = cache {
         c.publish();
     }
-    if any_tiny {
-        // The tiny functions whose calls are all gone.
+    if any_tiny || !late_snapshot.is_empty() {
+        // Tiny and late-hot functions whose calls are all gone.
         remove_dead_functions(m);
     }
 }
@@ -2538,12 +2655,160 @@ fn inline_tiny(f: &mut Function, fid: FuncId, decls: &ModuleDecls, tiny: &[Optio
             && tiny
                 .get(g.index())
                 .and_then(|t| t.as_ref())
-                .is_some_and(|(b, is_simd)| *is_simd && target_features_compatible(caller_decl, f, decls.func(g), b))
+                .is_some_and(|(b, is_simd)| *is_simd && target_features_compatible(caller_decl, f, decls.func(g), b, decls))
     });
-    let changed = inline_calls_of(f, fid, decls, TINY_DEPTH, skip_cold, false, None, &|g, _| {
+    let changed = inline_calls_of(f, fid, decls, TINY_DEPTH, skip_cold, false, None, None, &|g, _| {
         if g != fid { tiny.get(g.index()).and_then(|t| t.as_ref()).map(|(b, _)| b) } else { None }
     });
     (changed, changed && has_simd_leaf)
+}
+
+/// Inlining at profile-hot call sites, past the first round's cost model
+/// (LLVM takes up to ~3000 cost units at a hot call site, members of
+/// recursive cycles included). Opt-in, for profiled code:
+/// `FORGE_PGO_EARLY_HOT=<max cost>` in the first round, right after a
+/// caller's own inlining; `FORGE_PGO_LATE_HOT=<max cost>` before the late
+/// pipeline. `*_DEPTH`: levels of calls inside the inlined bodies (0);
+/// `*_CALLER_MAX`: caller size cap. The late round takes the very hot sites
+/// only, unless `FORGE_PGO_LATE_HOT_VERY=0`. By default, whole-program
+/// x86-64 O3 PGO instead uses the selective single-site late round (see
+/// `single_hot_snapshot`); `FORGE_PGO_LATE_HOT=0` disables it.
+#[derive(Clone, Copy)]
+struct HotRound {
+    limit: usize,
+    depth: u8,
+    caller_max: usize,
+}
+
+fn hot_round(prefix: &str) -> HotRound {
+    let var = |k: &str, default: usize| std::env::var(format!("{prefix}_{k}")).ok().and_then(|s| s.parse().ok()).unwrap_or(default);
+    HotRound { limit: var("HOT", 0), depth: var("DEPTH", 0).min(u8::MAX as usize) as u8, caller_max: var("CALLER_MAX", 4 * MAX_CALLER_SIZE) }
+}
+
+fn pgo_early_hot() -> HotRound {
+    static V: OnceLock<HotRound> = OnceLock::new();
+    *V.get_or_init(|| hot_round("FORGE_PGO_EARLY"))
+}
+
+fn pgo_late_hot() -> (HotRound, bool) {
+    static V: OnceLock<(HotRound, bool)> = OnceLock::new();
+    *V.get_or_init(|| (hot_round("FORGE_PGO_LATE"), std::env::var("FORGE_PGO_LATE_HOT_VERY").as_deref() != Ok("0")))
+}
+
+/// Whether a hot round may take `body`, the body of `g` of inlining cost
+/// `cost`: one the first round could take, profiled, neither cold nor
+/// calling itself, within `limit`.
+fn hot_body_ok(g: FuncId, body: &Function, cost: usize, limit: usize, decls: &ModuleDecls) -> bool {
+    let d = decls.func(g);
+    cost <= limit
+        && inline_body_eligible(d, body)
+        && !d.cold
+        && !d.noreturn
+        && !d.drop_glue
+        && crate::pgo::has_hot_pgo(body)
+        && !direct_callees(body).any(|c| c == g)
+}
+
+/// The bodies of `m`, as they are now, that a hot round with `limit` may
+/// take (none without a profile).
+fn hot_snapshot(m: &Module, limit: usize) -> Vec<Option<Function>> {
+    if limit == 0 || !m.bodies.iter().flatten().any(crate::pgo::has_hot_pgo) {
+        return Vec::new();
+    }
+    m.bodies
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let b = b.as_ref().filter(|b| crate::pgo::has_hot_pgo(b))?;
+            hot_body_ok(FuncId::new(i), b, callee_cost(b, &m.decls, 0, &[]), limit, &m.decls).then(|| b.clone())
+        })
+        .collect()
+}
+
+/// Limit automatic late inlining to one remaining direct site of a local
+/// non-address-taken callee, where the profiled site runs at least four
+/// times per caller invocation. This targets repeatedly paid helper call
+/// and frame setup overhead without making multiple copies or growing a
+/// caller that is hot only because it is invoked often from elsewhere.
+fn single_hot_snapshot(m: &Module, limit: usize, cutoff: u64) -> (Vec<Option<Function>>, Vec<Option<FuncId>>) {
+    let nf = m.decls.funcs.len();
+    let mut sites = vec![0u32; nf];
+    let mut owners = vec![None; nf];
+    for (i, b) in m.bodies.iter().enumerate() {
+        let Some(f) = b else { continue };
+        let entry = f.pgo_entry_count.filter(|&c| c > 0 && c != crate::pgo::PGO_COUNT_UNKNOWN);
+        for (block, inst) in f.layout_insts() {
+            match *f.inst(inst) {
+                InstData::Call { callee, .. } => {
+                    let k = callee.index();
+                    sites[k] = sites[k].saturating_add(1);
+                    if k != i && f.opt_size == OptSize::None
+                        && let Some(entry) = entry
+                        && let Some(&count) = f.pgo_block_counts.get(block.index())
+                        && count != crate::pgo::PGO_COUNT_UNKNOWN
+                        && count >= cutoff
+                        && count >= entry.saturating_mul(4)
+                    {
+                        owners[k] = Some(FuncId::new(i));
+                    }
+                }
+                InstData::SymbolAddr { sym: Symbol::Func(g), .. } => sites[g.index()] = u32::MAX,
+                _ => {}
+            }
+        }
+    }
+    for d in &m.decls.datas {
+        for r in &d.relocs {
+            if let Symbol::Func(g) = r.target {
+                sites[g.index()] = u32::MAX;
+            }
+        }
+    }
+    let snapshot: Vec<_> = m.bodies.iter().enumerate().map(|(i, b)| {
+        if sites[i] != 1 || owners[i].is_none() || m.decls.funcs[i].linkage != Linkage::Local {
+            return None;
+        }
+        let b = b.as_ref()?;
+        hot_body_ok(FuncId::new(i), b, callee_cost(b, &m.decls, 0, &[]), limit, &m.decls).then(|| b.clone())
+    }).collect();
+    if snapshot.iter().any(Option::is_some) { (snapshot, owners) } else { (Vec::new(), Vec::new()) }
+}
+
+/// The single-site round may only take a body in its original owner. Tiny
+/// inlining (and the cleanup after it) can expose the same callee at new
+/// sites, including multiple sites in one caller. Do not turn those into
+/// extra copies. Explicit opt-in hot rounds have no ownership constraint.
+fn inline_hot_snapshot(
+    f: &mut Function, fid: FuncId, decls: &ModuleDecls, round: HotRound, cutoff: u64,
+    snapshot: &[Option<Function>], owners: &[Option<FuncId>],
+) -> bool {
+    let mut seen = FxHashSet::default();
+    let mut repeated = FxHashSet::default();
+    if !owners.is_empty() {
+        for g in direct_callees(f) {
+            if owners.get(g.index()) == Some(&Some(fid)) && !seen.insert(g) {
+                repeated.insert(g);
+            }
+        }
+    }
+    inline_calls_of(f, fid, decls, round.depth, true, false, Some(round.caller_max), Some(cutoff), &|g, _| {
+        if g != fid && (owners.is_empty() || (owners.get(g.index()) == Some(&Some(fid)) && !repeated.contains(&g))) {
+            snapshot.get(g.index()).and_then(Option::as_ref)
+        } else { None }
+    })
+}
+
+/// The functions the first round finishes before it starts `fid`: its
+/// dependencies, direct or not.
+fn dependency_cone(fid: FuncId, succ: &[Vec<FuncId>]) -> BitSet {
+    let mut cone = BitSet::new(succ.len());
+    let mut stack: Vec<FuncId> = succ[fid.index()].clone();
+    while let Some(g) = stack.pop() {
+        if cone.insert(g.index()) {
+            stack.extend_from_slice(&succ[g.index()]);
+        }
+    }
+    cone
 }
 
 /// Largest callee [`inline_late_calls`] takes. These calls are found after
@@ -2675,7 +2940,7 @@ fn inline_late_calls<'a>(m: &mut Module, lates: &[(FuncId, SmallVec<[FuncId; 2]>
                     && bodies.get(&g).is_some_and(|lb| {
                         let scope = if lv == OptLevel::O1 { lb.o1 } else { lb.o2 };
                         scope != LateScope::Never
-                            && target_features_compatible(caller_decl, f, decls.func(g), &lb.body)
+                            && target_features_compatible(caller_decl, f, decls.func(g), &lb.body, decls)
                     })
             });
             any.then_some((fid, gs, f))
@@ -2698,7 +2963,7 @@ fn inline_late_calls<'a>(m: &mut Module, lates: &[(FuncId, SmallVec<[FuncId; 2]>
             }
         };
         let max_caller_size = (lv == OptLevel::O1).then_some(O1_MAX_CALLER_SIZE);
-        if inline_calls_of(f, fid, decls, 0, true, true, max_caller_size, &body_of) {
+        if inline_calls_of(f, fid, decls, 0, true, true, max_caller_size, None, &body_of) {
             run_passes(LATE_CLEANUP, f, &PassCtx { decls, level: lv, attrs: attrs(fid) });
         }
     };
@@ -2720,7 +2985,9 @@ fn inline_late_calls<'a>(m: &mut Module, lates: &[(FuncId, SmallVec<[FuncId; 2]>
 
 /// Inlines every call in `f` of a function `body_of` gives a body for (and,
 /// up to `max_depth` levels, such calls in the inlined bodies), except in
-/// cold blocks when `skip_cold`. Returns whether `f` changed.
+/// cold blocks when `skip_cold` and in blocks whose profile count is below
+/// `min_count`. A body the first round would refuse ([`inline_body_eligible`],
+/// [`target_features_compatible`]) stays a call. Returns whether `f` changed.
 #[allow(clippy::too_many_arguments)]
 fn inline_calls_of<'a>(
     f: &mut Function,
@@ -2730,12 +2997,15 @@ fn inline_calls_of<'a>(
     skip_cold: bool,
     loops: bool,
     max_caller_size: Option<usize>,
+    min_count: Option<u64>,
     body_of: &dyn Fn(FuncId, bool) -> Option<&'a Function>,
 ) -> bool {
     let caller_decl = decls.func(fid);
-    if !direct_callees(f).any(|g| {
-        body_of(g, loops).is_some_and(|body| target_features_compatible(caller_decl, f, decls.func(g), body))
-    }) {
+    let takes = |f: &Function, g: FuncId, body: &Function| {
+        let d = decls.func(g);
+        inline_body_eligible(d, body) && target_features_compatible(caller_decl, f, d, body, decls)
+    };
+    if !direct_callees(f).any(|g| body_of(g, loops).is_some_and(|body| takes(f, g, body))) {
         return false;
     }
     let mut caller_size = max_caller_size.map(|_| inline_cost(f)).unwrap_or(0);
@@ -2765,12 +3035,18 @@ fn inline_calls_of<'a>(
         {
             continue;
         }
+        if let Some(min) = min_count {
+            let c = f.pgo_block_counts.get(b.index()).copied().unwrap_or(crate::pgo::PGO_COUNT_UNKNOWN);
+            if c == crate::pgo::PGO_COUNT_UNKNOWN || c < min {
+                continue;
+            }
+        }
         let looped = in_loop.get(b.index()).copied().unwrap_or(false);
         let pick = f.block_insts(b).iter().enumerate().find_map(|(pos, &i)| match *f.inst(i) {
             InstData::Call { callee, args } => {
                 body_of(callee, looped)
                     .filter(|body| {
-                        target_features_compatible(caller_decl, f, decls.func(callee), body)
+                        takes(f, callee, body)
                             && call_matches_signature(f, i, args, &body.sig)
                     })
                     .map(|body| (pos, i, body))
@@ -2888,7 +3164,7 @@ pub fn inline_always(m: &mut Module) -> bool {
     for i in order {
         let Some(mut f) = m.bodies[i].take() else { continue };
         let bodies = &m.bodies;
-        if inline_calls_of(&mut f, FuncId::new(i), &m.decls, 0, false, false, None, &|g, _| {
+        if inline_calls_of(&mut f, FuncId::new(i), &m.decls, 0, false, false, None, None, &|g, _| {
             if target[g.index()] { bodies[g.index()].as_ref() } else { None }
         }) {
             // Unoptimized code keeps every variable in a place of its own,
@@ -2965,31 +3241,41 @@ fn remove_inlined_bodies(m: &mut Module, inlined: &[bool]) {
 /// The bottom-up worker has finished inlining. Its early passes read the
 /// resulting IR, declarations, and the summaries visible to this caller.
 /// Recheck the summaries actually queried by the previous evaluation.
-fn run_early(body: &mut Function, fid: FuncId, cx: &PassCtx, size: u8, cache: Option<&forge_ir::body_cache::FunctionCache>) -> u64 {
+fn run_early(body: &mut Function, fid: FuncId, cx: &PassCtx, size: u8, cache: Option<&forge_ir::body_cache::FunctionCache>) -> crate::PassMask {
     let (early, _) = crate::pipeline_indices_sized(cx.level, size);
     let run = |f: &mut Function| crate::run_pass_indices_with_clean(early.iter().copied(), f, cx, 0);
     if body.pgo_entry_count.is_some() || !body.pgo_block_counts.is_empty() {
         return run(body);
     }
-    let Some((cache, key)) = cache.and_then(|c| c.key(body, cx.decls).map(|key| (c, key))) else {
+    let Some((cache, key)) = cache.and_then(|c| c.key(fid, body, cx.decls).map(|key| (c, key))) else {
         return run(body);
     };
     let facts = |id| {
         cx.attrs.map_or((0u128, false), |a| (a.get(id).map_or(0, |s| s.encode()), a.nounwind(id)))
     };
-    type Queries = Vec<(FuncId, (u128, bool))>;
+    // The summaries the passes read, by position in the key (the IDs of
+    // the functions are not the key's), as they were then.
+    type Queries = Vec<(u32, (u128, bool))>;
     // The late pipeline skips passes known clean when the early pipeline
     // finished. Reconstructing only a subset can rerun a pass and change
     // instruction order on an otherwise identical rebuild.
-    if let Some(((queries, clean), saved)) = cache.restore_with_function::<(Queries, u64)>(fid, key)
-        && clean.leading_zeros() as usize >= u64::BITS as usize - crate::PASSES.len()
-        && queries.iter().all(|&(id, before)| facts(id) == before) {
+    if let Some(((queries, clean), saved)) = cache.restore_with_function::<(Queries, crate::PassMask)>(&key)
+        && clean.leading_zeros() as usize >= crate::PassMask::BITS as usize - crate::PASSES.len()
+        && queries.iter().all(|&(position, before)| matches!(key.symbol(position), Some(Symbol::Func(id)) if facts(id) == before)) {
         *body = saved;
         return clean;
     }
-    let (clean, ids) = crate::fnattr::track_queries(|| run(body));
-    let queries: Queries = ids.into_iter().map(|id| (id, facts(id))).collect();
-    cache.record_with_function(fid, key, &(queries, clean), body);
+    let (clean, ids) = key.track(|| crate::fnattr::track_queries(|| run(body)));
+    let mut queries: Queries = Vec::with_capacity(ids.len());
+    for id in ids {
+        match key.position(Symbol::Func(id)) {
+            Some(position) => queries.push((position, facts(id))),
+            // A summary of a function the key does not cover.
+            None => key.escape(),
+        }
+    }
+    queries.sort_unstable_by_key(|&(position, _)| position);
+    cache.record_with_function(&key, &(queries, clean), body);
     clean
 }
 
@@ -3021,8 +3307,14 @@ const O1_THRESHOLD: usize = 16;
 /// At O1, unhinted acyclic zero-slot leaf helpers (comparators, small slice
 /// steps) inline up to this budget without causing transitive inlining.
 const O1_LEAF_THRESHOLD: usize = 28;
-/// At O1, `#[inline]` callees with loops or several non-cold calls stay capped.
+/// At O1, `#[inline]` callees with loops or several non-cold calls stay capped
+/// outside loops and when their stack frame exceeds `O1_HINT_LEAF_MAX_SLOTS`.
 const O1_HINT_THRESHOLD: usize = 55;
+/// At O1, `#[inline]` callees with small stack frames (`<= O1_HINT_LEAF_MAX_SLOTS`)
+/// called inside a loop use the same base budget as hinted leaves (receiving the
+/// standard O1 +25% loop bonus on top) so hot loops stop paying a call per
+/// element without bloating non-loop callers or caller stack frames.
+const O1_HINT_LOOP_THRESHOLD: usize = 95;
 /// At O1, acyclic `#[inline]` leaf and single-call helpers (e.g. `core`/`alloc`
 /// iterator steps, UTF-8 encoders/decoders, `String::push`, `Vec::push`,
 /// `char::is_whitespace`, `precondition_check`) inline up to this hot-cost
@@ -3030,7 +3322,7 @@ const O1_HINT_THRESHOLD: usize = 55;
 /// eliminates abstraction overhead even with debug assertions enabled.
 const O1_HINT_LEAF_THRESHOLD: usize = 95;
 const O1_HINT_LEAF_MAX_TOTAL: usize = 160;
-/// Maximum stack slot bytes for an O1 `#[inline]` leaf/single-call helper.
+/// Maximum stack slot bytes for an O1 `#[inline]` leaf/single-call or loop helper.
 const O1_HINT_LEAF_MAX_SLOTS: u32 = 64;
 /// Caller growth cap at O1 (for non-`Always` inlines) to bound compile time.
 const O1_MAX_CALLER_SIZE: usize = 8_000;
@@ -3098,6 +3390,27 @@ const MIN_SIZE_THRESHOLD: usize = 6;
 /// and Diesel 671 kB, then 462 kB. 80 and 45 took 2 and 3 kB more `.text`
 /// out but grew the stripped binary by 6 and 30 kB.
 const SIZE_SINGLE_SITE_THRESHOLD: usize = 120;
+/// Maximum IR cost for moving a single-site local callee into an untrained
+/// (`pgo_entry_count == Some(0)`) caller. Eliminates the out-of-line function,
+/// its prologue/epilogue, call setup, and `.eh_frame` FDE without inflating
+/// stack frames or register pressure on fixed-register targets.
+const PGO_COLD_SINGLE_SITE_THRESHOLD: usize = SIZE_SINGLE_SITE_THRESHOLD;
+/// Maximum stack-slot bytes allowed on a single-site local callee moved into
+/// an untrained (`pgo_entry_count == Some(0)`) caller.
+const PGO_COLD_SINGLE_SITE_MAX_SLOTS: u32 = 256;
+/// Extra IR cost above the call sequence overhead (`2 + params / 2`) allowed
+/// for tiny acyclic helpers at an untrained (`pgo_entry_count == Some(0)`)
+/// call site, matching LLVM's `inline-cold-callsite-threshold` spirit where
+/// small wrappers, getters, casts, and arithmetic helpers break even or shrink
+/// code size.
+const PGO_COLD_FUNC_TINY_SLACK: usize = 8;
+/// Extra IR cost above the call sequence overhead (`2 + params / 2`) allowed
+/// for tiny acyclic helpers in a zero-count block of a PGO-executed caller
+/// (`pgo_entry_count > Some(0)`). Kept tight so only strictly size-neutral or
+/// size-reducing helpers enter a hot caller's cold block without bloating I-cache.
+const PGO_COLD_BLOCK_TINY_SLACK: usize = TINY_SLACK;
+/// Maximum stack-slot bytes allowed on a tiny helper inlined at a PGO-cold site.
+const PGO_COLD_TINY_MAX_SLOTS: u32 = 32;
 
 /// The blocks of `f` that run in at most one call of `f` out of
 /// `1 << RARE_SHIFT`, by a static estimate: every `switch` (a `match` on
@@ -3445,8 +3758,9 @@ fn target_features_compatible(
     caller_body: &Function,
     callee_decl: &FuncDecl,
     callee_body: &Function,
+    decls: &ModuleDecls,
 ) -> bool {
-    if !callee_decl.target_features_compatible_with(caller_decl) {
+    if !callee_decl.target_features_compatible_with_arch(caller_decl, decls.target_arch()) {
         return false;
     }
     if callee_body.aarch64_fp16 == Some(true) && caller_body.aarch64_fp16 == Some(false) {
@@ -3482,6 +3796,7 @@ fn inline_candidate<'a>(
     caller_body: &Function,
     callee: FuncId,
     d: &FuncDecl,
+    decls: &ModuleDecls,
     callees: &Callees<'a>,
     loop_depth: u32,
 ) -> Option<&'a Done> {
@@ -3492,7 +3807,7 @@ fn inline_candidate<'a>(
         return None;
     }
     let cd = callees.get(callee)?;
-    (inline_body_eligible(d, &cd.body) && target_features_compatible(caller_decl, caller_body, d, &cd.body))
+    (inline_body_eligible(d, &cd.body) && target_features_compatible(caller_decl, caller_body, d, &cd.body, decls))
         .then_some(cd)
 }
 
@@ -3519,12 +3834,48 @@ fn should_inline(
     if d.inline == InlineHint::Always && !pruned_only {
         return Some((cd.cost, false));
     }
-    if pgo_site == PgoSite::Cold {
-        return None;
-    }
     let single_site = d.linkage == Linkage::Local
         && info.call_sites[callee.index()] == 1
         && !info.addr_taken.contains(callee.index());
+    if pgo_site.is_cold() {
+        if level == OptLevel::O0 || pruned_only || cold_site || d.cold || d.noreturn {
+            return None;
+        }
+        // Inside an untrained / PGO-cold function (`pgo_entry_count == Some(0)`),
+        // moving a single-site local callee removes the out-of-line function, its
+        // prologue/epilogue, call setup, and `.eh_frame` FDE for a net size win.
+        // Never apply this inside a cold block of a PGO-executed caller
+        // (`PgoSite::ColdBlock`), where inlining a medium/large handler would
+        // bloat the hot caller's I-cache.
+        if pgo_site == PgoSite::ColdFunc
+            && single_site
+            && cd.cost <= PGO_COLD_SINGLE_SITE_THRESHOLD
+            && cd.slot_bytes <= PGO_COLD_SINGLE_SITE_MAX_SLOTS
+        {
+            return Some((cd.cost, false));
+        }
+        // Allow tiny size-neutral / size-reducing acyclic helpers (wrappers,
+        // getters, casts, simple arithmetic) even at PGO-cold call sites.
+        if !cd.has_loop
+            && cd.slot_bytes <= PGO_COLD_TINY_MAX_SLOTS
+            && !cd.cold_return
+        {
+            let call_overhead = 2 + d.sig.params.len() / 2;
+            let mut tiny_limit = match pgo_site {
+                PgoSite::ColdFunc if caller_size >= 2 => call_overhead + PGO_COLD_BLOCK_TINY_SLACK,
+                PgoSite::ColdFunc => call_overhead + PGO_COLD_FUNC_TINY_SLACK,
+                PgoSite::ColdBlock => call_overhead + PGO_COLD_BLOCK_TINY_SLACK,
+                _ => unreachable!(),
+            };
+            if caller_size >= 2 {
+                tiny_limit = tiny_limit.min(MIN_SIZE_THRESHOLD);
+            }
+            if cd.cost <= tiny_limit {
+                return Some((cd.cost, false));
+            }
+        }
+        return None;
+    }
     if cold_site || d.cold || d.noreturn {
         return None;
     }
@@ -3543,6 +3894,11 @@ fn should_inline(
         && !cd.has_indirect_call
         && cd.non_cold_calls <= 1
         && cd.slot_bytes <= O1_HINT_LEAF_MAX_SLOTS;
+    let o1_hint_loop = level == OptLevel::O1
+        && d.inline == InlineHint::Hint
+        && !o1_hint_leaf
+        && loop_depth > 0
+        && cd.slot_bytes <= O1_HINT_LEAF_MAX_SLOTS;
     let eff_sites = info.effective_sites(callee, d);
     let base = match level {
         OptLevel::O0 => return None,
@@ -3553,7 +3909,7 @@ fn should_inline(
         OptLevel::O2 if caller_size == 1 => SIZE_THRESHOLD,
         OptLevel::O2 => O2_THRESHOLD,
         // Cold and large callers still use the separate limits below.
-        OptLevel::O3 if info.call_sites[callee.index()] > if info.few_limit { O3_FEW_SITES } else { O3_FEW_SITES_WIDE } => O3_THRESHOLD,
+        OptLevel::O3 if info.call_sites[callee.index()] > few_sites(info.few_limit) => O3_THRESHOLD,
         OptLevel::O3 if loop_depth == 0 => {
             if nonwrapper && !in_loop_caller && d.inline == InlineHint::None {
                 if nonhot_few_caller { O3_FEW_NONHOT_THRESHOLD } else { O3_FEW_NOLOOP_THRESHOLD }
@@ -3571,6 +3927,8 @@ fn should_inline(
         if level == OptLevel::O1 {
             threshold = if o1_hint_leaf {
                 O1_HINT_LEAF_THRESHOLD
+            } else if o1_hint_loop {
+                O1_HINT_LOOP_THRESHOLD
             } else {
                 O1_HINT_THRESHOLD
             };
@@ -3718,6 +4076,15 @@ const MAX_CALLER_SIZE: usize = 60_000;
 /// against 88.63 MB) and runs the same number of instructions.
 const MOVED_BODY_ROOM: usize = 1500;
 
+/// Extra IR budget an explicit `#[target_feature]` caller may spend past
+/// `max_size` on small zero-slot acyclic leaf helpers (e.g. slice/iterator
+/// helpers that would otherwise pay `vzeroupper` and YMM spills across an
+/// out-of-line call).
+const FEATURE_CALLER_LEAF_ROOM: usize = 1500;
+/// Maximum copies of any single small zero-slot leaf helper admitted past
+/// `max_size` via the explicit `#[target_feature]` caller exemption.
+const FEATURE_CALLER_LEAF_MAX_COPIES: u32 = 8;
+
 /// The O3 threshold for a callee with more than `O3_FEW_SITES` call sites.
 const O3_THRESHOLD: usize = 110;
 /// Very high fan-out at which a looping helper's slow side may stay out of
@@ -3783,6 +4150,10 @@ const O3_FEW_LOOP_THRESHOLD: usize = 165;
 const O3_FEW_SITES: u32 = 4;
 const O3_FEW_LOOP_THRESHOLD_WIDE: usize = 250;
 const O3_FEW_SITES_WIDE: u32 = 8;
+
+fn few_sites(tight: bool) -> u32 {
+    if tight { O3_FEW_SITES } else { O3_FEW_SITES_WIDE }
+}
 
 /// The few-site gate (O3): a full copy above `FEW_BENEFIT_COST` (up to
 /// `O3_FEW_THRESHOLD`) of an unhinted callee with 2 to `O3_FEW_SITES`
@@ -4642,6 +5013,10 @@ fn inline_into(
     let mut copies = 0usize;
     // What the footprint budget has been charged (see `FOOTPRINT_MIN`).
     let mut footprint_copies = 0usize;
+    // Extra cost and per-callee copy counts spent past `max_size` for small
+    // acyclic leaves in explicit `#[target_feature]` callers.
+    let mut feature_caller_leaf_cost = 0usize;
+    let mut feature_caller_leaf_copies: FxHashMap<FuncId, u32> = FxHashMap::default();
     // Error blocks (see `error_blocks`); the blocks inlined there are
     // error blocks too.
     let mut errs: Vec<bool> = if caller_size == 0 && info.benefit { error_blocks(f, decls) } else { Vec::new() };
@@ -4685,6 +5060,7 @@ fn inline_into(
         let mut pick = None;
         let mut shared_copy = false;
         let mut footprint_charge = 0usize;
+        let mut picked_feature_caller_leaf = false;
         for (pos, &i) in f.block_insts(b).iter().enumerate() {
             if let InstData::Call { callee, args } = *f.inst(i) {
                 if judged(callee) && !pgo_hot && !block_freopen {
@@ -4693,7 +5069,7 @@ fn inline_into(
                 let reopen = block_ponly && reopened.iter().any(|&(g, n)| g == callee && n > 0);
                 let lvl_depth = if reopen { real_depth.get(&b).copied() } else { None }.unwrap_or_else(|| depth.get(b.index()).copied().unwrap_or(0));
                 let d = decls.func(callee);
-                let Some(dn) = inline_candidate(decls.func(fid), f, callee, d, callees, lvl_depth) else { continue };
+                let Some(dn) = inline_candidate(decls.func(fid), f, callee, d, decls, callees, lvl_depth) else { continue };
                 if !call_matches_signature(f, i, args, &dn.body.sig) {
                     continue;
                 }
@@ -4705,15 +5081,14 @@ fn inline_into(
                 if ponly && consts.is_empty() {
                     continue;
                 }
-                let cold = cold_block;
                 let resolved_callback = resolves_callback(f, f.list(args), &dn.specializes);
-                let mut choice = if only { None } else { should_inline(fid, callee, decls, info, dn, level, caller_size, orig_size, cold && !pad, lvl_depth, nconst, &consts, ponly, false, pgo_site, resolved_callback) };
+                let mut choice = if only { None } else { should_inline(fid, callee, decls, info, dn, level, caller_size, orig_size, cold_block && !pad, lvl_depth, nconst, &consts, ponly, false, pgo_site, resolved_callback) };
                 // Whether `choice` takes a SIMD feature leaf: judged by what
                 // this site keeps of the body (see `Done::is_simd_feature_leaf_at`).
                 let feature_leaf_site = |choice: Option<(usize, bool)>| choice.is_some_and(|(cost, partial)| dn.is_simd_feature_leaf_site(d, cost, partial));
                 // The partial plan in `choice` is the callee's `cold_tail`.
                 let mut cold_tail = false;
-                if choice.is_none() && pgo_site != PgoSite::Cold && !only && !ponly && lvl_depth == 0 && nonhot_few && !cold_block && !pad
+                if choice.is_none() && !pgo_site.is_cold() && !only && !ponly && lvl_depth == 0 && nonhot_few && !cold_block && !pad
                     && !d.cold && !d.noreturn
                     && dn.partial.is_none()
                     && (!xcrate(callee) || dn.cost <= COLD_TAIL_MAX)
@@ -4925,7 +5300,7 @@ fn inline_into(
                             pgo_xcrate_hot()
                         } else if xoverride.is_none() && lvl_depth != 0 && loop_key_predicate(f, args, &dn.body, &depth, lvl_depth, &mut key_home) {
                             O2_THRESHOLD + O2_THRESHOLD / 2
-                        } else if xoverride.is_none() && level >= OptLevel::O3 && pgo_site != PgoSite::Cold {
+                        } else if xoverride.is_none() && level >= OptLevel::O3 && !pgo_site.is_cold() {
                             if lvl_depth != 0 {
                                 if dn.is_leaf() && !dn.has_loop {
                                     if d.inline == InlineHint::Hint { 72 } else { 48 }
@@ -4936,7 +5311,7 @@ fn inline_into(
                                 } else {
                                     16
                                 }
-                            } else if !cold && !pad && !is_rare {
+                            } else if !cold_block && !pad && !is_rare {
                                 let hot_caller = info.loop_called.contains(fid.index());
                                 if !dn.has_loop {
                                     if dn.is_leaf() {
@@ -4968,7 +5343,27 @@ fn inline_into(
                         } else {
                             xlimit
                         };
-                        let xfast = if xoverride.is_none() && level >= OptLevel::O3 && pgo_site != PgoSite::Cold && !cold && !pad && !is_rare && !dn.has_loop {
+                        let xlimit = if xoverride.is_none()
+                            && caller_size == 0
+                            && level >= OptLevel::O2
+                            && !pgo_site.is_cold()
+                            && !cold_block
+                            && !pad
+                            && decls.func(fid).explicit_target_features
+                            && dn.is_leaf()
+                            && !dn.has_loop
+                            && dn.slot_bytes == 0
+                        {
+                            let leaf_limit = if lvl_depth > 0 || info.loop_called.contains(fid.index()) {
+                                REPEAT_COST
+                            } else {
+                                REPEAT_NOLOOP_COST
+                            };
+                            if dn.cost <= leaf_limit { xlimit.max(leaf_limit) } else { xlimit }
+                        } else {
+                            xlimit
+                        };
+                        let xfast = if xoverride.is_none() && level >= OptLevel::O3 && !pgo_site.is_cold() && !cold_block && !pad && !is_rare && !dn.has_loop {
                             xlimit.max(16)
                         } else {
                             xlimit
@@ -4977,8 +5372,8 @@ fn inline_into(
                             Some((cost, false)) if cost > xlimit => {
                                 let pruned = if xoverride.is_none()
                                     && level >= OptLevel::O3
-                                    && pgo_site != PgoSite::Cold
-                                    && !cold
+                                    && !pgo_site.is_cold()
+                                    && !cold_block
                                     && !pad
                                     && !is_rare
                                     && !consts.is_empty()
@@ -5148,7 +5543,7 @@ fn inline_into(
                             || (dn.non_cold_calls >= 2 && (cost > O3_THRESHOLD || dn.slot_bytes >= 64))
                     };
                     let unlocks_features = dn.has_feature_blocked_calls
-                        && !target_features_compatible(d, &dn.body, decls.func(fid), f);
+                        && !target_features_compatible(d, &dn.body, decls.func(fid), f, decls);
                     if !single
                         && d.inline != InlineHint::Always
                         && !unlocks_features
@@ -5242,11 +5637,11 @@ fn inline_into(
                 // (A call that `SHARED_THRESHOLD` or a benefit gate cut down to
                 // its fast side still takes the whole body of a result that is
                 // dropped at once.)
-                if (choice.is_none() || capped || gated) && choice.is_none_or(|(_, partial)| partial) && pgo_site != PgoSite::Cold && !ponly && level >= OptLevel::O2 && caller_size == 0 && !cold_block && fits && f.list(args).iter().any(|&a| slot_of(f, a).is_some()) {
+                if (choice.is_none() || capped || gated) && choice.is_none_or(|(_, partial)| partial) && !pgo_site.is_cold() && !ponly && level >= OptLevel::O2 && caller_size == 0 && !cold_block && fits && f.list(args).iter().any(|&a| slot_of(f, a).is_some()) {
                     let di = dinfo.get_or_insert_with(|| drop_info(f, decls));
                     let hit = dropped_at_once(f, decls, di, b, pos, i);
                     if hit {
-                        let whole = should_inline(fid, callee, decls, info, dn, level, caller_size, orig_size, cold, lvl_depth, nconst, &consts, false, true, pgo_site, resolved_callback).filter(|&(_, partial)| !partial);
+                        let whole = should_inline(fid, callee, decls, info, dn, level, caller_size, orig_size, cold_block, lvl_depth, nconst, &consts, false, true, pgo_site, resolved_callback).filter(|&(_, partial)| !partial);
                         dropped = whole.is_some();
                         if dropped {
                             choice = whole;
@@ -5261,7 +5656,17 @@ fn inline_into(
                         REPEAT_COST
                     };
                     let counted = cost > rep_cost && !dropped && !feature_leaf && decls.func(callee).inline != InlineHint::Always;
-                    let rep_limit = if pgo_site == PgoSite::VeryHot { REPEAT_MAX + 2 } else { REPEAT_MAX };
+                    let hinted_o3_loop = level == OptLevel::O3
+                        && caller_size == 0
+                        && lvl_depth > 0
+                        && lrtier == 0
+                        && !cold_block
+                        && !pad
+                        && decls.func(callee).inline == InlineHint::Hint
+                        && cost <= REPEAT_HINT_LOOP_COST
+                        && dn.slot_bytes <= REPEAT_HINT_LOOP_MAX_SLOTS
+                        && dn.non_cold_calls <= REPEAT_HINT_LOOP_MAX_CALLS;
+                    let rep_limit = if pgo_site == PgoSite::VeryHot || hinted_o3_loop { REPEAT_MAX + 2 } else { REPEAT_MAX };
                     // (See `REPEAT_MAX` for the sites that run with a copy already taken.)
                     let same_run = rep_cost == REPEAT_COST && run_copies.contains(&(callee, run_of(&runs, b)));
                     if counted && !same_run && repeats.get(&callee).copied().unwrap_or(0) >= rep_limit {
@@ -5275,11 +5680,46 @@ fn inline_into(
                     let always = decls.func(callee).inline == InlineHint::Always;
                     let d = decls.func(callee);
                     let moved = d.linkage == Linkage::Local && info.call_sites[callee.index()] == 1 && !info.addr_taken.contains(callee.index());
-                    if size + cost <= max_size
+                    // Inside an explicit `#[target_feature]` function (e.g.
+                    // `vectorize_avx2` after adopting a large `#[inline(always)]`
+                    // body and SIMD feature leaves), leaving tiny register-only
+                    // acyclic leaf helpers such as stdlib slice/iterator methods
+                    // (`as_chunks_mut`, `chunks_exact_mut`, `ChunksMut::next`,
+                    // `as_chunks`) out of line costs a `call`, `vzeroupper`,
+                    // vector-register spills, and `sret` stack traffic.
+                    // Require `dn.slot_bytes == 0` so stack-slot-bearing callees
+                    // cannot introduce stack traffic or split wide vector stores
+                    // in large SIMD callers (e.g. ChaCha20 `impl_avx2`), and
+                    // bound this exemption to `MAX_CALLER_SIZE`, a fixed extra
+                    // IR budget (`FEATURE_CALLER_LEAF_ROOM`), and a per-callee
+                    // copy cap (`FEATURE_CALLER_LEAF_MAX_COPIES`).
+                    let fits_normal = size + cost <= max_size
                         || ((always || feature_leaf) && size + cost <= 200_000)
                         || (dropped && size + cost <= max_size + DROPPED_RESULT_THRESHOLD)
-                        || (moved && size + cost <= (max_size + MOVED_BODY_ROOM).min(MAX_CALLER_SIZE))
-                    {
+                        || (moved && size + cost <= (max_size + MOVED_BODY_ROOM).min(MAX_CALLER_SIZE));
+                    let leaf_limit = if lvl_depth > 0 || info.loop_called.contains(fid.index()) {
+                        REPEAT_COST
+                    } else {
+                        REPEAT_NOLOOP_COST
+                    };
+                    let by_feature_caller_leaf = !fits_normal
+                        && caller_size == 0
+                        && level >= OptLevel::O2
+                        && !pgo_site.is_cold()
+                        && !cold_block
+                        && !pad
+                        && !partial
+                        && decls.func(fid).explicit_target_features
+                        && dn.is_leaf()
+                        && !dn.has_loop
+                        && dn.slot_bytes == 0
+                        && dn.cost <= leaf_limit
+                        && size + cost <= MAX_CALLER_SIZE
+                        && feature_caller_leaf_cost + cost <= FEATURE_CALLER_LEAF_ROOM
+                        && feature_caller_leaf_copies.get(&callee).copied().unwrap_or(0)
+                            < FEATURE_CALLER_LEAF_MAX_COPIES;
+                    if fits_normal || by_feature_caller_leaf {
+                        picked_feature_caller_leaf = by_feature_caller_leaf;
                         let admitted_partial = partial;
                         // A very widely shared looping helper that would
                         // otherwise be fully inlined here keeps only the fast
@@ -5294,7 +5734,7 @@ fn inline_into(
                             && orig_size >= LARGE_CALLER
                             && lvl_depth == 0
                             && !pgo_hot
-                            && !cold
+                            && !cold_block
                             && !pad
                             && !only
                             && !ponly
@@ -5323,6 +5763,10 @@ fn inline_into(
             }
         }
         let Some((pos, call, callee, dn, cost, admitted_partial, dropped, had_consts, plan, site_depth)) = pick else { continue };
+        if picked_feature_caller_leaf {
+            feature_caller_leaf_cost += cost;
+            *feature_caller_leaf_copies.entry(callee).or_insert(0) += 1;
+        }
         if block_ponly && let Some(r) = reopened.iter_mut().find(|r| r.0 == callee && r.1 > 0) {
             r.1 -= 1;
         }
@@ -5417,7 +5861,7 @@ fn inline_into(
         let reopen_features = !only
             && level >= OptLevel::O1
             && dn.has_feature_blocked_calls
-            && !target_features_compatible(decls.func(callee), body, decls.func(fid), f);
+            && !target_features_compatible(decls.func(callee), body, decls.func(fid), f, decls);
         if reopen_features {
             if !actual_partial && crate::util::may_have_loops(body) {
                 let li = crate::util::analyses_loops(body);
@@ -5521,6 +5965,19 @@ fn inline_into(
     changed.then_some(orig_size)
 }
 
+/// The [`PgoTrust`] of the count that block `cb` of `callee` gets where a call
+/// that ran `site` times (an exact count) is inlined.
+fn inlined_pgo_trust(callee: &Function, cb: Block, site: u64) -> PgoTrust {
+    match (callee.pgo_block_counts.get(cb.index()), callee.pgo_entry_count) {
+        (Some(&count), Some(entry)) if entry > 0 => {
+            let exact = (u128::from(count) * u128::from(site)).is_multiple_of(u128::from(entry));
+            callee.blocks[cb.index()].pgo_trust.max(if exact { PgoTrust::Exact } else { PgoTrust::Rounded })
+        }
+        _ if cb == callee.layout[0] => PgoTrust::Exact,
+        _ => PgoTrust::Guess,
+    }
+}
+
 /// Inlines `callee` at `call` (the `pos`-th instruction of `b`). Returns the
 /// cloned blocks (in callee layout order) and the continuation block.
 pub fn inline_call(f: &mut Function, b: Block, pos: usize, call: Inst, callee: &Function) -> (SmallVec<[Block; 4]>, Block) {
@@ -5546,6 +6003,7 @@ thread_local! {
     };
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inline_call_ex(
     f: &mut Function,
     b: Block,
@@ -5645,6 +6103,8 @@ fn inline_call_ex(
             f.pgo_block_counts.resize(f.blocks.len(), crate::pgo::PGO_COUNT_UNKNOWN);
         }
         f.pgo_block_counts[cont.index()] = site_cnt;
+        let site_trust = f.blocks[b.index()].pgo_trust;
+        f.blocks[cont.index()].pgo_trust = site_trust;
         let callee_has_pgo = !callee.pgo_block_counts.is_empty()
             && callee.pgo_entry_count.is_some_and(|e| e > 0);
         let ce = callee.pgo_entry_count.unwrap_or(0);
@@ -5677,6 +6137,7 @@ fn inline_call_ex(
                 site_cnt
             };
             f.pgo_block_counts[nb.index()] = scaled;
+            f.blocks[nb.index()].pgo_trust = site_trust.max(inlined_pgo_trust(callee, cb, site_cnt));
         }
         if let Some((p, _)) = partial {
             let sb = bmap[p.slow.index()];
@@ -5702,6 +6163,7 @@ fn inline_call_ex(
                 0
             };
             f.pgo_block_counts[sb.index()] = slow_cnt;
+            f.blocks[sb.index()].pgo_trust = site_trust.max(inlined_pgo_trust(callee, p.slow, site_cnt));
         }
     }
     let centry = callee.layout[0];
@@ -6239,6 +6701,60 @@ pub fn remove_dead_functions(m: &mut Module) {
     forge_ir::remove_datas(m, &dead_d);
 }
 
+/// A function whose entry block is a single `return` of nothing: a call of
+/// it does nothing, cannot trap, and cannot unwind. LLVM's inferred function
+/// attributes make such a call trivially dead; do the same here so the
+/// allocator shim marker and its peers go even when they are `noinline`.
+fn returns_immediately(b: &Function) -> bool {
+    let Some(entry) = b.entry_block() else { return false };
+    matches!(b.block_insts(entry), [t] if matches!(b.inst(*t), InstData::Return { args } if b.list(*args).is_empty()))
+}
+
+/// Drops calls of [`returns_immediately`] functions that produce no result.
+/// The arguments stay (they may have effects of their own); the passes after
+/// this one remove the pure ones. Returns the functions it changed.
+fn elide_empty_calls(m: &mut Module) -> BitSet {
+    let empty: Vec<bool> = (0..m.bodies.len())
+        .map(|i| {
+            m.bodies[i].as_ref().is_some_and(returns_immediately)
+                // A weak definition can be replaced at link time.
+                && m.decls.funcs.get(i).is_none_or(|d| d.linkage != Linkage::Weak)
+        })
+        .collect();
+    let mut changed = BitSet::new(empty.len());
+    if !empty.contains(&true) {
+        return changed;
+    }
+    let mut doomed: SmallVec<[Inst; 4]> = SmallVec::new();
+    for (i, b) in m.bodies.iter_mut().enumerate() {
+        let Some(f) = b else { continue };
+        for bi in 0..f.layout.len() {
+            let block = f.layout[bi];
+            doomed.clear();
+            {
+                let insts = f.block_insts(block);
+                for (k, &inst) in insts.iter().enumerate() {
+                    let InstData::Call { callee, .. } = f.inst(inst) else { continue };
+                    if !empty[callee.index()] || f.num_results(inst) != 0 {
+                        continue;
+                    }
+                    // The call an `invoke` terminator belongs to must stay:
+                    // it is what unwinds.
+                    if insts.get(k + 1).is_some_and(|&next| matches!(f.inst(next), InstData::Invoke { .. })) {
+                        continue;
+                    }
+                    doomed.push(inst);
+                }
+            }
+            if !doomed.is_empty() {
+                f.blocks[block.index()].insts.retain(|i| !doomed.contains(i));
+                changed.insert(i);
+            }
+        }
+    }
+    changed
+}
+
 /// Drops `bodies`; many of them on another thread (freeing the thousands
 /// of functions a whole program does not use takes milliseconds, and the
 /// thread that removes them is the one everything else waits for).
@@ -6263,6 +6779,11 @@ mod tests {
     // processes without inheriting Cargo's jobserver. Include declarations
     // and the full bodies (even entries omitted by the text printer).
     fn pipeline_budget(test: &str, parallel: &[usize]) -> Option<usize> {
+        pipeline_budget_with(test, parallel, &[])
+    }
+
+    /// [`pipeline_budget`] with the variables `vars` set in every child.
+    fn pipeline_budget_with(test: &str, parallel: &[usize], vars: &[(&str, &str)]) -> Option<usize> {
         const CHILD: &str = "FORGE_TEST_PIPELINE_THREADS";
         if let Ok(budget) = std::env::var(CHILD) {
             let budget = budget.parse().unwrap();
@@ -6277,6 +6798,7 @@ mod tests {
                 .env_remove("MFLAGS")
                 .env("FORGE_CODEGEN_THREADS", threads.to_string())
                 .env(CHILD, threads.to_string())
+                .envs(vars.iter().copied())
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{out:?}");
@@ -6480,6 +7002,60 @@ block0(x: i64):
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A function added elsewhere that takes the address of `@g` hides its
+    /// summary from the bottom-up phase: `attr_changed` then holds for `@g`,
+    /// and its caller `@f` reruns the passes that read summaries in the late
+    /// pipeline (its `clean` mask loses them). `@f`, its body and what it
+    /// reaches are otherwise the same as before, so only the mask can tell
+    /// the late pipeline's entry of the first build from the second's: it is
+    /// part of the key, and the rebuild is the module a clean build gives.
+    #[test]
+    fn late_cache_key_covers_the_clean_mask_attr_changed_flips() {
+        use forge_ir::body_cache::{BodyCacheOptions, with_body_cache_opts};
+
+        let source = |added: bool| {
+            let mut ir = String::new();
+            if added {
+                ir.push_str("func @h() -> ptr export {\nblock0:\n  p = symbol_addr @g\n  return p\n}\n");
+            }
+            ir.push_str("func @g(i64) -> i64 export noinline {\nblock0(x: i64):\n  k = iconst.i64 3\n  y = imul x, k\n  return y\n}\n");
+            ir.push_str("func @f(i64, i64) -> i64 export {\nblock0(x: i64, y: i64):\n  a0 = call @g(x)\n");
+            for i in 1..=40 {
+                let op = ["iadd", "imul", "bxor", "isub"][i % 4];
+                writeln!(ir, "  k{i} = iconst.i64 {}\n  a{i} = {op} a{}, k{i}", i * 7 + 3, i - 1).unwrap();
+            }
+            ir.push_str("  r = iadd a40, y\n  return r\n}\n");
+            for i in 0..512 {
+                writeln!(ir, "func @filler{i}() export {{\nblock0:\n  return\n}}").unwrap();
+            }
+            let mut m = parse_module(&ir).unwrap();
+            m.decls.whole_program = true;
+            m
+        };
+        let dir = std::env::temp_dir().join(format!("forge-late-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("test.bodies");
+        let optimize = |added: bool, cache: Option<std::path::PathBuf>| {
+            let mut m = source(added);
+            let (_, stats) = with_body_cache_opts(cache, BodyCacheOptions::default(), || optimize_module_with_inlining(&mut m, OptLevel::O3));
+            verify_module(&m).unwrap();
+            (forge_ir::body_cache::module_digest(&m, ()).unwrap(), stats)
+        };
+        let (_, cold) = optimize(false, Some(path.clone()));
+        assert_eq!(cold.bodies.hits, 0);
+        assert!(cold.bodies.misses >= 1, "{cold:?}");
+        // The same module again restores `@f`.
+        let (same, warm) = optimize(false, Some(path.clone()));
+        assert_eq!(warm.bodies.misses, 0, "{warm:?}");
+        assert_eq!(same, optimize(false, None).0);
+        // With `@h`, the late entry of `@f` is not the first build's.
+        let (rebuilt, stats) = optimize(true, Some(path.clone()));
+        let (fresh, _) = optimize(true, None);
+        assert_eq!(rebuilt, fresh, "the cached rebuild differs from a clean build");
+        assert_eq!(stats.bodies.hits, 0, "{stats:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A `__udivti3(i128, i128) -> i128` call can meet a definition with an
     /// `sret` pointer: the call stays, and the inliner does not read
     /// parameters it is not passed.
@@ -6497,10 +7073,10 @@ block0(a: i64, b: i64):
   return r
 }
 "#).unwrap();
-        // The definition that replaced the declaration the call was made for.
+        // A definition with an `sret` pointer meets a call using the IR signature.
         let mut def = parse_module(r#"
-func @div(i32 sret, i64, i64) local {
-block0(p: i32, a: i64, b: i64):
+func @div(i64 sret, i64, i64) local {
+block0(p: i64, a: i64, b: i64):
   q = udiv a, b
   store q, p
   return
@@ -6508,8 +7084,14 @@ block0(p: i32, a: i64, b: i64):
 "#).unwrap();
         let div = m.decls.func_by_name("div").unwrap();
         let def_id = def.decls.func_by_name("div").unwrap();
-        m.decls.funcs[div.index()].sig = def.decls.func(def_id).sig.clone();
         m.bodies[div.index()] = def.bodies[def_id.index()].take();
+        // Keep the call valid against its original declaration. Exercise
+        // the call-site guard against the replacement body directly too.
+        verify_module(&m).unwrap();
+        let caller = m.body(m.decls.func_by_name("caller").unwrap()).unwrap();
+        let (_, call) = caller.layout_insts().next().unwrap();
+        let InstData::Call { args, .. } = *caller.inst(call) else { panic!("{caller}") };
+        assert!(!call_matches_signature(caller, call, args, &m.body(div).unwrap().sig));
         for level in [OptLevel::O2, OptLevel::O3] {
             let mut copy = m.clone();
             optimize_module_staged(&mut copy, level, None, false, InlinePolicy::Default);
@@ -8247,6 +8829,7 @@ block0(x: i64, y: i64):
                 let out = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "inline::tests::few_site_limit_follows_its_variable"])
                     .env_remove("FORGE_INLINE_THRESHOLD")
+                    .env_remove("FORGE_NO_ICF")
                     .env(NAME, value)
                     .env(CHILD, value)
                     .output()
@@ -8256,6 +8839,20 @@ block0(x: i64, y: i64):
             return;
         };
         let wide = off == "1";
+        // Six identical arms cross the tight O3 limit only. Nine cross
+        // both limits. Check the actual pre-inline wiring at both levels.
+        for (level, count, merged) in [
+            (OptLevel::O2, 6, false),
+            (OptLevel::O2, 9, true),
+            (OptLevel::O3, 6, !wide),
+        ] {
+            let mut m = parse_module(&dispatch_fixture(count, "")).unwrap();
+            optimize_module_staged(&mut m, level, Some(&mut |_| {}), true, InlinePolicy::Default);
+            verify_module(&m).unwrap();
+            let route = m.body(m.decls.func_by_name("route").unwrap()).unwrap();
+            let helper = m.decls.func_by_name("h0").unwrap();
+            assert_eq!(direct_callees(route).filter(|&id| id == helper).count() == count, merged, "{level:?} {count}");
+        }
         let (orig, opt) = optimize_early(&few_sites_module());
         for k in 0..3 {
             let c = format!("c{k}");
@@ -9063,6 +9660,166 @@ block0(x: i64, y: i64):
     }
 
     #[test]
+    fn o1_inlines_small_stack_hint_helper_only_inside_loops() {
+        // Cost ~80: above O1_HINT_THRESHOLD (55) and its loop bonus (68),
+        // within O1_HINT_LOOP_THRESHOLD (95), with a live 64-byte stack slot.
+        let loop_body = chain("q", "acc", "i", 32);
+        let src = format!(
+            r#"func @hint_loop_helper(i64, i64) -> i64 local inlinehint {{
+  ss0 = slot 64 align 8
+block0(x: i64, n: i64):
+  p0 = stack_addr ss0
+  k56 = iconst.i64 56
+  one = iconst.i64 1
+  off0 = band x, k56
+  ptr0 = iadd p0, off0
+  store notrap x, ptr0
+  jump block1(x, n)
+block1(acc: i64, i: i64):
+{loop_body}  off = band i, k56
+  qp = iadd p0, off
+  store notrap q32, qp
+  ld = load.i64 notrap qp
+  a2 = iadd acc, ld
+  i2 = isub i, one
+  brif i2, block1(a2, i2), block2
+block2:
+  return a2
+}}
+func @loop_caller(i64, i64) -> i64 export {{
+block0(x: i64, n: i64):
+  one = iconst.i64 1
+  jump block1(x, n)
+block1(acc: i64, i: i64):
+  r = call @hint_loop_helper(acc, i)
+  i2 = isub i, one
+  brif i2, block1(r, i2), block2
+block2:
+  return r
+}}
+func @nonloop_caller(i64, i64) -> i64 export {{
+block0(x: i64, n: i64):
+  r = call @hint_loop_helper(x, n)
+  return r
+}}
+func @nonloop_other(i64, i64) -> i64 export {{
+block0(x: i64, n: i64):
+  r = call @hint_loop_helper(x, n)
+  return r
+}}
+"#
+        );
+        let orig = parse_module(&src).unwrap();
+        verify_module(&orig).unwrap();
+        let mut opt = orig.clone();
+        crate::optimize_module(&mut opt, OptLevel::O1);
+        verify_module(&opt).unwrap();
+        let helper_id = opt.decls.func_by_name("hint_loop_helper").unwrap();
+        let helper_body = opt.body(helper_id).unwrap();
+        let helper_cost = callee_cost(helper_body, &opt.decls, 0, &[]);
+        assert!(
+            helper_cost > O1_HINT_THRESHOLD + O1_HINT_THRESHOLD / 4 && helper_cost <= O1_HINT_LOOP_THRESHOLD,
+            "expected helper cost in (68, 95], got {helper_cost}"
+        );
+        assert!(
+            !calls(&opt, "loop_caller", "hint_loop_helper"),
+            "expected small-stack #[inline] helper inlined inside loop at O1:\n{opt}"
+        );
+        assert!(
+            calls(&opt, "nonloop_caller", "hint_loop_helper"),
+            "expected same #[inline] helper kept out of line outside loops at O1:\n{opt}"
+        );
+        assert!(
+            calls(&opt, "nonloop_other", "hint_loop_helper"),
+            "expected same #[inline] helper kept out of line outside loops at O1:\n{opt}"
+        );
+        check_run(&orig, &opt, "loop_caller", &[11, 3]);
+        check_run(&orig, &opt, "nonloop_caller", &[11, 3]);
+    }
+
+    #[test]
+    fn o1_keeps_large_stack_hint_helper_out_of_line_in_loops() {
+        // Same ~80-op hinted loop helper, but with a live 64 KiB stack slot
+        // (> O1_HINT_LEAF_MAX_SLOTS): must not get the raised loop budget.
+        let loop_body = chain("q", "acc", "i", 32);
+        let src = format!(
+            r#"func @big_stack_hint(i64, i64) -> i64 local inlinehint {{
+  ss0 = slot 65536 align 16
+block0(x: i64, n: i64):
+  p0 = stack_addr ss0
+  mask = iconst.i64 65528
+  one = iconst.i64 1
+  off0 = band x, mask
+  ptr0 = iadd p0, off0
+  store notrap x, ptr0
+  jump block1(x, n)
+block1(acc: i64, i: i64):
+{loop_body}  off = band i, mask
+  qp = iadd p0, off
+  store notrap q32, qp
+  ld = load.i64 notrap qp
+  a2 = iadd acc, ld
+  i2 = isub i, one
+  brif i2, block1(a2, i2), block2
+block2:
+  return a2
+}}
+func @loop_caller(i64, i64) -> i64 export {{
+block0(x: i64, n: i64):
+  one = iconst.i64 1
+  jump block1(x, n)
+block1(acc: i64, i: i64):
+  r = call @big_stack_hint(acc, i)
+  i2 = isub i, one
+  brif i2, block1(r, i2), block2
+block2:
+  return r
+}}
+func @other_loop_caller(i64, i64) -> i64 export {{
+block0(x: i64, n: i64):
+  one = iconst.i64 1
+  jump block1(x, n)
+block1(acc: i64, i: i64):
+  r = call @big_stack_hint(acc, i)
+  i2 = isub i, one
+  brif i2, block1(r, i2), block2
+block2:
+  return r
+}}
+"#
+        );
+        let orig = parse_module(&src).unwrap();
+        verify_module(&orig).unwrap();
+        let mut opt = orig.clone();
+        crate::optimize_module(&mut opt, OptLevel::O1);
+        verify_module(&opt).unwrap();
+        let helper_id = opt.decls.func_by_name("big_stack_hint").unwrap();
+        let helper_body = opt.body(helper_id).unwrap();
+        assert!(
+            helper_body.slots.iter().any(|s| s.size == 65536)
+                && helper_body.layout_insts().any(|(_, i)| matches!(helper_body.inst(i), InstData::StackAddr { .. })),
+            "big_stack_hint must retain its 64 KiB stack slot so slot_bytes > O1_HINT_LEAF_MAX_SLOTS is exercised"
+        );
+        let helper_cost = callee_cost(helper_body, &opt.decls, 0, &[]);
+        assert!(
+            helper_cost > O1_HINT_THRESHOLD + O1_HINT_THRESHOLD / 4 && helper_cost <= O1_HINT_LOOP_THRESHOLD,
+            "expected big_stack_hint cost in (68, 95], got {helper_cost}"
+        );
+        assert!(
+            calls(&opt, "loop_caller", "big_stack_hint"),
+            "expected large-stack #[inline] helper kept out of line in loop at O1:\n{opt}"
+        );
+        assert!(
+            calls(&opt, "other_loop_caller", "big_stack_hint"),
+            "expected large-stack #[inline] helper kept out of line in loop at O1:\n{opt}"
+        );
+        let caller_body = opt.body(opt.decls.func_by_name("loop_caller").unwrap()).unwrap();
+        let caller_slot_bytes: u32 = caller_body.slots.iter().fold(0u32, |acc, s| acc.saturating_add(s.size));
+        assert_eq!(caller_slot_bytes, 0, "loop_caller stack frame must not inherit 64 KiB slot");
+        check_run(&orig, &opt, "loop_caller", &[11, 3]);
+    }
+
+    #[test]
     fn rare_switch_arm_in_loop_keeps_heavy_helpers_out_of_line_while_inlining_hot_leaves() {
         if crate::options().inline_threshold.is_some() {
             return;
@@ -9791,6 +10548,77 @@ block1:
         assert!(!calls(&opt4, "seq", "finish"), "straight-line tail after sequential 4-arm matches must stay hot:\n{opt4}");
         for tg in [0, 2, 9] {
             check_run(&orig4, &opt4, "seq", &[tg, 4, 1]);
+        }
+    }
+
+    fn dispatch_fixture(count: usize, suffix: &str) -> String {
+        let mut src = String::new();
+        let body = chain("v", "x", "y", 75);
+        let mut cases = Vec::new();
+        let mut arms = String::new();
+        for k in 0..count {
+            writeln!(src, "func @h{suffix}{k}(i64, i64) -> i64 local {{\nblock0(x: i64, y: i64):\n{body}  return v75\n}}").unwrap();
+            cases.push(format!("{}: block{}", k * 3, k + 1));
+            writeln!(arms, "block{}:\n  c{k} = iconst.i64 {k}\n  r{k} = call @h{suffix}{k}(x, y)\n  t{k} = iadd r{k}, c{k}\n  return t{k}", k + 1).unwrap();
+        }
+        for k in count..16 {
+            cases.push(format!("{}: block{}", k * 3, k + 1));
+            writeln!(arms, "block{}:\n  return x", k + 1).unwrap();
+        }
+        cases.push("99: block1".to_owned());
+        writeln!(src, "func @route{suffix}(i64, i64, i64) -> i64 export noinline {{\nblock0(tag: i64, x: i64, y: i64):\n  switch tag, block17 [{}]\n{arms}block17:\n  return x\n}}", cases.join(", ")).unwrap();
+        src
+    }
+
+    #[test]
+    fn dispatch_groups_respect_site_budget_and_scope() {
+        let five = dispatch_fixture(5, "");
+        let four_arms = five.replace("  r0 = call", "  extra = call @h1(x, y)\n  r0 = call")
+            .replace("  r1 = call @h1(x, y)", "  r1 = iadd x, y");
+        for (src, tight, expected) in [
+            (dispatch_fixture(4, ""), true, 4),
+            (five.clone(), true, 1),
+            (four_arms, true, 5),
+            (five.replace("  r0 = call", "  ptr = symbol_addr @h0\n  r0 = call"), true, 5),
+            (five.replace("local {", "local alwaysinline {"), true, 5),
+            (five.replace("local {", "local noinline {"), true, 5),
+            (five.replacen("bxor x, y", "iadd x, y", 1), true, 5),
+            (dispatch_fixture(8, ""), false, 8),
+            (dispatch_fixture(9, ""), false, 1),
+            (dispatch_fixture(4, "") + &dispatch_fixture(4, "b"), true, 8),
+            (five + "func @other(i64, i64) -> i64 export {\nblock0(x: i64, y: i64):\n  r = call @h0(x, y)\n  return r\n}\n", true, 5),
+        ] {
+            let mut m = parse_module(&src).unwrap();
+            verify_module(&m).unwrap();
+            crate::merge_funcs::merge_dispatch_helpers(&mut m, few_sites(tight) as usize);
+            verify_module(&m).unwrap();
+            assert_eq!(m.defined_funcs().filter(|(id, _)| m.decls.func(*id).name.starts_with('h')).count(), expected);
+        }
+    }
+
+    #[test]
+    fn hot_dispatcher_shares_identical_helpers_before_inlining() {
+        if crate::options().inline_threshold.is_some() || std::env::var_os("FORGE_NO_ICF").is_some() {
+            return;
+        }
+        let mut src = dispatch_fixture(16, "");
+        src += "func @serve(i64, i64) -> i64 export {
+block0(tag: i64, n: i64):
+  one = iconst.i64 1
+  jump block1(n, n)
+block1(acc: i64, i: i64):
+  r = call @route(tag, acc, i)
+  next = isub i, one
+  brif next, block1(r, next), block2
+block2:
+  return r
+}\n";
+        let (orig, opt) = optimize_early(&src);
+        let route = opt.body(opt.decls.func_by_name("route").unwrap()).unwrap();
+        let helper = opt.decls.func_by_name("h0").unwrap();
+        assert_eq!(direct_callees(route).filter(|&id| id == helper).count(), 16, "{opt}");
+        for tag in (0..16).map(|k| k * 3).chain([99, 1, u64::MAX]) {
+            check_run(&orig, &opt, "serve", &[tag, 3]);
         }
     }
 
@@ -12483,5 +13311,1781 @@ block1:
         f.append_inst(dead, jump);
         let info = drop_info(f, &m.decls);
         assert!(info.flows.is_empty());
+    }
+
+    #[test]
+    fn target_feature_subset_implications_inline_and_soundness() {
+        // Verify x86-64 transitive target-feature subset inlining and soundness:
+        // - baseline, sse4.1, and avx callees inline into an avx2 caller
+        // - avx callee inlines into an fma caller
+        // - sse2 callee inlines into an aes caller on x86-64
+        // - avx2 callee inlines into an sm4 caller on x86-64
+        // - avx2 callee MUST NOT inline into baseline or avx-only callers
+        // - fma callee MUST NOT inline into avx2-without-fma or sm4-only callers
+        // - avx512f callee MUST NOT inline into avx2 caller
+        // - unknown-feature callee MUST NOT inline into avx2 caller
+        let src = r#"
+func @base_fn(i64) -> i64 local alwaysinline {
+block0(x: i64):
+  k = iconst.i64 1
+  r = iadd x, k
+  return r
+}
+func @sse2_fn(i64) -> i64 local alwaysinline target_features "sse2" {
+block0(x: i64):
+  k = iconst.i64 8
+  r = iadd x, k
+  return r
+}
+func @sse41_fn(i64) -> i64 local alwaysinline target_features "sse4.1" {
+block0(x: i64):
+  k = iconst.i64 2
+  r = iadd x, k
+  return r
+}
+func @avx_fn(i64) -> i64 local alwaysinline target_features "avx" {
+block0(x: i64):
+  k = iconst.i64 3
+  r = iadd x, k
+  return r
+}
+func @avx2_fn(i64) -> i64 local alwaysinline target_features "avx2" {
+block0(x: i64):
+  k = iconst.i64 4
+  r = iadd x, k
+  return r
+}
+func @fma_fn(i64) -> i64 local alwaysinline target_features "fma" {
+block0(x: i64):
+  k = iconst.i64 5
+  r = iadd x, k
+  return r
+}
+func @avx512f_fn(i64) -> i64 local alwaysinline target_features "avx512f" {
+block0(x: i64):
+  k = iconst.i64 6
+  r = iadd x, k
+  return r
+}
+func @unknown_fn(i64) -> i64 local alwaysinline target_features "custom_isa_v9" {
+block0(x: i64):
+  k = iconst.i64 7
+  r = iadd x, k
+  return r
+}
+func @caller_baseline(i64) -> i64 export {
+block0(x: i64):
+  a = call @base_fn(x)
+  b = call @avx2_fn(a)
+  return b
+}
+func @caller_avx(i64) -> i64 export target_features "avx" {
+block0(x: i64):
+  a = call @sse41_fn(x)
+  b = call @avx2_fn(a)
+  return b
+}
+func @caller_avx2(i64) -> i64 export target_features "avx2" {
+block0(x: i64):
+  a = call @base_fn(x)
+  b = call @sse41_fn(a)
+  c = call @avx_fn(b)
+  d = call @avx2_fn(c)
+  e = call @fma_fn(d)
+  f = call @avx512f_fn(e)
+  g = call @unknown_fn(f)
+  return g
+}
+func @caller_fma(i64) -> i64 export target_features "fma" {
+block0(x: i64):
+  a = call @avx_fn(x)
+  b = call @avx2_fn(a)
+  return b
+}
+func @caller_aes(i64) -> i64 export target_features "aes" {
+block0(x: i64):
+  a = call @sse2_fn(x)
+  b = call @avx_fn(a)
+  return b
+}
+func @caller_sm4(i64) -> i64 export target_features "sm4" {
+block0(x: i64):
+  a = call @avx2_fn(x)
+  b = call @fma_fn(a)
+  return b
+}
+"#;
+        let orig = parse_module(src).unwrap();
+        verify_module(&orig).unwrap();
+        let arg = [forge_interp::Val::new(Type::I64, 10)];
+        for level in [OptLevel::O1, OptLevel::O2, OptLevel::O3] {
+            let mut opt = orig.clone();
+            crate::optimize_module_hooked_for_target(
+                &mut opt,
+                level,
+                None,
+                "x86_64-unknown-linux-gnu",
+                InlinePolicy::Default,
+            );
+            verify_module(&opt).unwrap();
+
+            assert!(!calls(&opt, "caller_baseline", "base_fn"));
+            assert!(calls(&opt, "caller_baseline", "avx2_fn"), "avx2 must NOT inline into baseline at {level:?}");
+
+            assert!(!calls(&opt, "caller_avx", "sse41_fn"), "sse4.1 must inline into avx at {level:?}");
+            assert!(calls(&opt, "caller_avx", "avx2_fn"), "avx2 must NOT inline into avx-only at {level:?}");
+
+            assert!(!calls(&opt, "caller_avx2", "base_fn"), "baseline must inline into avx2 at {level:?}");
+            assert!(!calls(&opt, "caller_avx2", "sse41_fn"), "sse4.1 must inline into avx2 at {level:?}");
+            assert!(!calls(&opt, "caller_avx2", "avx_fn"), "avx must inline into avx2 at {level:?}");
+            assert!(!calls(&opt, "caller_avx2", "avx2_fn"), "avx2 must inline into avx2 at {level:?}");
+            assert!(calls(&opt, "caller_avx2", "fma_fn"), "fma must NOT inline into avx2-without-fma at {level:?}");
+            assert!(calls(&opt, "caller_avx2", "avx512f_fn"), "avx512f must NOT inline into avx2 at {level:?}");
+            assert!(calls(&opt, "caller_avx2", "unknown_fn"), "unknown feature must NOT inline into avx2 at {level:?}");
+
+            assert!(!calls(&opt, "caller_fma", "avx_fn"), "avx must inline into fma at {level:?}");
+            assert!(calls(&opt, "caller_fma", "avx2_fn"), "avx2 must NOT inline into fma-only at {level:?}");
+
+            assert!(!calls(&opt, "caller_aes", "sse2_fn"), "sse2 must inline into aes on x86-64 at {level:?}");
+            assert!(calls(&opt, "caller_aes", "avx_fn"), "avx must NOT inline into aes at {level:?}");
+
+            assert!(!calls(&opt, "caller_sm4", "avx2_fn"), "avx2 must inline into sm4 on x86-64 at {level:?}");
+            assert!(calls(&opt, "caller_sm4", "fma_fn"), "fma must NOT inline into sm4 at {level:?}");
+
+            for name in ["caller_baseline", "caller_avx", "caller_avx2", "caller_fma", "caller_aes", "caller_sm4"] {
+                let want = forge_interp::run_outcome(&orig, orig.decls.func_by_name(name).unwrap(), &arg, 10_000);
+                let got = forge_interp::run_outcome(&opt, opt.decls.func_by_name(name).unwrap(), &arg, 10_000);
+                forge_interp::check_refines(&want, &got).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn aarch64_target_feature_subset_inlining_and_soundness() {
+        // Positive on aarch64: baseline callee inlines into aes/sm4/dotprod/sha2/sha3 callers;
+        // neon inlines into aes/sm4/dotprod/sha2/sha3; sha2 inlines into sha3.
+        // Negative (SOUNDNESS): aes/dotprod/sha2/sha3 MUST NOT inline into
+        // baseline or neon-only callers; sha3 MUST NOT inline into sha2-only;
+        // neon MUST NOT inline into bf16-only or i8mm-only callers.
+        let src = r#"
+func @base_fn(i64) -> i64 local alwaysinline {
+block0(x: i64):
+  k = iconst.i64 1
+  r = iadd x, k
+  return r
+}
+func @neon_fn(i64) -> i64 local alwaysinline target_features "neon" {
+block0(x: i64):
+  k = iconst.i64 2
+  r = iadd x, k
+  return r
+}
+func @aes_fn(i64) -> i64 local alwaysinline target_features "aes" {
+block0(x: i64):
+  k = iconst.i64 3
+  r = iadd x, k
+  return r
+}
+func @dotprod_fn(i64) -> i64 local alwaysinline target_features "dotprod" {
+block0(x: i64):
+  k = iconst.i64 4
+  r = iadd x, k
+  return r
+}
+func @sha2_fn(i64) -> i64 local alwaysinline target_features "sha2" {
+block0(x: i64):
+  k = iconst.i64 5
+  r = iadd x, k
+  return r
+}
+func @sha3_fn(i64) -> i64 local alwaysinline target_features "sha3" {
+block0(x: i64):
+  k = iconst.i64 6
+  r = iadd x, k
+  return r
+}
+func @caller_base(i64) -> i64 export {
+block0(x: i64):
+  a = call @aes_fn(x)
+  b = call @dotprod_fn(a)
+  c = call @sha2_fn(b)
+  return c
+}
+func @caller_neon(i64) -> i64 export target_features "neon" {
+block0(x: i64):
+  a = call @base_fn(x)
+  b = call @dotprod_fn(a)
+  c = call @sha2_fn(b)
+  return c
+}
+func @caller_aes(i64) -> i64 export target_features "aes" {
+block0(x: i64):
+  a = call @base_fn(x)
+  b = call @neon_fn(a)
+  c = call @dotprod_fn(b)
+  return c
+}
+func @caller_sm4(i64) -> i64 export target_features "sm4" {
+block0(x: i64):
+  a = call @base_fn(x)
+  b = call @neon_fn(a)
+  c = call @dotprod_fn(b)
+  return c
+}
+func @caller_bf16(i64) -> i64 export target_features "bf16" {
+block0(x: i64):
+  a = call @neon_fn(x)
+  return a
+}
+func @caller_i8mm(i64) -> i64 export target_features "i8mm" {
+block0(x: i64):
+  a = call @neon_fn(x)
+  return a
+}
+func @caller_dotprod(i64) -> i64 export target_features "dotprod" {
+block0(x: i64):
+  a = call @base_fn(x)
+  b = call @neon_fn(a)
+  c = call @sha2_fn(b)
+  return c
+}
+func @caller_sha2(i64) -> i64 export target_features "sha2" {
+block0(x: i64):
+  a = call @base_fn(x)
+  b = call @neon_fn(a)
+  c = call @sha3_fn(b)
+  return c
+}
+func @caller_sha3(i64) -> i64 export target_features "sha3" {
+block0(x: i64):
+  a = call @base_fn(x)
+  b = call @neon_fn(a)
+  c = call @sha2_fn(b)
+  return c
+}
+"#;
+        let orig = parse_module(src).unwrap();
+        verify_module(&orig).unwrap();
+        for level in [OptLevel::O1, OptLevel::O2, OptLevel::O3] {
+            let mut opt = orig.clone();
+            crate::optimize_module_hooked_for_target(
+                &mut opt,
+                level,
+                None,
+                "aarch64-unknown-linux-gnu",
+                InlinePolicy::Default,
+            );
+            verify_module(&opt).unwrap();
+
+            assert!(calls(&opt, "caller_base", "aes_fn"));
+            assert!(calls(&opt, "caller_base", "dotprod_fn"));
+            assert!(calls(&opt, "caller_base", "sha2_fn"));
+
+            assert!(!calls(&opt, "caller_neon", "base_fn"));
+            assert!(calls(&opt, "caller_neon", "dotprod_fn"));
+            assert!(calls(&opt, "caller_neon", "sha2_fn"));
+
+            assert!(!calls(&opt, "caller_aes", "base_fn"));
+            assert!(!calls(&opt, "caller_aes", "neon_fn"), "neon must inline into aes on aarch64 at {level:?}");
+            assert!(calls(&opt, "caller_aes", "dotprod_fn"));
+
+            assert!(!calls(&opt, "caller_sm4", "base_fn"));
+            assert!(!calls(&opt, "caller_sm4", "neon_fn"), "neon must inline into sm4 on aarch64 at {level:?}");
+            assert!(calls(&opt, "caller_sm4", "dotprod_fn"));
+
+            assert!(calls(&opt, "caller_bf16", "neon_fn"), "bf16 must NOT imply neon at {level:?}");
+            assert!(calls(&opt, "caller_i8mm", "neon_fn"), "i8mm must NOT imply neon at {level:?}");
+
+            assert!(!calls(&opt, "caller_dotprod", "base_fn"));
+            assert!(!calls(&opt, "caller_dotprod", "neon_fn"));
+            assert!(calls(&opt, "caller_dotprod", "sha2_fn"));
+
+            assert!(!calls(&opt, "caller_sha2", "base_fn"));
+            assert!(!calls(&opt, "caller_sha2", "neon_fn"));
+            assert!(calls(&opt, "caller_sha2", "sha3_fn"));
+
+            assert!(!calls(&opt, "caller_sha3", "base_fn"));
+            assert!(!calls(&opt, "caller_sha3", "neon_fn"));
+            assert!(!calls(&opt, "caller_sha3", "sha2_fn"));
+        }
+    }
+
+    #[test]
+    fn vectorize_avx2_inlines_small_baseline_slice_helpers_past_max_size() {
+        // Regression test for #1336: an explicit `#[target_feature(enable = "avx2")]`
+        // caller (`vectorize_avx2`, small `orig_size`, `max_size ~ 3020`) first
+        // adopts a large `#[inline(always)]` body (`big_alwaysinline`, pushing
+        // `size > max_size`) and then directly calls small baseline acyclic leaf
+        // slice helpers (`as_chunks_mut_2`, `chunks_exact_mut`, `chunks_mut_next`,
+        // `as_chunks_4`). Because `vectorize_avx2` has `explicit_target_features`,
+        // those helpers must still inline past `max_size`, while `noinline_leaf`
+        // stays out of line.
+        let mut src = String::from(
+            r#"
+decl @panic_cold() import cold noreturn
+; Keep these helpers out of `tiny_callees` (`vanishes = false`, modeling multi-caller
+; stdlib slice helpers in a real crate) so only `inline_into` judges them past `max_size`.
+data @keep_helpers export rodata align 8 zero 24 reloc 0 @as_chunks_mut_2 reloc 8 @chunks_exact_mut reloc 16 @as_chunks_4
+
+func @avx2_step(v256, v256) -> v256 local inlinehint target_features "avx2" {
+block0(a: v256, b: v256):
+  c = viadd.i32x8 a, b
+  return c
+}
+
+; ~10-inst baseline leaf modeled on `<[u32]>::as_chunks_mut::<2>` (exported so `tiny_callees` cannot mask a miss).
+func @as_chunks_mut_2(i64, i64) -> i64, i64 export inlinehint {
+block0(ptr: i64, len: i64):
+  k1 = iconst.i64 1
+  k3 = iconst.i64 3
+  n = ushr len, k1
+  used = ishl n, k1
+  off = ishl n, k3
+  rem_ptr = iadd ptr, off
+  rem_len = isub len, used
+  x = iadd rem_ptr, rem_len
+  y = iadd x, n
+  z = iadd y, used
+  return z, n
+}
+
+; ~15-inst baseline leaf with cold panic modeled on `<[u16]>::chunks_exact_mut`.
+func @chunks_exact_mut(i64, i64, i64) -> i64, i64 export inlinehint {
+block0(ptr: i64, len: i64, chunk: i64):
+  brif chunk, block2, block1
+block1: cold
+  call @panic_cold()
+  trap 1
+block2:
+  rem = urem len, chunk
+  exact = isub len, rem
+  k1 = iconst.i64 1
+  bytes = ishl exact, k1
+  end = iadd ptr, bytes
+  a = iadd end, rem
+  b = iadd a, exact
+  return b, exact
+}
+
+; ~20-inst 5-block baseline leaf modeled on `<ChunksMut<f32> as Iterator>::next`
+; (5 blocks > 4, so `tiny_callees` never handles it).
+func @chunks_mut_next(i64, i64, i64) -> i64, i64 export inlinehint {
+block0(ptr: i64, len: i64, chunk: i64):
+  z = iconst.i64 0
+  brif len, block2, block1
+block1:
+  return z, z
+block2:
+  take = umin len, chunk
+  ok = icmp uge len, take
+  brif ok, block3, block4
+block3:
+  k2 = iconst.i64 2
+  bytes = ishl take, k2
+  next_ptr = iadd ptr, bytes
+  next_len = isub len, take
+  out = iadd next_ptr, next_len
+  return out, take
+block4: cold
+  call @panic_cold()
+  trap 1
+}
+
+; ~10-inst baseline leaf modeled on `<[u16]>::as_chunks::<4>`.
+func @as_chunks_4(i64, i64) -> i64, i64 export inlinehint {
+block0(ptr: i64, len: i64):
+  k2 = iconst.i64 2
+  k3 = iconst.i64 3
+  n = ushr len, k2
+  used = ishl n, k2
+  off = ishl n, k3
+  rem_ptr = iadd ptr, off
+  rem_len = isub len, used
+  x = iadd rem_ptr, rem_len
+  y = iadd x, n
+  z = iadd y, used
+  return z, n
+}
+
+func @noinline_leaf(i64) -> i64 export noinline {
+block0(x: i64):
+  k1 = iconst.i64 1
+  r = iadd x, k1
+  return r
+}
+
+func @big_alwaysinline(i64, i64) -> i64 local alwaysinline {
+block0(len: i64, chunk: i64):
+"#,
+        );
+        // Push `vectorize_avx2` past `max_size` (~3020) when it inlines `big_alwaysinline`.
+        let mut pad = String::from("len");
+        for k in 0..3400 {
+            let next = format!("pad{k}");
+            writeln!(src, "  {next} = iadd {pad}, chunk").unwrap();
+            pad = next;
+        }
+        writeln!(
+            src,
+            r#"  return {pad}
+}}
+
+func @vectorize_avx2(i64, i64, i64, v256, v256) -> i64 export target_features "{AVX2_FEATURES}" explicit_target_features {{
+block0(ptr: i64, len: i64, chunk: i64, a: v256, b: v256):
+  pad = call @big_alwaysinline(len, chunk)
+  v = call @avx2_step(a, b)
+  p0, n0 = call @as_chunks_mut_2(ptr, len)
+  p1, n1 = call @chunks_exact_mut(p0, len, chunk)
+  k0 = iconst.i64 0
+  jump block1(p1, n0, k0)
+block1(acc: i64, i: i64, y: i64):
+  done = icmp eq i, k0
+  brif done, block5, block2
+block2:
+  np, take = call @chunks_mut_next(acc, len, chunk)
+  is_first = icmp eq y, k0
+  brif is_first, block3, block4
+block3:
+  s0 = iadd np, take
+  jump block4b(s0)
+block4:
+  ap, an = call @as_chunks_4(np, take)
+  s1 = iadd ap, an
+  jump block4b(s1)
+block4b(row_acc: i64):
+  k1 = iconst.i64 1
+  ni = isub i, k1
+  ny = iadd y, k1
+  nacc = iadd row_acc, pad
+  jump block1(nacc, ni, ny)
+block5:
+  w = call @avx2_step(v, b)
+  lane = extractlane.i64x4 w, 0
+  r0 = iadd acc, lane
+  r1 = iadd r0, n1
+  r2 = call @noinline_leaf(r1)
+  return r2
+}}
+"#
+        )
+        .unwrap();
+
+        let orig = parse_module(&src).unwrap();
+        verify_module(&orig).unwrap();
+        let a = forge_interp::Val::v256(1, 2);
+        let b = forge_interp::Val::v256(3, 4);
+        let args = [
+            forge_interp::Val::new(Type::I64, 64),
+            forge_interp::Val::new(Type::I64, 8),
+            forge_interp::Val::new(Type::I64, 4),
+            a,
+            b,
+        ];
+        for level in [OptLevel::O2, OptLevel::O3] {
+            let mut opt = orig.clone();
+            crate::optimize_module_hooked_for_target(
+                &mut opt,
+                level,
+                None,
+                "x86_64-unknown-linux-gnu",
+                InlinePolicy::Default,
+            );
+            verify_module(&opt).unwrap();
+            for helper in ["as_chunks_mut_2", "chunks_exact_mut", "chunks_mut_next", "as_chunks_4", "avx2_step"] {
+                assert!(
+                    !calls(&opt, "vectorize_avx2", helper),
+                    "vectorize_avx2 must inline {helper} past max_size at {level:?}"
+                );
+            }
+            assert!(
+                calls(&opt, "vectorize_avx2", "noinline_leaf"),
+                "noinline_leaf must stay out of line at {level:?}"
+            );
+            let want = forge_interp::run_outcome(&orig, orig.decls.func_by_name("vectorize_avx2").unwrap(), &args, 100_000);
+            let got = forge_interp::run_outcome(&opt, opt.decls.func_by_name("vectorize_avx2").unwrap(), &args, 100_000);
+            forge_interp::check_refines(&want, &got).unwrap();
+        }
+    }
+
+    #[test]
+    fn session_target_features_do_not_bypass_max_size_and_explicit_copy_cap() {
+        // 1) Guard against `-C target-cpu=x86-64-v3` / `native` blast radius:
+        //    an ordinary caller carrying session-level `target_features` (without
+        //    `explicit_target_features`) past `max_size` MUST NOT trigger the
+        //    `feature_caller_leaf` exemption.
+        // 2) Even inside an explicit `#[target_feature]` caller past `max_size`,
+        //    repeated calls to the same small leaf are bounded by
+        //    `FEATURE_CALLER_LEAF_MAX_COPIES` so inlining cannot run away.
+        let mut src = String::from(
+            r#"
+data @keep_leaf export rodata align 8 zero 8 reloc 0 @small_leaf
+
+func @small_leaf(i64, i64) -> i64 export inlinehint {
+block0(ptr: i64, len: i64):
+  k1 = iconst.i64 1
+  k3 = iconst.i64 3
+  n = ushr len, k1
+  used = ishl n, k1
+  off = ishl n, k3
+  rem_ptr = iadd ptr, off
+  rem_len = isub len, used
+  x = iadd rem_ptr, rem_len
+  y = iadd x, n
+  z = iadd y, used
+  return z
+}
+
+func @big_alwaysinline(i64, i64) -> i64 local alwaysinline {
+block0(a: i64, b: i64):
+"#,
+        );
+        let mut pad = String::from("a");
+        for k in 0..3400 {
+            let next = format!("pad{k}");
+            writeln!(src, "  {next} = iadd {pad}, b").unwrap();
+            pad = next;
+        }
+        writeln!(
+            src,
+            r#"  return {pad}
+}}
+
+func @session_v3_caller(i64, i64) -> i64 export target_features "{AVX2_FEATURES}" {{
+block0(a: i64, b: i64):
+  p = call @big_alwaysinline(a, b)
+  r = call @small_leaf(p, b)
+  return r
+}}
+
+func @explicit_many_calls(i64, i64) -> i64 export target_features "{AVX2_FEATURES}" explicit_target_features {{
+block0(a: i64, b: i64):
+  v0 = call @big_alwaysinline(a, b)
+"#
+        )
+        .unwrap();
+        // Concrete literal count (> 8) so mutating `FEATURE_CALLER_LEAF_MAX_COPIES`
+        // (currently 8) turns this test red.
+        let total_calls = 12usize;
+        for k in 0..total_calls {
+            writeln!(src, "  v{} = call @small_leaf(v{k}, b)", k + 1).unwrap();
+        }
+        writeln!(src, "  return v{total_calls}\n}}").unwrap();
+
+        let orig = parse_module(&src).unwrap();
+        verify_module(&orig).unwrap();
+        for level in [OptLevel::O2, OptLevel::O3] {
+            let mut opt = orig.clone();
+            crate::optimize_module_hooked_for_target(
+                &mut opt,
+                level,
+                None,
+                "x86_64-unknown-linux-gnu",
+                InlinePolicy::Default,
+            );
+            verify_module(&opt).unwrap();
+            assert!(
+                calls(&opt, "session_v3_caller", "small_leaf"),
+                "session-only target_features caller must NOT bypass max_size at {level:?}"
+            );
+            let many_id = opt.decls.func_by_name("explicit_many_calls").unwrap();
+            let leaf_id = opt.decls.func_by_name("small_leaf").unwrap();
+            let remaining = opt
+                .body(many_id)
+                .unwrap()
+                .layout_insts()
+                .filter(|&(_, i)| matches!(opt.body(many_id).unwrap().inst(i), InstData::Call { callee, .. } if *callee == leaf_id))
+                .count();
+            assert_eq!(
+                remaining, 4,
+                "explicit_many_calls must inline exactly 8 of 12 copies past max_size at {level:?}: {remaining} left"
+            );
+        }
+    }
+
+    #[test]
+    fn feature_caller_leaf_rejects_stack_slot_callees_past_max_size() {
+        // Past `max_size` in an explicit `#[target_feature]` caller,
+        // `by_feature_caller_leaf` must admit zero-slot leaf helpers while
+        // rejecting callees that retain a live stack slot (`dn.slot_bytes > 0`,
+        // such as a 16-byte buffer), preventing stack traffic and 16-byte store
+        // splitting inside large SIMD kernels.
+        let mut src = String::from(
+            r#"
+data @keep_leaves export rodata align 8 zero 16 reloc 0 @zero_slot_leaf reloc 8 @slot16_leaf
+
+func @zero_slot_leaf(i64, i64) -> i64 export inlinehint {
+block0(ptr: i64, len: i64):
+  k1 = iconst.i64 1
+  k3 = iconst.i64 3
+  n = ushr len, k1
+  used = ishl n, k1
+  off = ishl n, k3
+  rem_ptr = iadd ptr, off
+  rem_len = isub len, used
+  x = iadd rem_ptr, rem_len
+  y = iadd x, n
+  z = iadd y, used
+  return z
+}
+
+; Small acyclic leaf retaining a live 16-byte stack slot (dynamic offset keeps
+; SROA from scalarizing `ss0`, so `dn.slot_bytes == 16` while `dn.cost <= 24`).
+func @slot16_leaf(i64, i64, i64) -> i64 export inlinehint {
+  ss0 = slot 16 align 16
+block0(a: i64, b: i64, idx: i64):
+  p0 = stack_addr ss0
+  p8 = stack_addr ss0+8
+  store notrap a, p0
+  store notrap b, p8
+  k8 = iconst.i64 8
+  off = band idx, k8
+  q = iadd p0, off
+  v = load.i64 notrap q
+  w = bxor v, a
+  r = iadd w, b
+  return r
+}
+
+func @big_alwaysinline(i64, i64) -> i64 local alwaysinline {
+block0(a: i64, b: i64):
+"#,
+        );
+        let mut pad = String::from("a");
+        for k in 0..3400 {
+            let next = format!("pad{k}");
+            writeln!(src, "  {next} = iadd {pad}, b").unwrap();
+            pad = next;
+        }
+        writeln!(
+            src,
+            r#"  return {pad}
+}}
+
+func @explicit_past_max_size(i64, i64, i64) -> i64 export target_features "{AVX2_FEATURES}" explicit_target_features {{
+block0(a: i64, b: i64, idx: i64):
+  p = call @big_alwaysinline(a, b)
+  r0 = call @zero_slot_leaf(p, b)
+  r1 = call @slot16_leaf(r0, b, idx)
+  return r1
+}}
+"#
+        )
+        .unwrap();
+
+        let orig = parse_module(&src).unwrap();
+        verify_module(&orig).unwrap();
+        let args = [
+            forge_interp::Val::new(Type::I64, 17),
+            forge_interp::Val::new(Type::I64, 5),
+            forge_interp::Val::new(Type::I64, 8),
+        ];
+        for level in [OptLevel::O2, OptLevel::O3] {
+            let mut opt = orig.clone();
+            crate::optimize_module_hooked_for_target(
+                &mut opt,
+                level,
+                None,
+                "x86_64-unknown-linux-gnu",
+                InlinePolicy::Default,
+            );
+            verify_module(&opt).unwrap();
+            let slot16_id = opt.decls.func_by_name("slot16_leaf").unwrap();
+            let slot16_body = opt.body(slot16_id).unwrap();
+            assert!(
+                slot16_body.slots.iter().any(|s| s.size == 16)
+                    && slot16_body.layout_insts().any(|(_, i)| matches!(slot16_body.inst(i), InstData::StackAddr { .. })),
+                "slot16_leaf must retain its 16-byte stack slot so dn.slot_bytes > 0 is exercised at {level:?}"
+            );
+            assert!(
+                callee_cost(slot16_body, &opt.decls, 0, &[]) <= REPEAT_NOLOOP_COST,
+                "slot16_leaf must stay within REPEAT_NOLOOP_COST so only dn.slot_bytes == 0 rejects it"
+            );
+            assert!(
+                !calls(&opt, "explicit_past_max_size", "zero_slot_leaf"),
+                "zero-slot leaf helper must inline past max_size into explicit target_feature caller at {level:?}"
+            );
+            assert!(
+                calls(&opt, "explicit_past_max_size", "slot16_leaf"),
+                "16-byte stack-slot leaf must NOT inline past max_size into explicit target_feature caller at {level:?}"
+            );
+            let want = forge_interp::run_outcome(&orig, orig.decls.func_by_name("explicit_past_max_size").unwrap(), &args, 100_000);
+            let got = forge_interp::run_outcome(&opt, opt.decls.func_by_name("explicit_past_max_size").unwrap(), &args, 100_000);
+            forge_interp::check_refines(&want, &got).unwrap();
+        }
+    }
+
+    #[test]
+    fn feature_caller_leaf_enforces_room_budget_and_max_caller_size() {
+        // Exercise both remaining bounds on `by_feature_caller_leaf` with
+        // concrete literals so mutating `FEATURE_CALLER_LEAF_ROOM` (1500) or
+        // `MAX_CALLER_SIZE` (60_000) turns the test red:
+        // 1) `room_budget_caller` sits past `max_size` (~3400 insts, well below
+        //    60_000) and calls 12 distinct zero-slot leaves 8 times each (96
+        //    calls total, each callee within the 8-copy cap). Each leaf costs
+        //    20 (`<= REPEAT_NOLOOP_COST`), so 96 * 20 = 1920 > 1500: only
+        //    floor(1500 / 20) = 75 calls may inline, leaving 21 out of line.
+        // 2) `huge_caller` adopts 4 copies of a 15_100-inst `alwaysinline`
+        //    chunk (> 60_000 insts), so even a single call to `@leaf_0` (zero
+        //    prior leaf budget used) must stay out of line.
+        const NUM_LEAVES: usize = 12;
+        const CALLS_PER_LEAF: usize = 8;
+        let mut src = String::new();
+        write!(
+            src,
+            "data @keep_leaves export rodata align 8 zero {}",
+            NUM_LEAVES * 8
+        )
+        .unwrap();
+        for i in 0..NUM_LEAVES {
+            write!(src, " reloc {} @leaf_{i}", i * 8).unwrap();
+        }
+        src.push('\n');
+        for i in 0..NUM_LEAVES {
+            let body = chain("v", "x0", "y", 9);
+            write!(
+                src,
+                "func @leaf_{i}(i64, i64) -> i64 export inlinehint {{\nblock0(x: i64, y: i64):\n  c = iconst.i64 {}\n  x0 = bxor x, c\n{body}  return v9\n}}\n",
+                i + 1
+            )
+            .unwrap();
+        }
+        src.push_str("func @big_alwaysinline(i64, i64) -> i64 local alwaysinline {\nblock0(a: i64, b: i64):\n");
+        let mut pad = String::from("a");
+        for k in 0..3400 {
+            let next = format!("pad{k}");
+            writeln!(src, "  {next} = iadd {pad}, b").unwrap();
+            pad = next;
+        }
+        writeln!(src, "  return {pad}\n}}").unwrap();
+
+        src.push_str("func @chunk_alwaysinline(i64, i64) -> i64 local alwaysinline {\nblock0(a: i64, b: i64):\n");
+        let mut cpad = String::from("a");
+        for k in 0..15_100 {
+            let next = format!("cpad{k}");
+            writeln!(src, "  {next} = iadd {cpad}, b").unwrap();
+            cpad = next;
+        }
+        writeln!(src, "  return {cpad}\n}}").unwrap();
+
+        writeln!(
+            src,
+            "func @room_budget_caller(i64, i64) -> i64 export target_features \"{AVX2_FEATURES}\" explicit_target_features {{\nblock0(a: i64, b: i64):\n  v0 = call @big_alwaysinline(a, b)"
+        )
+        .unwrap();
+        let mut step = 0usize;
+        for i in 0..NUM_LEAVES {
+            for _ in 0..CALLS_PER_LEAF {
+                writeln!(src, "  v{} = call @leaf_{i}(v{step}, b)", step + 1).unwrap();
+                step += 1;
+            }
+        }
+        writeln!(src, "  return v{step}\n}}").unwrap();
+
+        writeln!(
+            src,
+            "func @huge_caller(i64, i64) -> i64 export target_features \"{AVX2_FEATURES}\" explicit_target_features {{\nblock0(a: i64, b: i64):\n  h0 = call @chunk_alwaysinline(a, b)\n  h1 = call @chunk_alwaysinline(h0, b)\n  h2 = call @chunk_alwaysinline(h1, b)\n  h3 = call @chunk_alwaysinline(h2, b)\n  r = call @leaf_0(h3, b)\n  return r\n}}"
+        )
+        .unwrap();
+
+        let orig = parse_module(&src).unwrap();
+        verify_module(&orig).unwrap();
+        let mut opt = orig.clone();
+        crate::optimize_module_hooked_for_target(
+            &mut opt,
+            OptLevel::O2,
+            None,
+            "x86_64-unknown-linux-gnu",
+            InlinePolicy::Default,
+        );
+        verify_module(&opt).unwrap();
+
+        let leaf_ids: Vec<_> = (0..NUM_LEAVES)
+            .map(|i| opt.decls.func_by_name(&format!("leaf_{i}")).unwrap())
+            .collect();
+        let room_id = opt.decls.func_by_name("room_budget_caller").unwrap();
+        let room_body = opt.body(room_id).unwrap();
+        let remaining = room_body
+            .layout_insts()
+            .filter(|&(_, i)| matches!(room_body.inst(i), InstData::Call { callee, .. } if leaf_ids.contains(callee)))
+            .count();
+        let total_calls = NUM_LEAVES * CALLS_PER_LEAF;
+        let inlined = total_calls - remaining;
+        assert!(
+            inlined > 0 && remaining > 0,
+            "room_budget_caller must inline some leaves and stop at FEATURE_CALLER_LEAF_ROOM: {inlined} inlined, {remaining} left"
+        );
+        // Each leaf has cost 20 (`c = iconst` + `x0 = bxor` + 9*2 `chain` = 20):
+        // floor(1500 / 20) = 75 inlined, 21 left.
+        assert_eq!(
+            inlined, 75,
+            "room_budget_caller must stop at FEATURE_CALLER_LEAF_ROOM (1500): {inlined} inlined, {remaining} left"
+        );
+        let huge_id = opt.decls.func_by_name("huge_caller").unwrap();
+        let huge_size = inline_cost(opt.body(huge_id).unwrap());
+        assert!(
+            huge_size > 60_000,
+            "huge_caller must exceed MAX_CALLER_SIZE (60_000), got {huge_size}"
+        );
+        assert!(
+            calls(&opt, "huge_caller", "leaf_0"),
+            "huge_caller (> 60_000 insts) must respect MAX_CALLER_SIZE and keep leaf_0 out of line"
+        );
+    }
+
+    #[test]
+    fn xcrate_small_leaf_inlines_into_target_feature_caller() {
+        // Under whole-program (`pre_opt = true`), a cross-module small acyclic
+        // leaf (cost ~17, above `XCRATE_THRESHOLD = 8`, `<= REPEAT_NOLOOP_COST = 24`)
+        // called directly from an explicit `#[target_feature]` function (at O2 or
+        // in a rare switch arm at O3) must still inline to avoid `vzeroupper` /
+        // spill calls, whereas an identical caller with only session-level
+        // `target_features` (no `explicit_target_features`) must keep it out of line.
+        let body17 = chain("v", "x", "y", 8);
+        let src = format!(
+            r#"
+data @keep_slice export rodata align 8 zero 16 reloc 0 @slice_helper reloc 8 @slot16_helper
+func @slice_helper(i64, i64) -> i64 export inlinehint {{
+block0(x: i64, y: i64):
+{body17}  return v8
+}}
+func @slot16_helper(i64, i64, i64) -> i64 export inlinehint {{
+  ss0 = slot 16 align 16
+block0(a: i64, b: i64, idx: i64):
+  p0 = stack_addr ss0
+  p8 = stack_addr ss0+8
+  store notrap a, p0
+  store notrap b, p8
+  k8 = iconst.i64 8
+  off = band idx, k8
+  q = iadd p0, off
+  v = load.i64 notrap q
+  w = bxor v, a
+  r = iadd w, b
+  return r
+}}
+func @avx2_caller(i64, i64, i64) -> i64 export target_features "{AVX2_FEATURES}" explicit_target_features {{
+block0(tag: i64, x: i64, y: i64):
+  switch tag, block8 [0: block1, 1: block2, 2: block3, 3: block4, 4: block5, 5: block6, 6: block7]
+block1:
+  r1 = call @slice_helper(x, y)
+  r2 = call @slot16_helper(r1, y, tag)
+  return r2
+block2:
+  return x
+block3:
+  return y
+block4:
+  a4 = iadd x, y
+  return a4
+block5:
+  a5 = isub x, y
+  return a5
+block6:
+  a6 = bxor x, y
+  return a6
+block7:
+  a7 = bor x, y
+  return a7
+block8:
+  a8 = band x, y
+  return a8
+}}
+func @session_v3_caller(i64, i64, i64) -> i64 export target_features "{AVX2_FEATURES}" {{
+block0(tag: i64, x: i64, y: i64):
+  switch tag, block8 [0: block1, 1: block2, 2: block3, 3: block4, 4: block5, 5: block6, 6: block7]
+block1:
+  r1 = call @slice_helper(x, y)
+  return r1
+block2:
+  return x
+block3:
+  return y
+block4:
+  a4 = iadd x, y
+  return a4
+block5:
+  a5 = isub x, y
+  return a5
+block6:
+  a6 = bxor x, y
+  return a6
+block7:
+  a7 = bor x, y
+  return a7
+block8:
+  a8 = band x, y
+  return a8
+}}
+"#
+        );
+        let orig = parse_module(&src).unwrap();
+        verify_module(&orig).unwrap();
+        for level in [OptLevel::O2, OptLevel::O3] {
+            let mut m = orig.clone();
+            m.decls.x86_64 = true;
+            let sh = m.decls.func_by_name("slice_helper").unwrap();
+            let s16 = m.decls.func_by_name("slot16_helper").unwrap();
+            let ac = m.decls.func_by_name("avx2_caller").unwrap();
+            let sv = m.decls.func_by_name("session_v3_caller").unwrap();
+            m.decls.home = vec![0; m.decls.funcs.len()];
+            m.decls.home[sh.index()] = 1;
+            m.decls.home[s16.index()] = 1;
+            m.decls.home[ac.index()] = 2;
+            m.decls.home[sv.index()] = 2;
+            m.bodies[sh.index()].as_mut().unwrap().pre_opt = true;
+            m.bodies[s16.index()].as_mut().unwrap().pre_opt = true;
+            m.bodies[ac.index()].as_mut().unwrap().pre_opt = true;
+            m.bodies[sv.index()].as_mut().unwrap().pre_opt = true;
+            optimize_module_with_inlining(&mut m, level);
+            verify_module(&m).unwrap();
+            assert!(
+                !calls(&m, "avx2_caller", "slice_helper"),
+                "xcrate small zero-slot leaf must inline into explicit target_feature caller at {level:?}:\n{m}"
+            );
+            assert!(
+                calls(&m, "avx2_caller", "slot16_helper"),
+                "xcrate 16-byte stack-slot leaf must NOT trigger xlimit floor in explicit target_feature caller at {level:?}:\n{m}"
+            );
+            assert!(
+                calls(&m, "session_v3_caller", "slice_helper"),
+                "xcrate small leaf must NOT trigger xlimit floor in session-only target_features caller at {level:?}:\n{m}"
+            );
+        }
+    }
+
+    /// A call of a function whose body only returns does nothing, even
+    /// when the function is `noinline`: LLVM marks such a call trivially
+    /// dead once function attributes are inferred, and Forge should too.
+    #[test]
+    fn calls_to_empty_functions_are_removed() {
+        let mut m = parse_module(r#"
+func @marker() local noinline {
+block0:
+  return
+}
+func @work(i64) -> i64 local noinline {
+block0(v0: i64):
+  return v0
+}
+func @caller(i64) -> i64 export {
+block0(v0: i64):
+  call @marker()
+  r = call @work(v0)
+  return r
+}
+"#).unwrap();
+        optimize_module_with_inlining(&mut m, OptLevel::O2);
+        let caller = m.decls.func_by_name("caller").unwrap();
+        let text = forge_ir::print::function_to_string(m.body(caller).unwrap(), Some(&m.decls));
+        assert!(!text.contains("call @marker"), "{text}");
+        assert!(text.contains("call @work"), "{text}");
+    }
+
+    /// At O3, a compact small-stack `#[inline]` helper
+    /// called in separate non-rare blocks of a loop gets `REPEAT_MAX + 2`
+    /// copies (covering repeated `str::find(char)` / `SplitInternal::next`
+    /// loops in #1408), while non-loop callers and O2 keep
+    /// `REPEAT_MAX`.
+    #[test]
+    fn o3_hinted_loop_helper_gets_extra_repeat_budget_only_in_hot_loops() {
+        if crate::options().inline_threshold.is_some() {
+            return;
+        }
+        let body = chain("v", "x", "y", 28); // cost ~57: in (REPEAT_COST, REPEAT_HINT_LOOP_COST]
+        let src = format!(
+            r#"decl @sink(i64) import nounwind
+func @hint_helper(i64, i64) -> i64 local inlinehint {{
+block0(x: i64, y: i64):
+{body}  return v28
+}}
+func @loop_caller(i64, i64) -> i64 export {{
+block0(x: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  jump block1(x, n)
+block1(acc: i64, i: i64):
+  r0 = call @hint_helper(acc, i)
+  c0 = icmp ne r0, z
+  brif c0, block2(r0), block3(acc)
+block2(a1: i64):
+  call @sink(a1)
+  a1b = iadd a1, one
+  jump block3(a1b)
+block3(a2: i64):
+  r1 = call @hint_helper(a2, i)
+  c1 = icmp ne r1, z
+  brif c1, block4(r1), block5(a2)
+block4(a3: i64):
+  call @sink(a3)
+  a3b = iadd a3, one
+  jump block5(a3b)
+block5(a4: i64):
+  r2 = call @hint_helper(a4, i)
+  c2 = icmp ne r2, z
+  brif c2, block6(r2), block7(a4)
+block6(a5: i64):
+  call @sink(a5)
+  a5b = iadd a5, one
+  jump block7(a5b)
+block7(a6: i64):
+  r3 = call @hint_helper(a6, i)
+  c3 = icmp ne r3, z
+  brif c3, block8(r3), block9(a6)
+block8(a7: i64):
+  call @sink(a7)
+  a7b = iadd a7, one
+  jump block9(a7b)
+block9(a8: i64):
+  r4 = call @hint_helper(a8, i)
+  i2 = isub i, one
+  brif i2, block1(r4, i2), block10(r4)
+block10(out: i64):
+  return out
+}}
+func @nonloop_caller(i64, i64) -> i64 export {{
+block0(x: i64, y: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  r0 = call @hint_helper(x, y)
+  c0 = icmp ne r0, z
+  brif c0, block1(r0), block2(x)
+block1(a1: i64):
+  call @sink(a1)
+  a1b = iadd a1, one
+  jump block2(a1b)
+block2(a2: i64):
+  r1 = call @hint_helper(a2, y)
+  c1 = icmp ne r1, z
+  brif c1, block3(r1), block4(a2)
+block3(a3: i64):
+  call @sink(a3)
+  a3b = iadd a3, one
+  jump block4(a3b)
+block4(a4: i64):
+  r2 = call @hint_helper(a4, y)
+  c2 = icmp ne r2, z
+  brif c2, block5(r2), block6(a4)
+block5(a5: i64):
+  call @sink(a5)
+  a5b = iadd a5, one
+  jump block6(a5b)
+block6(a6: i64):
+  r3 = call @hint_helper(a6, y)
+  call @sink(r3)
+  out = iadd r3, a6
+  return out
+}}
+"#
+        );
+        let orig = parse_module(&src).unwrap();
+        verify_module(&orig).unwrap();
+        let count_calls = |m: &Module, caller: &str, callee: &str| {
+            let f = m.body(m.decls.func_by_name(caller).unwrap()).unwrap();
+            let cid = m.decls.func_by_name(callee).unwrap();
+            f.layout_insts()
+                .filter(|&(_, i)| matches!(*f.inst(i), InstData::Call { callee, .. } if callee == cid))
+                .count()
+        };
+
+        // Native O3: loop caller takes REPEAT_MAX + 2 = 4 of 5 sites (1 left);
+        // non-loop caller stays capped at REPEAT_MAX = 2 of 4 sites (2 left).
+        let mut o3 = orig.clone();
+        optimize_module_with_inlining(&mut o3, OptLevel::O3);
+        verify_module(&o3).unwrap();
+        assert_eq!(
+            count_calls(&o3, "loop_caller", "hint_helper"),
+            5 - (REPEAT_MAX + 2) as usize,
+            "loop caller must take REPEAT_MAX + 2 copies at O3:\n{o3}"
+        );
+        assert_eq!(
+            count_calls(&o3, "nonloop_caller", "hint_helper"),
+            4 - REPEAT_MAX as usize,
+            "non-loop caller must keep REPEAT_MAX at O3:\n{o3}"
+        );
+
+        // Native O2: loop caller stays capped at REPEAT_MAX = 2 of 5 sites (3 left).
+        let mut o2 = orig.clone();
+        optimize_module_with_inlining(&mut o2, OptLevel::O2);
+        verify_module(&o2).unwrap();
+        assert_eq!(
+            count_calls(&o2, "loop_caller", "hint_helper"),
+            5 - REPEAT_MAX as usize,
+            "loop caller must keep REPEAT_MAX at O2:\n{o2}"
+        );
+    }
+
+    /// The O3 hinted loop repeat budget (`REPEAT_MAX + 2`) must not admit
+    /// helpers that exceed `REPEAT_HINT_LOOP_COST`, `REPEAT_HINT_LOOP_MAX_SLOTS`,
+    /// or `REPEAT_HINT_LOOP_MAX_CALLS`.
+    #[test]
+    fn o3_hinted_loop_repeat_budget_respects_cost_slot_and_call_guards() {
+        if crate::options().inline_threshold.is_some() {
+            return;
+        }
+        let big_body = chain("v", "x", "y", 62); // cost ~127 > REPEAT_HINT_LOOP_COST (110)
+        let med_body = chain("v", "x", "y", 28); // cost ~60 <= REPEAT_HINT_LOOP_COST (110)
+        let loop_caller = |name: &str, callee: &str| {
+            format!(
+                r#"func @{name}(i64, i64) -> i64 export {{
+block0(x: i64, n: i64):
+  z = iconst.i64 0
+  one = iconst.i64 1
+  jump block1(x, n)
+block1(acc: i64, i: i64):
+  r0 = call @{callee}(acc, i)
+  c0 = icmp ne r0, z
+  brif c0, block2(r0), block3(acc)
+block2(a1: i64):
+  call @sink(a1)
+  a1b = iadd a1, one
+  jump block3(a1b)
+block3(a2: i64):
+  r1 = call @{callee}(a2, i)
+  c1 = icmp ne r1, z
+  brif c1, block4(r1), block5(a2)
+block4(a3: i64):
+  call @sink(a3)
+  a3b = iadd a3, one
+  jump block5(a3b)
+block5(a4: i64):
+  r2 = call @{callee}(a4, i)
+  c2 = icmp ne r2, z
+  brif c2, block6(r2), block7(a4)
+block6(a5: i64):
+  call @sink(a5)
+  a5b = iadd a5, one
+  jump block7(a5b)
+block7(a6: i64):
+  r3 = call @{callee}(a6, i)
+  i2 = isub i, one
+  brif i2, block1(r3, i2), block8(r3)
+block8(out: i64):
+  return out
+}}
+"#
+            )
+        };
+        let src = format!(
+            r#"decl @sink(i64) import nounwind
+func @big_cost_hint(i64, i64) -> i64 local inlinehint {{
+block0(x: i64, y: i64):
+{big_body}  call @sink(v62)
+  return v62
+}}
+func @big_slot_hint(i64, i64) -> i64 local inlinehint {{
+  ss0 = slot 128 align 8
+block0(x: i64, y: i64):
+  p0 = stack_addr ss0
+  mask = iconst.i64 120
+  off = band x, mask
+  ptr = iadd p0, off
+  store notrap x, ptr
+{med_body}  ld = load.i64 notrap ptr
+  out = iadd v28, ld
+  return out
+}}
+func @multi_call_hint(i64, i64) -> i64 local inlinehint {{
+block0(x: i64, y: i64):
+{med_body}  call @sink(v28)
+  call @sink(x)
+  call @sink(y)
+  return v28
+}}
+{}{}{}"#,
+            loop_caller("caller_big_cost", "big_cost_hint"),
+            loop_caller("caller_big_slot", "big_slot_hint"),
+            loop_caller("caller_multi_call", "multi_call_hint"),
+        );
+        let mut m = parse_module(&src).unwrap();
+        verify_module(&m).unwrap();
+        optimize_module_with_inlining(&mut m, OptLevel::O3);
+        verify_module(&m).unwrap();
+
+        let big_cost_body = m.body(m.decls.func_by_name("big_cost_hint").unwrap()).unwrap();
+        let big_cost = callee_cost(big_cost_body, &m.decls, 0, &[]);
+        assert!(big_cost > REPEAT_HINT_LOOP_COST, "big_cost_hint cost must exceed REPEAT_HINT_LOOP_COST, got {big_cost}");
+
+        let big_slot_body = m.body(m.decls.func_by_name("big_slot_hint").unwrap()).unwrap();
+        let big_slot_cost = callee_cost(big_slot_body, &m.decls, 0, &[]);
+        let big_slot_bytes: u32 = big_slot_body.slots.iter().fold(0u32, |acc, s| acc.saturating_add(s.size));
+        assert!(big_slot_cost > REPEAT_COST && big_slot_cost <= REPEAT_HINT_LOOP_COST, "got {big_slot_cost}");
+        assert!(big_slot_bytes > REPEAT_HINT_LOOP_MAX_SLOTS, "big_slot_hint must keep its 128-byte slot");
+
+        let multi_call_body = m.body(m.decls.func_by_name("multi_call_hint").unwrap()).unwrap();
+        let multi_call_cost = callee_cost(multi_call_body, &m.decls, 0, &[]);
+        assert!(multi_call_cost > REPEAT_COST && multi_call_cost <= REPEAT_HINT_LOOP_COST, "got {multi_call_cost}");
+
+        for (caller, callee) in [
+            ("caller_big_cost", "big_cost_hint"),
+            ("caller_big_slot", "big_slot_hint"),
+            ("caller_multi_call", "multi_call_hint"),
+        ] {
+            let f = m.body(m.decls.func_by_name(caller).unwrap()).unwrap();
+            let cid = m.decls.func_by_name(callee).unwrap();
+            let remaining = f
+                .layout_insts()
+                .filter(|&(_, i)| matches!(*f.inst(i), InstData::Call { callee, .. } if callee == cid))
+                .count();
+            assert_eq!(
+                remaining,
+                4 - REPEAT_MAX as usize,
+                "{caller} must stay capped at REPEAT_MAX for {callee}:\n{m}"
+            );
+        }
+    }
+
+    #[test]
+    fn pgo_cold_untrained_caller_inlines_single_site_local_and_tiny_helpers() {
+        // Build a non-trivial chain that cannot fold away in instcombine.
+        let chain = |n: usize| {
+            let mut body = String::new();
+            let _ = writeln!(body, "  k = iconst.i64 3");
+            let _ = writeln!(body, "  v0 = imul x, k");
+            for i in 1..n {
+                if i % 2 == 1 {
+                    let _ = writeln!(body, "  v{i} = bxor v{}, x", i - 1);
+                } else {
+                    let _ = writeln!(body, "  v{i} = imul v{}, k", i - 1);
+                }
+            }
+            body
+        };
+
+        // `single_local`: ~40 insts (> TINY_MAX=24, <= PGO_COLD_SINGLE_SITE_THRESHOLD=120),
+        // local with 1 call site in untrained `cold_caller`. Must inline and vanish.
+        // `huge_single_local`: ~150 insts (> PGO_COLD_SINGLE_SITE_THRESHOLD=120),
+        // local with 1 call site in untrained `cold_caller`. Must stay out of line.
+        // `tiny_small`: 3 insts, exported (multi-caller). Must inline.
+        // `tiny_wrap`: 7 insts (> TINY_SLACK+2, <= PGO_COLD_FUNC_TINY_SLACK+2),
+        // exported (so `tiny_callees` cannot inline it). Must inline via `should_inline`.
+        // `large_shared`: ~36 insts, exported (multi-site). Must stay out of line.
+        // `never_local`: 3 insts, local single-site, `noinline`. Must stay out of line.
+        let src = format!(
+            r#"func @single_local(i64) -> i64 local {{
+block0(x: i64):
+{}  return v39
+}}
+func @huge_single_local(i64) -> i64 local {{
+block0(x: i64):
+{}  return v149
+}}
+func @tiny_small(i64) -> i64 export {{
+block0(x: i64):
+  k = iconst.i64 7
+  a = imul x, k
+  b = bxor a, x
+  c = iadd b, k
+  return c
+}}
+func @tiny_wrap(i64) -> i64 export {{
+block0(x: i64):
+{}  return v6
+}}
+func @large_shared(i64) -> i64 export {{
+block0(x: i64):
+{}  return v35
+}}
+func @never_local(i64) -> i64 local noinline {{
+block0(x: i64):
+  k = iconst.i64 5
+  a = iadd x, k
+  b = bxor a, x
+  return b
+}}
+func @cold_caller(i64) -> i64 export {{
+block0(x: i64):
+  r1 = call @single_local(x)
+  r2 = call @huge_single_local(r1)
+  r3 = call @tiny_small(r2)
+  r4 = call @tiny_wrap(r3)
+  r5 = call @large_shared(r4)
+  r6 = call @never_local(r5)
+  return r6
+}}
+func @other_cold_caller(i64) -> i64 export {{
+block0(x: i64):
+  r1 = call @large_shared(x)
+  return r1
+}}
+"#,
+            chain(40),
+            chain(150),
+            chain(7),
+            chain(36),
+        );
+
+        let mut m = parse_module(&src).unwrap();
+        verify_module(&m).unwrap();
+        for body in m.bodies.iter_mut().flatten() {
+            body.pgo_entry_count = Some(0);
+            body.pgo_block_counts = vec![0; body.blocks.len()];
+        }
+        let before = m.clone();
+
+        optimize_module_with_inlining(&mut m, OptLevel::O3);
+        verify_module(&m).unwrap();
+
+        let caller_id = m.decls.func_by_name("cold_caller").unwrap();
+        let caller = m.body(caller_id).unwrap();
+        let calls_fn = |name: &str| {
+            let cid = m.decls.func_by_name(name).unwrap();
+            caller
+                .layout_insts()
+                .any(|(_, i)| matches!(*caller.inst(i), InstData::Call { callee, .. } if callee == cid))
+        };
+
+        assert!(!calls_fn("single_local"), "untrained caller must inline single-site local callee:\n{m}");
+        assert!(
+            m.body(m.decls.func_by_name("single_local").unwrap()).is_none(),
+            "inlined single-site local callee must be removed as dead"
+        );
+        assert!(calls_fn("huge_single_local"), "untrained caller must not inline huge single-site callee:\n{m}");
+        assert!(!calls_fn("tiny_small"), "untrained caller must inline 3-inst tiny helper:\n{m}");
+        assert!(!calls_fn("tiny_wrap"), "untrained caller must inline 7-inst tiny helper:\n{m}");
+        assert!(calls_fn("large_shared"), "untrained caller must not inline large multi-site callee:\n{m}");
+        assert!(calls_fn("never_local"), "untrained caller must never inline noinline callee:\n{m}");
+
+        // Check semantic equivalence via interpreter.
+        let mut i1 = forge_interp::Interpreter::new(&before);
+        let mut i2 = forge_interp::Interpreter::new(&m);
+        for x in [0i64, 1, 7, -42, 12345] {
+            let a = i1.call("cold_caller", &[forge_interp::Val::i64(x)]).unwrap();
+            let b = i2.call("cold_caller", &[forge_interp::Val::i64(x)]).unwrap();
+            assert_eq!(a, b, "semantic mismatch for x={x}");
+        }
+    }
+
+    #[test]
+    fn pgo_hot_caller_cold_block_keeps_single_site_handler_out_of_line_but_inlines_tiny() {
+        let mut handler_body = String::new();
+        let _ = writeln!(handler_body, "  k = iconst.i64 3");
+        let _ = writeln!(handler_body, "  v0 = imul x, k");
+        for i in 1..40 {
+            if i % 2 == 1 {
+                let _ = writeln!(handler_body, "  v{i} = bxor v{}, x", i - 1);
+            } else {
+                let _ = writeln!(handler_body, "  v{i} = imul v{}, k", i - 1);
+            }
+        }
+
+        // `hot_caller` has `pgo_entry_count == Some(10_000)`:
+        // - `block1` is hot (10_000).
+        // - `block2` is PGO-cold (`count == 0`, `PgoSite::ColdBlock`, NOT statically `cold`), calling:
+        //   * `single_err_handler`: 40-inst single-site local function (NOT marked `cold`).
+        //     Must NOT inline into hot caller's cold block (preserves hot I-cache density).
+        //   * `tiny_cold_helper`: 2-inst exported helper (`<= call_overhead + PGO_COLD_BLOCK_TINY_SLACK`).
+        //     Must inline (smaller than the call sequence itself).
+        //   * `never_tiny`: 1-inst `noinline` helper. Must NOT inline.
+        // - `block3` is PGO-cold (`count == 0`) calling `single_cold_handler` (explicitly `cold`).
+        //   Must NOT inline.
+        let src = format!(
+            r#"func @single_err_handler(i64) -> i64 local {{
+block0(x: i64):
+{handler_body}  return v39
+}}
+func @single_cold_handler(i64) -> i64 local cold {{
+block0(x: i64):
+{handler_body}  return v39
+}}
+func @tiny_cold_helper(i64) -> i64 export {{
+block0(x: i64):
+  k = iconst.i64 11
+  a = iadd x, k
+  b = bxor a, x
+  return b
+}}
+func @never_tiny(i64) -> i64 local noinline {{
+block0(x: i64):
+  k = iconst.i64 1
+  a = iadd x, k
+  return a
+}}
+func @hot_caller(i64, i8) -> i64 export {{
+block0(x: i64, mode: i8):
+  switch mode, block1 [1: block2, 2: block3]
+block1:
+  k = iconst.i64 2
+  r = imul x, k
+  return r
+block2:
+  e1 = call @single_err_handler(x)
+  e2 = call @tiny_cold_helper(e1)
+  e3 = call @never_tiny(e2)
+  return e3
+block3:
+  c1 = call @single_cold_handler(x)
+  return c1
+}}
+"#
+        );
+
+        let mut m = parse_module(&src).unwrap();
+        verify_module(&m).unwrap();
+        for name in ["single_err_handler", "single_cold_handler", "tiny_cold_helper", "never_tiny"] {
+            let id = m.decls.func_by_name(name).unwrap();
+            let f = m.bodies[id.index()].as_mut().unwrap();
+            f.pgo_entry_count = Some(0);
+            f.pgo_block_counts = vec![0; f.blocks.len()];
+        }
+        let caller_id = m.decls.func_by_name("hot_caller").unwrap();
+        {
+            let c = m.bodies[caller_id.index()].as_mut().unwrap();
+            c.pgo_entry_count = Some(10_000);
+            c.pgo_block_counts = vec![10_000, 10_000, 0, 0];
+        }
+        let before = m.clone();
+
+        optimize_module_with_inlining(&mut m, OptLevel::O3);
+        verify_module(&m).unwrap();
+
+        let caller = m.body(caller_id).unwrap();
+        let calls_fn = |name: &str| {
+            let cid = m.decls.func_by_name(name).unwrap();
+            caller
+                .layout_insts()
+                .any(|(_, i)| matches!(*caller.inst(i), InstData::Call { callee, .. } if callee == cid))
+        };
+
+        assert!(
+            calls_fn("single_err_handler"),
+            "hot caller's cold block must NOT inline medium/large single-site error handler:\n{m}"
+        );
+        assert!(
+            calls_fn("single_cold_handler"),
+            "hot caller's cold block must NOT inline explicitly cold single-site handler:\n{m}"
+        );
+        assert!(
+            !calls_fn("tiny_cold_helper"),
+            "hot caller's cold block should inline tiny size-reducing helper:\n{m}"
+        );
+        assert!(
+            calls_fn("never_tiny"),
+            "hot caller's cold block must never inline noinline helper:\n{m}"
+        );
+
+        let mut i1 = forge_interp::Interpreter::new(&before);
+        let mut i2 = forge_interp::Interpreter::new(&m);
+        for (x, mode) in [(7, 0), (7, 1), (7, 2), (0, 1), (-5, 2), (99, 0)] {
+            let a = i1.call("hot_caller", &[forge_interp::Val::i64(x), forge_interp::Val::i8(mode)]).unwrap();
+            let b = i2.call("hot_caller", &[forge_interp::Val::i64(x), forge_interp::Val::i8(mode)]).unwrap();
+            assert_eq!(a, b, "semantic mismatch for x={x}, mode={mode}");
+        }
+    }
+
+    #[test]
+    fn pgo_cold_respects_o0_and_stack_slot_cap() {
+        let mut work = String::new();
+        let _ = writeln!(work, "  k = iconst.i64 3");
+        let _ = writeln!(work, "  v0 = imul v, k");
+        for i in 1..30 {
+            if i % 2 == 1 {
+                let _ = writeln!(work, "  v{i} = bxor v{}, x", i - 1);
+            } else {
+                let _ = writeln!(work, "  v{i} = imul v{}, k", i - 1);
+            }
+        }
+        let src = format!(
+            r#"decl @sink_ptr(i64) import nounwind
+func @big_frame_single(i64) -> i64 local {{
+  ss0 = slot 512 align 8
+block0(x: i64):
+  p0 = stack_addr ss0
+  store notrap x, p0
+  call @sink_ptr(p0)
+  v = load.i64 notrap p0
+{work}  return v29
+}}
+func @tiny_helper(i64) -> i64 local {{
+block0(x: i64):
+  k = iconst.i64 9
+  r = iadd x, k
+  return r
+}}
+func @cold_caller(i64) -> i64 export {{
+block0(x: i64):
+  a = call @big_frame_single(x)
+  b = call @tiny_helper(a)
+  return b
+}}
+"#
+        );
+        let run = |level: OptLevel| {
+            let mut m = parse_module(&src).unwrap();
+            verify_module(&m).unwrap();
+            for body in m.bodies.iter_mut().flatten() {
+                body.pgo_entry_count = Some(0);
+                body.pgo_block_counts = vec![0; body.blocks.len()];
+            }
+            optimize_module_with_inlining(&mut m, level);
+            verify_module(&m).unwrap();
+            let caller = m.body(m.decls.func_by_name("cold_caller").unwrap()).unwrap();
+            let calls_fn = |name: &str| {
+                let cid = m.decls.func_by_name(name).unwrap();
+                caller
+                    .layout_insts()
+                    .any(|(_, i)| matches!(*caller.inst(i), InstData::Call { callee, .. } if callee == cid))
+            };
+            (calls_fn("big_frame_single"), calls_fn("tiny_helper"))
+        };
+
+        assert_eq!(run(OptLevel::O0), (true, true), "O0 must not inline at PGO-cold sites");
+        assert_eq!(
+            run(OptLevel::O3),
+            (true, false),
+            "O3 must keep large-frame single-site callee out of line while inlining tiny helper"
+        );
+    }
+
+    fn profile(m: &mut Module, name: &str, count: u64) {
+        let f = m.bodies[m.decls.func_by_name(name).unwrap().index()].as_mut().unwrap();
+        f.pgo_entry_count = Some(count);
+        f.pgo_block_counts = vec![count; f.blocks.len()];
+    }
+
+    #[test]
+    fn automatic_hot_snapshot_requires_one_repeated_known_local_site() {
+        let src = r#"
+func @repeat(i64) -> i64 local {
+block0(x: i64):
+  return x
+}
+func @once(i64) -> i64 local {
+block0(x: i64):
+  return x
+}
+func @shared(i64) -> i64 local {
+block0(x: i64):
+  return x
+}
+func @taken(i64) -> i64 local {
+block0(x: i64):
+  return x
+}
+func @never(i64) -> i64 local noinline {
+block0(x: i64):
+  return x
+}
+func @caller(i64) -> i64 export {
+block0(x: i64):
+  a = call @once(x)
+  fp = symbol_addr @taken
+  jump block1(a)
+block1(v: i64):
+  b = call @repeat(v)
+  c = call @shared(b)
+  d = call @taken(c)
+  e = call @never(d)
+  jump block2(e)
+block2(v2: i64):
+  f = call @shared(v2)
+  return f
+}
+"#;
+        let mut m = parse_module(src).unwrap();
+        for name in ["repeat", "once", "shared", "taken", "never", "caller"] {
+            profile(&mut m, name, 100);
+        }
+        let caller = m.decls.func_by_name("caller").unwrap();
+        let f = m.bodies[caller.index()].as_mut().unwrap();
+        f.pgo_block_counts[1] = 1000;
+        let (snap, owners) = single_hot_snapshot(&m, 2000, 100);
+        assert_eq!(owners[m.decls.func_by_name("repeat").unwrap().index()], Some(caller));
+        let selected = |name| snap[m.decls.func_by_name(name).unwrap().index()].is_some();
+        assert!(selected("repeat"));
+        for n in ["once", "shared", "taken", "never"] {
+            assert!(!selected(n), "{n}");
+        }
+    }
+
+    /// The snapshot is taken before tiny inlining. A forwarded call can
+    /// therefore become visible in dozens of hot callers without any of
+    /// them owning the original single site.
+    #[test]
+    fn automatic_hot_snapshot_does_not_duplicate_through_tiny_wrappers() {
+        let mut src = format!(
+            "func @helper(i64, i64) -> i64 local {{\nblock0(x: i64, y: i64):\n{}  return v800\n}}\n",
+            chain("v", "x", "y", 800),
+        );
+        src.push_str("func @wrapper(i64, i64) -> i64 local {\nblock0(x: i64, y: i64):\n  r = call @helper(x, y)\n  return r\n}\n");
+        for k in 0..32 {
+            writeln!(src, "func @caller{k}(i64, i64) -> i64 export {{\nblock0(x: i64, y: i64):\n  r = call @wrapper(x, y)\n  return r\n}}").unwrap();
+        }
+        let mut m = parse_module(&src).unwrap();
+        let helper = m.decls.func_by_name("helper").unwrap();
+        let wrapper = m.decls.func_by_name("wrapper").unwrap();
+        profile(&mut m, "helper", 1000);
+        profile(&mut m, "wrapper", 100);
+        m.bodies[wrapper.index()].as_mut().unwrap().pgo_block_counts[0] = 1000;
+        for k in 0..32 {
+            profile(&mut m, &format!("caller{k}"), 1000);
+        }
+        let orig = m.clone();
+        let tiny = tiny_callees(&m);
+        assert!(tiny[wrapper.index()].is_some());
+        let (snapshot, owners) = single_hot_snapshot(&m, 2000, 100);
+        assert!(snapshot[helper.index()].is_some());
+        assert_eq!(owners[helper.index()], Some(wrapper));
+        let round = HotRound { limit: 2000, depth: 0, caller_max: MAX_CALLER_SIZE };
+        for k in 0..32 {
+            let fid = m.decls.func_by_name(&format!("caller{k}")).unwrap();
+            let f = m.bodies[fid.index()].as_mut().unwrap();
+            assert!(inline_tiny(f, fid, &m.decls, &tiny).0);
+            assert!(direct_callees(f).any(|g| g == helper));
+            assert!(!inline_hot_snapshot(f, fid, &m.decls, round, 100, &snapshot, &owners));
+            assert!(direct_callees(f).any(|g| g == helper));
+        }
+        verify_module(&m).unwrap();
+        check_run(&orig, &m, "caller0", &[3, 5]);
+        check_run(&orig, &m, "caller31", &[7, 11]);
+        // The original owner remains eligible; non-owners do not grow.
+        let f = m.bodies[wrapper.index()].as_mut().unwrap();
+        assert!(inline_hot_snapshot(f, wrapper, &m.decls, round, 100, &snapshot, &owners));
+        assert!(!direct_callees(f).any(|g| g == helper));
+        verify_module(&m).unwrap();
+    }
+
+    #[test]
+    fn automatic_hot_round_removes_dead_helper_without_tiny_callees() {
+        // A recursive call family keeps the first round from copying this
+        // large helper. The later round can move it into its hot owner.
+        let src = format!(r#"
+func @helper(i64, i64) -> i64 local {{
+block0(x: i64, y: i64):
+  zero = iconst.i64 0
+  cc = icmp eq x, zero
+  brif cc, block1, block2
+block1:
+  r = call @owner(y, x)
+  return r
+block2:
+{}  return v800
+}}
+func @owner(i64, i64) -> i64 export {{
+block0(x: i64, y: i64):
+  jump block1(x, y)
+block1(v: i64, z: i64):
+  r = call @helper(v, z)
+{}  zero = iconst.i64 0
+  c = icmp eq z, zero
+  brif c, block2, block1(w40, zero)
+block2:
+  return w40
+}}
+"#, chain("v", "x", "y", 800), chain("w", "r", "z", 40));
+        let mut m = parse_module(&src).unwrap();
+        m.decls.whole_program = true;
+        m.decls.x86_64 = true;
+        profile(&mut m, "helper", 1000);
+        profile(&mut m, "owner", 100);
+        let owner = m.decls.func_by_name("owner").unwrap();
+        let helper = m.decls.func_by_name("helper").unwrap();
+        m.bodies[owner.index()].as_mut().unwrap().pgo_block_counts[1] = 1000;
+        assert!(tiny_callees(&m).iter().all(Option::is_none));
+        let orig = m.clone();
+        optimize_module_hooked(&mut m, OptLevel::O3, Some(&mut |early| {
+            assert!(calls(early, "owner", "helper"), "helper must survive the first round");
+            assert!(tiny_callees(early).iter().all(Option::is_none));
+        }));
+        verify_module(&m).unwrap();
+        assert!(m.bodies[helper.index()].is_none(), "late-inlined dead helper survived");
+        check_run(&orig, &m, "owner", &[3, 5]);
+    }
+
+    const HOT_ROUNDS: [(&str, &str); 4] = [
+        ("FORGE_PGO_EARLY_HOT", "1500"),
+        ("FORGE_PGO_EARLY_DEPTH", "1"),
+        ("FORGE_PGO_LATE_HOT", "1500"),
+        ("FORGE_PGO_LATE_DEPTH", "1"),
+    ];
+
+    /// The hot rounds take a large body at a hot site, and refuse what the
+    /// first round refuses: `noinline` and weak bodies.
+    #[test]
+    fn hot_rounds_skip_noinline_and_weak_callees() {
+        const CHILD: &str = "FORGE_TEST_HOT_ROUNDS_CHILD";
+        let Ok(mode) = std::env::var(CHILD) else {
+            for mode in ["off", "early", "late"] {
+                let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                cmd.args(["--exact", "inline::tests::hot_rounds_skip_noinline_and_weak_callees"]).env(CHILD, mode);
+                for (k, _) in HOT_ROUNDS {
+                    cmd.env_remove(k);
+                }
+                match mode {
+                    "early" => cmd.env("FORGE_PGO_EARLY_HOT", "1500").env("FORGE_PGO_EARLY_DEPTH", "1"),
+                    "late" => cmd.env("FORGE_PGO_LATE_HOT", "1500").env("FORGE_PGO_LATE_DEPTH", "1"),
+                    _ => &mut cmd,
+                };
+                let out = cmd.output().unwrap();
+                assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{mode}: {out:?}");
+            }
+            return;
+        };
+        let mut src = String::new();
+        for name in ["big", "never_big", "weak_big"] {
+            let attr = if name == "never_big" { " noinline" } else { "" };
+            let linkage = if name == "big" { "local" } else { "export" };
+            writeln!(src, "func @{name}(i64, i64) -> i64 {linkage}{attr} {{\nblock0(x: i64, y: i64):\n{}  return v200\n}}", chain("v", "x", "y", 200)).unwrap();
+        }
+        src.push_str(
+            "func @hot(i64, i64) -> i64 export {\nblock0(x: i64, y: i64):\n  a = call @big(x, y)\n  b = call @never_big(a, y)\n  c = call @weak_big(b, y)\n  return c\n}\n",
+        );
+        for k in 0..3 {
+            writeln!(src, "func @lukewarm{k}(i64, i64) -> i64 export {{\nblock0(x: i64, y: i64):\n  a = call @big(x, y)\n  b = call @never_big(a, y)\n  c = call @weak_big(b, y)\n  return c\n}}").unwrap();
+        }
+        let mut orig = parse_module(&src).unwrap();
+        let weak = orig.decls.func_by_name("weak_big").unwrap();
+        orig.decls.funcs[weak.index()].linkage = Linkage::Weak;
+        for name in ["big", "never_big", "weak_big", "hot"] {
+            profile(&mut orig, name, 100_000);
+        }
+        for k in 0..3 {
+            profile(&mut orig, &format!("lukewarm{k}"), 1);
+        }
+        verify_module(&orig).unwrap();
+        let mut m = orig.clone();
+        optimize_module_with_inlining(&mut m, OptLevel::O3);
+        verify_module(&m).unwrap();
+        assert_eq!(calls(&m, "hot", "big"), mode == "off", "{mode}: {m}");
+        assert!(calls(&m, "hot", "never_big"), "{mode}: {m}");
+        assert!(calls(&m, "hot", "weak_big"), "{mode}: {m}");
+        assert!(calls(&m, "lukewarm0", "big"), "{mode}: {m}");
+        check_run(&orig, &m, "hot", &[3, 5]);
+    }
+
+    /// With the hot rounds on, the threads' timing changes nothing. Each
+    /// `hot{k}` takes `driver{k}`, whose own early pipeline turned the
+    /// call through `apply{k}` into a call of `cb{k}`: not a dependency of
+    /// `hot{k}`, so its body may or may not be done when `hot{k}` starts.
+    #[test]
+    fn hot_rounds_match_serial_pipeline() {
+        if pipeline_budget_with("hot_rounds_match_serial_pipeline", &[2, 4, 8], &HOT_ROUNDS).is_none() {
+            return;
+        }
+        let mut src = String::new();
+        for k in 0..32 {
+            writeln!(src, "func @cb{k}(i64, i64) -> i64 export {{\nblock0(x: i64, y: i64):\n{}  return v300\n}}", chain("v", "x", "y", 300)).unwrap();
+            writeln!(src, "func @apply{k}(ptr, i64, i64) -> i64 local alwaysinline {{\n  sig0 = (i64, i64) -> i64\nblock0(fp: ptr, x: i64, y: i64):\n  r = call_indirect sig0, fp(x, y)\n  return r\n}}").unwrap();
+            writeln!(src, "func @driver{k}(i64, i64) -> i64 export {{\nblock0(x: i64, y: i64):\n  fp = symbol_addr @cb{k}\n  r = call @apply{k}(fp, x, y)\n  return r\n}}").unwrap();
+            writeln!(src, "func @hot{k}(i64, i64) -> i64 export {{\nblock0(x: i64, y: i64):\n  r = call @driver{k}(x, y)\n{}  return w600\n}}", chain("w", "r", "y", 600)).unwrap();
+        }
+        let mut input = parse_module(&src).unwrap();
+        for k in 0..32 {
+            for name in ["cb", "apply", "driver", "hot"] {
+                profile(&mut input, &format!("{name}{k}"), 100_000);
+            }
+        }
+        verify_module(&input).unwrap();
+        let mut first = None;
+        for _ in 0..8 {
+            let mut m = input.clone();
+            optimize_module_with_inlining(&mut m, OptLevel::O3);
+            verify_module(&m).unwrap();
+            for k in 0..32 {
+                assert!(!calls(&m, &format!("hot{k}"), &format!("cb{k}")), "{m}");
+            }
+            let digest = forge_ir::body_cache::module_digest(&m, ()).unwrap();
+            assert_eq!(*first.get_or_insert(digest), digest);
+        }
+        println!("digest {:?}", first.unwrap());
     }
 }

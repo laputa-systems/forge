@@ -1951,7 +1951,6 @@ mod tests {
     /// rather than `kill -0 $pid && ! grep ... /proc/$pid/stat`: if init reaps
     /// a zombie between `kill -0` and `grep`, `grep` fails with ENOENT and
     /// `! grep` wrongly reports `running`.
-    #[cfg(unix)]
     fn check_running_step(pid_file: &Path, seen: &Path) -> Step {
         #[cfg(target_os = "linux")]
         let script = format!(

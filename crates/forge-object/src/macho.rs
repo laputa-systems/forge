@@ -2,7 +2,7 @@
 
 use forge_codegen::{Arch, CompiledFunction, RelocKind, RelocTarget, Triple, UnwindInfo};
 use forge_ir::{DataKind, FuncId, Linkage, ModuleDecls, Symbol as IrSymbol};
-use object::write::{MachOBuildVersion, Object, Relocation, SectionId, StandardSection, Symbol, SymbolId, SymbolSection};
+use object::write::{MachOBuildVersion, Object, Relocation, SectionId, StandardSection, StreamingBuffer, Symbol, SymbolId, SymbolSection};
 use object::{
     Architecture, BinaryFormat, Endianness, RelocationEncoding, RelocationFlags, RelocationKind, SectionKind, SymbolFlags,
     SymbolKind, SymbolScope, macho,
@@ -94,16 +94,28 @@ fn parse_section(spec: &str, data: &str) -> Result<SectionSpec, ObjectError> {
     })
 }
 
-pub(crate) fn write(
+/// The `__TEXT,__const` section for constants of alignment `align`.
+fn const_section(obj: &mut Object<'_>, secs: &mut Vec<(u64, SectionId)>, align: u64) -> SectionId {
+    if let Some(s) = secs.iter().find(|s| s.0 == align) {
+        return s.1;
+    }
+    let id = obj.add_section(b"__TEXT".to_vec(), b"__const".to_vec(), SectionKind::ReadOnlyData);
+    secs.push((align, id));
+    id
+}
+
+fn build<'a>(
     triple: &Triple,
-    decls: &ModuleDecls,
-    funcs: &[(FuncId, CompiledFunction)],
+    decls: &'a ModuleDecls,
+    funcs: &'a [(FuncId, CompiledFunction)],
     opts: &ObjectOptions,
-) -> Result<Vec<u8>, ObjectError> {
+) -> Result<Object<'a>, ObjectError> {
     if triple.arch != Arch::Aarch64 {
         return Err(ObjectError(format!("unsupported Mach-O target {triple}")));
     }
-    let mut obj = Object::new(BinaryFormat::MachO, Architecture::Aarch64, Endianness::Little);
+    let arch = Architecture::Aarch64;
+    let min_func_align = crate::min_func_align(arch);
+    let mut obj = Object::new(BinaryFormat::MachO, arch, Endianness::Little);
     obj.set_subsections_via_symbols();
     let mut bv = MachOBuildVersion::default();
     bv.platform = macho::PLATFORM_MACOS;
@@ -124,7 +136,7 @@ pub(crate) fn write(
         defined[id.index()] = true;
     }
     let fold_tags: Vec<u32> = funcs.iter().map(|(_, cf)| u32::from(cf.cold)).collect();
-    let (fcanon, dcanon) = fold_identical_tagged(decls, funcs, opts.fold_identical, &fold_tags);
+    let (fcanon, dcanon) = fold_identical_tagged(decls, funcs, opts.fold_identical, opts.keep_functions, &fold_tags);
     let local_names = crate::local_names::local_names(decls, funcs, &fcanon);
     // A folded local function has no symbol of its own: references go to
     // its representative. Other folded functions are aliases of it.
@@ -191,22 +203,22 @@ pub(crate) fn write(
                 && decls.debug.is_none()
                 && d.linkage == Linkage::Local
                 && d.inline == forge_ir::InlineHint::Never
+                // `<name>.cold.<N>` refers to the name as it is.
+                && !local_names.is_split(FuncId::new(i))
             {
                 decls.func_by_name(p).filter(|id| defined[id.index()]).map(|id| (p, id))
             } else {
                 None
             }
         });
-        let symbol_name = local_names.get(&FuncId::new(i)).copied().unwrap_or(&d.name);
+        let symbol_name = local_names.name(FuncId::new(i), d);
         let (raw_symbol_name, verbatim) = crate::parse_symbol_name(symbol_name);
-        let linker_private = d.linkage == Linkage::Local
-            && decls.debug.is_none()
-            && (d.name.starts_with("forge.cold.args.") || d.name.starts_with("forge.shared."));
+        let linker_private = decls.debug.is_none() && crate::local_names::is_forwarder(d);
         let name = if linker_private || (verbatim && parent.is_none()) {
             Vec::new()
         } else {
             parent.map_or_else(|| raw_symbol_name.as_bytes().to_vec(), |(parent, parent_id)| {
-                let parent = local_names.get(&parent_id).copied().unwrap_or(parent);
+                let parent = local_names.renamed(parent_id).unwrap_or(parent);
                 let (parent_raw, parent_verbatim) = crate::parse_symbol_name(parent);
                 if parent_verbatim {
                     format!("slow.{parent_raw}").into_bytes()
@@ -352,13 +364,13 @@ pub(crate) fn write(
     // Code. Build the `__text` (and optional `__text_cold`) buffers once with
     // exact pre-sized capacities instead of growing `object`'s internal buffers.
     let mut text_cap = 0usize;
-    let mut text_align = 4u64;
+    let mut text_align = u64::from(min_func_align);
     let mut cold_cap = 0usize;
-    let mut cold_align = 4u64;
+    let mut cold_align = u64::from(min_func_align);
     let mut has_cold = false;
     for (k, (_, cf)) in funcs.iter().enumerate() {
         if fcanon[k] == k as u32 {
-            let align = cf.align.max(4) as usize;
+            let align = cf.align.max(min_func_align) as usize;
             let (cap, max_align) = if cf.cold {
                 has_cold = true;
                 (&mut cold_cap, &mut cold_align)
@@ -398,7 +410,7 @@ pub(crate) fn write(
         } else {
             (text, &mut text_data)
         };
-        let align = cf.align.max(4) as usize;
+        let align = cf.align.max(min_func_align) as usize;
         let rem = buf.len() % align;
         if rem != 0 {
             buf.resize(buf.len() + (align - rem), 0);
@@ -533,14 +545,7 @@ pub(crate) fn write(
             DataKind::ThreadLocal => StandardSection::Tls,
         };
         let sec_id = if sec == StandardSection::ReadOnlyData {
-            match const_secs.iter().find(|s| s.0 == align) {
-                Some(s) => s.1,
-                None => {
-                    let id = obj.add_section(b"__TEXT".to_vec(), b"__const".to_vec(), SectionKind::ReadOnlyData);
-                    const_secs.push((align, id));
-                    id
-                }
-            }
+            const_section(&mut obj, &mut const_secs, align)
         } else {
             obj.section_id(sec)
         };
@@ -840,7 +845,16 @@ pub(crate) fn write(
                     });
                     (dbg_text, lo)
                 };
-                Some(crate::dwarf::DebugRange { sym, addend, size, func: f, rows: &funcs[k].1.lines })
+                Some(crate::dwarf::DebugRange {
+                    sym,
+                    addend,
+                    size,
+                    func: f,
+                    linkage_name: local_names.renamed(f.func).unwrap_or(&f.linkage_name),
+                    rows: &funcs[k].1.lines,
+                    frame_base: funcs[k].1.debug_frame_base,
+                    slots: &funcs[k].1.debug_slots,
+                })
             })
             .collect();
         let mut cu_ranges: Vec<(SymbolId, i64, u64)> = Vec::new();
@@ -850,10 +864,32 @@ pub(crate) fn write(
         if let (Some(cold_sym), Some((lo, hi))) = (dbg_cold, cold_bounds) {
             cu_ranges.push((cold_sym, lo, (hi - lo) as u64));
         }
-        crate::dwarf::emit(&mut obj, dbg, &ranges, &cu_ranges)?;
+        let _ = crate::dwarf::emit(&mut obj, dbg, &ranges, &cu_ranges)?;
     }
 
-    obj.write().map_err(|e| ObjectError(e.to_string()))
+    Ok(obj)
+}
+
+pub(crate) fn write(
+    triple: &Triple,
+    decls: &ModuleDecls,
+    funcs: &[(FuncId, CompiledFunction)],
+    opts: &ObjectOptions,
+) -> Result<Vec<u8>, ObjectError> {
+    build(triple, decls, funcs, opts)?.write().map_err(|e| ObjectError(e.to_string()))
+}
+
+pub(crate) fn write_to<W: std::io::Write>(
+    triple: &Triple,
+    decls: &ModuleDecls,
+    funcs: &[(FuncId, CompiledFunction)],
+    opts: &ObjectOptions,
+    writer: &mut W,
+) -> Result<(), ObjectError> {
+    let obj = build(triple, decls, funcs, opts)?;
+    let mut stream = StreamingBuffer::new(writer);
+    obj.emit(&mut stream).map_err(|e| ObjectError(e.to_string()))?;
+    stream.result().map_err(|e| ObjectError(e.to_string()))
 }
 
 #[cfg(test)]
@@ -911,6 +947,7 @@ block0(v0: i64):
             num_insts: words.len() as u32,
             lsda: Vec::new(),
             cold: false,
+            ..Default::default()
         };
         let load = |alloc: &str| {
             vec![
@@ -1185,14 +1222,14 @@ block0(v0: i64):
     #[test]
     fn only_local_forwarders_get_linker_private_names() {
         let mut m = forge_ir::Module::default();
-        let local = m.declare_func("forge.cold.args.1", Default::default(), Linkage::Local);
+        let local = m.declare_func("forge_cold_args_1", Default::default(), Linkage::Local);
         let export = m.declare_func("forge.shared.2", Default::default(), Linkage::Export);
         let code = CompiledFunction { code: 0xD65F_03C0u32.to_le_bytes().to_vec(), align: 4, ..Default::default() };
         let funcs = [(local, code.clone()), (export, code)];
         let t = Triple::parse("aarch64-apple-darwin").unwrap();
         let file = write(&t, &m.decls, &funcs, &ObjectOptions { fold_identical: false, ..Default::default() }).unwrap();
         let obj = object::File::parse(&*file).unwrap();
-        assert!(obj.symbols().any(|s| s.name() == Ok("l_forge.cold.args.1")));
+        assert!(obj.symbols().any(|s| s.name() == Ok("l_forge_cold_args_1")));
         assert!(obj.symbols().any(|s| s.name() == Ok("_forge.shared.2")));
     }
 
@@ -1286,6 +1323,7 @@ block0(v0: i64):
                 num_insts: nops as u32 + 1,
                 lsda: Vec::new(),
                 cold: false,
+                ..Default::default()
             };
             (d.func_by_name(n).unwrap(), cf)
         };
@@ -1501,6 +1539,8 @@ data @u local rodata align 1 = "de"
                 forge_ir::DebugFunc { func: hot, name: "hot_fn".into(), linkage_name: "hot_fn".into(), file: 0, line: 10 },
                 forge_ir::DebugFunc { func: cold, name: "cold_fn".into(), linkage_name: "cold_fn".into(), file: 0, line: 20 },
             ],
+            vars: Vec::new(),
+            ..Default::default()
         }));
         let hot_cf = CompiledFunction {
             code: [0xD503_201Fu32, 0xD65F_03C0].into_iter().flat_map(u32::to_le_bytes).collect(),
@@ -1575,5 +1615,25 @@ data @u local rodata align 1 = "de"
         assert!(eii_syms[0].is_definition());
         assert_eq!(eii_syms[0].section_index(), impl_sym.section_index());
         assert_eq!(eii_syms[0].address(), impl_sym.address());
+    }
+
+    #[test]
+    fn macho_align1_stays_4() {
+        use object::{Object as _, ObjectSection as _};
+
+        // Align 1 and 0 still clamp to 4 bytes on both __text and __text_cold.
+        let mut marm = forge_ir::Module::default();
+        let ah = marm.declare_func("arm_hot", Default::default(), Linkage::Export);
+        let ac = marm.declare_func("arm_cold", Default::default(), Linkage::Export);
+        let ret_arm = 0xD65F_03C0u32.to_le_bytes().to_vec();
+        let arm_funcs = vec![
+            (ah, CompiledFunction { code: ret_arm.clone(), align: 1, ..Default::default() }),
+            (ac, CompiledFunction { code: ret_arm, align: 0, cold: true, ..Default::default() }),
+        ];
+        let arm_triple = Triple::parse("aarch64-apple-darwin").unwrap();
+        let arm_bytes = write(&arm_triple, &marm.decls, &arm_funcs, &ObjectOptions::default()).unwrap();
+        let arm_obj = object::File::parse(&*arm_bytes).unwrap();
+        assert_eq!(arm_obj.section_by_name("__text").unwrap().align(), 4);
+        assert_eq!(arm_obj.section_by_name("__text_cold").unwrap().align(), 4);
     }
 }

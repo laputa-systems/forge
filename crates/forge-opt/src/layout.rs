@@ -16,7 +16,10 @@ use smallvec::SmallVec;
 use crate::PassCtx;
 
 pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
-    layout(f, Some(cx.decls))
+    let sunk = crate::sink::sink_probe_bounds(f, cx);
+    let placed = layout(f, Some(cx.decls));
+    let cloned = crate::sink::clone_cold_cmp_constants(f, cx);
+    sunk || placed || cloned
 }
 
 pub fn layout(f: &mut Function, decls: Option<&ModuleDecls>) -> bool {
@@ -61,7 +64,9 @@ fn place_blocks(f: &mut Function, decls: Option<&ModuleDecls>, place_for_emissio
         } else if has_pgo {
             ext_tsp_emission_order(f, &order, cfg, dt, li, &cold, latch_weight)
         } else {
-            emission_order(f, &order, cfg, dt, li, &cold, &stays, latch_weight)
+            let mut emit = emission_order(f, &order, cfg, dt, li, &cold, &stays, latch_weight);
+            move_aside(f, cfg, &cold, &mut emit);
+            emit
         };
         changed |= emit != f.emit_order;
         f.emit_order = emit;
@@ -72,6 +77,21 @@ fn place_blocks(f: &mut Function, decls: Option<&ModuleDecls>, place_for_emissio
     }
     f.layout = order;
     changed
+}
+
+/// Moves the [`BlockData::aside`] blocks after the other warm ones, which then
+/// fall through as if the extra loop were not there. Not when all paths go
+/// through them (the test that chose between the versions was folded).
+fn move_aside(f: &Function, cfg: &Cfg, cold: &BitSet, order: &mut [Block]) {
+    let entry = order[0];
+    let aside = |b: Block| f.blocks[b.index()].aside && b != entry && !cold.contains(b.index());
+    if !order.iter().any(|&b| aside(b)) {
+        return;
+    }
+    let chosen = |b: Block| cfg.preds(b).iter().all(|&p| aside(p) || cfg.succs(p).iter().any(|&s| !aside(s)));
+    if order.iter().all(|&b| !aside(b) || chosen(b)) {
+        order.sort_by_key(|&b| (b != entry && cold.contains(b.index()), aside(b)));
+    }
 }
 
 pub fn compute_cold(f: &Function, decls: Option<&ModuleDecls>, post: &[Block]) -> BitSet {
@@ -239,6 +259,33 @@ fn emission_order(
     for lp in &li.loops {
         headers.insert(lp.header.index());
     }
+    // Call-free direct latches of a natural loop: when a loop block splits
+    // between a call-free latch back to its header and a side branch that
+    // dominates a call (e.g. a rare match/escape handler that calls out), keep
+    // the fast latch as the fallthrough so the hot scan pays one taken branch
+    // per iteration, not two.
+    let mut fast_latch = BitSet::new(n);
+    let mut has_call_blk = BitSet::new(n);
+    for (li_idx, lp) in li.loops.iter().enumerate() {
+        let h = lp.header;
+        for &b in &lp.blocks {
+            if !cold.contains(b.index())
+                && f.block_insts(b).iter().any(|&i| {
+                    matches!(*f.inst(i), InstData::Call { .. } | InstData::CallIndirect { .. } | InstData::Invoke { .. })
+                })
+            {
+                has_call_blk.insert(b.index());
+            }
+        }
+        for &p in cfg.preds(h) {
+            if li.block_loop[p.index()] == Some(li_idx as u32)
+                && !cold.contains(p.index())
+                && !has_call_blk.contains(p.index())
+            {
+                fast_latch.insert(p.index());
+            }
+        }
+    }
     let mut freq = vec![0.0f64; n];
     freq[entry.index()] = 1.0;
     let mut fallthroughs = vec![[(Block::INVALID, 0.0); 2]; n];
@@ -250,6 +297,27 @@ fn emission_order(
         let succs = cfg.succs(b);
         let inside = succs.iter().any(|&s| stays(b, s));
         let is_cold = cold.contains(b.index());
+        let b_loop = li.block_loop[b.index()];
+        let prefer_fast_latch = if let Some(bl) = b_loop
+            && !has_call_blk.is_empty()
+            && !has_call_blk.contains(b.index())
+            && succs.len() == 2
+            && succs.iter().all(|&s| li.block_loop[s.index()] == b_loop && !cold.contains(s.index()))
+            && (fast_latch.contains(succs[0].index()) ^ fast_latch.contains(succs[1].index()))
+        {
+            let (fast, side) = if fast_latch.contains(succs[0].index()) {
+                (succs[0], succs[1])
+            } else {
+                (succs[1], succs[0])
+            };
+            // `side` must be a forward side arm, not a back-edge to the loop
+            // header (which trivially dominates every call in the loop).
+            side != li.loops[bl as usize].header
+                && cfg.preds(fast).len() == 1
+                && li.loops[bl as usize].blocks.iter().any(|&x| has_call_blk.contains(x.index()) && dt.dominates(side, x))
+        } else {
+            false
+        };
         let term = f.terminator(b).map(|t| *f.inst(t));
         let probability = |s: Block| {
             if (!is_cold && cold.contains(s.index()))
@@ -258,6 +326,8 @@ fn emission_order(
                 1e-4
             } else if inside && !stays(b, s) {
                 1.0 / 15.0
+            } else if prefer_fast_latch && !fast_latch.contains(s.index()) {
+                0.25
             } else {
                 1.0
             }
@@ -846,12 +916,44 @@ impl Chains {
             if !self.next[h.index()].is_valid() || f.block_insts(h).len() > 8 || cold.contains(h.index()) {
                 continue;
             }
-            let Some(InstData::Brif { .. }) = f.terminator(h).map(|t| f.inst(t)) else {
+            let Some(InstData::Brif { then_dest: h_then, else_dest: h_else, .. }) = f.terminator(h).map(|t| *f.inst(t)) else {
                 continue;
             };
             let head = self.head[h.index()];
             let tail = self.tail[head.index()];
-            if matches!(f.terminator(tail).map(|t| f.inst(t)), Some(InstData::Jump { dest }) if dest.block == h) {
+            let tail_jumps_to_h = match f.terminator(tail).map(|t| f.inst(t)) {
+                Some(InstData::Jump { dest }) => dest.block == h,
+                // For a `brif` latch, only rotate a compact 2-block call-free
+                // loop whose header is a pure top-tested guard (one arm stays
+                // in `lp`, one arm exits `lp`, no memory accesses or calls in
+                // `h` or calls in `tail`). Rotating multi-block, call-bearing,
+                // or body-bearing headers behind a `brif` latch saves no
+                // branches per iteration while inverting entry fallthroughs
+                // and adding taken branches on short loops.
+                Some(InstData::Brif { then_dest, else_dest, .. })
+                    if lp.blocks.len() == 2
+                        && then_dest.block != else_dest.block
+                        && lp.blocks.contains(&h_then.block) != lp.blocks.contains(&h_else.block)
+                        && !f.block_insts(h).iter().any(|&i| {
+                            let d = f.inst(i);
+                            d.reads_memory() || d.writes_memory() || d.is_call()
+                        })
+                        && !f.block_insts(tail).iter().any(|&i| {
+                            matches!(*f.inst(i), InstData::Call { .. } | InstData::CallIndirect { .. } | InstData::Invoke { .. })
+                        }) =>
+                {
+                    let other = if then_dest.block == h {
+                        Some(else_dest.block)
+                    } else if else_dest.block == h {
+                        Some(then_dest.block)
+                    } else {
+                        None
+                    };
+                    other.is_some_and(|o| !lp.blocks.contains(&o) || cold.contains(o.index()))
+                }
+                _ => false,
+            };
+            if tail_jumps_to_h {
                 rotate[head.index()] = h;
                 rotated.insert(h.index());
             }
@@ -1047,6 +1149,50 @@ mod tests {
     fn next(f: &Function, b: Block) -> Option<Block> {
         let k = f.emit_order.iter().position(|&x| x == b).unwrap();
         f.emit_order.get(k + 1).copied()
+    }
+
+    /// Two versions of a loop meet before the scalar one: the first falls
+    /// through to it, and the one set aside comes after the return.
+    #[test]
+    fn aside_loop_leaves_the_main_path_contiguous() {
+        let src = |test: &str| format!(r#"
+func @test(i64) -> i64 export {{
+block0(v0: i64):
+  v1 = iconst.i64 128
+  v2 = icmp ult v0, v1
+  {test}
+block1:
+  v3 = iconst.i64 0
+  jump block2(v3)
+block2(v4: i64):
+  v5 = iconst.i64 2
+  v6 = iadd v4, v5
+  v7 = icmp ult v6, v0
+  brif v7, block2(v6), block3
+block3:
+  jump block7(v6)
+block4: aside
+  v8 = iconst.i64 0
+  jump block5(v8)
+block5(v9: i64): aside
+  v10 = iconst.i64 8
+  v11 = iadd v9, v10
+  v12 = icmp ult v11, v0
+  brif v12, block5(v11), block6
+block6: aside
+  jump block7(v11)
+block7(v13: i64):
+  return v13
+}}
+"#);
+        let (f, b) = lay_out(&src("brif v2, block1, block4"));
+        assert_eq!(f.emit_order, [b[0], b[1], b[2], b[3], b[7], b[4], b[5], b[6]]);
+        // The hint survives printing.
+        let text = f.to_string();
+        assert_eq!(text.matches(" aside").count(), 3, "{text}");
+        // The only path left keeps its place.
+        let (f, b) = lay_out(&src("jump block4"));
+        assert_eq!(f.emit_order, [b[0], b[4], b[5], b[6], b[7]]);
     }
 
     /// A copy of a decoder loop's shape (`str::split_whitespace` inside
@@ -1622,5 +1768,174 @@ block5(r: i32):
         assert!(!f.blocks[b[4].index()].cold);
         // Second run must be idempotent.
         assert!(!layout(f, Some(&module.decls)), "ext-tsp layout must be idempotent");
+    }
+
+    #[test]
+    fn rotates_small_header_behind_brif_latch() {
+        let (f, b) = lay_out(
+            r#"
+func @brif_latch(i64, i64) -> i64 export {
+block0(n: i64, k: i64):
+  z = iconst.i64 0
+  jump block1(z)
+block1(i: i64):
+  c = icmp ult i, n
+  brif c, block2, block4(n)
+block2:
+  hit = icmp eq i, k
+  one = iconst.i64 1
+  i1 = iadd i, one
+  brif hit, block3, block1(i1)
+block3:
+  return i
+block4(r: i64):
+  return r
+}
+"#,
+        );
+        // Header block1 is rotated after its `brif` latch block2 so the hot
+        // continuation falls straight into the loop test.
+        assert_eq!(next(&f, b[2]), Some(b[1]), "emit_order: {:?}", f.emit_order);
+    }
+
+    #[test]
+    fn prefers_call_free_latch_fallthrough_over_call_side_branch() {
+        let (f, b) = lay_out(
+            r#"
+decl @on_hit(i64) import
+func @scan(i64, i64) -> i64 export {
+block0(n: i64, k: i64):
+  z = iconst.i64 0
+  c0 = icmp ult z, n
+  brif c0, block1(z), block4
+block1(i: i64):
+  one = iconst.i64 1
+  i1 = iadd i, one
+  hit = icmp eq i, k
+  brif hit, block2, block3
+block2:
+  call @on_hit(i)
+  more2 = icmp ult i1, n
+  brif more2, block1(i1), block4
+block3:
+  more3 = icmp ult i1, n
+  brif more3, block1(i1), block4
+block4:
+  return n
+}
+"#,
+        );
+        // Fast call-free latch block3 is placed right after block1 so the
+        // non-matching path falls through with a single taken branch per turn.
+        assert_eq!(next(&f, b[1]), Some(b[3]), "emit_order: {:?}", f.emit_order);
+    }
+
+    #[test]
+    fn jump_latch_still_rotates_header_with_internal_brif() {
+        let (f, b) = lay_out(
+            r#"
+func @internal_brif_jump_latch(i64, i64) -> i64 export {
+block0(n: i64, k: i64):
+  z = iconst.i64 0
+  jump block1(z)
+block1(i: i64):
+  c = icmp eq i, k
+  brif c, block2, block3
+block2:
+  one = iconst.i64 1
+  i1 = iadd i, one
+  more = icmp ult i1, n
+  brif more, block4(i1), block5(i1)
+block3:
+  two = iconst.i64 2
+  i2 = iadd i, two
+  jump block4(i2)
+block4(next_i: i64):
+  jump block1(next_i)
+block5(r: i64):
+  return r
+}
+"#,
+        );
+        // Existing jump-latch rotation still places the small header after its
+        // unconditional jump latch even when the header `brif` branches
+        // internally within the loop.
+        assert_eq!(next(&f, b[4]), Some(b[1]), "emit_order: {:?}", f.emit_order);
+    }
+
+    #[test]
+    fn brif_latch_does_not_rotate_memory_loading_header() {
+        let (f, b) = lay_out(
+            r#"
+func @parse_digits(i64, i64) -> i64 export {
+block0(ptr: i64, len: i64):
+  z = iconst.i64 0
+  has = icmp ne len, z
+  brif has, block1(ptr, len, z), block4(z)
+block1(p: i64, rem: i64, acc: i64):
+  ch = load.i8 notrap p
+  c0 = iconst.i8 48
+  d = isub ch, c0
+  ten8 = iconst.i8 10
+  ok = icmp ult d, ten8
+  brif ok, block2, block3
+block2:
+  one = iconst.i64 1
+  ten = iconst.i64 10
+  p1 = iadd p, one
+  rem1 = isub rem, one
+  d64 = uext.i64 d
+  m = imul acc, ten
+  acc1 = iadd m, d64
+  z2 = iconst.i64 0
+  more = icmp ne rem1, z2
+  brif more, block1(p1, rem1, acc1), block4(acc1)
+block3:
+  err = iconst.i64 -1
+  return err
+block4(r: i64):
+  return r
+}
+"#,
+        );
+        // Header block1 loads the next byte and block2 is already the bottom-tested
+        // counter latch; keep block1 ahead of block2 so entry falls through cleanly.
+        assert_eq!(next(&f, b[1]), Some(b[2]), "emit_order: {:?}", f.emit_order);
+    }
+
+    #[test]
+    fn prefer_fast_latch_ignores_backedge_to_call_loop_header() {
+        let (f, b) = lay_out(
+            r#"
+decl @scan_chunk(i64) -> i64 import
+func @search_loop(i64, i64) -> i64 export {
+block0(p: i64, n: i64):
+  jump block1(p)
+block1(cur: i64):
+  pos = call @scan_chunk(cur)
+  ok = icmp ult pos, n
+  brif ok, block2(pos), block5
+block2(x: i64):
+  one = iconst.i64 1
+  x1 = iadd x, one
+  z = iconst.i64 0
+  nz = icmp ne x1, z
+  brif nz, block3(x1), block1(x1)
+block3(y: i64):
+  done = icmp eq y, n
+  brif done, block4(y), block1(y)
+block4(r: i64):
+  return r
+block5:
+  z2 = iconst.i64 0
+  return z2
+}
+"#,
+        );
+        // block2's back-edge to header block1 is not a call-side branch; block1
+        // must stay before block2 rather than rotating block2 ahead of the header.
+        let pos1 = f.emit_order.iter().position(|&x| x == b[1]).unwrap();
+        let pos2 = f.emit_order.iter().position(|&x| x == b[2]).unwrap();
+        assert!(pos1 < pos2, "header block1 should precede block2: {:?}", f.emit_order);
     }
 }

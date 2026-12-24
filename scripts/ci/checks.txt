@@ -27,6 +27,10 @@ script:run_x86_vnni.sh	x86_64	TARGET
 script:run_x86_cpu_extensions.sh	x86_64	TARGET
 script:run_x86_avx_ne_convert.sh	x86_64	TARGET
 script:run_x86_avx512_bf16.sh	x86_64	TARGET
+script:run_avx512_bf16.sh	x86_64	TARGET
+script:run_x86_avx512_popcnt.sh	x86_64	-
+script:run_x86_avx512_lzcnt.sh	x86_64	-
+script:run_scalar_bmi.sh	x86_64	TARGET
 script:run_x86_avx512_p3.sh	x86_64	TARGET
 script:run_x86_avx512_tier2.sh	x86_64	TARGET
 script:run_x86_avx512_common.sh	x86_64	TARGET
