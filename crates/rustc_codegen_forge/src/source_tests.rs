@@ -95,9 +95,12 @@ fn scalar_bmi_codegen_and_native_fallback() {
         return;
     }
     let Some(plugin) = plugin() else { return };
+    let host = rustc().arg("-vV").output().unwrap();
+    let host = String::from_utf8_lossy(&host.stdout).lines().find_map(|l| l.strip_prefix("host: ").map(str::to_owned)).unwrap();
     let out = Command::new("sh")
         .arg(workspace_root().join("tests/run_scalar_bmi.sh"))
         .env("PLUGIN", plugin)
+        .env("TARGET", host)
         .output()
         .unwrap();
     assert!(out.status.success(), "stdout: {}\nstderr: {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

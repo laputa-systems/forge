@@ -7514,6 +7514,7 @@ int main(int argc, char **argv) {
     let cd_out = clean_rustc_cmd()
         .arg(format!("-Zcodegen-backend={}", plugin.display()))
         .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "-Clto=thin", "--crate-type=cdylib", "--crate-name=forge_cd"])
+        .args(dylib_host_flags())
         .arg("-L")
         .arg(&dir)
         .arg("--extern")
@@ -7566,6 +7567,7 @@ int main(int argc, char **argv) {
         let out = clean_rustc_cmd()
             .arg(format!("-Zcodegen-backend={}", plugin.display()))
             .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "--crate-type=cdylib", "--crate-name=forge_cd"])
+            .args(dylib_host_flags())
             .arg("-L")
             .arg(&dir)
             .arg("--extern")
@@ -7603,6 +7605,7 @@ int main(int argc, char **argv) {
     let opaque_cd_out = clean_rustc_cmd()
         .arg(format!("-Zcodegen-backend={}", plugin.display()))
         .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "-Clto=thin", "--crate-type=cdylib", "--crate-name=forge_cd_opaque"])
+        .args(dylib_host_flags())
         .arg("--extern")
         .arg(format!("opaque_dep={}", opaque_rlib.display()))
         .arg(&cd_opaque_rs)
@@ -7627,6 +7630,7 @@ int main(int argc, char **argv) {
     let opt0_out = clean_rustc_cmd()
         .arg(format!("-Zcodegen-backend={}", plugin.display()))
         .args(["--edition=2024", "-Copt-level=0", "-Cpanic=abort", "-Clto=thin", "--crate-type=cdylib", "--crate-name=forge_cd"])
+        .args(dylib_host_flags())
         .arg("-L")
         .arg(&dir)
         .arg("--extern")
@@ -7684,6 +7688,7 @@ pub extern "C" fn forge_multi_entry() -> u32 { 1 }
         let mut cmd = clean_rustc_cmd();
         cmd.arg(format!("-Zcodegen-backend={}", plugin.display()))
             .args(["--edition=2024", "-Copt-level=2", "-Clto=thin", "--crate-name=forge_multi"])
+            .args(dylib_host_flags())
             .arg("--out-dir")
             .arg(&dir);
         for ty in types {

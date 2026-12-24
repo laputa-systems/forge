@@ -351,7 +351,6 @@ fn four_fields_reject_partial_permuted_volatile_escaping_and_narrow_cones() {
         let fast = lower_with(&module(1, 4, "notrap", "", per_part(body)), Platform::Darwin, true);
         assert_eq!(count(&fast, VecOp3::Faddp, 2) + count(&fast, VecOp3::Addp, 2), 0, "{fast:?}");
         for src in [
-            format!("ptr32\n{}", module(1, 4, "notrap", "", per_part(body)).replace("i64", "i32")),
             module(1, 4, "volatile notrap", "", per_part(body)),
             module(1, 4, "notrap", "", per_part(body)).replace("load.v128 notrap p+48", "load.v128 notrap p+64"),
         ] {

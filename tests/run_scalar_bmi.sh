@@ -8,13 +8,14 @@ PLUGIN=${PLUGIN:?set PLUGIN to the pinned Forge backend}
 RUSTC=${RUSTC:-$(rustup which --toolchain "$TOOLCHAIN" rustc)}
 OBJDUMP=${OBJDUMP:-objdump}
 CC=${CC:-cc}
+TARGET=${TARGET:-x86_64-unknown-linux-musl}
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/forge-scalar-bmi.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT HUP INT TERM
 export FORGE_NO_LLVM_FALLBACK=1
 compile() {
     out=$1
     shift
-    "$RUSTC" --edition=2024 --target x86_64-unknown-linux-gnu --crate-type=lib --emit=obj \
+    "$RUSTC" --edition=2024 --target "$TARGET" --crate-type=lib --emit=obj \
         -Copt-level=3 -Cpanic=abort "-Zcodegen-backend=$PLUGIN" "$@" \
         "$ROOT/tests/rust/scalar_bmi.rs" -o "$OUT/$out.o"
     "$OBJDUMP" -d "$OUT/$out.o" > "$OUT/$out.s"

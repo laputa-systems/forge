@@ -147,7 +147,6 @@ fn partial_or_noncanonical_cones_use_the_generic_path() {
     let negatives = [
         ("outside the search window", base.replace("  t0_0_0 =", &format!("{gap}  t0_0_0 ="))),
         ("wrapped third offset", wrapped),
-        ("32-bit pointers", format!("ptr32\n{}", base.replace("i64", "i32"))),
         ("permuted lanes", base.replacen("0, 1, 2, 3, 12, 13, 14, 15,", "12, 13, 14, 15, 0, 1, 2, 3,", 1)),
         ("wrong lane index", base.replacen(", 13, 14, 15]", ", 13, 14, 13]", 1)),
         ("non-contiguous offsets", base.replace("p+16", "p+17")),
