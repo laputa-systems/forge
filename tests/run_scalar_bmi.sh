@@ -29,13 +29,13 @@ body() {
 for fn in enabled64 enabled32; do
     body local "$fn" > "$OUT/body"
     for insn in shlx shrx sarx andn blsi blsr bzhi lzcnt tzcnt; do
-        grep -Eq "[[:space:]]$insn[[:space:]]" "$OUT/body"
+        grep -Eq "[[:space:]]${insn}[[:space:]]" "$OUT/body"
     done
 done
 for fn in disabled64 disabled32; do
     body global "$fn" > "$OUT/body"
     for insn in shlx shrx sarx andn blsi blsr bzhi lzcnt tzcnt; do
-        grep -Eq "[[:space:]]$insn[[:space:]]" "$OUT/body"
+        grep -Eq "[[:space:]]${insn}[[:space:]]" "$OUT/body"
     done
     for mode in local off; do
         if body "$mode" "$fn" | grep -Eq '[[:space:]](shlx|shrx|sarx|andn|blsi|blsr|bzhi|lzcnt|tzcnt|rorx)[[:space:]]'; then
@@ -46,7 +46,7 @@ for fn in disabled64 disabled32; do
 done
 body local bit_ops > "$OUT/repro"
 for insn in shlx shrx andn bzhi lzcnt tzcnt; do
-    grep -Eq "[[:space:]]$insn[[:space:]]" "$OUT/repro"
+    grep -Eq "[[:space:]]${insn}[[:space:]]" "$OUT/repro"
 done
 echo 'Scalar BMI: ordinary Rust and feature gating verified'
 # Native tests use the same v2 object, containing both enabled and fallback
