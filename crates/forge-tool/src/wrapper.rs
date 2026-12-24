@@ -130,6 +130,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -1669,6 +1670,129 @@ enum WorkspaceLeak {
     Checkout,
 }
 
+/// Does `data` name `root`, or a path below it? Not where the root is the
+/// middle of a longer name: `/work` in `src/work_list.rs`.
+///
+/// Strings of a program can follow each other with nothing between them, so
+/// that `/work` and `hello` read `/workhello`. A leak that is missed gives
+/// another checkout a program with this one's path, and one that is invented
+/// is only compiled again: where the ends of the string are not known, every
+/// occurrence is a leak.
+fn names_root(data: &[u8], root: &[u8]) -> bool {
+    let finder = memchr::memmem::Finder::new(root);
+    let mut texts = None;
+    let mut from = 0;
+    while let Some(at) = finder.find(&data[from..]) {
+        let found = from + at..from + at + root.len();
+        let inside = in_longer_name(data, &found)
+            && texts.get_or_insert_with(|| Texts::of(data)).iter().any(|t| {
+                t.string_around(data, &found).is_some_and(|s| {
+                    in_longer_name(&data[s.clone()], &(found.start - s.start..found.end - s.start))
+                })
+            });
+        if !inside {
+            return true;
+        }
+        from = found.start + 1;
+    }
+    false
+}
+
+/// Is there more of a name on both sides of `found`?
+fn in_longer_name(text: &[u8], found: &Range<usize>) -> bool {
+    let in_name = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'));
+    let after = &text[found.end..];
+    in_name(text[..found.start].last()) && (in_name(after.first()) || (after.first() == Some(&b'.') && in_name(after.get(1))))
+}
+
+/// A part of an output in which the ends of each string are known.
+enum Texts {
+    /// Strings that a NUL or the end of the part ends.
+    Nul(Range<usize>),
+    /// rustc's metadata: the length in LEB128, the string and the byte 0xC1.
+    Metadata(Range<usize>),
+}
+
+impl Texts {
+    fn of(data: &[u8]) -> Vec<Texts> {
+        use object::read::archive::ArchiveFile;
+        if data.starts_with(b"rust\0") {
+            return vec![Texts::Metadata(0..data.len())];
+        }
+        if !data.contains(&0) && std::str::from_utf8(data).is_ok() {
+            return vec![Texts::Nul(0..data.len())];
+        }
+        let mut texts = Vec::new();
+        if let Ok(archive) = ArchiveFile::parse(data) {
+            for member in archive.members().flatten() {
+                let (start, _) = member.file_range();
+                if let Ok(object) = member.data(data) {
+                    Texts::of_object(object, start as usize, &mut texts);
+                }
+            }
+        } else {
+            Texts::of_object(data, 0, &mut texts);
+        }
+        texts
+    }
+
+    /// The parts of an object that is `base` bytes into the output.
+    fn of_object(object: &[u8], base: usize, texts: &mut Vec<Texts>) {
+        use object::{Object as _, ObjectKind, ObjectSection as _, SectionKind};
+        let Ok(object) = object::File::parse(object) else { return };
+        // A linker can mark all constants of a program as strings.
+        if object.kind() != ObjectKind::Relocatable {
+            return;
+        }
+        for section in object.sections() {
+            let (Some((start, size)), Ok(name)) = (section.file_range(), section.name()) else { continue };
+            let range = base + start as usize..base + (start + size) as usize;
+            // Sections that LLVM and Forge write for one constant each.
+            let constant = [".rodata..Lanon.", ".rodata.__forge_alloc."].iter().any(|p| name.starts_with(p));
+            let strings = matches!(section.kind(), SectionKind::ReadOnlyString | SectionKind::OtherString | SectionKind::Debug | SectionKind::DebugString);
+            if name == ".rmeta" {
+                texts.push(Texts::Metadata(range));
+            } else if constant || strings {
+                texts.push(Texts::Nul(range));
+            }
+        }
+    }
+
+    /// The string that holds `found`, if it is in this part.
+    fn string_around(&self, data: &[u8], found: &Range<usize>) -> Option<Range<usize>> {
+        let (Texts::Nul(part) | Texts::Metadata(part)) = self;
+        if found.start < part.start || found.end > part.end {
+            return None;
+        }
+        let (before, after) = (&data[part.start..found.start], &data[found.end..part.end]);
+        match self {
+            Texts::Nul(_) => {
+                let start = memchr::memrchr(0, before).map_or(part.start, |at| part.start + at + 1);
+                let end = memchr::memchr(0, after).map_or(part.end, |at| found.end + at);
+                Some(start..end)
+            }
+            Texts::Metadata(_) => {
+                let end = found.end + memchr::memchr(0xc1, after)?;
+                let starts = |at: &usize| data[part.start..*at].ends_with(&leb128(end - at));
+                let first = part.start.max(found.start.saturating_sub(4096));
+                let start = if starts(&found.start) { found.start } else { (first..found.start).rev().find(starts)? };
+                std::str::from_utf8(&data[start..end]).ok()?;
+                Some(start..end)
+            }
+        }
+    }
+}
+
+fn leb128(mut n: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while n >= 0x80 {
+        bytes.push(n as u8 | 0x80);
+        n >>= 7;
+    }
+    bytes.push(n as u8);
+    bytes
+}
+
 /// The links on the way from the target directory to each of `dirs`
 /// (`target/debug`), and the directories they lead to.
 fn links_below<'p>(target_dir: &Path, dirs: impl IntoIterator<Item = &'p Path>) -> BTreeMap<&'p Path, PathBuf> {
@@ -1713,9 +1837,9 @@ struct WorkspaceLeakScanner {
 
 impl WorkspaceLeakScanner {
     fn classify(&self, data: &[u8]) -> Option<WorkspaceLeak> {
-        if self.hard.as_ref().is_some_and(|root| contains_path(data, root)) {
+        if self.hard.as_ref().is_some_and(|root| names_root(data, root)) {
             Some(WorkspaceLeak::Hard)
-        } else if contains_path(data, &self.checkout) {
+        } else if names_root(data, &self.checkout) {
             Some(WorkspaceLeak::Checkout)
         } else {
             None
@@ -1726,8 +1850,8 @@ impl WorkspaceLeakScanner {
 /// Finds, in the files of an incremental session, the directories a portable
 /// pack must never name: the target directory, the session's own directory and
 /// the checkout, as they are spelled and as they resolve. A session that names
-/// one belongs to it, and is not stored. Unlike [`contains_path`], a longer
-/// name that holds the root counts too: that only keeps a session local.
+/// one belongs to it, and is not stored. Unlike [`names_root`], a longer name
+/// that holds the root counts everywhere: that only keeps a session local.
 struct SessionLeakScanner {
     roots: Vec<String>,
 }
@@ -1836,7 +1960,7 @@ impl Workspace {
     }
 
     fn contains_root(data: &[u8], root: &str) -> bool {
-        contains_path(data, root.as_bytes())
+        names_root(data, root.as_bytes())
     }
 
     /// Does this output or text still hold the path of the checkout?
@@ -1953,13 +2077,15 @@ impl Paths {
     }
 
     fn norm<'a>(&self, s: &'a str) -> Cow<'a, str> {
-        replace_if_present(s, &self.target_dir, "$TARGET")
+        replace_dir(s, &self.target_dir, "$TARGET")
     }
 
     fn norm_input<'a>(&self, path: &'a str) -> Cow<'a, str> {
         if let Some((real, remapped)) = &self.build_out {
             for prefix in [real, remapped] {
-                if let Some(rest) = path.strip_prefix(prefix.as_str()) {
+                if let Some(rest) = path.strip_prefix(prefix.as_str())
+                    && (rest.is_empty() || rest.starts_with(std::path::is_separator))
+                {
                     return Cow::Owned(format!("$OUT_DIR{rest}"));
                 }
             }
@@ -2040,8 +2166,14 @@ impl Paths {
         // Replace narrower directories before the target root.
         let mut path = |real: &str, marker: &str| {
             let spelling = if make_input { replace_if_present(real, " ", r"\ ") } else { Cow::Borrowed(real) };
-            let (from, to) = if expand { (marker, spelling.as_ref()) } else { (spelling.as_ref(), marker) };
-            if let Cow::Owned(replaced) = replace_if_present(&result, from, to) {
+            let replaced = if expand {
+                replace_if_present(&result, marker, spelling.as_ref())
+            } else if kind == Text::Message {
+                replace_dir(&result, spelling.as_ref(), marker)
+            } else {
+                replace_path(&result, spelling.as_ref(), marker, kind)
+            };
+            if let Cow::Owned(replaced) = replaced {
                 result = Cow::Owned(replaced);
             }
         };
@@ -2090,14 +2222,7 @@ impl Text {
             Text::Output => false,
             Text::Inputs => last.is_whitespace() && !before.ends_with(r"\ "),
             Text::Message => {
-                let backslashes = |s: &str| s.len() - s.trim_end_matches('\\').len();
-                // `\n`, and the end of a color (`\u001b[0m`).
-                let escape = || {
-                    let (line, color) = (before.trim_end_matches(['n', 'r', 't']), before.strip_suffix('m'));
-                    (before.len() - line.len() == 1 && backslashes(line) % 2 == 1)
-                        || color.is_some_and(|c| c.trim_end_matches(|c: char| c.is_ascii_digit() || c == ';').ends_with(r"\u001b["))
-                };
-                last.is_whitespace() || "\"'`([{<=:,;|>".contains(last) || escape()
+                last.is_whitespace() || "\"'`([{<=:,;|>".contains(last) || ends_in_escape(before)
             }
         }
     }
@@ -2118,14 +2243,48 @@ impl Text {
     }
 }
 
+/// Does `text` end in an escape of a JSON string: `\n`, or the end of a color
+/// (`\u001b[0m`)?
+fn ends_in_escape(text: &str) -> bool {
+    let backslashes = |s: &str| s.len() - s.trim_end_matches('\\').len();
+    let (line, color) = (text.trim_end_matches(['n', 'r', 't']), text.strip_suffix('m'));
+    (text.len() - line.len() == 1 && backslashes(line) % 2 == 1)
+        || color.is_some_and(|c| c.trim_end_matches(|c: char| c.is_ascii_digit() || c == ';').ends_with(r"\u001b["))
+}
+
 /// [`replace_if_present`] for whole paths: not `/a/proj` in `/a/proj-2`,
 /// `/a/proj~2` or `/b/a/proj`.
 fn replace_path<'a>(text: &'a str, from: &str, to: &str, kind: Text) -> Cow<'a, str> {
+    replace_where(text, from, to, |before, after| kind.starts_after(before) && kind.ends_before(after))
+}
+
+/// [`replace_if_present`] for a directory in text of no fixed form: a message,
+/// an argument or the value of a variable. Not where it is surely a part of
+/// another path, `/t` in `/t-2`, `/t.d` or `src/t`. Where the text does not
+/// say, it is the directory: its path must not reach another project.
+fn replace_dir<'a>(text: &'a str, from: &str, to: &str) -> Cow<'a, str> {
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    let goes_on = |after: &str| {
+        let mut chars = after.chars();
+        chars.next().is_some_and(|c| in_name(c) || (c == '.' && chars.next().is_some_and(in_name)))
+    };
+    let continues = |before: &str| {
+        let parent = before.trim_end_matches(|c| in_name(c) || c == '.');
+        let name = &before[parent.len()..];
+        // `-L/t` is an option and its value.
+        let option = name.starts_with('-') && !parent.ends_with(std::path::is_separator);
+        !name.is_empty() && !option && !ends_in_escape(before)
+    };
+    replace_where(text, from, to, |before, after| !continues(before) && !goes_on(after))
+}
+
+/// Replaces `from` where `whole` says so of the text before and after it.
+fn replace_where<'a>(text: &'a str, from: &str, to: &str, whole: impl Fn(&str, &str) -> bool) -> Cow<'a, str> {
     let mut out = String::new();
     let mut done = 0;
     for (at, _) in text.match_indices(from) {
         let end = at + from.len();
-        if kind.starts_after(&text[..at]) && kind.ends_before(&text[end..]) {
+        if whole(&text[..at], &text[end..]) {
             out.push_str(&text[done..at]);
             out.push_str(to);
             done = end;
@@ -4929,42 +5088,6 @@ fn json_string_field(line: &str, key: &str) -> Option<String> {
 
 pub(crate) fn contains(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && memchr::memmem::find(hay, needle).is_some()
-}
-
-/// Is a path complete before `after`? Not at `/work` of `/work_list.rs`,
-/// `/workflows` or `/work.rs`; a dot that nothing follows (the end of a
-/// sentence) does not continue the name. Any byte that is not ASCII ends it,
-/// because rustc's metadata ends a string with 0xC1.
-fn path_ends_before(after: &[u8]) -> bool {
-    let name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
-    match after {
-        [first, ..] if name(*first) => false,
-        [b'.', next, ..] => !name(*next),
-        _ => true,
-    }
-}
-
-/// Does `hay` hold the path `root`, and not only a longer name that starts
-/// like it (`/work` in `indexed_run/work_list.rs` or `.github/workflows`)?
-/// When in doubt it says yes: a leak that is missed is stored for other
-/// checkouts, one that is invented is only compiled again. So nothing is
-/// asked of the byte before the root: in metadata it is a length, and can be
-/// a letter.
-pub(crate) fn contains_path(hay: &[u8], root: &[u8]) -> bool {
-    if root.is_empty() {
-        return false;
-    }
-    let finder = memchr::memmem::Finder::new(root);
-    let mut from = 0;
-    while let Some(found) = finder.find(&hay[from..]) {
-        let at = from + found;
-        if root.ends_with(b"/") || path_ends_before(&hay[at + root.len()..]) {
-            return true;
-        }
-        // Occurrences can overlap (`/a/a` in `/a/a/a`).
-        from = at + 1;
-    }
-    false
 }
 
 struct OutputFile {
@@ -16129,82 +16252,85 @@ mod tests {
         );
     }
 
-    /// A checkout at `/work` must not refuse a unit for the names that begin
-    /// with it: `indexed_run/work_list.rs`, `.github/workflows`.
-    #[test]
-    fn workspace_leaks_are_whole_paths_not_substrings() {
-        let ws = |root: &str| Workspace { real: root.into(), spelled: root.into(), manifest_dir: format!("{root}/crates/a") };
-        let work = ws("/work");
-        for clean in [
-            &b"crates/xsh/src/indexed_run/work_list.rs"[..],
-            b".github/workflows/ci.yml",
-            b"/workflows/ci.yml",
-            b"/work_list.rs",
-            b"/work-tree/src/lib.rs",
-            b"/work.rs",
-            b"/worker",
-            b"no path here",
-        ] {
-            assert_eq!(work.classify_leak(clean), None, "{}", String::from_utf8_lossy(clean));
-            assert!(!work.leaks_into(clean));
-        }
-        for leaked in [
-            &b"/work/src/lib.rs"[..],
-            b"/work",
-            b"at /work",
-            b"/work\0",
-            b"\0/work\0",
-            b"\0/work/crates/a\0rest",
-            b"x=/work/",
-            b"<\"/work\">",
-            b"see /work.",
-            b"in /work: failed",
-            b"/work\n",
-            b"a\\n/work/src/lib.rs",
-            b"\\u001b[0m/work/src/lib.rs",
-            b"//work/src",
-            b"-L/work/target/debug/deps",
-            b"cc -I/work/include -c x.c",
-            b"-Wl,-rpath,/work/lib",
-            // Strings of rustc's metadata: a length before, 0xC1 after.
-            b"A/work/src/lib.rs\xc1",
-            b"\x05/work\xc1",
-            // A path that ends like the root cannot be told from those.
-            b"src/work/mod.rs",
-            b"/work\xc3\xa9/x",
-            // A name that is not the root's does not hide the root.
-            b"/work_list.rs /work/src/lib.rs",
-            b"/workflows /work",
-        ] {
-            assert_eq!(work.classify_leak(leaked), Some(WorkspaceLeak::Checkout), "{}", String::from_utf8_lossy(leaked));
-        }
-        // The same for a root with more than one component and for both spellings.
-        let linked = Workspace { real: "/private/work".into(), spelled: "/work".into(), manifest_dir: "/work/crates/a".into() };
-        assert_eq!(linked.classify_leak(b"/private/work_list.rs /work_list.rs"), None);
-        assert_eq!(linked.classify_leak(b"/work_list.rs /private/work/x"), Some(WorkspaceLeak::Hard));
-        assert_eq!(linked.classify_leak(b"/private/work_list.rs /work/x"), Some(WorkspaceLeak::Checkout));
-        // A root that names a directory with its separator is whole already.
-        assert!(contains_path(b"x /work/y", b"/work/"));
-        assert!(contains_path(b"x/work/y", b"/work/"));
-        assert!(contains_path(b"/a/a/a", b"/a/a"));
-        assert!(!contains_path(b"x/a/a_", b"/a/a"));
-        assert!(!contains_path(b"anything", b""));
-    }
-
     #[test]
     fn a_unit_whose_output_only_looks_like_the_checkout_is_stored() {
         let a = Checkout::new("share-prefix");
         let root = a.root.display();
         let store = Store::new(&a.f.ctx.store_root);
         let k1 = a.key_in(&a.cmd, &a.root);
-        // The root's name is the start of other names: a different path.
-        assert_eq!(a.compile(&format!("<{root}_list.rs {root}-2/x {root}.d>"), ""), "stored");
+        // The root is the middle of longer names: a different path.
+        assert_eq!(a.compile(&format!("<src{root}_list.rs a{root}-2/x b{root}.d>"), ""), "stored");
         assert_eq!(store.manifests(&k1).count(), 1);
         // The root itself, below it and at the end, is the checkout.
-        for leaked in [format!("<{root}/src/lib.rs>"), format!("<{root}>"), format!("<{root}_list.rs {root}/src>")] {
+        for leaked in [format!("<{root}/src/lib.rs>"), format!("<{root}>"), format!("<src{root}_list.rs {root}/src>"), format!("<{root}_list.rs>")] {
             assert_eq!(a.compile(&leaked, ""), "output embeds the workspace path", "{leaked}");
         }
         assert_eq!(store.manifests(&k1).count(), 1);
+    }
+
+    #[test]
+    fn a_longer_name_that_holds_the_workspace_is_not_a_leak() {
+        let work = Workspace { real: "/work".into(), spelled: "/work".into(), manifest_dir: "/work/crates/a".into() };
+        for other in ["src/work_list.rs", ".github/workflows/ci.yml", "x.d: src/work.rs a/work-2/b.rs"] {
+            assert_eq!(work.classify_leak(other.as_bytes()), None, "{other}");
+            assert!(!work.leaks_into(other.as_bytes()), "{other}");
+        }
+        for leak in ["/work", "/work/src/lib.rs", "-L/work/target", "in /work.", "/workhello", "src/work_list.rs /work/a", "src/work/mod.rs"] {
+            assert_eq!(work.classify_leak(leak.as_bytes()), Some(WorkspaceLeak::Checkout), "{leak}");
+            assert!(work.leaks_into(leak.as_bytes()), "{leak}");
+        }
+        let linked = Workspace { real: "/private/work".into(), spelled: "/work".into(), manifest_dir: "/work/crates/a".into() };
+        assert_eq!(linked.classify_leak(b"src/private/work_list.rs"), None);
+        assert_eq!(linked.classify_leak(b"src/private/work_list.rs /work/a"), Some(WorkspaceLeak::Checkout));
+        assert_eq!(linked.classify_leak(b"src/work_list.rs /private/work/a"), Some(WorkspaceLeak::Hard));
+    }
+
+    #[test]
+    fn a_string_of_an_object_or_of_metadata_ends_where_the_format_says() {
+        use object::{Architecture, BinaryFormat, Endianness, SectionFlags, SectionKind, elf, write};
+        let object = |name: &str, kind, flags: u32, data: &[u8]| {
+            let mut object = write::Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+            let id = object.add_section(Vec::new(), name.into(), kind);
+            object.section_mut(id).set_data(data, 1);
+            object.section_mut(id).flags = SectionFlags::Elf { sh_flags: flags.into() };
+            object.write().unwrap()
+        };
+        let constant = |data: &[u8]| object(".rodata..Lanon.0a.1", SectionKind::ReadOnlyData, elf::SHF_ALLOC, data);
+        let strings = |data: &[u8]| object(".rodata.str1.1", SectionKind::ReadOnlyString, elf::SHF_ALLOC | elf::SHF_MERGE | elf::SHF_STRINGS, data);
+        let merged = |data: &[u8]| object(".rodata", SectionKind::ReadOnlyData, elf::SHF_ALLOC, data);
+        let linked = |mut object: Vec<u8>| {
+            object[16..18].copy_from_slice(&elf::ET_EXEC.to_le_bytes());
+            object
+        };
+        let library = |object: Vec<u8>| {
+            let header = format!("{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", "a.o/", 0, 0, 0, 644, object.len());
+            [b"!<arch>\n", header.as_bytes(), &object].concat()
+        };
+        let metadata = |strings: &[&str]| {
+            let mut data = b"rust\0\0\0\x0a".to_vec();
+            for s in strings {
+                data.extend(leb128(s.len()));
+                data.extend(s.as_bytes());
+                data.push(0xc1);
+            }
+            data
+        };
+        let long = format!("{}/src/work_list.rs", "d".repeat(200));
+        for clean in [
+            constant(b"src/work_list.rs"), constant(b"src/work_list.rs\0"), strings(b"abc\0src/work_list.rs\0hello\0"),
+            library(strings(b"src/work_list.rs\0")), metadata(&["abc", "src/work_list.rs", "x"]), metadata(&[&long]),
+        ] {
+            assert!(!names_root(&clean, b"/work"), "{}", clean.escape_ascii());
+        }
+        for leak in [
+            constant(b"/work"), constant(b"/workhello"), strings(b"abc\0/workhello\0"), merged(b"abc/workhello\0"), library(constant(b"/workhello")), linked(strings(b"abc/workhello\0")),
+            [constant(b"src/work_list.rs"), b"abc/workhello".to_vec()].concat(),
+            // 72 and 104 are the letters `H` and `h`.
+            metadata(&[&format!("/work{}", "a".repeat(67))]), metadata(&[&format!("/work{}", "a".repeat(99))]),
+            b"\0abc/workhello\0".to_vec(),
+        ] {
+            assert!(names_root(&leak, b"/work"), "{}", leak.escape_ascii());
+        }
     }
 
     #[test]
@@ -16714,6 +16840,51 @@ mod tests {
         assert!(p.to_template("already has $FORGE{OUT} in it").is_none());
         assert!(matches!(p.to_template("announcement").unwrap(), Cow::Borrowed(_)));
         assert!(matches!(p.resolve_input("src/lib.rs").unwrap(), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn the_target_directory_and_out_dir_are_replaced_only_as_whole_paths() {
+        let paths = |target: &str| Paths {
+            target_dir: target.into(),
+            out_dir: format!("{target}/debug/deps"),
+            build_out: Some((format!("{target}/debug/build/x/out"), "/forge-out-dir/x".into())),
+            workspace: None,
+            unmap_workspace: None,
+        };
+        let (here, there) = (paths("/target"), paths("/elsewhere/t"));
+        let others = "src/target/mod.rs ./target/a.rs /home/u/target/b.rs /target-2/c.rs /target.d/d.rs /targets/e.rs";
+        let rule = |target: &str| format!("{target}/debug/deps/x.d: {others} {target}/g.rs {target}/debug/build/x/out/h.rs\n\n{target}/g.rs:\n");
+        let written = rule("/target");
+        let saved = here.depinfo_paths(&written, false).unwrap();
+        assert_eq!(there.depinfo_paths(&saved, true).unwrap(), rule("/elsewhere/t"));
+
+        let message = |target: &str| {
+            format!(r#"{{"rendered":"\u001b[0m{target}/a.rs:1\n{target}/b.rs -L{target}/deps -Wl,-rpath,{target} in {target}. \"{target}\" src/target/mod.rs /target-2"}}"#)
+        };
+        let written = message("/target");
+        let saved = here.to_template(&written).unwrap();
+        assert_eq!(there.expand_template(&saved).unwrap(), message("/elsewhere/t"));
+
+        for other in others.split(' ').chain(["/target/debug/build/x/out-2/a.rs", "/forge-out-dir/x2/a.rs"]) {
+            let stored = here.norm_input(other);
+            assert!(!stored.starts_with("$OUT_DIR"), "{stored}");
+            assert_eq!(stored, other.replacen("/target/debug", "$TARGET/debug", 1));
+        }
+        assert_eq!(here.norm("-Clink-arg=-L/target/lib:/target"), "-Clink-arg=-L$TARGET/lib:$TARGET");
+        assert_eq!(here.norm("native=/target-2/lib"), "native=/target-2/lib");
+    }
+
+    #[test]
+    fn a_name_that_starts_like_the_target_directory_is_not_moved_with_spaces_in_the_paths() {
+        let paths = |target: &str| Paths { target_dir: target.into(), out_dir: format!("{target}/deps"), build_out: None, workspace: None, unmap_workspace: None };
+        let rule = |target: &str| {
+            let input = target.replace(' ', r"\ ");
+            format!("{target}/deps/x.d: {input}/a.rs {input}-2/b.rs src{input}/c.rs\n\n{input}/a.rs:\n")
+        };
+        let text = rule("/a b/t");
+        let saved = paths("/a b/t").depinfo_paths(&text, false).unwrap();
+        assert_eq!(saved, "$FORGE{OUT}/x.d: $FORGE{TARGET}/a.rs /a\\ b/t-2/b.rs src/a\\ b/t/c.rs\n\n$FORGE{TARGET}/a.rs:\n");
+        assert_eq!(paths("/a b/t").depinfo_paths(&saved, true).unwrap(), text);
     }
 
     #[test]
