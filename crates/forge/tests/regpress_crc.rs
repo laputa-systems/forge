@@ -103,12 +103,12 @@ fn slicing16_crc_loop_ir() -> String {
 fn compile_x64(m: &Module, id: FuncId) -> (LowerCtx, EmitCtx, forge_codegen::CompiledFunction) {
     let f = m.body(id).unwrap();
     let mut lc = LowerCtx::default();
-    Lower { f, decls: &m.decls, c: &mut lc, darwin: false, cur_block: 0, cur_pos: 0 }
+    Lower { f, decls: &m.decls, c: &mut lc, cur_block: 0, cur_pos: 0 }
         .run()
         .unwrap();
     let mut ec = EmitCtx::default();
     let env = regs::reg_env();
-    let cf = emit::finish(&mut lc, &mut ec, &env, f, &m.decls, false).unwrap();
+    let cf = emit::finish(&mut lc, &mut ec, &env, f, &m.decls).unwrap();
     (lc, ec, cf)
 }
 

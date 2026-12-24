@@ -6,7 +6,7 @@
 
 mod common;
 
-use object::{Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, SectionKind, elf, macho, pe};
+use object::{Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, SectionKind, elf};
 
 /// One function per way to read a constant, and values that no other bytes
 /// of the objects hold.
@@ -180,8 +180,7 @@ fn objects(triple: &str, mut check: impl FnMut(&object::File, &str)) {
 }
 
 fn is_code(sec: &object::Section) -> bool {
-    // `object` only knows the name of the main code section of Mach-O.
-    sec.kind() == SectionKind::Text || sec.name().is_ok_and(|n| n.starts_with("__text"))
+    sec.kind() == SectionKind::Text
 }
 
 /// Where the constants are, and that the code reaches them only through
@@ -212,8 +211,6 @@ fn check_placement(obj: &object::File, what: &str) {
             to_data += 1;
             let pc_relative = match r.flags() {
                 RelocationFlags::Elf { r_type } => r_type == elf::R_X86_64_PC32,
-                RelocationFlags::MachO { r_type, r_pcrel, r_length } => r_type == macho::X86_64_RELOC_SIGNED && r_pcrel && r_length == 2,
-                RelocationFlags::Coff { typ } => typ == pe::IMAGE_REL_AMD64_REL32,
                 _ => false,
             };
             assert!(pc_relative, "{what}: {:?}+{at:#x}: {r:?}", sec.name());
@@ -273,69 +270,6 @@ fn fde_ranges(obj: &object::File) -> Vec<(object::SectionIndex, u64, u64)> {
 /// Every function of [`IR`] ends in a return (the last block is one).
 fn assert_last_instruction(code: &[u8], what: &str) {
     assert_eq!(code.last(), Some(&0xC3), "{what}: {code:02x?}");
-}
-
-#[test]
-fn macho_functions_hold_only_code() {
-    objects("x86_64-apple-darwin", |obj, what| {
-        let mut starts: Vec<(object::SectionIndex, u64, String)> = obj
-            .symbols()
-            .filter(|s| s.is_definition() && s.is_global() && is_code(&obj.section_by_index(s.section_index().unwrap()).unwrap()))
-            .map(|s| (s.section_index().unwrap(), s.address(), s.name().unwrap().to_string()))
-            .collect();
-        assert_eq!(starts.len(), 12, "{what}");
-        starts.sort_by_key(|s| (s.0.0, s.1));
-        for (i, (index, start, name)) in starts.iter().enumerate() {
-            let sec = obj.section_by_index(*index).unwrap();
-            let end = match starts.get(i + 1) {
-                Some(next) if next.0 == *index => next.1,
-                _ => sec.address() + sec.size(),
-            };
-            let mut code = &sec.data().unwrap()[(start - sec.address()) as usize..(end - sec.address()) as usize];
-            // Padding before the next function.
-            while let [rest @ .., 0xCC] = code {
-                code = rest;
-            }
-            assert_last_instruction(code, &format!("{what}: {name}"));
-        }
-    });
-}
-
-#[test]
-fn windows_unwind_entries_end_with_the_code() {
-    let test = "windows_unwind_entries_end_with_the_code";
-    if std::env::var("FORGE_EXPERIMENTAL_WINDOWS").as_deref() != Ok("1") {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test])
-            .env("FORGE_EXPERIMENTAL_WINDOWS", "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    for triple in ["x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu"] {
-        objects(triple, |obj, what| {
-            let mut entries = 0;
-            for pdata in obj.sections().filter(|s| s.name() == Ok(".pdata")) {
-                let data = pdata.data().unwrap();
-                for at in (0..data.len() as u64).step_by(12) {
-                    let target = |at: u64| {
-                        let (_, r) = pdata.relocations().find(|r| r.0 == at).unwrap();
-                        let RelocationTarget::Symbol(s) = r.target() else { panic!("{r:?}") };
-                        let s = obj.symbol_by_index(s).unwrap();
-                        let addend = u32::from_le_bytes(data[at as usize..][..4].try_into().unwrap());
-                        (s.section_index().unwrap(), s.address() + u64::from(addend))
-                    };
-                    let ((sec, begin), (_, end)) = (target(at), target(at + 4));
-                    let code = &obj.section_by_index(sec).unwrap().data().unwrap()[begin as usize..end as usize];
-                    assert_last_instruction(code, &format!("{what}: .pdata+{at:#x}"));
-                    entries += 1;
-                }
-            }
-            // `shared` calls, so it has a frame; leaf functions need no entry.
-            assert!(entries >= 1, "{what}");
-        });
-    }
 }
 
 /// The values the code computes from its constants, bit by bit, after a

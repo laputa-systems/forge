@@ -192,58 +192,18 @@ pub fn lookup_isa_with(triple: &str, tls: TlsOptions, frame_pointers: FramePoint
     // own ABI and object-format support must be refused, not compiled with
     // another platform's conventions.
     match (t.arch, t.os) {
-<<<<<<< HEAD
-        (Arch::Aarch64, Os::Darwin | Os::Linux) => Ok(forge_aarch64::isa(t)),
-        (Arch::X86_64, Os::Linux) => Ok(forge_x86_64::isa_with_options(t, tls, frame_pointers)),
-        (Arch::X86_64, Os::BareMetal) => {
-            if std::env::var("FORGE_EXPERIMENTAL_X86_NONE").as_deref() != Ok("1") {
-                return Err(Error(format!("target `{triple}` is experimental in Forge: set FORGE_EXPERIMENTAL_X86_NONE=1 to use it")));
-||||||| 81cc71ec
-        (Arch::Aarch64, Os::Darwin | Os::Linux) => Ok(forge_aarch64::isa(t)),
-        (Arch::X86_64, Os::Darwin | Os::Linux) => Ok(forge_x86_64::isa_with_options(t, tls, frame_pointers)),
-        (Arch::Wasm32, Os::Unknown | Os::Wasi) => Ok(forge_wasm::isa(t)),
-        (Arch::X86_64, Os::Windows) if matches!(triple, "x86_64-pc-windows-gnu" | "x86_64-pc-windows-msvc") => {
-            if std::env::var("FORGE_EXPERIMENTAL_WINDOWS").as_deref() != Ok("1") {
-                return Err(Error(format!("target `{triple}` is experimental in Forge: set FORGE_EXPERIMENTAL_WINDOWS=1 to use it")));
-=======
         (Arch::Aarch64, Os::Darwin | Os::Linux) => Ok(Box::new(forge_aarch64::Aarch64Isa::new(t).with_ra_options(ra))),
-        (Arch::X86_64, Os::Darwin | Os::Linux) => {
+        (Arch::X86_64, Os::Linux) => {
             // `FORGE_RBP_GPR=1`: see `X64Isa::with_rbp_gpr`.
             let rbp_gpr = std::env::var_os("FORGE_RBP_GPR").is_some();
             Ok(Box::new(forge_x86_64::X64Isa::new(t).with_tls(tls).with_frame_pointers(frame_pointers).with_rbp_gpr(rbp_gpr).with_ra_options(ra)))
         }
-        (Arch::Wasm32, Os::Unknown | Os::Wasi) => Ok(forge_wasm::isa(t)),
-        (Arch::X86_64, Os::Windows) if matches!(triple, "x86_64-pc-windows-gnu" | "x86_64-pc-windows-msvc") => {
-            if std::env::var("FORGE_EXPERIMENTAL_WINDOWS").as_deref() != Ok("1") {
-                return Err(Error(format!("target `{triple}` is experimental in Forge: set FORGE_EXPERIMENTAL_WINDOWS=1 to use it")));
->>>>>>> upstream/main
+        (Arch::X86_64, Os::BareMetal) => {
+            if std::env::var("FORGE_EXPERIMENTAL_X86_NONE").as_deref() != Ok("1") {
+                return Err(Error(format!("target `{triple}` is experimental in Forge: set FORGE_EXPERIMENTAL_X86_NONE=1 to use it")));
             }
             Ok(Box::new(forge_x86_64::X64Isa::new(t).with_ra_options(ra)))
         }
-<<<<<<< HEAD
-||||||| 81cc71ec
-        // Windows ARM64 is opt-in while SEH and DLL data support are incomplete.
-        (Arch::Aarch64, Os::Windows) if t.text.contains("msvc") => {
-            if std::env::var("FORGE_EXPERIMENTAL_WINDOWS").is_ok_and(|v| v == "1") {
-                Ok(forge_aarch64::isa(t))
-            } else {
-                Err(Error(format!(
-                    "target `{triple}` is experimental in Forge: set FORGE_EXPERIMENTAL_WINDOWS=1 to use it"
-                )))
-            }
-        }
-=======
-        // Windows ARM64 is opt-in while SEH and DLL data support are incomplete.
-        (Arch::Aarch64, Os::Windows) if t.text.contains("msvc") => {
-            if std::env::var("FORGE_EXPERIMENTAL_WINDOWS").is_ok_and(|v| v == "1") {
-                Ok(Box::new(forge_aarch64::Aarch64Isa::new(t).with_ra_options(ra)))
-            } else {
-                Err(Error(format!(
-                    "target `{triple}` is experimental in Forge: set FORGE_EXPERIMENTAL_WINDOWS=1 to use it"
-                )))
-            }
-        }
->>>>>>> upstream/main
         _ => Err(Error(format!(
             "target `{triple}` is not supported by Forge yet (supported: aarch64-apple-darwin, aarch64-unknown-linux-gnu, aarch64-unknown-linux-musl, x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl)"
         ))),
@@ -517,14 +477,7 @@ fn compile_module_inner<T>(
     propagate_opt_size(&mut module, opts.inline_policy);
     lap("prepare");
     let started = phase_start();
-<<<<<<< HEAD
     let fast = !bare_metal && opt_level == OptLevel::O0 && opts.fast_o0 && !fast_o0_disabled();
-    let (funcs, mut stats) = compile_functions_with_layout(&*isa, &module, opts.threads, pgo_layout.as_ref(), fast)?;
-||||||| 81cc71ec
-    let fast = opts.opt_level == OptLevel::O0 && opts.fast_o0 && !fast_o0_disabled();
-    let (funcs, mut stats) = compile_functions_with_layout(&*isa, &module, opts.threads, pgo_layout.as_ref(), fast)?;
-=======
-    let fast = opts.opt_level == OptLevel::O0 && opts.fast_o0 && !fast_o0_disabled();
     let (funcs, mut stats) = compile_functions_with_layout_consuming(
         &*isa,
         &mut module,
@@ -533,7 +486,6 @@ fn compile_module_inner<T>(
         fast,
         opts.relocatable_jump_tables,
     )?;
->>>>>>> upstream/main
     lap("codegen");
     let object_opts = forge_object::ObjectOptions {
         unwind_info: true,
@@ -599,15 +551,9 @@ pub fn compile_module_deferred_with_marker(
     let mut marker = Err("deferred module was not written".to_owned());
     let started = phase_start();
     module.decls.x86_64 = opts.triple.starts_with("x86_64-");
-<<<<<<< HEAD
-||||||| 81cc71ec
-    module.decls.msvc_eh = opts.triple.ends_with("-windows-msvc");
-=======
     module.decls.aarch64 = opts.triple.starts_with("aarch64-") || opts.triple.starts_with("arm64-");
-    module.decls.msvc_eh = opts.triple.ends_with("-windows-msvc");
     module.decls.dot_product = isa.dot_product();
     propagate_opt_size(&mut module, opts.inline_policy);
->>>>>>> upstream/main
     forge_opt::optimize_module_early_with_policy(&mut module, opts.opt_level, opts.inline_policy, &mut |m| marker = after_inline(m));
     add_phase_time(&OPT_NANOS, started);
     stub_object(&*isa, &marker.map_err(Error)?)
@@ -846,24 +792,6 @@ fn placed_cold(decls: &ir::ModuleDecls, layout: Option<&forge_opt::pgo::PgoLayou
     }
 }
 
-/// Whether function `id` may skip optional fetch padding: it must be cold
-/// *and* end up in a cold section (a `noreturn`-only declaration is placed
-/// in the cold section, as on main, but never skips padding here, and a
-/// measured hot PGO entry count overrides a static `cold` hint). Diverging
-/// (`-> !`) functions commonly host hot worker/event loops, so `noreturn`
-/// alone never skips padding.
-fn padding_cold_for(
-    decls: &ir::ModuleDecls,
-    layout: Option<&forge_opt::pgo::PgoLayout>,
-    id: ir::FuncId,
-    func: &ir::Function,
-) -> bool {
-    match layout {
-        Some(l) => l.is_cold.get(id.index()).copied().unwrap_or(false),
-        None => decls.func(id).cold && func.pgo_entry_count.is_none_or(|count| count == 0),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn compile_one(
     isa: &dyn TargetIsa,
@@ -882,7 +810,6 @@ fn compile_one(
         return Ok(compiled);
     }
     ctx.relocatable_jump_tables = relocatable_jump_tables;
-    ctx.function_cold = Some(padding_cold_for(decls, layout, id, f));
     let mut compile = || isa.compile_function(decls, f, ctx);
     let mut compiled = match &key {
         Some(key) => key.track(compile),
@@ -1412,90 +1339,6 @@ block2:
             assert!(found_cold_split, "{triple}: expected outlined hot_entry.cold.* in cold section");
         }
     }
-<<<<<<< HEAD
-||||||| 81cc71ec
-
-    /// `wasm32-wasip2` (WASI 0.2, whose link makes a component) has the
-    /// wasm32 backend of `wasm32-wasip1`: same ABI, same relocatable
-    /// objects. The lookup is what `rustc_codegen_forge` checks a session's
-    /// target with.
-    #[test]
-    fn wasm32_wasip2_has_the_wasm_backend() {
-        use codegen::{Arch, OperatingSystem as Os};
-        for triple in ["wasm32-wasip2", "wasm32-unknown-wasip2"] {
-            let t = Triple::parse(triple).unwrap();
-            assert_eq!((t.arch, t.os), (Arch::Wasm32, Os::Wasi), "{triple}");
-        }
-        for triple in ["wasm32-wasip2", "wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-unknown-unknown"] {
-            let isa = lookup_isa(triple).unwrap_or_else(|e| panic!("{triple}: {e}"));
-            assert_eq!(isa.triple().arch, Arch::Wasm32, "{triple}");
-        }
-        // A target without a backend is told the list, which names it.
-        let e = lookup_isa("aarch64-unknown-none").err().expect("no bare-metal backend").to_string();
-        assert!(e.contains("wasm32-wasip1, wasm32-wasip1-threads, wasm32-wasip2)"), "{e}");
-
-        const IR: &str = "ptr32\nfunc @add(i32, i32) -> i32 export {\nblock0(v0: i32, v1: i32):\n  v2 = iadd v0, v1\n  return v2\n}\n";
-        let object = |triple: &str| {
-            let opts = CompileOptions { triple: triple.to_string(), verify: true, threads: 1, ..Default::default() };
-            compile_module(ir::parse::parse_module(IR).unwrap(), &opts).unwrap()
-        };
-        let p2 = object("wasm32-wasip2");
-        // A relocatable core module (the linker makes the component), and
-        // the same one as for WASI 0.1.
-        assert_eq!(&p2[..8], b"\0asm\x01\x00\x00\x00");
-        assert_eq!(p2, object("wasm32-wasip1"));
-    }
-
-    #[test]
-    fn non_pgo_cold_and_noreturn_functions_emit_to_cold_text_section() {
-        use object::{Object, ObjectSection, ObjectSymbol};
-        const IR: &str = r#"
-func @hot_fn(i64) -> i64 export {
-block0(x: i64):
-  k = iconst.i64 1
-  r = iadd x, k
-  return r
-}
-func @cold_fn(i64) -> i64 export cold {
-block0(x: i64):
-  k = iconst.i64 2
-  r = iadd x, k
-  return r
-}
-"#;
-        let m = ir::parse::parse_module(IR).unwrap();
-        for triple in ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"] {
-            let opts = CompileOptions { triple: triple.to_string(), opt_level: OptLevel::O3, verify: true, threads: 1, ..Default::default() };
-            let bytes = compile_module(m.clone(), &opts).unwrap();
-            let obj = object::File::parse(&*bytes).unwrap();
-            let mut saw_hot = false;
-            let mut saw_cold = false;
-            for sym in obj.symbols() {
-                let Ok(name) = sym.name() else { continue };
-                let Some(sec_idx) = sym.section_index() else { continue };
-                let sec_name = obj.section_by_index(sec_idx).unwrap().name().unwrap();
-                if name == "hot_fn" || name == "_hot_fn" {
-                    saw_hot = true;
-                    if triple.contains("apple") {
-                        assert_eq!(sec_name, "__text");
-                    } else {
-                        assert!(sec_name.starts_with(".text") && !sec_name.starts_with(".text.unlikely"), "{sec_name}");
-                    }
-                }
-                if name == "cold_fn" || name == "_cold_fn" {
-                    saw_cold = true;
-                    if triple.contains("apple") {
-                        assert_eq!(sec_name, "__text_cold", "{sec_name}");
-                    } else {
-                        assert!(sec_name.starts_with(".text.unlikely."), "{sec_name}");
-                    }
-                }
-            }
-            assert!(saw_hot && saw_cold, "{triple}: missing symbols");
-        }
-    }
-
-=======
 
     /// Every `<f>.cold.<N>` of an object has a function `<f>` in the same
     /// object, and only `<f>` enters it (what BOLT expects of the name),
@@ -1569,7 +1412,6 @@ block0(x: i64):
             ("x86_64-unknown-linux-gnu", true, false),
             ("x86_64-unknown-linux-gnu", true, true),
             ("aarch64-unknown-linux-gnu", true, false),
-            ("x86_64-apple-darwin", true, false),
             ("aarch64-apple-darwin", true, false),
         ] {
             let what = format!("{triple} whole_program={whole_program} post_opt={post_opt}");
@@ -1784,37 +1626,6 @@ block6:
         );
     }
 
-    /// `wasm32-wasip2` (WASI 0.2, whose link makes a component) has the
-    /// wasm32 backend of `wasm32-wasip1`: same ABI, same relocatable
-    /// objects. The lookup is what `rustc_codegen_forge` checks a session's
-    /// target with.
-    #[test]
-    fn wasm32_wasip2_has_the_wasm_backend() {
-        use codegen::{Arch, OperatingSystem as Os};
-        for triple in ["wasm32-wasip2", "wasm32-unknown-wasip2"] {
-            let t = Triple::parse(triple).unwrap();
-            assert_eq!((t.arch, t.os), (Arch::Wasm32, Os::Wasi), "{triple}");
-        }
-        for triple in ["wasm32-wasip2", "wasm32-wasip1", "wasm32-wasip1-threads", "wasm32-unknown-unknown"] {
-            let isa = lookup_isa(triple).unwrap_or_else(|e| panic!("{triple}: {e}"));
-            assert_eq!(isa.triple().arch, Arch::Wasm32, "{triple}");
-        }
-        // A target without a backend is told the list, which names it.
-        let e = lookup_isa("aarch64-unknown-none").err().expect("no bare-metal backend").to_string();
-        assert!(e.contains("wasm32-wasip1, wasm32-wasip1-threads, wasm32-wasip2)"), "{e}");
-
-        const IR: &str = "ptr32\nfunc @add(i32, i32) -> i32 export {\nblock0(v0: i32, v1: i32):\n  v2 = iadd v0, v1\n  return v2\n}\n";
-        let object = |triple: &str| {
-            let opts = CompileOptions { triple: triple.to_string(), verify: true, threads: 1, ..Default::default() };
-            compile_module(ir::parse::parse_module(IR).unwrap(), &opts).unwrap()
-        };
-        let p2 = object("wasm32-wasip2");
-        // A relocatable core module (the linker makes the component), and
-        // the same one as for WASI 0.1.
-        assert_eq!(&p2[..8], b"\0asm\x01\x00\x00\x00");
-        assert_eq!(p2, object("wasm32-wasip1"));
-    }
-
     #[test]
     fn non_pgo_cold_and_noreturn_functions_emit_to_cold_text_section() {
         use object::{Object, ObjectSection, ObjectSymbol};
@@ -1839,7 +1650,7 @@ block0(x: i64):
 }
 "#;
         let m = ir::parse::parse_module(IR).unwrap();
-        for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin"] {
+        for triple in ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"] {
             let opts = CompileOptions { triple: triple.to_string(), opt_level: OptLevel::O3, verify: true, threads: 1, ..Default::default() };
             let bytes = compile_module(m.clone(), &opts).unwrap();
             let obj = object::File::parse(&*bytes).unwrap();
@@ -1879,7 +1690,6 @@ block0(x: i64):
         }
     }
 
->>>>>>> upstream/main
     #[test]
     fn layout_cold_placement_controls_fetch_padding_without_shifting_hot_layout() {
         fn loop_fn(name: &str, attrs: &str) -> String {
@@ -1890,52 +1700,40 @@ block0(x: i64):
         let m = ir::parse::parse_module(&format!("{}{}", loop_fn("hot_fn", ""), loop_fn("cold_fn", " cold"))).unwrap();
         ir::verify::verify_module(&m).unwrap();
         let ids: Vec<_> = m.defined_funcs().map(|(id, _)| id).collect();
-        for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
-            let isa = lookup_isa(triple).unwrap();
-            // Padding skips only where cold text is link-isolated from hot
-            // text (Mach-O `__text_cold`); on ELF shrinking cold functions
-            // would shift hot ones (rust-lld interleaves `.text.unlikely.*`).
-            let elf = triple.contains("linux");
-            let align = |funcs: &[(ir::FuncId, CompiledFunction)], name: &str| {
-                let id = m.decls.func_by_name(name).unwrap();
-                let (_, cf) = funcs.iter().find(|(fid, _)| *fid == id).unwrap();
-                (cf.align, cf.cold)
-            };
+        let isa = lookup_isa("x86_64-unknown-linux-gnu").unwrap();
+        // Shrinking cold functions would shift hot ones (rust-lld
+        // interleaves `.text.unlikely.*`), so they keep their padding.
+        let align = |funcs: &[(ir::FuncId, CompiledFunction)], name: &str| {
+            let id = m.decls.func_by_name(name).unwrap();
+            let (_, cf) = funcs.iter().find(|(fid, _)| *fid == id).unwrap();
+            (cf.align, cf.cold)
+        };
 
-            // Without a layout, cold/noreturn declarations route to the cold
-            // section; only isolated formats shrink the padding.
-            let (plain, _) = compile_functions_with_layout(&*isa, &m, 1, None, false, false).unwrap();
-            assert!(align(&plain, "hot_fn").0 >= 16, "{triple}");
-            let (a, cold) = align(&plain, "cold_fn");
-            assert!(cold, "{triple}: cold_fn routes to the cold section");
-            if elf {
-                assert!(a >= 16, "{triple}: ELF keeps cold fetch padding");
-            } else {
-                assert_eq!(a, 4, "{triple}");
-            }
+        // Without a layout, cold/noreturn declarations route to the cold
+        // section.
+        let (plain, _) = compile_functions_with_layout(&*isa, &m, 1, None, false, false).unwrap();
+        assert!(align(&plain, "hot_fn").0 >= 16);
+        let (a, cold) = align(&plain, "cold_fn");
+        assert!(cold, "cold_fn routes to the cold section");
+        assert!(a >= 16, "ELF keeps cold fetch padding");
 
-            // A layout that keeps a cold-declared function in hot `.text` (as
-            // pinned-hot or unmatched PGO does) must not shrink its alignment:
-            // that would shift every following hot function's fetch offsets.
-            let all_hot = forge_opt::pgo::PgoLayout { order: ids.clone(), is_cold: vec![false; ids.len()] };
-            let (pinned, _) = compile_functions_with_layout(&*isa, &m, 1, Some(&all_hot), false, false).unwrap();
-            assert!(align(&pinned, "cold_fn").0 >= 16, "{triple}: hot placement was shrunk");
-            assert!(!align(&pinned, "cold_fn").1);
+        // A layout that keeps a cold-declared function in hot `.text` (as
+        // pinned-hot or unmatched PGO does) must not shrink its alignment:
+        // that would shift every following hot function's fetch offsets.
+        let all_hot = forge_opt::pgo::PgoLayout { order: ids.clone(), is_cold: vec![false; ids.len()] };
+        let (pinned, _) = compile_functions_with_layout(&*isa, &m, 1, Some(&all_hot), false, false).unwrap();
+        assert!(align(&pinned, "cold_fn").0 >= 16, "hot placement was shrunk");
+        assert!(!align(&pinned, "cold_fn").1);
 
-            // Conversely a layout that places an ordinary function in a cold
-            // section gets the same placement and (outside ELF) padding skip.
-            let mut is_cold = vec![false; ids.len()];
-            is_cold[m.decls.func_by_name("hot_fn").unwrap().index()] = true;
-            let placed = forge_opt::pgo::PgoLayout { order: ids.clone(), is_cold };
-            let (cold, _) = compile_functions_with_layout(&*isa, &m, 1, Some(&placed), false, false).unwrap();
-            let (a, c) = align(&cold, "hot_fn");
-            assert!(c, "{triple}");
-            if elf {
-                assert!(a >= 16, "{triple}");
-            } else {
-                assert_eq!(a, 4, "{triple}");
-            }
-        }
+        // Conversely a layout that places an ordinary function in a cold
+        // section gets the same placement.
+        let mut is_cold = vec![false; ids.len()];
+        is_cold[m.decls.func_by_name("hot_fn").unwrap().index()] = true;
+        let placed = forge_opt::pgo::PgoLayout { order: ids.clone(), is_cold };
+        let (cold, _) = compile_functions_with_layout(&*isa, &m, 1, Some(&placed), false, false).unwrap();
+        let (a, c) = align(&cold, "hot_fn");
+        assert!(c);
+        assert!(a >= 16);
     }
 
     #[test]
@@ -1985,33 +1783,30 @@ block0(x: i64):
         }
         let m = ir::parse::parse_module(&format!("{}{}", loop_fn("plain_fn", ""), loop_fn("nr_fn", " noreturn"))).unwrap();
         ir::verify::verify_module(&m).unwrap();
-        for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
-            let isa = lookup_isa(triple).unwrap();
-            let (funcs, _) = compile_functions_with_layout(&*isa, &m, 1, None, false, false).unwrap();
-            let get = |name: &str| {
-                let id = m.decls.func_by_name(name).unwrap();
-                &funcs.iter().find(|(fid, _)| *fid == id).unwrap().1
-            };
-            let (plain, nr) = (get("plain_fn"), get("nr_fn"));
-            assert!(!plain.cold, "{triple}");
-            assert!(nr.cold, "{triple}: noreturn keeps its cold-section routing");
-            assert!(nr.align >= 16, "{triple}: noreturn lost fetch padding");
-            assert_eq!(nr.code, plain.code, "{triple}: only placement may differ for a `-> !` loop");
-        }
+        let isa = lookup_isa("x86_64-unknown-linux-gnu").unwrap();
+        let (funcs, _) = compile_functions_with_layout(&*isa, &m, 1, None, false, false).unwrap();
+        let get = |name: &str| {
+            let id = m.decls.func_by_name(name).unwrap();
+            &funcs.iter().find(|(fid, _)| *fid == id).unwrap().1
+        };
+        let (plain, nr) = (get("plain_fn"), get("nr_fn"));
+        assert!(!plain.cold);
+        assert!(nr.cold, "noreturn keeps its cold-section routing");
+        assert!(nr.align >= 16, "noreturn lost fetch padding");
+        assert_eq!(nr.code, plain.code, "only placement may differ for a `-> !` loop");
     }
 
     #[test]
     fn pgo_zero_without_layout_keeps_fetch_padding_for_non_cold_function() {
         // Without a layout a PGO-zero plain function is placed in hot
-        // `.text`, so it must keep hot fetch padding; only `cold`-declared
-        // functions skip padding there.
+        // `.text`, so it must keep hot fetch padding.
         let ir = "func @plain_fn(i64, i64) -> i64 export {\nblock0(n: i64, x: i64):\n  z = iconst.i64 0\n  one = iconst.i64 1\n  jump block1(z, x)\nblock1(i: i64, acc: i64):\n  c = icmp ult i, n\n  brif c, block2, block3\nblock2:\n  a = iadd acc, i\n  next = iadd i, one\n  jump block1(next, a)\nblock3:\n  return acc\n}\n";
         let mk = |pgo: Option<u64>| {
             let mut m = ir::parse::parse_module(ir).unwrap();
             ir::verify::verify_module(&m).unwrap();
             let id = m.decls.func_by_name("plain_fn").unwrap();
             m.bodies[id.index()].as_mut().unwrap().pgo_entry_count = pgo;
-            let isa = lookup_isa("x86_64-apple-darwin").unwrap();
+            let isa = lookup_isa("x86_64-unknown-linux-gnu").unwrap();
             let (funcs, _) = compile_functions_with_layout(&*isa, &m, 1, None, false, false).unwrap();
             let (_, cf) = &funcs[0];
             (cf.align, cf.cold)
@@ -2263,7 +2058,6 @@ block0(p: ptr):
             for triple in [
                 "x86_64-unknown-linux-gnu",
                 "aarch64-unknown-linux-gnu",
-                "x86_64-apple-darwin",
                 "aarch64-apple-darwin",
             ] {
                 let isa = lookup_isa(triple).unwrap();

@@ -51,15 +51,13 @@ fn uabd_udot(triple: &str, opt_level: forge::OptLevel) -> (usize, usize) {
 #[test]
 fn only_dot_product_targets_get_the_udot_loops() {
     use forge::OptLevel::{O2, O3};
-    // Apple Silicon has DotProd; Linux and iOS devices start at Armv8.0.
+    // Apple Silicon has DotProd; Linux devices start at Armv8.0.
     let (uabd, udot) = uabd_udot("aarch64-apple-darwin", O3);
     assert_eq!(udot, 5, "four parts, then one vector at a time");
-    for triple in ["aarch64-unknown-linux-gnu", "aarch64-apple-ios"] {
-        let (plain, none) = uabd_udot(triple, O3);
-        assert_eq!(none, 0, "{triple}");
-        assert!(plain > 0, "{triple}");
-        assert_eq!(uabd, plain + udot, "{triple}: the ordinary loop, and nothing else");
-    }
+    let (plain, none) = uabd_udot("aarch64-unknown-linux-gnu", O3);
+    assert_eq!(none, 0);
+    assert!(plain > 0);
+    assert_eq!(uabd, plain + udot, "the ordinary loop, and nothing else");
     // O2 does not interleave by four, and keeps the one vector loop.
     let (uabd, udot) = uabd_udot("aarch64-apple-darwin", O2);
     assert!(uabd > 0 && udot == 0, "{uabd} {udot}");
