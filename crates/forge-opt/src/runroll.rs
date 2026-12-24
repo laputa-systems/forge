@@ -16,6 +16,9 @@
 //! with `j < 4` differs from `end`. The unrolled copies then skip three
 //! tests and branches out of four, and constant folding merges the pointer
 //! increments into load/store offsets. The original loop runs the rest.
+//! The countdown form is recognized too: a header param `p` that stays while
+//! `p >= k` and advances by `-k` on the back edge (`8 <= rem; rem -= 8` in a
+//! checksum). Its guard is `p >= 4k`, which likewise skips three tests.
 //!
 //! A step with the sign bit set counts down (`k = -m`, reversed slice
 //! iterators): the distance left is then `p - end`, tested against `4m`.
@@ -160,7 +163,32 @@ struct Plan {
     /// Index of the induction param in H.
     iv: usize,
     step: u128,
-    end: Value,
+    /// The limit when the exit test compares against a value from outside
+    /// the loop; `None` for a countdown loop that stays while `p >= k` and
+    /// advances by `-k`, whose guard is `p >= FACTOR * k`.
+    end: Option<Value>,
+}
+
+/// A header comparison that stays while a header param is at least some
+/// constant `mag` (`p >= mag`, `p > mag-1`, and the strict/weak exit forms).
+/// The countdown loop in a checksum (`8 <= rem`, `rem -= 8`) has this shape.
+fn countdown_guard(f: &Function, cc: IntCC, xs: Value, ys: Value, stay_then: bool, params: &[Value]) -> Option<(usize, u128)> {
+    let (iv, cc, k) = if let Some(k) = params.iter().position(|&p| p == xs) {
+        (k, cc, iconst_of(f, ys)?.1)
+    } else {
+        let k = params.iter().position(|&p| p == ys)?;
+        (k, cc.swap(), iconst_of(f, xs)?.1)
+    };
+    let ty = f.value_type(params[iv]);
+    if !ty.is_int() || ty.bits() > 64 {
+        return None;
+    }
+    let mag = match (cc, stay_then) {
+        (IntCC::Uge, true) | (IntCC::Ult, false) => k,
+        (IntCC::Ugt, true) | (IntCC::Ule, false) => k.checked_add(1)?,
+        _ => return None,
+    };
+    (mag != 0 && mask(ty, mag) == mag).then_some((iv, mag))
 }
 
 fn find(f: &Function, done: &[Block]) -> Option<Plan> {
@@ -210,12 +238,10 @@ fn find(f: &Function, done: &[Block]) -> Option<Plan> {
                 }
             }
         }
-        // Exit test: stay while `p != end` (or exit when `p == end`).
+        // Exit test: stay while `p != end` (or exit when `p == end`), or
+        // countdown while `p >= k` with `p' = p - k`.
         let Some(&InstData::Icmp { cc, args: [x, y] }) = f.value_inst_data(cond) else { continue };
         let stay_ne = matches!((cc, stay_then), (IntCC::Ne, true) | (IntCC::Eq, false));
-        if !stay_ne {
-            continue;
-        }
         let params = f.block_params(h);
         let strip = |v: Value| {
             let mut v = f.resolve(v);
@@ -225,22 +251,28 @@ fn find(f: &Function, done: &[Block]) -> Option<Plan> {
             v
         };
         let (xs, ys) = (strip(x), strip(y));
-        let (iv, end) = if let Some(k) = params.iter().position(|&p| p == xs) {
-            (k, f.resolve(y))
-        } else if let Some(k) = params.iter().position(|&p| p == ys) {
-            (k, f.resolve(x))
+        let (iv, end, count) = if stay_ne {
+            let (iv, end) = if let Some(k) = params.iter().position(|&p| p == xs) {
+                (k, f.resolve(y))
+            } else if let Some(k) = params.iter().position(|&p| p == ys) {
+                (k, f.resolve(x))
+            } else {
+                continue;
+            };
+            // `end` from outside the loop.
+            if let Some(ei) = f.value_inst(end)
+                && [h, b].iter().any(|&blk| f.block_insts(blk).contains(&ei))
+            {
+                continue;
+            }
+            if [h, b].iter().any(|&blk| f.block_params(blk).contains(&end)) {
+                continue;
+            }
+            (iv, Some(end), None)
         } else {
-            continue;
+            let Some((iv, mag)) = countdown_guard(f, cc, xs, ys, stay_then, params) else { continue };
+            (iv, None, Some(mag))
         };
-        // `end` from outside the loop.
-        if let Some(ei) = f.value_inst(end)
-            && [h, b].iter().any(|&blk| f.block_insts(blk).contains(&ei))
-        {
-            continue;
-        }
-        if [h, b].iter().any(|&blk| f.block_params(blk).contains(&end)) {
-            continue;
-        }
         // Back edge: iv + step.
         let a = strip(f.list(dest.args)[iv]);
         let Some(&InstData::Binary { op: BinaryOp::Iadd, args: [p, q] }) = f.value_inst_data(a) else { continue };
@@ -255,6 +287,12 @@ fn find(f: &Function, done: &[Block]) -> Option<Plan> {
         let Some((ty, step)) = step else { continue };
         if step == 0 || ty != f.value_type(pv) || !f.value_type(pv).is_int() || guard_distance(ty, step).is_none() {
             continue;
+        }
+        if let Some(mag) = count {
+            let (down, dist) = guard_distance(ty, step).unwrap();
+            if !down || dist / FACTOR as u128 != mag {
+                continue;
+            }
         }
         // Header values must not be used after the loop except through the
         // exit edge's arguments (the copies never exit).
@@ -325,7 +363,7 @@ fn find_self_loop(f: &Function, cfg: &forge_ir::analysis::Cfg, h: Block) -> Opti
     if crate::unroll::loop_values_used_outside(f, &[h], &in_loop) {
         return None;
     }
-    Some(Plan { h, b: h, iv, step, end })
+    Some(Plan { h, b: h, iv, step, end: Some(end) })
 }
 
 /// Params that are integer add reductions (`acc' = acc + x`, `acc` used
@@ -382,6 +420,7 @@ fn aligned_limit(f: &mut Function, p: &Plan, ty: Type, span: u128) -> Option<Val
     if !span.is_power_of_two() || ty.bits() > 64 {
         return None;
     }
+    let end = p.end?;
     let ana = analyses(f);
     let mut entries = ana.cfg.preds(p.h).iter().copied().filter(|&pred| pred != p.b);
     let pre = entries.next()?;
@@ -395,11 +434,11 @@ fn aligned_limit(f: &mut Function, p: &Plan, ty: Type, span: u128) -> Option<Val
         && start & (span - 1) == 0
     {
         let (ki, kv) = make_const(f, ty, mask(ty, !(span - 1)))?;
-        let (ai, av) = make1(f, InstData::Binary { op: BinaryOp::Band, args: [p.end, kv] }, ty);
+        let (ai, av) = make1(f, InstData::Binary { op: BinaryOp::Band, args: [end, kv] }, ty);
         f.blocks[pre.index()].insts.splice(at..at, [ki, ai]);
         return Some(av);
     }
-    let (di, dv) = make1(f, InstData::Binary { op: BinaryOp::Isub, args: [p.end, start_val] }, ty);
+    let (di, dv) = make1(f, InstData::Binary { op: BinaryOp::Isub, args: [end, start_val] }, ty);
     let (ki, kv) = make_const(f, ty, mask(ty, !(span - 1)))?;
     let (ai, av) = make1(f, InstData::Binary { op: BinaryOp::Band, args: [dv, kv] }, ty);
     let (li, lv) = make1(f, InstData::Binary { op: BinaryOp::Iadd, args: [start_val, av] }, ty);
@@ -450,10 +489,15 @@ fn apply(f: &mut Function, p: &Plan, regs: usize) {
     let cmp = if let Some(end) = limit {
         InstData::Icmp { cc: IntCC::Ne, args: [div, end] }
     } else {
-        let left = if down { [div, p.end] } else { [p.end, div] };
-        let (ri, rv) = make1(f, InstData::Binary { op: BinaryOp::Isub, args: left }, ty);
+        let rv = if let Some(end) = p.end {
+            let left = if down { [div, end] } else { [end, div] };
+            let (ri, rv) = make1(f, InstData::Binary { op: BinaryOp::Isub, args: left }, ty);
+            f.append_inst(d, ri);
+            rv
+        } else {
+            div
+        };
         let (ki, kv) = make_const(f, ty, dist).unwrap();
-        f.append_inst(d, ri);
         f.append_inst(d, ki);
         InstData::Icmp { cc: IntCC::Uge, args: [rv, kv] }
     };
@@ -716,6 +760,32 @@ block1(i: i8, acc: i64):
             let cold = src.replace("block1(i: i8, acc: i64):", "block1(i: i8, acc: i64): cold");
             assert!(!unroll(&forge_ir::parse::parse_module(&cold).unwrap()).1);
         }
+    }
+
+    #[test]
+    fn countdown_loops_unroll_when_the_guard_matches_the_step() {
+        let prefix = r#"
+func @sum(i64, i64) -> i64 export {
+block0(n: i64, p: i64):
+  zero = iconst.i64 0
+  eight = iconst.i64 8
+  jump block1(zero, p, n)
+block1(acc: i64, ptr: i64, rem: i64):
+"#;
+        let body = "  nxt, carry = uadd_overflow acc, rem\n  c = uext.i64 carry\n  s2 = iadd nxt, c\n  p2 = iadd ptr, eight\n  neg = iconst.i64 -8\n  r2 = iadd rem, neg\n";
+        let exit = "block3(out: i64):\n  return out\n}";
+        let src = format!("{prefix}  more = icmp ule eight, rem\n  brif more, block2, block3(acc)\nblock2:\n{body}  jump block1(s2, p2, r2)\n{exit}");
+        let orig = forge_ir::parse::parse_module(&src).unwrap();
+        let (m, changed) = unroll(&orig);
+        assert!(changed, "{m}");
+        for trips in 0..=41 {
+            let eval = |m: &Module| Interpreter::new(m).call("sum", &[Val::i64(trips), Val::i64(0)]).unwrap();
+            assert_eq!(eval(&orig), eval(&m), "trips={trips}");
+        }
+        // A guard that is off by one is not the same countdown loop.
+        let wrong = src.replace("icmp ule eight, rem", "icmp ule nine, rem")
+            .replace("  eight = iconst.i64 8", "  eight = iconst.i64 8\n  nine = iconst.i64 9");
+        assert!(!unroll(&forge_ir::parse::parse_module(&wrong).unwrap()).1);
     }
 
     #[test]
