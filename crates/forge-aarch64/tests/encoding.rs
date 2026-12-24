@@ -1000,55 +1000,6 @@ fn a_cold_return_branches_to_the_hot_epilogue() {
 }
 
 #[test]
-<<<<<<< HEAD
-||||||| 81cc71ec
-fn shared_epilogues_keep_windows_unwind_epilogues_exact() {
-    use forge_codegen::UnwindInfo;
-    let cf = compile_one("aarch64-pc-windows-msvc", MANY_RETURNS, "pick");
-    let code = code_words(&cf.code);
-    let UnwindInfo::WindowsArm64 { epilogues, .. } = &cf.unwind else { panic!("{:?}", cf.unwind) };
-    // Each recorded epilogue is one contiguous restore sequence (an
-    // optional `sub sp, x29, #cs`, then `ldp ..., [sp]`) ending in `ret`;
-    // the returns that branch to it are body instructions, not epilogues.
-    let mut ends = Vec::new();
-    for &start in epilogues.iter() {
-        assert_eq!(start % 4, 0);
-        let s = start as usize / 4;
-        let r = s + code[s..].iter().position(|&w| w == RET_WORD).expect("epilogue without ret");
-        assert!(r > s && code[s..r].iter().all(|&w| restores(w)), "epilogue at {start}: {code:08x?}");
-        ends.push(r);
-    }
-    let rets: Vec<usize> = code.iter().enumerate().filter(|&(_, &w)| w == RET_WORD).map(|(i, _)| i).collect();
-    ends.sort_unstable();
-    assert_eq!(ends, rets, "{epilogues:?} {code:08x?}");
-    assert_eq!(rets.len(), 1, "{code:08x?}");
-}
-
-#[test]
-=======
-fn shared_epilogues_keep_windows_unwind_epilogues_exact() {
-    use forge_codegen::UnwindInfo;
-    let cf = compile_one("aarch64-pc-windows-msvc", MANY_RETURNS, "pick");
-    let code = code_words(&cf.code);
-    let UnwindInfo::WindowsArm64 { epilogues, .. } = &cf.unwind else { panic!("{:?}", cf.unwind) };
-    // Each recorded epilogue is one contiguous restore sequence (an
-    // optional `sub sp, x29, #cs`, then `ldp ..., [sp]`) ending in `ret`;
-    // the returns that branch to it are body instructions, not epilogues.
-    let mut ends = Vec::new();
-    for &start in epilogues.iter() {
-        assert_eq!(start % 4, 0);
-        let s = start as usize / 4;
-        let r = s + code[s..].iter().position(|&w| w == RET_WORD).expect("epilogue without ret");
-        assert!(r > s && code[s..r].iter().all(|&w| restores(w)), "epilogue at {start}: {code:08x?}");
-        ends.push(r);
-    }
-    let rets: Vec<usize> = code.iter().enumerate().filter(|&(_, &w)| w == RET_WORD).map(|(i, _)| i).collect();
-    ends.sort_unstable();
-    assert_eq!(ends, rets, "{epilogues:?} {code:08x?}");
-    assert_eq!(rets.len(), 1, "{code:08x?}");
-}
-
-#[test]
 fn wide_indexed_accesses_share_a_base_and_fold_the_scale() {
     let src = r#"func @lookup(i64, i64) -> i64 export {
 block0(i: i64, j: i64):
@@ -1064,7 +1015,7 @@ block0(i: i64, j: i64):
   return a
 }
 "#;
-    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"] {
+    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
         let words = |src: &str| code_words(&compile_one(triple, src, "lookup").code);
         let code = words(src);
         // MOVZ base; LDR [base, i, LSL #3]; ADD tmp, base, j, LSL #3; STR [tmp, #16].
@@ -1127,7 +1078,6 @@ block0(i: i64):
 }
 
 #[test]
->>>>>>> upstream/main
 fn large_field_offsets_use_a_shifted_page_and_small_displacement() {
     use forge_codegen::{CodegenContext, Triple};
     use forge_ir::parse::parse_module;

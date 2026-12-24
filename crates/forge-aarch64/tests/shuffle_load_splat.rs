@@ -70,7 +70,7 @@ fn check(c: Case, fold: bool) {
     let m = parse_module(&ir).unwrap_or_else(|e| panic!("{e}: {ir}"));
     forge_ir::verify::verify_module(&m).unwrap();
     let (_, f) = m.defined_funcs().next().unwrap();
-    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"] {
+    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
         let isa = forge_aarch64::isa(Triple::parse(triple).unwrap());
         let cf = isa.compile_function(&m.decls, f, &mut CodegenContext::default()).unwrap();
         let words: Vec<u32> = cf.code.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();

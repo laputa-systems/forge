@@ -180,9 +180,7 @@ struct Out {
 }
 
 /// Same code as [`merged_b_ptr`], for a `p` that is never null: the two
-/// share one body, which must keep the null test. On wasm32 the result is
-/// returned in registers after that, and the test and the comparison, no
-/// longer separated by a store, are simplified again.
+/// share one body, which must keep the null test.
 #[cold]
 fn merged_a_ref(x: *const u32, p: &u32) -> Out {
     let p = p as *const u32;

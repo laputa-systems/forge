@@ -1,7 +1,5 @@
 //! Bounded records for the backend's outputs. A local library reuses
-//! its object together with its IR sidecar. A Wasm build can also reuse
-//! an object without a sidecar, and the result of shrinking a linked
-//! module. Rustc still generates metadata and runs the linker.
+//! its object together with its IR sidecar. Rustc still generates metadata and runs the linker.
 //!
 //! A library's record normally holds the object and the address of its IR
 //! sidecar, which the wrapper puts in the store's blobs when it stores the
@@ -77,8 +75,6 @@ impl Record {
             let _ = super::store_object(&self.path, &payload);
         }
     }
-
-
 }
 
 pub(crate) struct Entry {
@@ -116,13 +112,7 @@ impl Entry {
         assembly_symbols: &[String],
     ) -> Option<Self> {
         let crate::backend::CompileOptions {
-<<<<<<< HEAD
-            triple, opt_level, verify, threads, function_sections, import_redirects, inline_policy, system_alloc, tls, frame_pointers, static_reloc, no_unique_section_names, fold_identical, pgo, fast_o0, compiler_builtins,
-||||||| 81cc71ec
-            triple, opt_level, verify, threads, function_sections, private_statics, import_redirects, inline_policy, system_alloc, tls, frame_pointers, static_reloc, no_unique_section_names, fold_identical, pgo, fast_o0,
-=======
-            triple, opt_level, verify, threads, function_sections, private_statics, import_redirects, inline_policy, system_alloc, tls, frame_pointers, static_reloc, no_unique_section_names, fold_identical, pgo, fast_o0, relocatable_jump_tables,
->>>>>>> upstream/main
+            triple, opt_level, verify, threads, function_sections, import_redirects, inline_policy, system_alloc, tls, frame_pointers, static_reloc, no_unique_section_names, fold_identical, pgo, fast_o0, compiler_builtins, relocatable_jump_tables,
         } = opts;
         if *verify || !cfg!(feature = "backend") {
             return None;
@@ -144,26 +134,13 @@ impl Entry {
             crate::backend::PgoMode::Gen { output_path, atomic } => (1, output_path.as_bytes().to_vec(), *atomic),
             crate::backend::PgoMode::Use(profile) => (2, profile.content_hash().to_vec(), false),
         };
-<<<<<<< HEAD
-        let options = (triple, *opt_level as u8, threads, function_sections, import_redirects, *inline_policy as u8, allocator, tls, static_reloc, no_unique_section_names, fold_identical, pgo_key, (fast_o0, compiler_builtins));
-||||||| 81cc71ec
-        let options = (triple, *opt_level as u8, threads, function_sections, private_statics, import_redirects, *inline_policy as u8, allocator, tls, static_reloc, no_unique_section_names, fold_identical, pgo_key, fast_o0);
-=======
-        let options = (triple, *opt_level as u8, threads, function_sections, private_statics, import_redirects, *inline_policy as u8, allocator, tls, static_reloc, no_unique_section_names, fold_identical, pgo_key, fast_o0, relocatable_jump_tables);
->>>>>>> upstream/main
+        let options = (triple, *opt_level as u8, threads, function_sections, import_redirects, *inline_policy as u8, allocator, tls, static_reloc, no_unique_section_names, fold_identical, pgo_key, (fast_o0, compiler_builtins, relocatable_jump_tables));
         let input = forge_ir::body_cache::module_digest(
             module,
             ("forge library outputs v4", compiler.as_encoded_bytes(), name, options, marker, private, assembly_symbols),
         )?;
         let local = Record { path: path.with_extension("local"), input };
         Some(Self { record: Record { path, input }, local, blobs: root.parent()?.join("blobs") })
-    }
-
-    /// Without an LTO sidecar the compiler inputs are the same, but the
-    /// record contains only the object. Keep these slots disjoint.
-    pub(crate) fn into_object(mut self) -> Record {
-        self.record.path.set_extension("o");
-        self.record
     }
 
     /// The object of this input, with its sidecar written to `sidecar`:

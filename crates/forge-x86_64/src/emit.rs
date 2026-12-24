@@ -169,179 +169,6 @@ pub struct EmitCtx {
     short_br: Vec<bool>,
 }
 
-<<<<<<< HEAD
-/// Constant arrays after the code, each distinct one once.
-#[derive(Default)]
-struct ValueTables {
-    bytes: Vec<u8>,
-    /// Where each array lies in `bytes`.
-    arrays: Vec<(u32, u32)>,
-    /// (offset of a rel32 in the code, its array's offset in `bytes`).
-    fixups: Vec<(u32, u32)>,
-}
-
-impl ValueTables {
-    const ALIGN: usize = 8;
-
-    fn clear(&mut self) {
-        self.bytes.clear();
-        self.arrays.clear();
-        self.fixups.clear();
-    }
-
-    fn push(&mut self, at: u32, values: &[u64], width: usize) {
-        let start = self.bytes.len().next_multiple_of(width);
-        let end = self.bytes.len();
-        self.bytes.resize(start, 0);
-        for v in values {
-            self.bytes.extend_from_slice(&v.to_le_bytes()[..width]);
-        }
-        let (old, new) = self.bytes.split_at(start);
-        let same = self.arrays.iter().find(|&&(o, n)| (o as usize).is_multiple_of(width) && &old[o as usize..(o + n) as usize] == new);
-        let offset = if let Some(&(o, _)) = same {
-            self.bytes.truncate(end);
-            o
-        } else {
-            self.arrays.push((start as u32, (self.bytes.len() - start) as u32));
-            start as u32
-        };
-        self.fixups.push((at, offset));
-    }
-
-    fn append(&self, code: &mut Vec<u8>) {
-        if self.fixups.is_empty() {
-            return;
-        }
-        let base = code.len().next_multiple_of(Self::ALIGN);
-        code.resize(base, 0xCC);
-        code.extend_from_slice(&self.bytes);
-        for &(at, offset) in &self.fixups {
-            let at = at as usize;
-            let v = (base + offset as usize) as i64 - (at as i64 + 4);
-            code[at..at + 4].copy_from_slice(&(v as i32).to_le_bytes());
-        }
-||||||| 81cc71ec
-/// The frame of a function with MSVC funclets ([`EmitCtx::eh`]).
-#[derive(Clone, Debug)]
-pub enum EhFrame {
-    /// The parent: its frame gets an UnwindHelp word, which the prologue
-    /// sets to -2, and the funclets' slots. `slot_coloring` colors the
-    /// pre-outlining IR slots across the whole function (parent and
-    /// cleanup/catch pads); any slots appended by outlining, legalization,
-    /// or stack protection keep their own groups.
-    Parent { slot_coloring: forge_codegen::stack_slots::SlotColoring },
-    /// A funclet. It keeps the parent's establisher frame (rdx at entry)
-    /// in rbp and finds the parent's slots, which are its IR slots, at
-    /// these offsets from it.
-    Funclet { parent_slot_off: Vec<u32> },
-}
-
-/// Code positions of a function compiled with [`EmitCtx::eh`].
-#[derive(Clone, Debug, Default)]
-pub struct EhOut {
-    /// `(offset, length, IR block of the pad)` of each invoking call.
-    pub call_sites: Vec<(u32, u32, u32)>,
-    /// Offset of each IR block's code (by block index; `NONE`: none).
-    pub block_off: Vec<u32>,
-    /// Offset of each stack slot (IR slots first) from the final rsp.
-    pub slot_off: Vec<u32>,
-    /// Bytes of the callee-saved pushes, rbp's included, and of the locals:
-    /// the final rsp plus this is the return address's place.
-    pub frame_size: u32,
-    /// The parent's UnwindHelp slot (an extra slot) and its offset.
-    pub unwind_help_slot: Option<u32>,
-    pub unwind_help: u32,
-}
-
-/// `EhOut::block_off` of a block without code.
-pub const NO_BLOCK: u32 = NONE;
-
-/// Constant arrays after the code, each distinct one once.
-#[derive(Default)]
-struct ValueTables {
-    bytes: Vec<u8>,
-    /// Where each array lies in `bytes`.
-    arrays: Vec<(u32, u32)>,
-    /// (offset of a rel32 in the code, its array's offset in `bytes`).
-    fixups: Vec<(u32, u32)>,
-}
-
-impl ValueTables {
-    const ALIGN: usize = 8;
-
-    fn clear(&mut self) {
-        self.bytes.clear();
-        self.arrays.clear();
-        self.fixups.clear();
-    }
-
-    fn push(&mut self, at: u32, values: &[u64], width: usize) {
-        let start = self.bytes.len().next_multiple_of(width);
-        let end = self.bytes.len();
-        self.bytes.resize(start, 0);
-        for v in values {
-            self.bytes.extend_from_slice(&v.to_le_bytes()[..width]);
-        }
-        let (old, new) = self.bytes.split_at(start);
-        let same = self.arrays.iter().find(|&&(o, n)| (o as usize).is_multiple_of(width) && &old[o as usize..(o + n) as usize] == new);
-        let offset = if let Some(&(o, _)) = same {
-            self.bytes.truncate(end);
-            o
-        } else {
-            self.arrays.push((start as u32, (self.bytes.len() - start) as u32));
-            start as u32
-        };
-        self.fixups.push((at, offset));
-    }
-
-    fn append(&self, code: &mut Vec<u8>) {
-        if self.fixups.is_empty() {
-            return;
-        }
-        let base = code.len().next_multiple_of(Self::ALIGN);
-        code.resize(base, 0xCC);
-        code.extend_from_slice(&self.bytes);
-        for &(at, offset) in &self.fixups {
-            let at = at as usize;
-            let v = (base + offset as usize) as i64 - (at as i64 + 4);
-            code[at..at + 4].copy_from_slice(&(v as i32).to_le_bytes());
-        }
-=======
-/// The frame of a function with MSVC funclets ([`EmitCtx::eh`]).
-#[derive(Clone, Debug)]
-pub enum EhFrame {
-    /// The parent: its frame gets an UnwindHelp word, which the prologue
-    /// sets to -2, and the funclets' slots. `slot_coloring` colors the
-    /// pre-outlining IR slots across the whole function (parent and
-    /// cleanup/catch pads); any slots appended by outlining, legalization,
-    /// or stack protection keep their own groups.
-    Parent { slot_coloring: forge_codegen::stack_slots::SlotColoring },
-    /// A funclet. It keeps the parent's establisher frame (rdx at entry)
-    /// in rbp and finds the parent's slots, which are its IR slots, at
-    /// these offsets from it.
-    Funclet { parent_slot_off: Vec<u32> },
-}
-
-/// Code positions of a function compiled with [`EmitCtx::eh`].
-#[derive(Clone, Debug, Default)]
-pub struct EhOut {
-    /// `(offset, length, IR block of the pad)` of each invoking call.
-    pub call_sites: Vec<(u32, u32, u32)>,
-    /// Offset of each IR block's code (by block index; `NONE`: none).
-    pub block_off: Vec<u32>,
-    /// Offset of each stack slot (IR slots first) from the final rsp.
-    pub slot_off: Vec<u32>,
-    /// Bytes of the callee-saved pushes, rbp's included, and of the locals:
-    /// the final rsp plus this is the return address's place.
-    pub frame_size: u32,
-    /// The parent's UnwindHelp slot (an extra slot) and its offset.
-    pub unwind_help_slot: Option<u32>,
-    pub unwind_help: u32,
-}
-
-/// `EhOut::block_off` of a block without code.
-pub const NO_BLOCK: u32 = NONE;
-
 /// Records the array that the `lea` displacement at `at` names: `values` at
 /// `width` bytes each, shared with an equal array of the function.
 fn push_value_table(tables: &mut Vec<Constant>, at: u32, values: &[u64], width: u32) {
@@ -351,7 +178,6 @@ fn push_value_table(tables: &mut Vec<Constant>, at: u32, values: &[u64], width: 
         t.refs.push(at);
     } else {
         tables.push(Constant { bytes, align: width, refs: vec![at] });
->>>>>>> upstream/main
     }
 }
 
@@ -574,11 +400,6 @@ const STACK_PROBE_PAGE: u32 = 4096;
 const STACK_PROBE_MAX_UNPROBED: u32 = 1024;
 /// Largest frame: rsp/rbp displacements are i32.
 const X86_FRAME_MAX: u64 = 0x7fff_0000;
-<<<<<<< HEAD
-/// Upper bound for frames with multi-gigabyte stack slots whose
-||||||| 81cc71ec
-/// Upper bound for non-Win64 frames with multi-gigabyte stack slots whose
-=======
 /// Largest frameless-`rbp` stack frame (`Frame::locals`) allowed on ELF.
 ///
 /// `leaf_prologue` probes pages below `rsp` via negative `r11` offsets without
@@ -589,8 +410,7 @@ const X86_FRAME_MAX: u64 = 0x7fff_0000;
 /// 60 KiB guarantees `fr.locals < 65536` on every Linux kernel while keeping
 /// larger frames on the normal framed prologue (which steps `rsp` page by page).
 pub(crate) const FRAMELESS_RBP_STACK_MAX: u64 = 60 * 1024;
-/// Upper bound for non-Win64 frames with multi-gigabyte stack slots whose
->>>>>>> upstream/main
+/// Upper bound for frames with multi-gigabyte stack slots whose
 /// accessed base offsets still fit within `i32` displacements from `rsp`/`rbp`.
 const X86_HUGE_FRAME_MAX: u64 = 1u64 << 40;
 
@@ -798,9 +618,7 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
             }
         }
     }
-    if !frame.funclet
-        && let Some(fid) = decls.func_by_name(&f.name)
-    {
+    if let Some(fid) = decls.func_by_name(&f.name) {
         align = align.max(decls.func(fid).align);
     }
     // Landing pads: the call-site table (a jump table after the code is
@@ -821,34 +639,14 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
         });
         lsda = forge_codegen::build_lsda(&mut sites, ec.code.len() as u32);
     }
-    let has_debug_vars = !frame.funclet
-        && decls
-            .debug
-            .as_ref()
-            .zip(decls.func_by_name(&f.name))
-            .is_some_and(|(d, fid)| d.has_vars_for(fid));
+    let has_debug_vars = decls
+        .debug
+        .as_ref()
+        .zip(decls.func_by_name(&f.name))
+        .is_some_and(|(d, fid)| d.has_vars_for(fid));
     let (debug_frame_base, debug_slots) = if has_debug_vars {
         let nir = f.slots.len().min(ec.slot_off.len());
-        if frame.win64 {
-            if !frame.needs_frame || frame.realign > 0 {
-                let slots = ec.slot_off[..nir]
-                    .iter()
-                    .enumerate()
-                    .filter(|&(slot, _)| f.slots[slot].align <= 16)
-                    .map(|(slot, &off)| (slot as u32, off as i64))
-                    .collect();
-                (forge_codegen::DebugFrameBase::StackPointer, slots)
-            } else {
-                let rbp_above_locals = frame.locals as i64 + 8 * frame.saved.len() as i64;
-                let slots = ec.slot_off[..nir]
-                    .iter()
-                    .enumerate()
-                    .filter(|&(slot, _)| f.slots[slot].align <= 16)
-                    .map(|(slot, &off)| (slot as u32, off as i64 - rbp_above_locals))
-                    .collect();
-                (forge_codegen::DebugFrameBase::FramePointer, slots)
-            }
-        } else if frame.realign > 0 {
+        if frame.realign > 0 {
             let slots = ec.slot_off[..nir]
                 .iter()
                 .enumerate()
@@ -1034,17 +832,9 @@ fn emit_relaxed(
     // an upper bound on every table displacement, except for up to 31 bytes
     // of padding per loop header. Inline asm already reserved its padding.
     // Re-emit only oversized dispatchers, before any fixups are applied.
-<<<<<<< HEAD
-    ec.short_tables = !fast && !lc.jt_targets.is_empty();
-    let mut emitted = emit_once(lc, ec, frame, slot_off, &[], shrink)?;
-||||||| 81cc71ec
-    ec.short_tables = !fast && !lc.jt_targets.is_empty();
-    let mut emitted = emit_once(lc, ec, frame, slot_off, &[], darwin, shrink)?;
-=======
     // A table in another section has no function-local distance bound.
     ec.short_tables = !ec.relocatable_jump_tables && !fast && !lc.jt_targets.is_empty();
-    let mut emitted = emit_once(lc, ec, frame, slot_off, &[], darwin, shrink)?;
->>>>>>> upstream/main
+    let mut emitted = emit_once(lc, ec, frame, slot_off, &[], shrink)?;
     if ec.short_tables {
         let headers = ec.loop_header_of.iter().filter(|&&l| l != NONE).count();
         // Bound the last table's base, not its end: entries point back
@@ -2170,7 +1960,7 @@ fn reads_within_flags(insts: &[MInst], dead: &[bool], start: usize, end: usize, 
 /// memory-operand vector ops (e.g. `vandps xmm, xmm, [rip+...]` for `vfabs`
 /// or `vpshufb ymm, ymm, [rip+...]`) into shorter reg-reg instructions.
 fn hoist_pool_consts(lc: &mut LowerCtx) {
-    if lc.has_landings || lc.loop_parent.is_empty() || lc.mblocks.len() < 2 {
+    if lc.loop_parent.is_empty() || lc.mblocks.len() < 2 {
         return;
     }
     let nb = lc.mblocks.len();
@@ -3372,40 +3162,12 @@ pub(crate) fn slot_of(mi: &MInst) -> Option<u32> {
 /// only short window is the one above rsp.
 fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, decls: &forge_ir::ModuleDecls) -> R<Frame> {
     let fast = lc.fast;
-<<<<<<< HEAD
     let used = ec.ra_out.used.union(lc.asm_regs);
-    let saved: Vec<PReg> = CALLEE_SAVED.iter().copied().filter(|&p| used.contains(p)).collect();
-||||||| 81cc71ec
-    let win64 = crate::abi::uses_win64(&f.sig, lc.win64);
-    // A SysV call may overwrite registers that a Win64 caller expects back,
-    // even when this function allocated no value to them.
-    let calls_sysv = win64 && lc.call_infos.iter().any(|call| call.clobbers.contains(xmm(15)));
-    let used = if win64 && calls_sysv { ec.ra_out.used.union(call_clobbers(false)) } else { ec.ra_out.used };
-    let used = used.union(lc.asm_regs);
-    // XMM5 is an incoming/outgoing SysV argument and may also be an inline-asm
-    // operand on Win64. XMM15 is reserved in both register environments and
-    // saved when the Windows ABI requires it.
-    let xscratch = if win64 && !calls_sysv && !lc.asm_regs.contains(xmm(5)) { 5 } else { 15 };
-    let used = if win64 && xscratch == 15 { used.with(xmm(15)) } else { used };
-    let saved: Vec<PReg> = saved_gprs(win64).iter().copied().filter(|&p| used.contains(p)).collect();
-=======
-    let win64 = crate::abi::uses_win64(&f.sig, lc.win64);
-    // A SysV call may overwrite registers that a Win64 caller expects back,
-    // even when this function allocated no value to them.
-    let calls_sysv = win64 && lc.call_infos.iter().any(|call| call.clobbers.contains(xmm(15)));
-    let used = if win64 && calls_sysv { ec.ra_out.used.union(call_clobbers(false)) } else { ec.ra_out.used };
-    let used = used.union(lc.asm_regs);
-    // XMM5 is an incoming/outgoing SysV argument and may also be an inline-asm
-    // operand on Win64. XMM15 is reserved in both register environments and
-    // saved when the Windows ABI requires it.
-    let xscratch = if win64 && !calls_sysv && !lc.asm_regs.contains(xmm(5)) { 5 } else { 15 };
-    let used = if win64 && xscratch == 15 { used.with(xmm(15)) } else { used };
-    let mut saved: Vec<PReg> = saved_gprs(win64).iter().copied().filter(|&p| used.contains(p)).collect();
+    let mut saved: Vec<PReg> = CALLEE_SAVED.iter().copied().filter(|&p| used.contains(p)).collect();
     let rbp_allocated = lc.allow_rbp && used.contains(crate::regs::RBP);
     if rbp_allocated {
         saved.push(crate::regs::RBP);
     }
->>>>>>> upstream/main
     let mut outgoing = align_up(lc.outgoing_size, 16);
     let scalar_move_save = if lc.bare_metal && ec.ra_out.edits.iter().any(|e| matches!((e.from, e.to), (Loc::Stack(_), Loc::Stack(_)))) {
         let off = outgoing;
@@ -3504,57 +3266,13 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
     let canary_bytes = if canary.is_some() { 8 } else { 0 };
     let max_align = slots.iter().map(|s| s.1.max(1)).fold(lc.outgoing_align, u32::max);
     let realign = if max_align > 16 { max_align } else { 0 };
-<<<<<<< HEAD
     // Respect the frame-pointer policy on ELF while keeping required frames.
-    let leaf = lc.frame_pointers.may_omit(lc.has_calls)
-        && !(lc.asm_stack || realign > 0 || lc.canary_slot.is_some());
-||||||| 81cc71ec
-    // A function the frame-pointer policy lets go without its frame record
-    // (a leaf by default, any function under rustc's `may-omit`) needs none
-    // on ELF, where the CFI describes rsp-based frames: it pushes what it
-    // saves and addresses its slots from rsp, like LLVM's functions without
-    // a frame pointer. The rsp of its body is the one of every call it
-    // makes, which the CFI also describes for unwinding through them.
-    // Mach-O keeps the record (compact unwind, Apple's frame pointer
-    // convention), Win64 its SEH frames; over-aligned slots, the stack
-    // protector and inline asm that uses the stack keep theirs too, and so
-    // does a frame of a page or more (see `fp` below) or one whose slots
-    // are reached in fewer bytes from rbp (see `rsp_only`).
-    let leaf = lc.frame_pointers.may_omit(lc.has_calls)
-        && !(lc.asm_stack
-        || win64
-        || lc.win64
-        || darwin
-        || funclet
-        || realign > 0
-        || lc.canary_slot.is_some()
-        || ec.eh.is_some());
-=======
-    // A function the frame-pointer policy lets go without its frame record
-    // (a leaf by default, any function under rustc's `may-omit`) needs none
-    // on ELF, where the CFI describes rsp-based frames: it pushes what it
-    // saves and addresses its slots from rsp, like LLVM's functions without
-    // a frame pointer. The rsp of its body is the one of every call it
-    // makes, which the CFI also describes for unwinding through them.
-    // Mach-O keeps the record (compact unwind, Apple's frame pointer
-    // convention), Win64 its SEH frames; over-aligned slots, the stack
-    // protector and inline asm that uses the stack keep theirs too, and so
-    // does a frame of a page or more (see `fp` below) or one whose slots
-    // are reached in fewer bytes from rbp (see `rsp_only`).
     if lc.allow_rbp {
-        debug_assert!(realign == 0 && !lc.asm_stack && lc.canary_slot.is_none() && ec.eh.is_none());
+        debug_assert!(realign == 0 && !lc.asm_stack && lc.canary_slot.is_none());
     }
     let leaf = rbp_allocated
         || (lc.frame_pointers.may_omit(lc.has_calls)
-            && !(lc.asm_stack
-                || win64
-                || lc.win64
-                || darwin
-                || funclet
-                || realign > 0
-                || lc.canary_slot.is_some()
-                || ec.eh.is_some()));
->>>>>>> upstream/main
+            && !(lc.asm_stack || realign > 0 || lc.canary_slot.is_some()));
     // The frame size from which a leaf keeps its record: the prologue
     // probes it page by page.
     let leaf_max = u64::from(STACK_PROBE_PAGE) - 8;
@@ -3701,19 +3419,11 @@ fn layout_frame(lc: &LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, dec
     }
     // An over-aligned slot realigns rsp: that prologue is needed even when
     // nothing else is kept on the stack (a zero-sized slot alone).
-<<<<<<< HEAD
     let needs_frame = lc.has_calls || off > 0 || !saved.is_empty() || realign > 0;
-    let fp = needs_frame && (!rsp_only || align_up_u64(off, 16) >= leaf_max);
-||||||| 81cc71ec
-    let needs_frame = lc.has_calls || off > 0 || !saved.is_empty() || funclet || realign > 0;
-    let fp = needs_frame && (!rsp_only || align_up_u64(off, 16) >= leaf_max);
-=======
-    let needs_frame = lc.has_calls || off > 0 || !saved.is_empty() || funclet || realign > 0;
     // Only force a frameless prologue past `leaf_max` when regalloc actually
     // allocated `rbp`; large frames that never used `rbp` keep the normal
     // framed prologue.
     let fp = needs_frame && !rbp_allocated && (!rsp_only || align_up_u64(off, 16) >= leaf_max);
->>>>>>> upstream/main
     // After `push rbp` the stack is 16-byte aligned; keep it so below the
     // callee-saved pushes. Without the record, the return address and the
     // pushes take `8 + 8 * saved` bytes: stack slots and calls still get a
@@ -4518,7 +4228,7 @@ fn emit_body(
         // loop only when no call, opaque assembly or alternate entry can
         // clobber it. Ordinary non-loop kernels and functions with calls
         // keep the scratch-k1 implementation.
-        if !lc.loop_parent.is_empty() && !lc.has_calls && !lc.has_landings
+        if !lc.loop_parent.is_empty() && !lc.has_calls
             && !lc.insts.iter().any(|i| matches!(i, MInst::Call { .. } | MInst::RawCall { .. } | MInst::CallInd { .. }
                 | MInst::Invoke { .. } | MInst::Asm { .. } | MInst::TlsAddr { .. }))
             && let Some(mask) = lc.insts.iter().find_map(|i| match *i {
@@ -6509,13 +6219,13 @@ impl Emitter<'_> {
             return;
         }
         if !any_zero {
-            self.movaps(self.frame.xscratch, b);
-            self.sse(op, self.frame.xscratch, a);
+            self.movaps(XSCRATCH, b);
+            self.sse(op, XSCRATCH, a);
         }
         self.movaps(d, a);
         self.sse(op, d, b);
         if !any_zero {
-            self.sse(if max { sse::ANDPS } else { sse::ORPS }, d, self.frame.xscratch);
+            self.sse(if max { sse::ANDPS } else { sse::ORPS }, d, XSCRATCH);
         }
     }
 
@@ -7369,7 +7079,7 @@ impl Emitter<'_> {
             }
             MInst::VexGatherD256 { rd, src, idx, mask, base, shift } => {
                 self.xscratch_mask = None;
-                let (dst, scratch) = (h(rd), self.frame.xscratch);
+                let (dst, scratch) = (h(rd), XSCRATCH);
                 // The ISA requires dst, index, and mask to name distinct YMM
                 // registers. The early def reserves dst while idx is live;
                 // the emitter scratch is not allocatable.
@@ -7395,7 +7105,7 @@ impl Emitter<'_> {
                 // m's are signed. An aliased output may not clobber either.
                 let dst = if d != a && (d == n || d == m) {
                     self.xscratch_mask = None;
-                    self.frame.xscratch
+                    XSCRATCH
                 } else {
                     d
                 };
@@ -7490,7 +7200,7 @@ impl Emitter<'_> {
                         // A dot product cannot overwrite a factor with the
                         // accumulator. Preserve source order and use scratch.
                         self.xscratch_mask = None;
-                        out = self.frame.xscratch;
+                        out = XSCRATCH;
                     }
                 }
                 if out != a {
@@ -7657,40 +7367,12 @@ impl Emitter<'_> {
                         self.b(0x80 + Cc::P.enc());
                         self.branch_field(NONE, NONE, ord, FixKind::Jcc32);
                     }
-<<<<<<< HEAD
-                    self.movaps(XSCRATCH, b);
-                    self.sse(op, XSCRATCH, a);
-                    self.movaps(d, a);
-                    self.sse(op, d, b);
-                    self.sse(if max { sse::ANDPS } else { sse::ORPS }, d, XSCRATCH);
-||||||| 81cc71ec
-                    self.movaps(self.frame.xscratch, b);
-                    self.sse(op, self.frame.xscratch, a);
-                    self.movaps(d, a);
-                    self.sse(op, d, b);
-                    self.sse(if max { sse::ANDPS } else { sse::ORPS }, d, self.frame.xscratch);
-=======
                     self.fminmax_ordered(max, any_zero, sz, d, a, b);
->>>>>>> upstream/main
                     let resume_off = self.pos();
                     self.fminmax_stubs.push(FMinMaxStub { sz, d, a, b, jp_fixup, resume_off, loc: self.cur_row });
                 } else {
                     let nan = self.jcc8(Cc::P);
-<<<<<<< HEAD
-                    self.movaps(XSCRATCH, b);
-                    self.sse(op, XSCRATCH, a);
-                    self.movaps(d, a);
-                    self.sse(op, d, b);
-                    self.sse(if max { sse::ANDPS } else { sse::ORPS }, d, XSCRATCH);
-||||||| 81cc71ec
-                    self.movaps(self.frame.xscratch, b);
-                    self.sse(op, self.frame.xscratch, a);
-                    self.movaps(d, a);
-                    self.sse(op, d, b);
-                    self.sse(if max { sse::ANDPS } else { sse::ORPS }, d, self.frame.xscratch);
-=======
                     self.fminmax_ordered(max, any_zero, sz, d, a, b);
->>>>>>> upstream/main
                     let done = self.jmp8();
                     // A NaN operand: the other one; of two NaNs the first,
                     // quieted, as the vector form and the reference do
@@ -7855,7 +7537,7 @@ impl Emitter<'_> {
             }
             // lock or qword ptr [rsp], 0 (clobbers EFLAGS; keeps_flags() is false).
             // Uses 8-byte width at [rsp] to match the 8-byte return address (avoiding
-            // partial STLF stalls) without relying on a red zone (safe on Linux/macOS/Windows).
+            // partial STLF stalls) without relying on a red zone (safe on Linux).
             MInst::SeqCstFence => self.code.extend_from_slice(&[0xF0, 0x48, 0x83, 0x0C, 0x24, 0x00]),
             MInst::Mfence => self.code.extend_from_slice(&[0x0F, 0xAE, 0xF0]),
             MInst::Lfence => self.code.extend_from_slice(&[0x0F, 0xAE, 0xE8]),
@@ -9584,8 +9266,8 @@ mod tests {
             ec.remat_def.push(2);
             ec.scratch_bool.resize(2, false);
             ec.forward.push(0);
-            let frame = layout_frame(&lc, &mut ec, &reg_env(), &f, &Default::default(), false).unwrap();
-            emit_once(&lc, &mut ec, &frame, &[], &[], false, None).unwrap();
+            let frame = layout_frame(&lc, &mut ec, &reg_env(), &f, &Default::default()).unwrap();
+            emit_once(&lc, &mut ec, &frame, &[], &[], None).unwrap();
             ec.code
         };
 
@@ -10143,7 +9825,7 @@ mod tests {
             let f = Function::new("shl_remat", forge_ir::Signature::new(&[forge_ir::Type::I64, forge_ir::Type::I64], &[forge_ir::Type::I64]));
             let decls = forge_ir::ModuleDecls::default();
             let mut ec = EmitCtx::default();
-            let compiled = finish(&mut lc, &mut ec, &env, &f, &decls, false).unwrap();
+            let compiled = finish(&mut lc, &mut ec, &env, &f, &decls).unwrap();
             assert!(
                 ec.ra_out.edits.iter().any(|e| matches!(e.from, Loc::RematBase(v, _) if v == scaled.as_vreg().unwrap().0)),
                 "expected a Loc::RematBase edit of the shift: {:?}",
@@ -10500,7 +10182,7 @@ block3(res: i64):
         forge_ir::verify::verify_module(&m).unwrap();
         let (_, f) = m.defined_funcs().next().unwrap();
         let mut lc = LowerCtx::default();
-        crate::lower::Lower { f, decls: &m.decls, c: &mut lc, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        crate::lower::Lower { f, decls: &m.decls, c: &mut lc, cur_block: 0, cur_pos: 0 }.run().unwrap();
         // Hoisted into block0 (preheader), not emitted in block1 (loop header).
         let b0 = &lc.mblocks[0];
         let b1 = &lc.mblocks[1];
@@ -10551,7 +10233,7 @@ block4(res: i64):
         forge_ir::verify::verify_module(&m2).unwrap();
         let (_, f2) = m2.defined_funcs().next().unwrap();
         let mut lc2 = LowerCtx::default();
-        crate::lower::Lower { f: f2, decls: &m2.decls, c: &mut lc2, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        crate::lower::Lower { f: f2, decls: &m2.decls, c: &mut lc2, cur_block: 0, cur_pos: 0 }.run().unwrap();
         assert!(!lc2.remat_keep_across_call.is_empty(), "expected remat_keep_across_call set for fast-cycle symbol");
         let cf2 = isa.compile_function(&m2.decls, f2, &mut forge_codegen::CodegenContext::new()).unwrap();
         let tbl_relocs = cf2.relocs.iter().filter(|r| matches!(r.target, forge_codegen::RelocTarget::Data(_))).count();
@@ -10601,7 +10283,7 @@ block2:
         forge_ir::verify::verify_module(&m3).unwrap();
         let (_, f3) = m3.defined_funcs().next().unwrap();
         let mut lc3 = LowerCtx::default();
-        crate::lower::Lower { f: f3, decls: &m3.decls, c: &mut lc3, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        crate::lower::Lower { f: f3, decls: &m3.decls, c: &mut lc3, cur_block: 0, cur_pos: 0 }.run().unwrap();
         let pre_syms = lc3.insts[lc3.mblocks[0].start as usize..lc3.mblocks[0].end as usize]
             .iter()
             .filter(|i| matches!(i, MInst::SymbolAddr { .. }))
@@ -10637,7 +10319,7 @@ block3(res: i64):
         forge_ir::verify::verify_module(&m4).unwrap();
         let (_, f4) = m4.defined_funcs().next().unwrap();
         let mut lc4 = LowerCtx::default();
-        crate::lower::Lower { f: f4, decls: &m4.decls, c: &mut lc4, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        crate::lower::Lower { f: f4, decls: &m4.decls, c: &mut lc4, cur_block: 0, cur_pos: 0 }.run().unwrap();
         let pre_has_sym = lc4
             .mblocks
             .iter()
@@ -10691,7 +10373,7 @@ block4(res: i64):
         forge_ir::verify::verify_module(&m5).unwrap();
         let (_, f5) = m5.defined_funcs().next().unwrap();
         let mut lc5 = LowerCtx::default();
-        crate::lower::Lower { f: f5, decls: &m5.decls, c: &mut lc5, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        crate::lower::Lower { f: f5, decls: &m5.decls, c: &mut lc5, cur_block: 0, cur_pos: 0 }.run().unwrap();
         assert!(
             lc5.remat_keep_across_call.is_empty(),
             "pre-existing entry-block symbol must not be flagged in remat_keep_across_call"
@@ -10729,7 +10411,7 @@ block2(res: v128):
         let (_, f) = m.defined_funcs().next().unwrap();
         let mut lc = LowerCtx::default();
         lc.avx = true;
-        crate::lower::Lower { f, decls: &m.decls, c: &mut lc, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        crate::lower::Lower { f, decls: &m.decls, c: &mut lc, cur_block: 0, cur_pos: 0 }.run().unwrap();
         let pool_before = lc.insts.iter().filter(|i| matches!(i, MInst::VAluPoolV { .. })).count();
         assert_eq!(pool_before, 2, "expected 2 VAluPoolV before hoist");
         hoist_pool_consts(&mut lc);
@@ -10888,58 +10570,50 @@ block2(res: v128):
     fn opt_size_function_alignment_is_one_unless_required() {
         use forge_codegen::{CodegenContext, TargetIsa, Triple};
 
-        let compile = |triple: &str, ir: &str, relocatable_jt: bool, cold: Option<bool>| -> CompiledFunction {
+        let compile = |ir: &str, relocatable_jt: bool| -> CompiledFunction {
             let m = forge_ir::parse::parse_module(ir).unwrap_or_else(|e| panic!("{e}\n{ir}"));
             forge_ir::verify::verify_module(&m).unwrap_or_else(|e| panic!("{e}\n{ir}"));
             let (_, f) = m.defined_funcs().next().unwrap();
-            let isa = crate::X64Isa::new(Triple::parse(triple).unwrap());
+            let isa = crate::X64Isa::new(Triple::parse("x86_64-unknown-linux-gnu").unwrap());
             let mut ctx = CodegenContext::default();
             ctx.relocatable_jump_tables = relocatable_jt;
-            ctx.function_cold = cold;
             isa.compile_function(&m.decls, f, &mut ctx).unwrap()
         };
-        let linux = "x86_64-unknown-linux-gnu";
-        let darwin = "x86_64-apple-darwin";
-        let win64 = "x86_64-pc-windows-msvc";
 
-        // 1. Plain -Oz and -Os functions (including loops) align to 1 byte on all x86-64 targets.
-        for triple in [linux, darwin, win64] {
-            for policy in ["s", "z"] {
-                let simple = format!(
-                    "func @plain(i64, i64) -> i64 export {{\n  opt_size {policy}\nblock0(a: i64, b: i64):\n  r = iadd a, b\n  return r\n}}\n"
-                );
-                let cf = compile(triple, &simple, false, None);
-                assert_eq!(cf.align, 1, "{triple}: opt_size {policy} plain function must have align 1");
+        // 1. Plain -Oz and -Os functions (including loops) align to 1 byte.
+        for policy in ["s", "z"] {
+            let simple = format!(
+                "func @plain(i64, i64) -> i64 export {{\n  opt_size {policy}\nblock0(a: i64, b: i64):\n  r = iadd a, b\n  return r\n}}\n"
+            );
+            let cf = compile(&simple, false);
+            assert_eq!(cf.align, 1, "opt_size {policy} plain function must have align 1");
 
-                let looped = format!(
-                    "func @looped(i64, i64) -> i64 export {{\n  opt_size {policy}\nblock0(n: i64, x: i64):\n  z = iconst.i64 0\n  one = iconst.i64 1\n  jump block1(z, x)\nblock1(i: i64, acc: i64):\n  c = icmp ult i, n\n  brif c, block2, block3\nblock2:\n  a = iadd acc, i\n  next = iadd i, one\n  jump block1(next, a)\nblock3:\n  return acc\n}}\n"
-                );
-                let cf = compile(triple, &looped, false, None);
-                assert_eq!(cf.align, 1, "{triple}: opt_size {policy} loop function must have align 1");
-            }
+            let looped = format!(
+                "func @looped(i64, i64) -> i64 export {{\n  opt_size {policy}\nblock0(n: i64, x: i64):\n  z = iconst.i64 0\n  one = iconst.i64 1\n  jump block1(z, x)\nblock1(i: i64, acc: i64):\n  c = icmp ult i, n\n  brif c, block2, block3\nblock2:\n  a = iadd acc, i\n  next = iadd i, one\n  jump block1(next, a)\nblock3:\n  return acc\n}}\n"
+            );
+            let cf = compile(&looped, false);
+            assert_eq!(cf.align, 1, "opt_size {policy} loop function must have align 1");
         }
 
         // 2. Non-size-optimized functions preserve existing alignment (small
-        // power-of-two >= 4, loops >= 16, link-isolated cold non-opt_size == 4).
+        // power-of-two >= 4, loops >= 16).
         let plain_speed = "func @plain(i64, i64) -> i64 export {\nblock0(a: i64, b: i64):\n  r = iadd a, b\n  return r\n}\n";
-        let cf_plain_speed = compile(linux, plain_speed, false, None);
+        let cf_plain_speed = compile(plain_speed, false);
         assert!(cf_plain_speed.align >= 4 && cf_plain_speed.align.is_power_of_two(), "got {}", cf_plain_speed.align);
 
         let loop_speed = "func @looped(i64, i64) -> i64 export {\nblock0(n: i64, x: i64):\n  z = iconst.i64 0\n  one = iconst.i64 1\n  jump block1(z, x)\nblock1(i: i64, acc: i64):\n  c = icmp ult i, n\n  brif c, block2, block3\nblock2:\n  a = iadd acc, i\n  next = iadd i, one\n  jump block1(next, a)\nblock3:\n  return acc\n}\n";
-        let cf_loop_speed = compile(linux, loop_speed, false, None);
+        let cf_loop_speed = compile(loop_speed, false);
         assert!(cf_loop_speed.align >= 16, "O2/O3 loop function must stay >= 16B aligned, got {}", cf_loop_speed.align);
-        let cf_loop_cold = compile(darwin, loop_speed, false, Some(true));
-        assert_eq!(cf_loop_cold.align, 4, "link-isolated cold non-opt_size function keeps 4-byte floor");
 
         // 3. Explicit function alignment attribute is preserved under -Oz.
         let explicit_align = "func @aligned(i64) -> i64 export align 16 {\n  opt_size z\nblock0(x: i64):\n  return x\n}\n";
-        let cf_explicit = compile(linux, explicit_align, false, None);
+        let cf_explicit = compile(explicit_align, false);
         assert_eq!(cf_explicit.align, 16, "-Oz function with explicit align 16 must preserve align 16");
 
         // 4. A literal is outside the code: it keeps its own alignment, and
         // the function the 1 byte of -Oz.
         let literal_pool = "func @fp(f64) -> f64 export {\n  opt_size z\nblock0(x: f64):\n  c = fconst.f64 0x400921fb54442d18\n  r = fadd x, c\n  return r\n}\n";
-        let cf_pool = compile(linux, literal_pool, false, None);
+        let cf_pool = compile(literal_pool, false);
         assert_eq!(cf_pool.align, 1, "a literal does not align the function that reads it");
         let [pi] = &cf_pool.constants[..] else { panic!("{:?}", cf_pool.constants) };
         assert_eq!((&pi.bytes[..], pi.align, pi.refs.len()), (&0x400921fb54442d18u64.to_le_bytes()[..], 8, 1));
@@ -10956,7 +10630,7 @@ block2(res: v128):
             "func @vt(i32) -> i64 export {{\n  opt_size z\nblock0(x: i32):\n  switch x, block9 [{}]\n{vt_arms}block9:\n  d = iconst.i64 7\n  jump block10(d)\nblock10(r: i64):\n  return r\n}}\n",
             vt_cases.join(", ")
         );
-        let cf_vt = compile(linux, &value_table_ir, false, None);
+        let cf_vt = compile(&value_table_ir, false);
         assert_eq!(cf_vt.align, 1, "a value table does not align the function that reads it");
         let [table] = &cf_vt.constants[..] else { panic!("{:?}", cf_vt.constants) };
         assert_eq!((table.bytes.len(), table.align, table.refs.len()), (8 * 8, 8, 1));
@@ -10977,10 +10651,10 @@ block2(res: v128):
             "func @jt(i32, i64) -> i64 export {{\n  opt_size z\nblock0(x: i32, y: i64):\n  switch x, block9 [{}]\n{jt_arms}block9:\n  return y\n}}\n",
             jt_cases.join(", ")
         );
-        let cf_jt_inline = compile(linux, &jt_ir, false, None);
+        let cf_jt_inline = compile(&jt_ir, false);
         assert!(cf_jt_inline.jump_tables.is_empty(), "expected inline jump table");
         assert_eq!(cf_jt_inline.align, 4, "-Oz function with inline jump table must preserve 4-byte alignment");
-        let cf_jt_reloc = compile(linux, &jt_ir, true, None);
+        let cf_jt_reloc = compile(&jt_ir, true);
         assert!(!cf_jt_reloc.jump_tables.is_empty(), "expected out-of-line relocatable jump table");
         assert_eq!(cf_jt_reloc.align, 1, "-Oz function with out-of-line jump table keeps 1-byte alignment");
     }

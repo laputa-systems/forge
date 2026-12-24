@@ -2058,7 +2058,7 @@ mod tests {
         let features = crate::X86Features::of(&m.decls, f);
         let mut c = LowerCtx { fast, ..LowerCtx::default() };
         c.set_features(features, wide, false);
-        Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
         c.insts
     }
 
@@ -2665,16 +2665,14 @@ block0(a: v256, b: v256):
   return s3
 }
 "#;
-        for triple_str in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"] {
-            let isa = crate::X64Isa::new(Triple::parse(triple_str).unwrap());
-            let mut ctx = CodegenContext::default();
-            for feat in ["avx2", "avx512f,avx512vl,avx512bw,avx512dq"] {
-                let src = template.replace("{feat}", feat);
-                let m = forge_ir::parse::parse_module(&src).unwrap();
-                forge_ir::verify::verify_module(&m).unwrap();
-                let (_, f) = m.defined_funcs().next().unwrap();
-                isa.compile_function(&m.decls, f, &mut ctx).unwrap_or_else(|e| panic!("{triple_str} {feat}: {e:?}"));
-            }
+        let isa = crate::X64Isa::new(Triple::parse("x86_64-unknown-linux-gnu").unwrap());
+        let mut ctx = CodegenContext::default();
+        for feat in ["avx2", "avx512f,avx512vl,avx512bw,avx512dq"] {
+            let src = template.replace("{feat}", feat);
+            let m = forge_ir::parse::parse_module(&src).unwrap();
+            forge_ir::verify::verify_module(&m).unwrap();
+            let (_, f) = m.defined_funcs().next().unwrap();
+            isa.compile_function(&m.decls, f, &mut ctx).unwrap_or_else(|e| panic!("{feat}: {e:?}"));
         }
     }
 

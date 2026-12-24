@@ -17,9 +17,6 @@ use forge_x86_64::X64Isa;
 
 const LINUX: &str = "x86_64-unknown-linux-gnu";
 
-/// The target whose C convention is the one of this process, on x86-64.
-const HOST: &str = if cfg!(windows) { "x86_64-pc-windows-msvc" } else { LINUX };
-
 /// The instruction sets: a name, and the target features. The first gives
 /// the legacy SSE2 encodings and the second the VEX.128 ones.
 const SETS: [(&str, &str); 2] = [("sse2", ""), ("avx", "avx")];
@@ -126,7 +123,7 @@ fn compile_for(triple: &str, signature: &str, features: &str, params: &str, body
 
 /// `f(p, q)`, which reads at `p` and writes at `q`.
 fn compile(features: &str, body: &str) -> CompiledFunction {
-    compile_for(HOST, "(i64, i64)", features, "p: i64, q: i64", body)
+    compile_for(LINUX, "(i64, i64)", features, "p: i64, q: i64", body)
 }
 
 /// What follows the opcode, if `code` starts with the 128-bit instruction
@@ -418,7 +415,6 @@ mod native {
         check(&wrong);
     }
 
-    #[cfg(unix)]
     mod pages {
         use std::ffi::c_void;
 
@@ -451,38 +447,4 @@ mod native {
         }
     }
 
-    #[cfg(windows)]
-    mod pages {
-        use std::ffi::c_void;
-
-        /// PAGE_NOACCESS
-        pub const NO_ACCESS: u32 = 0x01;
-        /// PAGE_EXECUTE_READ
-        pub const READ_EXECUTE: u32 = 0x20;
-
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn VirtualAlloc(addr: *mut c_void, len: usize, kind: u32, access: u32) -> *mut c_void;
-            fn VirtualProtect(addr: *mut c_void, len: usize, access: u32, old: *mut u32) -> i32;
-        }
-
-        /// `len` zeroed bytes from the start of a page, never freed.
-        pub fn new(len: usize) -> *mut u8 {
-            // SAFETY: a new allocation, which no other memory overlaps.
-            // MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE.
-            let at = unsafe { VirtualAlloc(std::ptr::null_mut(), len, 0x3000, 0x04) };
-            assert!(!at.is_null(), "VirtualAlloc: {}", std::io::Error::last_os_error());
-            at.cast()
-        }
-
-        /// # Safety
-        /// The pages come from `new`, and nothing uses them in a way that
-        /// `access` forbids.
-        pub unsafe fn protect(at: *mut u8, len: usize, access: u32) {
-            let mut old = 0;
-            // SAFETY: as above.
-            let done = unsafe { VirtualProtect(at.cast(), len, access, &mut old) };
-            assert!(done != 0, "VirtualProtect: {}", std::io::Error::last_os_error());
-        }
-    }
 }

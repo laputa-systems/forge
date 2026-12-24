@@ -327,13 +327,7 @@ pub struct CompiledFunction {
     /// increasing offset; empty without debug info.
     pub lines: Vec<(u32, u64)>,
     /// Place this function in the cold text section (`__TEXT,__text_cold` on Mach-O,
-<<<<<<< HEAD
     /// `.text.unlikely` on ELF).
-||||||| 81cc71ec
-    /// `.text.unlikely` on ELF, `.text$cold` on COFF).
-=======
-    /// `.text.unlikely` on ELF, `.text$z` on COFF).
->>>>>>> upstream/main
     #[serde(default)]
     pub cold: bool,
     /// Base register or CFA that [`Self::debug_slots`] offsets are relative to.
@@ -350,9 +344,8 @@ pub struct CompiledFunction {
     pub constants: Vec<Constant>,
 }
 
-/// The symbols compiled code names: the targets of its relocations and the
-/// types its MSVC C++ EH handlers catch. The function cache saves them by
-/// position in the function's key and maps them back on restore.
+/// The symbols compiled code names: the targets of its relocations. The
+/// function cache saves them by position in the function's key and maps them back on restore.
 impl forge_ir::body_cache::SymbolRefs for CompiledFunction {
     fn map_symbols(&mut self, map: &mut dyn FnMut(Symbol) -> Option<Symbol>) -> bool {
         for r in &mut self.relocs {
@@ -367,16 +360,6 @@ impl forge_ir::body_cache::SymbolRefs for CompiledFunction {
                 },
                 other => other,
             };
-        }
-        if let UnwindInfo::WindowsX64 { cxx: Some(cxx), .. } = &mut self.unwind {
-            for handler in cxx.try_blocks.iter_mut().flat_map(|t| &mut t.handlers) {
-                if let Some(td) = &mut handler.type_descriptor {
-                    match map(Symbol::Data(*td)) {
-                        Some(Symbol::Data(d)) => *td = d,
-                        _ => return false,
-                    }
-                }
-            }
         }
         true
     }
@@ -526,13 +509,6 @@ pub struct CodegenContext {
     pub fast: bool,
     /// Preserve x86-64 ELF jump-table references for post-link tools.
     pub relocatable_jump_tables: bool,
-    /// Whether the function is cold enough to skip optional fetch padding:
-    /// placed in a cold section by the caller's layout, or (without one) a
-    /// `cold` declaration that a measured hot PGO entry count overrides.
-    /// `noreturn` alone never skips: diverging (`-> !`) functions commonly
-    /// host hot loops. `None` lets the target infer the same predicate.
-    /// Targets apply it only where cold text is link-isolated from hot text.
-    pub function_cold: Option<bool>,
 }
 
 impl CodegenContext {
@@ -573,21 +549,11 @@ pub trait TargetIsa: Send + Sync {
     fn cache_features(&self) -> Option<u64> {
         None
     }
-<<<<<<< HEAD
-||||||| 81cc71ec
-    fn pointer_bytes(&self) -> u32 {
-        8
-    }
-=======
     /// Whether bytes summed into 32-bit lanes take one instruction (AArch64
     /// `udot`). The optimizer reads it as `ModuleDecls::dot_product`.
     fn dot_product(&self) -> bool {
         false
     }
-    fn pointer_bytes(&self) -> u32 {
-        8
-    }
->>>>>>> upstream/main
     /// Compiles one function. `decls` describes every symbol the function
     /// may reference; it is shared read-only between threads.
     fn compile_function(

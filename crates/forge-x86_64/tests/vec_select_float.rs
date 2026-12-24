@@ -193,14 +193,14 @@ fn clamp_ir(shape: &str, feat: &str) -> String {
 type SplatTest = (CompiledFunction, &'static str, Vec<(u64, u64, u64)>);
 
 /// Runs test functions `(x_bits, y_bits, out_ptr)` under the host's x86-64
-/// execution (native Linux x86-64, or Rosetta via `cc -arch x86_64` on macOS)
+/// execution (native Linux x86-64)
 /// and checks every output word against the splatted expected scalar.
 fn run_splat(name: &str, funcs: &[SplatTest]) {
     let mut asm = String::from(".text\n");
     let mut c = String::from("#include <stdio.h>\n#include <stdint.h>\n");
     let mut main = String::from("int main(void) {\n int bad = 0;\n");
     for (i, (f, shape, cases)) in funcs.iter().enumerate() {
-        let sym = if cfg!(target_os = "macos") { format!("_f{i}") } else { format!("f{i}") };
+        let sym = format!("f{i}");
         let bytes: Vec<_> = common::image(f).iter().map(|b| b.to_string()).collect();
         writeln!(asm, ".globl {sym}\n.p2align 4\n{sym}: .byte {}", bytes.join(",")).unwrap();
         writeln!(c, "extern void f{i}(uint64_t, uint64_t, uint64_t *);").unwrap();
@@ -221,14 +221,10 @@ fn run_splat(name: &str, funcs: &[SplatTest]) {
     let [s, src, exe] = ["s", "c", "exe"].map(|e| dir.join(format!("x64-vsf-{name}.{e}")));
     std::fs::write(&s, asm).unwrap();
     std::fs::write(&src, c).unwrap();
-    let arch: &[&str] = if cfg!(target_os = "macos") {
-        &["-arch", "x86_64"]
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        &[]
-    } else {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return;
-    };
-    let built = Command::new("cc").args(arch).arg("-w").arg(&s).arg(&src).arg("-o").arg(&exe).output();
+    }
+    let built = Command::new("cc").arg("-w").arg(&s).arg(&src).arg("-o").arg(&exe).output();
     if built.is_ok_and(|b| b.status.success())
         && let Ok(out) = Command::new(&exe).output()
     {

@@ -501,14 +501,8 @@ fn compile_options(tcx: TyCtxt<'_>) -> crate::backend::CompileOptions {
         static_reloc: tcx.sess.relocation_model() == rustc_target::spec::RelocModel::Static,
         no_unique_section_names: tcx.sess.opts.unstable_opts.no_unique_section_names,
         fold_identical: merge_functions_enabled(tcx),
-<<<<<<< HEAD
-        pgo: crate::pgo_mode().unwrap_or_default(),
-        compiler_builtins: tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE),
-||||||| 81cc71ec
-        pgo: crate::pgo_mode().unwrap_or_default(),
-=======
         pgo: pgo_mode(tcx),
->>>>>>> upstream/main
+        compiler_builtins: tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE),
         fast_o0: fast_o0_for(opt, is_proc_macro_crate(tcx)),
         // Post-link optimizers need relocations for both the dispatch and
         // the table. Otherwise keep compact function-local tables.
@@ -727,7 +721,7 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
                 }
             }
             MonoItem::GlobalAsm(item_id) => {
-                has_global_asm = !tcx.sess.target.is_like_wasm;
+                has_global_asm = true;
                 crate::asm::codegen_global_asm(&mut mcx, item_id);
             }
         }
@@ -780,40 +774,12 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> ForgeModule {
         let target = AssemblerTarget { rust: rust_target, llvm: &m.opts.triple };
         m.assembly_linker = match tcx.sess.target.binary_format {
             BinaryFormat::Elf => {
-<<<<<<< HEAD
                 let name = "rust-lld";
-                Some(tcx.sess.get_tools_search_paths(false).iter().map(|p| p.join(name))
-                    .find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(name)))
-||||||| 81cc71ec
-                let name = format!("rust-lld{}", std::env::consts::EXE_SUFFIX);
-                Some(tcx.sess.get_tools_search_paths(false).iter().map(|p| p.join(&name))
-                    .find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(name)))
-=======
-                let name = format!("rust-lld{}", std::env::consts::EXE_SUFFIX);
-                let lld = tcx.sess.get_tools_search_paths(false).iter().map(|p| p.join(&name))
+                let lld = tcx.sess.get_tools_search_paths(false).iter().map(|p| p.join(name))
                     .find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(name));
                 Some(Command::new(lld))
->>>>>>> upstream/main
-            }
-<<<<<<< HEAD
-            BinaryFormat::MachO => Some(std::env::var_os("CC").unwrap_or_else(|| "cc".into()).into()),
-||||||| 81cc71ec
-            BinaryFormat::Coff if tcx.sess.target.llvm_target == "x86_64-pc-windows-gnu" => {
-                Some(std::env::var_os("CC").unwrap_or_else(|| "gcc".into()).into())
-            }
-            BinaryFormat::Coff if tcx.sess.target.llvm_target == "x86_64-pc-windows-msvc" => {
-                tcx.dcx().fatal("Forge cannot combine the separate assembly object for x86_64-pc-windows-msvc with --emit=obj");
-            }
-            BinaryFormat::MachO => Some(std::env::var_os("CC").unwrap_or_else(|| "cc".into()).into()),
-=======
-            BinaryFormat::Coff if tcx.sess.target.llvm_target == "x86_64-pc-windows-gnu" => {
-                Some(target.command())
-            }
-            BinaryFormat::Coff if tcx.sess.target.llvm_target == "x86_64-pc-windows-msvc" => {
-                tcx.dcx().fatal("Forge cannot combine the separate assembly object for x86_64-pc-windows-msvc with --emit=obj");
             }
             BinaryFormat::MachO => Some(target.command()),
->>>>>>> upstream/main
             _ => None,
         }.map(Box::new);
     }
@@ -928,15 +894,13 @@ fn cgu_body_cache_key(cache_id: &[u8], module: &ForgeModule, name: &str) -> Stri
             u8::from(d.no_trap_after_noreturn),
             u8::from(d.commute_float_nans),
             u8::from(d.unordered_float_zeros),
-            u8::from(d.ptr_32),
-            u8::from(d.msvc_eh),
-            d.wasm_features.bits(),
             u8::from(o.tls.shared),
             u8::from(o.tls.local_definitions),
             tls_model_tag,
             fp_tag,
             u8::from(o.static_reloc),
             u8::from(o.relocatable_jump_tables),
+            u8::from(o.compiler_builtins),
             u8::from(o.function_sections),
             u8::from(o.no_unique_section_names),
             u8::from(o.fold_identical),
@@ -957,10 +921,6 @@ fn cgu_body_cache_key(cache_id: &[u8], module: &ForgeModule, name: &str) -> Stri
     for (from, to) in &o.import_redirects {
         hash_cgu_field(&mut h, from.as_bytes());
         hash_cgu_field(&mut h, to.as_bytes());
-    }
-    hash_cgu_field(&mut h, &(o.private_statics.len() as u64).to_le_bytes());
-    for n in &o.private_statics {
-        hash_cgu_field(&mut h, n.as_bytes());
     }
     match &o.pgo {
         PgoMode::Off => hash_cgu_field(&mut h, &[0]),
@@ -1429,77 +1389,6 @@ fn whole_program(module: &mut ForgeModule, name: &str, cache: &mut Option<(PathB
     Ok(())
 }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// MinGW binutils cannot open paths beyond MAX_PATH, even when Rust can.
-/// Keep Cargo's artifact names and working directory (used by .include), but
-/// hand the tools short temporary filenames when a codegen unit needs them.
-fn run_object_tool(
-    cmd: &mut std::process::Command,
-    inputs: &[&Path],
-    output: &Path,
-) -> std::io::Result<std::process::Output> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        let long_path = |p: &Path| std::path::absolute(p).is_ok_and(|abs| abs.as_os_str().encode_wide().count() >= 260);
-        if long_path(output) || inputs.iter().any(|p| long_path(p)) {
-            let dir = rustc_fs_util::TempDirBuilder::new().prefix("forge-asm").tempdir_in(std::env::temp_dir())?;
-            let staged = dir.path().join("out.o");
-            cmd.arg("-o").arg(&staged);
-            for (i, input) in inputs.iter().enumerate() {
-                let mut file = dir.path().join(i.to_string());
-                if let Some(ext) = input.extension() {
-                    file.set_extension(ext);
-                }
-                std::fs::copy(input, &file)?;
-                cmd.arg(file);
-            }
-            let result = cmd.output()?;
-            if result.status.success() {
-                std::fs::copy(staged, output)?;
-            }
-            return Ok(result);
-        }
-    }
-    cmd.arg("-o").arg(output).args(inputs).output()
-}
-
-=======
-/// MinGW binutils cannot open paths beyond MAX_PATH, even when Rust can.
-/// Keep Cargo's artifact names and working directory (used by .include), but
-/// hand the tools short temporary filenames when a codegen unit needs them.
-fn run_object_tool(
-    cmd: &mut std::process::Command,
-    inputs: &[&Path],
-    output: &Path,
-) -> std::io::Result<std::process::Output> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        let long_path = |p: &Path| std::path::absolute(p).is_ok_and(|abs| abs.as_os_str().encode_wide().count() >= 260);
-        if long_path(output) || inputs.iter().any(|p| long_path(p)) {
-            let dir = rustc_fs_util::TempDirBuilder::new().prefix("forge-asm").tempdir_in(std::env::temp_dir())?;
-            let staged = dir.path().join("out.o");
-            cmd.arg("-o").arg(&staged);
-            for (i, input) in inputs.iter().enumerate() {
-                let mut file = dir.path().join(i.to_string());
-                if let Some(ext) = input.extension() {
-                    file.set_extension(ext);
-                }
-                std::fs::copy(input, &file)?;
-                cmd.arg(file);
-            }
-            let result = cmd.output()?;
-            if result.status.success() {
-                std::fs::copy(staged, output)?;
-            }
-            return Ok(result);
-        }
-    }
-    cmd.arg("-o").arg(output).args(inputs).output()
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct AssemblerTarget<'a> {
     pub rust: &'a str,
@@ -1539,12 +1428,7 @@ impl AssemblerTarget<'_> {
 }
 
 #[cfg(test)]
->>>>>>> upstream/main
 pub(crate) fn assembler_command(triple: &str, cc: Option<OsString>) -> Command {
-<<<<<<< HEAD
-||||||| 81cc71ec
-    let msvc = triple == "x86_64-pc-windows-msvc";
-=======
     assembler_command_with_target(triple, cc, None)
 }
 
@@ -1553,45 +1437,20 @@ fn assembler_command_with_target(
     cc: Option<OsString>,
     cflags_target: Option<&str>,
 ) -> Command {
-    let msvc = triple == "x86_64-pc-windows-msvc";
->>>>>>> upstream/main
     let target_apple = triple.contains("apple");
     // Apple targets and macOS's default `cc` are also clang and take `-target`.
-<<<<<<< HEAD
-    let (program, target_flag) = match cc {
-        Some(cc) => (cc, target_apple),
-||||||| 81cc71ec
-    let (program, target_flag) = match cc {
-        Some(cc) => (cc, msvc || target_apple),
-        None if msvc => ("clang".into(), true),
-=======
-    // Bare `clang` drivers used for cross targets (such as NDK's `clang`
-    // configured via `CC_<triple>`) also need `-target`, honouring any
-    // explicit target triple (such as Android API levels) from `CFLAGS_<triple>`.
+    // Bare `clang` drivers used for cross targets also need `-target`,
+    // honouring any explicit target triple from `CFLAGS_<triple>`.
     let (mut cmd, target_flag) = match cc {
         Some(cc) => {
             let cmd = compiler_command(&cc);
             let needs_target =
-                msvc || target_apple || cflags_target.is_some() || (is_cross(triple) && is_clang_driver(&cmd));
+                target_apple || cflags_target.is_some() || (is_cross(triple) && is_clang_driver(&cmd));
             (cmd, needs_target)
         }
-        None if msvc => (Command::new("clang"), true),
->>>>>>> upstream/main
         None => match (!target_apple).then(|| cross_assembler(triple)).flatten() {
-<<<<<<< HEAD
-            Some(found) => found,
-            None => ("cc".into(), cfg!(target_vendor = "apple") || target_apple),
-||||||| 81cc71ec
-            Some(found) => found,
-            None if cfg!(all(windows, target_env = "msvc")) => ("clang".into(), target_apple),
-            None if cfg!(windows) => ("gcc".into(), target_apple),
-            None => ("cc".into(), cfg!(target_vendor = "apple") || target_apple),
-=======
             Some((program, flag)) => (Command::new(program), flag),
-            None if cfg!(all(windows, target_env = "msvc")) => (Command::new("clang"), target_apple),
-            None if cfg!(windows) => (Command::new("gcc"), target_apple),
             None => (Command::new("cc"), cfg!(target_vendor = "apple") || target_apple),
->>>>>>> upstream/main
         },
     };
     if target_flag {
@@ -1614,7 +1473,7 @@ pub(crate) fn uses_gnu_as(target: AssemblerTarget<'_>) -> bool {
     *cache.entry((triple.to_owned(), cc, cflags_target)).or_insert_with_key(|(_, cc, cflags_target)| {
         assembler_command_with_target(triple, cc.clone(), cflags_target.as_deref())
             .env("LC_ALL", "C")
-            .args(["-c", "-x", "assembler", "-Wa,--version", "-", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }])
+            .args(["-c", "-x", "assembler", "-Wa,--version", "-", "-o", "/dev/null"])
             .output()
             .is_ok_and(|out| out.stdout.starts_with(b"GNU assembler"))
     })
@@ -1628,17 +1487,9 @@ pub(crate) fn preserves_llvm_asm_comments(triple: &str) -> bool {
 
 /// Both in-place x86 templates and whole assembly files go through here.
 /// Probe the assembler only for sources that would change.
-<<<<<<< HEAD
-pub(crate) fn write_assembly(triple: &str, source: &Path, text: &str) -> std::io::Result<()> {
-    if preserves_llvm_asm_comments(triple)
-||||||| 81cc71ec
-pub(crate) fn write_assembly(triple: &str, source: &Path, text: &str) -> std::io::Result<()> {
-    if triple.starts_with("x86_64-") && triple.contains("-linux-")
-=======
 pub(crate) fn write_assembly(target: AssemblerTarget<'_>, source: &Path, text: &str) -> std::io::Result<()> {
     let triple = target.llvm;
-    if triple.starts_with("x86_64-") && triple.contains("-linux-")
->>>>>>> upstream/main
+    if preserves_llvm_asm_comments(triple)
         && let Some(adapted) = crate::asm::gnu::adapt(text)
         && uses_gnu_as(target)
     {
@@ -1648,26 +1499,6 @@ pub(crate) fn write_assembly(target: AssemblerTarget<'_>, source: &Path, text: &
 }
 
 /// Assembles `source` (AT&T syntax at the start, like `as`) into `object` with
-<<<<<<< HEAD
-/// the assembler for `triple`.
-pub(crate) fn run_assembler(triple: &str, source: &Path, object: &Path) -> std::io::Result<std::process::Output> {
-    let cc = target_cc(triple, |v| std::env::var_os(v));
-    if cc.is_none() && matches!(triple, "x86_64-unknown-none" | "x86_64-unknown-none-elf") {
-        // Rust global assembly on the kernel target can use LLVM MC syntax
-        // (including // comments in mixed-mode boot assembly). Use the
-        // matching rustc as an assembler only: this stub contains no Rust
-        // functions, and must not select the Forge codegen backend again.
-        let rustc = std::env::current_exe()?;
-        let mut cmd = rustc_global_assembler("x86_64-unknown-none", &rustc, source)?;
-||||||| 81cc71ec
-/// the assembler for `triple`.
-pub(crate) fn run_assembler(triple: &str, source: &Path, object: &Path) -> std::io::Result<std::process::Output> {
-    let cc = target_cc(triple, |v| std::env::var_os(v));
-    if triple == "x86_64-pc-windows-msvc"
-        && cc.is_none()
-        && let Some(mut cmd) = rustc_assembler(triple, false, on_path("clang"), source)?
-    {
-=======
 /// the assembler for `target`.
 pub(crate) fn run_assembler(
     target: AssemblerTarget<'_>,
@@ -1675,22 +1506,20 @@ pub(crate) fn run_assembler(
     object: &Path,
 ) -> std::io::Result<std::process::Output> {
     let triple = target.llvm;
-    if triple == "x86_64-pc-windows-msvc"
-        && target.cc(|v| std::env::var_os(v)).is_none()
-        && let Some(mut cmd) = rustc_assembler(triple, false, on_path("clang"), source)?
+    if target.cc(|v| std::env::var_os(v)).is_none()
+        && matches!(triple, "x86_64-unknown-none" | "x86_64-unknown-none-elf")
     {
->>>>>>> upstream/main
+        // Rust global assembly on the kernel target can use LLVM MC syntax
+        // (including // comments in mixed-mode boot assembly). Use the
+        // matching rustc as an assembler only: this stub contains no Rust
+        // functions, and must not select the Forge codegen backend again.
+        let rustc = std::env::current_exe()?;
+        let mut cmd = rustc_global_assembler("x86_64-unknown-none", &rustc, source)?;
         let out = cmd.arg("-o").arg(object).output();
         let _ = std::fs::remove_file(source.with_extension("rs"));
         return out;
     }
-<<<<<<< HEAD
-    assembler_command(triple, cc).arg("-c").arg("-o").arg(object).arg(source).output()
-||||||| 81cc71ec
-    run_object_tool(assembler_command(triple, cc).arg("-c"), &[source], object)
-=======
-    run_object_tool(target.command().arg("-c"), &[source], object)
->>>>>>> upstream/main
+    target.command().arg("-c").arg("-o").arg(object).arg(source).output()
 }
 
 fn rustc_global_assembler(triple: &str, rustc: &Path, source: &Path) -> std::io::Result<Command> {
@@ -1715,25 +1544,10 @@ fn is_cross(triple: &str) -> bool {
         "arm64" => "aarch64",
         a => a,
     };
-<<<<<<< HEAD
     let os = ["linux", "macos"]
         .into_iter()
         .find(|os| triple.contains(os))
         .or(triple.contains("darwin").then_some("macos"));
-||||||| 81cc71ec
-    let os = ["windows", "linux", "macos", "freebsd", "netbsd", "openbsd", "android"]
-        .into_iter()
-        .find(|os| triple.contains(os))
-        .or(triple.contains("darwin").then_some("macos"));
-=======
-    let os = [
-        "android", "ios", "tvos", "watchos", "visionos", "windows", "linux", "macos", "freebsd", "netbsd", "openbsd",
-        "wasi", "wasm",
-    ]
-    .into_iter()
-    .find(|os| triple.contains(os))
-    .or(triple.contains("darwin").then_some("macos"));
->>>>>>> upstream/main
     arch != std::env::consts::ARCH || os.is_some_and(|os| os != std::env::consts::OS)
 }
 
@@ -1753,7 +1567,7 @@ fn compiler_command(cc: &std::ffi::OsStr) -> Command {
 
 /// Whether the compiler behind any wrappers is a bare `clang` driver (such as `clang`,
 /// `/path/to/clang`, `clang-18`, or `clang++`) rather than a
-/// target-prefixed driver (`aarch64-linux-android24-clang`) or GCC.
+/// target-prefixed driver (`aarch64-linux-musl-clang`) or GCC.
 fn is_clang_driver(cmd: &Command) -> bool {
     let words = std::iter::once(cmd.get_program()).chain(cmd.get_args());
     let Some(lower) = words
@@ -1804,7 +1618,7 @@ fn split_cflags(raw: &str) -> Vec<String> {
                     quote = Some(c);
                     in_word = true;
                 }
-                '\\' if !cfg!(windows) => {
+                '\\' => {
                     in_word = true;
                     if let Some(next) = chars.next() {
                         cur.push(next);
@@ -1980,69 +1794,6 @@ fn link_cgus(
 }
 
 #[test]
-<<<<<<< HEAD
-||||||| 81cc71ec
-fn msvc_assembly_uses_a_targeted_clang_driver() {
-    let triple = "x86_64-pc-windows-msvc";
-    for (cc, program) in [(None, "clang"), (Some("custom-clang".into()), "custom-clang")] {
-        let cmd = assembler_command(triple, cc);
-        assert_eq!(cmd.get_program(), program);
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-target", triple]);
-    }
-}
-
-#[test]
-fn msvc_assembly_without_clang_falls_back_to_rustc() {
-    let rel_src = Path::new("dir").join("m.asm.s");
-    let abs_src = std::env::temp_dir().join("dir").join("m.asm.s");
-    let msvc = "x86_64-pc-windows-msvc";
-    let expected_stub = "#![no_std]\ncore::arch::global_asm!(include_str!(\"m.asm.s\"), options(att_syntax, raw));\n";
-    // A C compiler set or clang on PATH keeps the clang driver; other targets never use rustc.
-    assert!(rustc_assembler(msvc, true, false, &rel_src).unwrap().is_none());
-    assert!(rustc_assembler(msvc, false, true, &rel_src).unwrap().is_none());
-    assert!(rustc_assembler("x86_64-pc-windows-gnu", false, false, &rel_src).unwrap().is_none());
-    // Both relative and absolute source paths resolve via the sibling filename.
-    for src in [&rel_src, &abs_src] {
-        let stub = rustc_assembly_stub(src);
-        assert!(!stub.contains("dir"), "{stub}");
-        assert_eq!(stub, expected_stub);
-    }
-    // Only a rustc executable triggers the fallback, writing the stub next to `source`.
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let dir = Cleanup(std::env::temp_dir().join(format!("forge-msvc-rustc-asm-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let src = dir.0.join("m.asm.s");
-    let stub_path = dir.0.join("m.asm.rs");
-    assert!(rustc_assembler_with(msvc, false, false, Path::new("/usr/bin/cargo"), &src).unwrap().is_none());
-    assert!(!stub_path.exists());
-    let rustc = Path::new("/toolchain/bin/rustc");
-    let cmd = rustc_assembler_with(msvc, false, false, rustc, &src).unwrap().expect("expected rustc fallback");
-    assert_eq!(cmd.get_program(), rustc);
-    let args: Vec<_> = cmd.get_args().collect();
-    assert_eq!(
-        args,
-        [
-            std::ffi::OsStr::new("--crate-type=lib"),
-            std::ffi::OsStr::new("--emit=obj"),
-            std::ffi::OsStr::new("--crate-name=forge_asm"),
-            std::ffi::OsStr::new("-Cpanic=abort"),
-            std::ffi::OsStr::new("--cap-lints=allow"),
-            std::ffi::OsStr::new("--target"),
-            std::ffi::OsStr::new(msvc),
-            stub_path.as_os_str(),
-        ]
-    );
-    assert_eq!(std::fs::read_to_string(&stub_path).unwrap(), expected_stub);
-}
-
-#[test]
-=======
 fn proc_macros_and_build_scripts_run_during_the_build() {
     use crate::CrateType::{Executable, ProcMacro, Rlib};
     let cargo = |var: &str| var == "CARGO_PKG_NAME";
@@ -2117,7 +1868,6 @@ fn cgu_body_cache_key_distinguishes_every_option() {
             threads: 0,
             function_sections: true,
             import_redirects: Vec::new(),
-            private_statics: Vec::new(),
             inline_policy: InlinePolicy::Default,
             system_alloc: None,
             tls: Default::default(),
@@ -2126,6 +1876,7 @@ fn cgu_body_cache_key_distinguishes_every_option() {
             no_unique_section_names: false,
             fold_identical: true,
             pgo: Default::default(),
+            compiler_builtins: false,
             fast_o0: false,
             relocatable_jump_tables: false,
         };
@@ -2160,6 +1911,7 @@ fn cgu_body_cache_key_distinguishes_every_option() {
         ("frame_pointers", |m| m.opts.frame_pointers = FramePointers::Always),
         ("static_reloc", |m| m.opts.static_reloc = true),
         ("relocatable_jump_tables", |m| m.opts.relocatable_jump_tables = true),
+        ("compiler_builtins", |m| m.opts.compiler_builtins = true),
         ("function_sections", |m| m.opts.function_sections = false),
         ("no_unique_section_names", |m| m.opts.no_unique_section_names = true),
         ("fold_identical", |m| m.opts.fold_identical = false),
@@ -2173,66 +1925,6 @@ fn cgu_body_cache_key_distinguishes_every_option() {
     }
 }
 
-#[test]
-fn msvc_assembly_uses_a_targeted_clang_driver() {
-    let triple = "x86_64-pc-windows-msvc";
-    for (cc, program) in [(None, "clang"), (Some("custom-clang".into()), "custom-clang")] {
-        let cmd = assembler_command(triple, cc);
-        assert_eq!(cmd.get_program(), program);
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-target", triple]);
-    }
-}
-
-#[test]
-fn msvc_assembly_without_clang_falls_back_to_rustc() {
-    let rel_src = Path::new("dir").join("m.asm.s");
-    let abs_src = std::env::temp_dir().join("dir").join("m.asm.s");
-    let msvc = "x86_64-pc-windows-msvc";
-    let expected_stub = "#![no_std]\ncore::arch::global_asm!(include_str!(\"m.asm.s\"), options(att_syntax, raw));\n";
-    // A C compiler set or clang on PATH keeps the clang driver; other targets never use rustc.
-    assert!(rustc_assembler(msvc, true, false, &rel_src).unwrap().is_none());
-    assert!(rustc_assembler(msvc, false, true, &rel_src).unwrap().is_none());
-    assert!(rustc_assembler("x86_64-pc-windows-gnu", false, false, &rel_src).unwrap().is_none());
-    // Both relative and absolute source paths resolve via the sibling filename.
-    for src in [&rel_src, &abs_src] {
-        let stub = rustc_assembly_stub(src);
-        assert!(!stub.contains("dir"), "{stub}");
-        assert_eq!(stub, expected_stub);
-    }
-    // Only a rustc executable triggers the fallback, writing the stub next to `source`.
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let dir = Cleanup(std::env::temp_dir().join(format!("forge-msvc-rustc-asm-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let src = dir.0.join("m.asm.s");
-    let stub_path = dir.0.join("m.asm.rs");
-    assert!(rustc_assembler_with(msvc, false, false, Path::new("/usr/bin/cargo"), &src).unwrap().is_none());
-    assert!(!stub_path.exists());
-    let rustc = Path::new("/toolchain/bin/rustc");
-    let cmd = rustc_assembler_with(msvc, false, false, rustc, &src).unwrap().expect("expected rustc fallback");
-    assert_eq!(cmd.get_program(), rustc);
-    let args: Vec<_> = cmd.get_args().collect();
-    assert_eq!(
-        args,
-        [
-            std::ffi::OsStr::new("--crate-type=lib"),
-            std::ffi::OsStr::new("--emit=obj"),
-            std::ffi::OsStr::new("--crate-name=forge_asm"),
-            std::ffi::OsStr::new("-Cpanic=abort"),
-            std::ffi::OsStr::new("--cap-lints=allow"),
-            std::ffi::OsStr::new("--target"),
-            std::ffi::OsStr::new(msvc),
-            stub_path.as_os_str(),
-        ]
-    );
-    assert_eq!(std::fs::read_to_string(&stub_path).unwrap(), expected_stub);
-}
-
 #[cfg(test)]
 fn env_lookup<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
     move |name: &str| set.iter().find(|(k, _)| *k == name).map(|(_, v)| OsString::from(v))
@@ -2241,16 +1933,12 @@ fn env_lookup<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsSt
 #[test]
 fn darwin_assembly_selects_cc_by_rust_target_and_passes_the_deployment_target() {
     // MACOSX_DEPLOYMENT_TARGET=13.0 only affects the LLVM target.
-    for (rust, llvm, key) in [
-        ("aarch64-apple-darwin", "arm64-apple-macosx13.0.0", "CC_aarch64_apple_darwin"),
-        ("x86_64-apple-darwin", "x86_64-apple-macosx13.0.0", "CC_x86_64_apple_darwin"),
-    ] {
-        let target = AssemblerTarget { rust, llvm };
-        let cc = target.cc(env_lookup(&[(key, "clang"), ("CC", "missing-cc")]));
-        let cmd = assembler_command(llvm, cc);
-        assert_eq!(cmd.get_program(), "clang");
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-target", llvm]);
-    }
+    let llvm = "arm64-apple-macosx13.0.0";
+    let target = AssemblerTarget { rust: "aarch64-apple-darwin", llvm };
+    let cc = target.cc(env_lookup(&[("CC_aarch64_apple_darwin", "clang"), ("CC", "missing-cc")]));
+    let cmd = assembler_command(llvm, cc);
+    assert_eq!(cmd.get_program(), "clang");
+    assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-target", llvm]);
 }
 
 #[test]
@@ -2315,14 +2003,14 @@ fn assembler_prefers_rust_cflags_then_llvm_cflags() {
 
 #[test]
 fn cross_assembly_looks_through_compiler_wrappers() {
-    let triple = "aarch64-linux-android";
-    for wrapper in ["ccache", "/usr/bin/sccache", "distcc.exe"] {
+    let triple = if std::env::consts::ARCH == "aarch64" { "x86_64-unknown-linux-musl" } else { "aarch64-unknown-linux-musl" };
+    for wrapper in ["ccache", "/usr/bin/sccache", "distcc"] {
         let cmd = assembler_command(triple, Some(format!("{wrapper} clang -v").into()));
         assert_eq!(cmd.get_program(), wrapper);
         assert!(is_clang_driver(&cmd));
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["clang", "-v", "-target", triple]);
     }
-    for cc in ["ccache gcc", "ccache aarch64-linux-android24-clang", "gcc -o clang"] {
+    for cc in ["ccache gcc", "ccache aarch64-linux-musl-clang", "gcc -o clang"] {
         let cmd = assembler_command(triple, Some(cc.into()));
         assert!(!is_clang_driver(&cmd));
         assert!(!cmd.get_args().any(|arg| arg == "-target"));
@@ -2330,7 +2018,6 @@ fn cross_assembly_looks_through_compiler_wrappers() {
 }
 
 #[test]
->>>>>>> upstream/main
 fn cross_assembly_uses_the_targets_c_compiler() {
     let host = format!("{}-unknown-{}-gnu", std::env::consts::ARCH, std::env::consts::OS);
     let cross = if std::env::consts::ARCH == "aarch64" { "x86_64-unknown-linux-musl" } else { "aarch64-unknown-linux-musl" };
@@ -2358,48 +2045,49 @@ fn cross_assembly_uses_the_targets_c_compiler() {
 }
 
 #[test]
-fn cross_assembly_with_clang_and_android_cflags_passes_target() {
-    let android = "aarch64-linux-android";
-    assert!(is_cross(android));
+fn cross_assembly_with_clang_and_cflags_passes_target() {
+    let arch = if std::env::consts::ARCH == "aarch64" { "x86_64" } else { "aarch64" };
+    let cross = format!("{arch}-unknown-linux-musl");
+    let cross = cross.as_str();
+    assert!(is_cross(cross));
 
-    // cargo-ndk style: bare NDK clang in CC_<triple> with API-qualified --target in CFLAGS_<triple>.
-    let ndk_clang = "/opt/ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang";
-    let env = [
-        ("CC_aarch64-linux-android", ndk_clang),
-        ("CFLAGS_aarch64-linux-android", "--target=aarch64-linux-android24 -D__ANDROID_API__=24"),
-    ];
-    let target = AssemblerTarget { rust: android, llvm: android };
+    // Bare clang in CC_<triple> with a version-qualified --target in CFLAGS_<triple>.
+    let clang = "/opt/llvm/bin/clang";
+    let versioned = format!("{arch}-unknown-linux-musl1.2.5");
+    let (cc_key, cflags_key) = (format!("CC_{cross}"), format!("CFLAGS_{cross}"));
+    let cflags = format!("--target={versioned} -DLEVEL=24");
+    let env = [(cc_key.as_str(), clang), (cflags_key.as_str(), cflags.as_str())];
+    let target = AssemblerTarget { rust: cross, llvm: cross };
     let cc = target.cc(env_lookup(&env));
     let cflags_target = target.cflags_target(env_lookup(&env));
-    assert_eq!(cc, Some(OsString::from(ndk_clang)));
-    assert_eq!(cflags_target.as_deref(), Some("aarch64-linux-android24"));
-    let cmd = assembler_command_with_target(android, cc, cflags_target.as_deref());
-    assert_eq!(cmd.get_program(), ndk_clang);
-    assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-target", "aarch64-linux-android24"]);
+    assert_eq!(cc, Some(OsString::from(clang)));
+    assert_eq!(cflags_target.as_deref(), Some(versioned.as_str()));
+    let cmd = assembler_command_with_target(cross, cc, cflags_target.as_deref());
+    assert_eq!(cmd.get_program(), clang);
+    assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-target", versioned.as_str()]);
 
     // Underscored CFLAGS_<triple> with separate `-target <triple>` and quoted flags.
-    let env_underscored = [
-        ("CC_aarch64_linux_android", ndk_clang),
-        ("CFLAGS_aarch64_linux_android", "-DMSG=\"hello world\" -target aarch64-linux-android28"),
-    ];
+    let (cc_key, cflags_key) = (cc_key.replace('-', "_"), cflags_key.replace('-', "_"));
+    let cflags = format!("-DMSG=\"hello world\" -target {versioned}");
+    let env_underscored = [(cc_key.as_str(), clang), (cflags_key.as_str(), cflags.as_str())];
     let cflags_target = target.cflags_target(env_lookup(&env_underscored));
-    assert_eq!(cflags_target.as_deref(), Some("aarch64-linux-android28"));
-    let cmd = assembler_command_with_target(android, target.cc(env_lookup(&env_underscored)), cflags_target.as_deref());
-    assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-target", "aarch64-linux-android28"]);
+    assert_eq!(cflags_target.as_deref(), Some(versioned.as_str()));
+    let cmd = assembler_command_with_target(cross, target.cc(env_lookup(&env_underscored)), cflags_target.as_deref());
+    assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-target", versioned.as_str()]);
 
     // Bare `clang` / `clang-18` without CFLAGS passes `-target <triple>` for cross targets.
-    for clang in [ndk_clang, "clang", "clang-18", "clang++", "/usr/bin/clang-19.1", "clang.exe"] {
-        let cmd = assembler_command(android, Some(clang.into()));
+    for clang in [clang, "clang", "clang-18", "clang++", "/usr/bin/clang-19.1"] {
+        let cmd = assembler_command(cross, Some(clang.into()));
         assert!(is_clang_driver(&cmd), "{clang}");
         assert_eq!(cmd.get_program(), clang);
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-target", android], "{clang}");
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-target", cross], "{clang}");
     }
 
-    // Target-prefixed NDK clang wrapper keeps its built-in API target when CFLAGS has no --target.
-    let prefixed = "/opt/ndk/bin/aarch64-linux-android24-clang";
-    let cmd = assembler_command(android, Some(prefixed.into()));
+    // A target-prefixed clang wrapper keeps its built-in target when CFLAGS has no --target.
+    let prefixed = format!("/opt/cross/bin/{arch}-linux-musl-clang");
+    let cmd = assembler_command(cross, Some(prefixed.clone().into()));
     assert!(!is_clang_driver(&cmd));
-    assert_eq!(cmd.get_program(), prefixed);
+    assert_eq!(cmd.get_program(), prefixed.as_str());
     assert_eq!(cmd.get_args().count(), 0);
 
     // Non-clang compilers (gcc, cc, clang-cl) are not treated as bare clang drivers.
@@ -2859,9 +2547,7 @@ fn fast_o0_only_enabled_at_o0_for_non_proc_macro_crates() {
 fn debug_parallel_batched_lowering_non_incremental_and_incremental() {
     use std::process::Command;
 
-    let lib_name = if cfg!(target_os = "windows") {
-        "rustc_codegen_forge.dll"
-    } else if cfg!(target_os = "macos") {
+    let lib_name = if cfg!(target_os = "macos") {
         "librustc_codegen_forge.dylib"
     } else {
         "librustc_codegen_forge.so"
@@ -3329,32 +3015,12 @@ fn finish_assembly(
     if triple.contains("-apple-") {
         // A private external may be referenced by a different CGU or by
         // the eventual C linker. ld -r localizes it unless asked to keep it.
-<<<<<<< HEAD
-        cmd.args(["-target", triple, "-nostdlib", "-Wl,-r,-keep_private_externs"]);
-||||||| 81cc71ec
-        cmd.args(["-target", triple, "-nostdlib", "-Wl,-r,-keep_private_externs"]);
-    } else if triple == "x86_64-pc-windows-gnu" {
-        cmd.args(["-nostdlib", "-r"]);
-=======
         cmd.args(["-nostdlib", "-Wl,-r,-keep_private_externs"]);
-    } else if triple == "x86_64-pc-windows-gnu" {
-        cmd.args(["-nostdlib", "-r"]);
->>>>>>> upstream/main
     } else {
         cmd.args(["-flavor", "gnu", "-r"]);
     }
-<<<<<<< HEAD
     let out = cmd.arg("-o").arg(&joined).arg(object).args(&assembly).output()
-        .map_err(|e| format!("cannot run {} to combine the objects for {name}: {e}", linker.display()))?;
-||||||| 81cc71ec
-    let inputs: Vec<_> = std::iter::once(object).chain(assembly.iter().map(PathBuf::as_path)).collect();
-    let out = run_object_tool(&mut cmd, &inputs, &joined)
-        .map_err(|e| format!("cannot run {} to combine the objects for {name}: {e}", linker.display()))?;
-=======
-    let inputs: Vec<_> = std::iter::once(object).chain(assembly.iter().map(PathBuf::as_path)).collect();
-    let out = run_object_tool(cmd, &inputs, &joined)
         .map_err(|e| format!("cannot run {} to combine the objects for {name}: {e}", cmd.get_program().to_string_lossy()))?;
->>>>>>> upstream/main
     if !out.status.success() {
         return Err(format!("cannot combine the objects for {name}: {}", String::from_utf8_lossy(&out.stderr)));
     }
@@ -3714,20 +3380,6 @@ fn emit_module(
         }
         _ => None,
     };
-    // A non-LTO wasm link has no whole-program cache entry. Reuse its
-    // regular object when lowering and all codegen options match. The
-    // assembler and linker still see the current build's other inputs.
-    let mut wasm_object = if module.whole_crate && !module.dump_ir
-        && matches!(module.lto, crate::lto::Role::None)
-        && module.opts.triple.starts_with("wasm32-")
-        && !matches!(module.opts.opt_level, crate::backend::OptLevel::O0)
-    {
-        crate::lto::library::Entry::for_module(
-            &module.module, &module.opts, &name, None, &module.lto_private, &module.asm_syms,
-        ).map(crate::lto::library::Entry::into_object)
-    } else {
-        None
-    };
     let want_digest = library.is_some();
     let written_digest: std::cell::Cell<Option<[u8; 32]>> = std::cell::Cell::new(None);
     let write_lto = |m: &crate::backend::ir::Module| {
@@ -3758,13 +3410,6 @@ fn emit_module(
             forge_ir::time::print(format_args!("{name}: reused optimized library IR ({} record)", reuse.name()));
         }
         crate::unit_report::library_reused(&name, reuse.name());
-        let len = bytes.len();
-        (Some(bytes), len)
-    } else if let Some(bytes) = wasm_object.as_ref().and_then(|entry| entry.read()).filter(|b| crate::lto::complete_object(b)) {
-        wasm_object = None;
-        if forge_ir::time::enabled() {
-            forge_ir::time::print(format_args!("{name}: reused wasm object"));
-        }
         let len = bytes.len();
         (Some(bytes), len)
     } else if let (true, Some(marker)) = (hooked, stub.as_deref()) {
@@ -3811,7 +3456,7 @@ fn emit_module(
             Some((crate::lto::cache_read(object)?, linked_drop))
         });
         let verify_module = (verify_cache_path.is_some() || verify_object.is_some()).then(|| module.module.clone());
-        let need_bytes_in_memory = verify_module.is_some() || library.is_some() || wasm_object.is_some();
+        let need_bytes_in_memory = verify_module.is_some() || library.is_some();
         if !need_bytes_in_memory {
             let cache_target = if is_whole_program {
                 cache.as_ref().map(|(object, hint)| (object.as_path(), hint.as_path()))
@@ -3921,10 +3566,6 @@ fn emit_module(
         } else {
             entry.publish(path, bytes);
         }
-    }
-    if let Some(entry) = wasm_object {
-        let bytes = bytes.as_deref().expect("wasm cache publish keeps object bytes");
-        entry.write(&[], bytes);
     }
     if !obj_written {
         let bytes = bytes.as_deref().expect("unwritten object keeps bytes");

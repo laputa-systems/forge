@@ -46,28 +46,26 @@ block0(base: i64, inputs: i64, output: i64):
 "#
         )
     };
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"] {
-        let isa = X64Isa::new(Triple::parse(triple).unwrap());
-        let compile = |feature| {
-            let m = forge_ir::parse::parse_module(&ir(feature)).unwrap();
-            forge_ir::verify::verify_module(&m).unwrap();
-            let (_, f) = m.defined_funcs().next().unwrap();
-            isa.compile_function(&m.decls, f, &mut CodegenContext::default())
-        };
-        assert!(matches!(compile("avx"), Err(CodegenError::Unsupported(_))));
-        for feat in ["avx2", "avx2,avx512f,avx512vl"] {
-            let code = compile(feat).unwrap().code;
-            let ops: Vec<_> = code
-                .windows(6)
-                .filter(|w| w[0] == 0xc4 && w[1] & 0x1f == 2 && w[2] & 0x87 == 5 && w[3] == 0x90)
-                .collect();
-            assert_eq!(ops.len(), 1, "{triple} {feat}: {code:02x?}");
-            let w = ops[0];
-            let d = ((w[4] >> 3) & 7) | ((!w[1] >> 4) & 8);
-            let i = ((w[5] >> 3) & 7) | ((!w[1] >> 3) & 8);
-            let m = (!w[2] >> 3) & 15;
-            assert!(d != i && d != m && i != m, "{triple} {feat}: {w:02x?}");
-            assert_eq!(w[5] >> 6, 2);
-        }
+    let isa = X64Isa::new(Triple::parse("x86_64-unknown-linux-gnu").unwrap());
+    let compile = |feature| {
+        let m = forge_ir::parse::parse_module(&ir(feature)).unwrap();
+        forge_ir::verify::verify_module(&m).unwrap();
+        let (_, f) = m.defined_funcs().next().unwrap();
+        isa.compile_function(&m.decls, f, &mut CodegenContext::default())
+    };
+    assert!(matches!(compile("avx"), Err(CodegenError::Unsupported(_))));
+    for feat in ["avx2", "avx2,avx512f,avx512vl"] {
+        let code = compile(feat).unwrap().code;
+        let ops: Vec<_> = code
+            .windows(6)
+            .filter(|w| w[0] == 0xc4 && w[1] & 0x1f == 2 && w[2] & 0x87 == 5 && w[3] == 0x90)
+            .collect();
+        assert_eq!(ops.len(), 1, "{feat}: {code:02x?}");
+        let w = ops[0];
+        let d = ((w[4] >> 3) & 7) | ((!w[1] >> 4) & 8);
+        let i = ((w[5] >> 3) & 7) | ((!w[1] >> 3) & 8);
+        let m = (!w[2] >> 3) & 15;
+        assert!(d != i && d != m && i != m, "{feat}: {w:02x?}");
+        assert_eq!(w[5] >> 6, 2);
     }
 }

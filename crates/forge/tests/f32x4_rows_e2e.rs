@@ -136,10 +136,9 @@ fn q_loads(insts: &[MInst]) -> usize {
         .sum()
 }
 
-const TARGETS: [(&str, Platform); 3] = [
+const TARGETS: [(&str, Platform); 2] = [
     ("aarch64-unknown-linux-gnu", Platform::Linux),
     ("aarch64-apple-darwin", Platform::Darwin),
-    ("aarch64-pc-windows-msvc", Platform::Windows),
 ];
 
 #[test]

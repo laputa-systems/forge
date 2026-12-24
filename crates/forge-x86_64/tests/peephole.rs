@@ -80,16 +80,8 @@ fn run(name: &str, funcs: &[(&CompiledFunction, Run)]) {
     let mut c = String::from("#include <stdio.h>\n#include <stdint.h>\n");
     let mut main = String::from("int main(void) {\n int bad = 0;\n");
     for (i, (f, run)) in funcs.iter().enumerate() {
-<<<<<<< HEAD
         let sym = format!("f{i}");
-        let bytes: Vec<_> = f.code.iter().map(|b| b.to_string()).collect();
-||||||| 81cc71ec
-        let sym = if cfg!(target_os = "macos") { format!("_f{i}") } else { format!("f{i}") };
-        let bytes: Vec<_> = f.code.iter().map(|b| b.to_string()).collect();
-=======
-        let sym = if cfg!(target_os = "macos") { format!("_f{i}") } else { format!("f{i}") };
         let bytes: Vec<_> = common::image(f).iter().map(|b| b.to_string()).collect();
->>>>>>> upstream/main
         writeln!(asm, ".globl {sym}\n.p2align 4\n{sym}: .byte {}", bytes.join(",")).unwrap();
         writeln!(c, "uint64_t f{i}(uint64_t, uint64_t);").unwrap();
         match run {

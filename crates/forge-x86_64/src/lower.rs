@@ -63,16 +63,6 @@ pub struct AsmBlob {
     pub xmm15_out: Option<(u32, Type)>,
 }
 
-/// Whether a function compiled without a caller-provided placement may skip
-/// optional fetch padding: an explicit `cold` declaration (the object writer
-/// routes it to a cold section) that a measured hot PGO entry count
-/// overrides. `noreturn` alone never skips: diverging (`-> !`) functions
-/// commonly host hot worker/event loops.
-pub(crate) fn inferred_padding_cold(decls: &ModuleDecls, func: &Function) -> bool {
-    decls.func_by_name(&func.name).is_some_and(|id| decls.func(id).cold)
-        && func.pgo_entry_count.is_none_or(|count| count == 0)
-}
-
 impl LowerCtx {
     /// Records the target features of the function about to be lowered.
     /// `ymm` is whether it holds 256-bit values in `ymm` registers, `zmm`
@@ -192,8 +182,6 @@ pub struct LowerCtx {
     order: Vec<Block>,
     /// Vreg holding the incoming struct-return pointer (returned in rax).
     sret: Option<Reg>,
-    /// Frame copy for the implicit return use, which IR outlining cannot see.
-    sret_slot: Option<u32>,
     /// Virtual YMM register holding the duplicated-u16 `vpshufb` mask loaded
     /// once at entry, when pre-scanned for a matching shift chain.
     pub(super) pshufb_mask: Option<Reg>,
@@ -217,14 +205,8 @@ pub struct LowerCtx {
     pub(crate) pgo_entry_count: Option<u64>,
     /// Optimize code size (`-C opt-level=s` / `z`).
     pub(crate) opt_size: bool,
-    /// Skip optional function and loop fetch padding: size-optimized, or a
-    /// cold function whose cold text is link-isolated from hot text.
+    /// Skip optional function and loop fetch padding: size-optimized.
     pub(crate) skip_fetch_padding: bool,
-    /// Cold for optional fetch padding, decided and format-gated by
-    /// `X64Isa::compile_function` (Mach-O/COFF cold sections are isolated
-    /// from hot text, while ELF linkers interleave `.text.unlikely.*` with
-    /// hot `.text`). `None` (only standalone `LowerCtx` uses) keeps padding.
-    pub(crate) cold_padding: Option<bool>,
     /// Per-IR-block PGO execution counts (`empty` without PGO).
     pub(crate) pgo_block_counts: Vec<u64>,
     /// Whether the function supplied a preferred emission order (`emit_order`).
@@ -266,25 +248,6 @@ pub struct LowerCtx {
     pub canary_slot: Option<u32>,
     /// Fast `-O0` codegen mode: skip non-essential machine optimization passes.
     pub fast: bool,
-<<<<<<< HEAD
-||||||| 81cc71ec
-    /// The function is an MSVC funclet (`forge_codegen::wineh::outline`):
-    /// its calls are never tail calls.
-    pub funclet: bool,
-    /// A catch funclet returns in rax the address where its parent
-    /// continues: a landing of this function ([`crate::LANDING_MARK`]).
-    pub landing_of: Option<forge_ir::FuncId>,
-=======
-    /// The function is an MSVC funclet (`forge_codegen::wineh::outline`):
-    /// its calls are never tail calls.
-    pub funclet: bool,
-    /// A catch funclet returns in rax the address where its parent
-    /// continues: a landing of this function ([`crate::LANDING_MARK`]).
-    pub landing_of: Option<forge_ir::FuncId>,
-    /// The CRT can enter this piece at a catch landing. Dominance from the
-    /// ordinary entry alone cannot justify keeping constants in registers.
-    pub(super) has_landings: bool,
->>>>>>> upstream/main
     // scratch
     cur: Vec<MInst>,
     rev: Vec<MInst>,
@@ -771,10 +734,6 @@ impl<'a> Lower<'a> {
     // ------------------------------------------------------------ setup
 
     pub fn run(&mut self) -> R<()> {
-        self.run_with_landings(&[])
-    }
-
-    pub(super) fn run_with_landings(&mut self, landings: &[Block]) -> R<()> {
         let f = self.f;
         // No `zmm` register and no `EVEX` instruction without AVX512F. (One
         // walk answers both widths, and none is needed when both are allowed.)
@@ -847,7 +806,7 @@ impl<'a> Lower<'a> {
         c.loop_pgo.clear();
         c.pgo_entry_count = f.pgo_entry_count;
         c.opt_size = f.opt_size != forge_ir::OptSize::None;
-        c.skip_fetch_padding = c.opt_size || c.cold_padding.unwrap_or(false);
+        c.skip_fetch_padding = c.opt_size;
         c.pgo_block_counts.clear();
         if !f.pgo_block_counts.is_empty() {
             c.pgo_block_counts.extend_from_slice(&f.pgo_block_counts);
@@ -881,8 +840,6 @@ impl<'a> Lower<'a> {
         c.tail_call = None;
         c.invoke_call = None;
         c.sret = None;
-        c.sret_slot = None;
-        c.has_landings = !landings.is_empty();
         // Blocks are lowered before the entry parameters, so the slot of a
         // System V variadic definition is allocated up front.
         c.va_area = None;
@@ -902,13 +859,6 @@ impl<'a> Lower<'a> {
         let Some(entry) = f.entry_block() else { return Err(CodegenError::Invalid("function without blocks".into())) };
         // Reachability (DFS).
         c.stack.clear();
-        // The CRT can enter a shared landing even when only calls in
-        // nested handlers unwind to it. In that case no invoke in this
-        // piece reaches it. Outlining has demoted its live-ins to slots.
-        for &b in landings {
-            c.stack.push(b);
-            c.reachable[b.index()] = true;
-        }
         c.stack.push(entry);
         c.reachable[entry.index()] = true;
         while let Some(b) = self.c.stack.pop() {
@@ -1244,9 +1194,6 @@ impl<'a> Lower<'a> {
                 None => self.new_int(),
             };
             self.c.sret = Some(r);
-            if self.c.has_landings {
-                self.c.sret_slot = Some(self.scratch_slot(8, 8));
-            }
         }
         if !self.c.fast {
             self.compute_fprop(entry);
@@ -1265,9 +1212,7 @@ impl<'a> Lower<'a> {
                 if !f.pgo_block_counts.is_empty() {
                     self.c.loop_pgo.extend(li.loops.iter().map(|l| f.pgo_block_counts.get(l.header.index()).copied().unwrap_or(0)));
                 }
-                if !self.c.has_landings {
-                    self.plan_constant_hoisting(&cfg, &dt, &li);
-                }
+                self.plan_constant_hoisting(&cfg, &dt, &li);
                 self.keep_looped_masks(&li);
             } else if self.c.has_emit_order {
                 self.c.loop_of.resize(f.blocks.len(), NONE);
@@ -1276,7 +1221,7 @@ impl<'a> Lower<'a> {
             self.c.loop_of.resize(f.blocks.len(), NONE);
         }
 
-        let pre_scan_mask = !self.c.fast && !self.c.has_landings && self.c.avx2 && has_i32x8_shl;
+        let pre_scan_mask = !self.c.fast && self.c.avx2 && has_i32x8_shl;
         if pre_scan_mask {
             let mut found = false;
             'scan: for idx in 0..self.c.order.len() {
@@ -2064,7 +2009,7 @@ impl<'a> Lower<'a> {
         if let Some(&InstData::StackAddr { slot, offset }) = self.f.value_inst_data(v) {
             self.consume(v);
             let r = self.new_int();
-            self.emit(MInst::StackAddr { rd: r, slot: slot.0, off: offset });
+            self.stack_addr(r, slot, offset);
             return r;
         }
         if let Some(wide) = self.low_half_source(v) {
@@ -2122,26 +2067,6 @@ impl<'a> Lower<'a> {
         matches!(self.f.value_inst_data(v), Some(InstData::VHalf { .. }))
     }
 
-<<<<<<< HEAD
-
-||||||| 81cc71ec
-    /// Win64 keeps rsp fixed for SEH. Round the address inside an oversized
-    /// slot when the requested alignment exceeds the ABI stack alignment.
-    fn stack_addr(&mut self, rd: Reg, slot: forge_ir::StackSlot, off: i32) {
-        let align = self.f.slots[slot.index()].align;
-        if !self.c.win64 || align <= 16 {
-            self.emit(MInst::StackAddr { rd, slot: slot.0, off });
-            return;
-        }
-        let base = self.new_int();
-        self.emit(MInst::StackAddr { rd: base, slot: slot.0, off: (align - 16) as i32 });
-        let aligned = if off == 0 { rd } else { self.new_int() };
-        self.emit(MInst::AluImm { op: AluOp::And, sz: Sz::Q, flags: false, rd: aligned, rn: base, imm: (align as i32).wrapping_neg() });
-        if off != 0 {
-            self.emit(MInst::Lea { sz: Sz::Q, rd, mem: AMode::Base { base: aligned, disp: off } });
-        }
-    }
-=======
     /// Frame layout can add up to X86_FRAME_MAX (2 GiB minus 64 KiB)
     /// in either direction. Reserve half the remaining space for stack
     /// adjustments and offsets within a multiword access.
@@ -2150,26 +2075,14 @@ impl<'a> Lower<'a> {
     }
 
     fn stack_addr(&mut self, rd: Reg, slot: forge_ir::StackSlot, off: i32) {
-        let align = self.f.slots[slot.index()].align;
-        let realign = self.c.win64 && align > 16;
-        if !realign && Self::fits_slot_disp(off) {
+        if Self::fits_slot_disp(off) {
             self.emit(MInst::StackAddr { rd, slot: slot.0, off });
             return;
         }
-        let aligned = if off == 0 { rd } else { self.new_int() };
-        if realign {
-            // Win64 keeps rsp fixed for SEH. Round inside an oversized slot.
-            let base = self.new_int();
-            self.emit(MInst::StackAddr { rd: base, slot: slot.0, off: (align - 16) as i32 });
-            self.emit(MInst::AluImm { op: AluOp::And, sz: Sz::Q, flags: false, rd: aligned, rn: base, imm: (align as i32).wrapping_neg() });
-        } else {
-            self.emit(MInst::StackAddr { rd: aligned, slot: slot.0, off: 0 });
-        }
-        if off != 0 {
-            self.emit(MInst::Lea { sz: Sz::Q, rd, mem: AMode::Base { base: aligned, disp: off } });
-        }
+        let base = self.new_int();
+        self.emit(MInst::StackAddr { rd: base, slot: slot.0, off: 0 });
+        self.emit(MInst::Lea { sz: Sz::Q, rd, mem: AMode::Base { base, disp: off } });
     }
->>>>>>> upstream/main
 
     #[inline]
     fn consume(&mut self, v: Value) {
@@ -2457,9 +2370,6 @@ impl<'a> Lower<'a> {
         if is_entry {
             self.c.cur.clear();
             self.lower_params()?;
-            if let (Some(rs), Some(slot)) = (self.c.sret, self.c.sret_slot) {
-                self.emit(MInst::Store { op: StoreOp::Q64, rs, mem: AMode::Slot { slot, off: 0 } });
-            }
             if let Some(mask) = self.c.pshufb_mask {
                 self.emit(MInst::VConst256 { rd: mask, bits: shuffle::duplicated_u16_shift_mask_qwords() });
             }
@@ -2765,14 +2675,7 @@ impl<'a> Lower<'a> {
         if let Some(s) = self.c.sret
             && !uses.contains(RAX)
         {
-            let ptr = if let Some(slot) = self.c.sret_slot {
-                let rd = self.new_int();
-                self.emit(MInst::Load { op: LoadOp::Q64, rd, mem: AMode::Slot { slot, off: 0 } });
-                rd
-            } else {
-                s
-            };
-            moves.push((rr(RAX), ptr, Type::I64));
+            moves.push((rr(RAX), s, Type::I64));
             uses.insert(RAX);
         }
         for (p, r, ty) in moves {

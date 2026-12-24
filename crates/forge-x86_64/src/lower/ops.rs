@@ -144,7 +144,7 @@ impl<'a> Lower<'a> {
             }
             InstData::StackAddr { slot, offset } => {
                 let rd = self.vreg(f.first_result(inst));
-                self.emit(MInst::StackAddr { rd, slot: slot.0, off: offset });
+                self.stack_addr(rd, slot, offset);
             }
             InstData::SymbolAddr { sym, offset } => {
                 let rd = self.vreg(f.first_result(inst));
@@ -1124,20 +1124,8 @@ impl<'a> Lower<'a> {
             a = self.f.resolve(arg);
         }
         let InstData::StackAddr { slot, offset } = *self.f.value_inst_data(a)? else { return None };
-<<<<<<< HEAD
-        Some((slot.0, offset.checked_add(disp)?))
-||||||| 81cc71ec
-        if self.c.win64 && self.f.slots[slot.index()].align > 16 {
-            return None;
-        }
-        Some((slot.0, offset.checked_add(disp)?))
-=======
-        if self.c.win64 && self.f.slots[slot.index()].align > 16 {
-            return None;
-        }
         let off = offset.checked_add(disp)?;
         Self::fits_slot_disp(off).then_some((slot.0, off))
->>>>>>> upstream/main
     }
 
     fn indexed_amode(&mut self, base: Value, index: Value, shift: u8, disp: i32) -> AMode {
@@ -4795,7 +4783,7 @@ mod tests {
                     let m = forge_ir::parse::parse_module(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
                     let mut ctx = super::super::LowerCtx::default();
                     let func = m.defined_funcs().next().unwrap().1;
-                    Lower { f: func, decls: &m.decls, c: &mut ctx, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+                    Lower { f: func, decls: &m.decls, c: &mut ctx, cur_block: 0, cur_pos: 0 }.run().unwrap();
                     let got = ctx.insts.iter().find_map(|i| match i {
                         MInst::BitMemImm { op, bit, mem: AMode::Base { disp: 8, .. } } => Some((*op, *bit)),
                         _ => None,
@@ -4810,7 +4798,7 @@ mod tests {
             let m = forge_ir::parse::parse_module(&src).unwrap();
             let mut ctx = super::super::LowerCtx::default();
             let func = m.defined_funcs().next().unwrap().1;
-            Lower { f: func, decls: &m.decls, c: &mut ctx, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: func, decls: &m.decls, c: &mut ctx, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!ctx.insts.iter().any(|i| matches!(i, MInst::BitMemImm { .. })));
         }
     }
@@ -4850,7 +4838,7 @@ block2:
             let m = forge_ir::parse::parse_module(&input).unwrap_or_else(|e| panic!("{input}: {e}"));
             let mut ctx = super::super::LowerCtx::default();
             let func = m.defined_funcs().next().unwrap().1;
-            Lower { f: func, decls: &m.decls, c: &mut ctx, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: func, decls: &m.decls, c: &mut ctx, cur_block: 0, cur_pos: 0 }.run().unwrap();
             let want = load_flag.is_empty() && store_flag.is_empty() && other.is_empty();
             let expected_op = if op == "iadd" && step == "1" { AluOp::Add } else { AluOp::Sub };
             let expected_size = if ty == "i32" { Sz::L } else { Sz::Q };
@@ -5210,7 +5198,7 @@ block1(v6: i64, v7: i64):
             b.ret(&[]);
             b.seal_all_blocks();
             let mut c = super::super::LowerCtx::default();
-            Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls);
             assert_eq!(c.insts.iter().filter(|&&i| i == expected).count(), 1, "{sym}: {:?}", c.insts);
             assert!(!c.insts.contains(&MInst::SeqCstFence), "{sym} must not emit SeqCstFence: {:?}", c.insts);
@@ -5226,7 +5214,7 @@ block1(v6: i64, v7: i64):
         b.ret(&[]);
         b.seal_all_blocks();
         let mut c = super::super::LowerCtx::default();
-        Lower { f: &f, decls: &decls, c: &mut c, darwin: true, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f: &f, decls: &decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
         assert_eq!(c.insts.iter().filter(|&&i| i == MInst::SeqCstFence).count(), 1, "{:?}", c.insts);
         assert!(!c.insts.contains(&MInst::Mfence), "{:?}", c.insts);
     }
@@ -5674,7 +5662,7 @@ block1(v6: i64, v7: i64):
                     let (_, f) = m.defined_funcs().next().unwrap();
                     let mut c = super::super::LowerCtx::default();
                     c.set_features(crate::X86Features::from_names(flags.split(',')), false, false);
-                    Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+                    Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
                     let got = c.insts.iter().any(|i| match i {
                         MInst::Bmi { op, .. } => Some(*op) == bmi,
                         MInst::Bit { op, .. } => Some(*op) == bit,
@@ -5722,7 +5710,7 @@ block0(x: {src_ty}):
                 let (_, f) = m.defined_funcs().next().unwrap();
                 let mut c = super::super::LowerCtx::default();
                 c.set_features(crate::X86Features::from_names(if bmi2 { ["bmi2"] } else { [""] }), false, false);
-                Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+                Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
                 assert_eq!(c.insts.iter().any(|i| matches!(i, MInst::ShiftImm { op: ShOp::Ror, .. })), bmi2 && expected, "{ir}: {:?}", c.insts);
                 if signed {
                     assert!(c.insts.iter().any(|i| matches!(i, MInst::Ext { signed: true, .. })), "{ir}: {:?}", c.insts);
@@ -5757,7 +5745,7 @@ block2:
             let (_, f) = m.defined_funcs().next().unwrap();
             let mut c = super::super::LowerCtx::default();
             c.set_features(crate::X86Features::from_names(["bmi2"]), false, false);
-            Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert_eq!(c.insts.iter().any(|i| matches!(i, MInst::ShiftImm { op: ShOp::Ror, .. })), expected, "{ir}: {:?}", c.insts);
         }
     }
@@ -5864,11 +5852,9 @@ block0(a: i64):
 }}");
                 let m = forge_ir::parse::parse_module(&src).unwrap();
                 let (_, f) = m.defined_funcs().next().unwrap();
-                for triple in ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"] {
-                    let isa = crate::isa(forge_codegen::Triple::parse(triple).unwrap());
-                    let cf = isa.compile_function(&m.decls, f, &mut Default::default()).unwrap();
-                    assert!(cf.code.windows(4).any(|w| w == disp.to_le_bytes()), "{triple} {src}\n{:x?}", cf.code);
-                }
+                let isa = crate::isa(forge_codegen::Triple::parse("x86_64-unknown-linux-gnu").unwrap());
+                let cf = isa.compile_function(&m.decls, f, &mut Default::default()).unwrap();
+                assert!(cf.code.windows(4).any(|w| w == disp.to_le_bytes()), "{src}\n{:x?}", cf.code);
                 let c = lower_defs_first(&src);
                 assert!(c.insts.iter().any(|i| matches!(i, MInst::StackAddr { off: 0, .. })), "{:?}", c.insts);
             }
@@ -6201,7 +6187,7 @@ block0(s: f64, v: v128):
             forge_ir::verify::verify_module(&module).unwrap_or_else(|e| panic!("{e}\n{ir}"));
             let (_, f) = module.defined_funcs().next().unwrap();
             let mut c = super::super::LowerCtx { avx: true, f16c: true, ymm: f.uses_v256(), ..Default::default() };
-            Lower { f, decls: &module.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f, decls: &module.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(!c.has_calls, "{:?}", c.insts);
             c.insts
         };
@@ -6447,7 +6433,7 @@ block0(x: {ty}):
             if needs_avxvnni {
                 assert!(c.insts.iter().any(|i| matches!(i, MInst::Vpdpbusd { wide, .. } if *wide == uses_v256)));
                 let mut avx2_only = super::super::LowerCtx { avx: true, avx2: true, ymm: uses_v256, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut avx2_only, darwin: true, cur_block: 0, cur_pos: 0 }
+                let err = Lower { f: &f, decls: &decls, c: &mut avx2_only, cur_block: 0, cur_pos: 0 }
                     .run()
                     .expect_err("AVX2 alone must not lower a VEX dot product");
                 assert!(matches!(err, CodegenError::Unsupported(_)), "`{sym}`: expected Unsupported, got {err:?}");
@@ -6457,7 +6443,7 @@ block0(x: {ty}):
             if needs_f16c {
                 let mut without =
                     super::super::LowerCtx { avx: true, avx2: true, fma: true, ymm: uses_v256, ..Default::default() };
-                let err = Lower { f: &f, decls: &decls, c: &mut without, darwin: true, cur_block: 0, cur_pos: 0 }
+                let err = Lower { f: &f, decls: &decls, c: &mut without, cur_block: 0, cur_pos: 0 }
                     .run()
                     .expect_err(&format!("`{sym}` must be rejected without f16c"));
                 assert!(matches!(err, CodegenError::Unsupported(_)), "`{sym}`: expected Unsupported, got {err:?}");
@@ -6644,7 +6630,7 @@ block2:
             let (_, f) = module.defined_funcs().next().unwrap();
             let mut c = super::super::LowerCtx::default();
             c.set_features(crate::X86Features::from_names(if ir.contains("avx2") { ["avx2"] } else { [""] }), false, false);
-            Lower { f, decls: &module.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f, decls: &module.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             c
         };
         for (ty, inf, limit) in [("f32", "0x7f800000", 0xff00_0000u32), ("f64", "0x7ff0000000000000", 0xffe0_0000u32)] {
@@ -7139,7 +7125,7 @@ block0(dst: i64, src: i64):
             let id = m.decls.func_by_name(&format!("copy_{len}")).unwrap();
             let f = m.bodies[id.index()].as_ref().unwrap();
             let mut c = super::super::LowerCtx::default();
-            Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             let v128_loads: Vec<i32> = c
                 .insts
                 .iter()
@@ -7198,7 +7184,7 @@ block0(dst: i64, src: i64):
             let id = m.decls.func_by_name(&format!("move_{len}")).unwrap();
             let f = m.bodies[id.index()].as_ref().unwrap();
             let mut c = super::super::LowerCtx::default();
-            Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             let (mut v128_loads, mut v128_stores, mut q64_loads, mut q64_stores) = (0usize, 0usize, 0usize, 0usize);
             for mi in &c.insts {
                 match mi {
@@ -7245,7 +7231,7 @@ block0(dst: i64, src: i64, di: i64, si: i64):
             let m = forge_ir::parse::parse_module(&idx_src).unwrap();
             let f = m.bodies[0].as_ref().unwrap();
             let mut c = super::super::LowerCtx::default();
-            Lower { f, decls: &m.decls, c: &mut c, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f, decls: &m.decls, c: &mut c, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(
                 !c.insts.iter().any(|mi| matches!(mi, MInst::Alu { op: AluOp::Add, .. } | MInst::AluImm { op: AluOp::Add, .. })),
                 "indexed memcpy len={len} must fold base+idx without extra add: {:?}",
@@ -7284,7 +7270,7 @@ block0(dst: i64, src: i64):
             let md = forge_ir::parse::parse_module(&disp_src).unwrap();
             let fd = md.bodies[0].as_ref().unwrap();
             let mut cd = super::super::LowerCtx::default();
-            Lower { f: fd, decls: &md.decls, c: &mut cd, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+            Lower { f: fd, decls: &md.decls, c: &mut cd, cur_block: 0, cur_pos: 0 }.run().unwrap();
             assert!(
                 !cd.insts.iter().any(|mi| matches!(mi, MInst::Alu { op: AluOp::Add, .. } | MInst::AluImm { op: AluOp::Add, .. })),
                 "displaced memcpy len={len} must fold base+disp without extra add: {:?}",
@@ -7323,7 +7309,7 @@ block0(dst: i64, src: i64, a: i64, b: i64):
         let ms = forge_ir::parse::parse_module(same_block_src).unwrap();
         let fs = ms.bodies[0].as_ref().unwrap();
         let mut cs = super::super::LowerCtx::default();
-        Lower { f: fs, decls: &ms.decls, c: &mut cs, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f: fs, decls: &ms.decls, c: &mut cs, cur_block: 0, cur_pos: 0 }.run().unwrap();
         assert!(
             !cs.insts.iter().any(|mi| matches!(mi, MInst::Load { op: LoadOp::V128, .. })),
             "must not widen loads into V128 after overlapping narrow stores in same block: {:?}",
@@ -7346,7 +7332,7 @@ block0(dst: i64, src: i64, other: i64, a: i32):
         let mu = forge_ir::parse::parse_module(unrelated_ptr_src).unwrap();
         let fu = mu.bodies[0].as_ref().unwrap();
         let mut cu = super::super::LowerCtx::default();
-        Lower { f: fu, decls: &mu.decls, c: &mut cu, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f: fu, decls: &mu.decls, c: &mut cu, cur_block: 0, cur_pos: 0 }.run().unwrap();
         assert!(
             cu.insts.iter().any(|mi| matches!(mi, MInst::Load { op: LoadOp::V128, .. }))
                 && cu.insts.iter().any(|mi| matches!(mi, MInst::Store { op: StoreOp::V128, .. })),
@@ -7383,7 +7369,7 @@ block3:
         let mp = forge_ir::parse::parse_module(pred_slot_src).unwrap();
         let fp = mp.bodies[0].as_ref().unwrap();
         let mut cp = super::super::LowerCtx::default();
-        Lower { f: fp, decls: &mp.decls, c: &mut cp, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f: fp, decls: &mp.decls, c: &mut cp, cur_block: 0, cur_pos: 0 }.run().unwrap();
         assert!(
             !cp.insts.iter().any(|mi| matches!(mi, MInst::Load { op: LoadOp::V128, .. })),
             "must not widen stack-slot loads into V128 after narrow stores in predecessor blocks: {:?}",
@@ -7410,7 +7396,7 @@ block0(dst: i64, src: i64):
         let mv = forge_ir::parse::parse_module(vol_src).unwrap();
         let fv = mv.bodies[0].as_ref().unwrap();
         let mut cv = super::super::LowerCtx::default();
-        Lower { f: fv, decls: &mv.decls, c: &mut cv, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f: fv, decls: &mv.decls, c: &mut cv, cur_block: 0, cur_pos: 0 }.run().unwrap();
         assert!(
             !cv.insts.iter().any(|i| matches!(i, MInst::Load { op: LoadOp::V128, .. } | MInst::Store { op: StoreOp::V128, .. })),
             "volatile copy must not merge into V128: {:?}",
@@ -7459,7 +7445,7 @@ block0(dst: i64):
         let mt = forge_ir::parse::parse_module(tagged_src).unwrap();
         let ft = mt.bodies[0].as_ref().unwrap();
         let mut ct = super::super::LowerCtx::default();
-        Lower { f: ft, decls: &mt.decls, c: &mut ct, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f: ft, decls: &mt.decls, c: &mut ct, cur_block: 0, cur_pos: 0 }.run().unwrap();
         let v128_loads = ct.insts.iter().filter(|i| matches!(i, MInst::Load { op: LoadOp::V128, .. })).count();
         let v128_stores = ct.insts.iter().filter(|i| matches!(i, MInst::Store { op: StoreOp::V128, .. })).count();
         assert_eq!((v128_loads, v128_stores), (7, 7), "expected 7 V128 pairs past disjoint tag store: {:?}", ct.insts);
@@ -7511,7 +7497,7 @@ block0(dst: i64, init: i64):
         let ms = forge_ir::parse::parse_module(sink_src).unwrap();
         let fs = ms.bodies[0].as_ref().unwrap();
         let mut cs = super::super::LowerCtx::default();
-        Lower { f: fs, decls: &ms.decls, c: &mut cs, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f: fs, decls: &ms.decls, c: &mut cs, cur_block: 0, cur_pos: 0 }.run().unwrap();
         let store_ss1 = cs.insts.iter().position(|mi| {
             matches!(
                 mi,
@@ -7568,7 +7554,7 @@ block0(dst: i64, init: i64):
         let mh = forge_ir::parse::parse_module(shift_src).unwrap();
         let fh = mh.bodies[0].as_ref().unwrap();
         let mut ch = super::super::LowerCtx::default();
-        Lower { f: fh, decls: &mh.decls, c: &mut ch, darwin: false, cur_block: 0, cur_pos: 0 }.run().unwrap();
+        Lower { f: fh, decls: &mh.decls, c: &mut ch, cur_block: 0, cur_pos: 0 }.run().unwrap();
         let last_ss0_load = ch.insts.iter().rposition(|mi| {
             matches!(mi, MInst::Load { mem: AMode::Slot { slot: 0, .. }, .. })
         }).expect("expected loads from ss0");

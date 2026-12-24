@@ -583,13 +583,13 @@ impl<'tcx> CPlace<'tcx> {
         if inner_layout.is_unsized() && fx.type_has_metadata(inner_layout.ty) {
             let (addr, extra) = self.to_cvalue(fx).load_scalar_pair(fx);
             let align = match inner_layout.ty.kind() {
-                ty::Slice(elem) => crate::layout_align(fx.layout_of(*elem)),
+                ty::Slice(elem) => fx.layout_of(*elem).align,
                 _ => Align::ONE,
             };
             CPlace::for_ptr_with_extra(Pointer::new_aligned(addr, align), extra, inner_layout)
         } else {
             let addr = self.to_cvalue(fx).load_scalar(fx);
-            CPlace::for_ptr(Pointer::new_aligned(addr, crate::layout_align(inner_layout)), inner_layout)
+            CPlace::for_ptr(Pointer::new_aligned(addr, inner_layout.align), inner_layout)
         }
     }
 
@@ -693,16 +693,6 @@ fn allow_simd_vector_copy(
 
 pub(crate) fn simd_vector_copy_ok(fx: &FunctionCx<'_, '_, '_>, size_bytes: u64) -> bool {
     allow_simd_vector_copy(
-<<<<<<< HEAD
-||||||| 81cc71ec
-        fx.tcx.sess.target.arch == Arch::Wasm32,
-        fx.mcx.module.decls.wasm_simd(),
-        fx.tcx.asm_target_features(fx.instance.def_id()).iter().any(|f| f.as_str() == "simd128"),
-=======
-        fx.tcx.sess.target.arch == Arch::Wasm32,
-        fx.mcx.module.decls.wasm_simd(),
-        fx.target_features().any(|f| f == "simd128"),
->>>>>>> upstream/main
         crate::simd::v256_enabled(fx),
         crate::simd::v512_enabled(fx),
         size_bytes,

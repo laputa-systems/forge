@@ -86,7 +86,6 @@ fn full_pipeline_selects_ld3_for_fully_used_f32x3_on_aarch64() {
     for (target, platform) in [
         ("aarch64-unknown-linux-gnu", Platform::Linux),
         ("aarch64-apple-darwin", Platform::Darwin),
-        ("aarch64-pc-windows-msvc", Platform::Windows),
     ] {
         for level in [OptLevel::O2, OptLevel::O3] {
             let noalias = MAP3_SRC.replace("block0(", "  noalias_args 0 1\nblock0(");
@@ -111,7 +110,6 @@ fn full_pipeline_combines_fully_used_f32x4_products_pairwise_on_aarch64() {
     for (target, platform) in [
         ("aarch64-unknown-linux-gnu", Platform::Linux),
         ("aarch64-apple-darwin", Platform::Darwin),
-        ("aarch64-pc-windows-msvc", Platform::Windows),
     ] {
         for level in [OptLevel::O2, OptLevel::O3] {
             let insts = lower_optimized(&map4, target, platform, level);

@@ -104,7 +104,7 @@ fn generic_shuffle_ops(insts: &[MInst]) -> usize {
 fn canonical_fully_used_f32x3_lowers_to_ld3_per_part() {
     for part_count in [1usize, 2, 16] {
         let src = canonical(part_count);
-        for platform in [Platform::Darwin, Platform::Linux, Platform::Windows] {
+        for platform in [Platform::Darwin, Platform::Linux] {
             let insts = lower_with(&src, platform, false);
             assert_eq!(ld3_ops(&insts).len(), part_count, "parts={part_count} {platform:?}: {insts:?}");
             assert_eq!(generic_shuffle_ops(&insts), 0, "parts={part_count} {platform:?}: {insts:?}");
@@ -147,7 +147,6 @@ fn partial_or_noncanonical_cones_use_the_generic_path() {
     let negatives = [
         ("outside the search window", base.replace("  t0_0_0 =", &format!("{gap}  t0_0_0 ="))),
         ("wrapped third offset", wrapped),
-        ("32-bit pointers", format!("ptr32\n{}", base.replace("i64", "i32"))),
         ("permuted lanes", base.replacen("0, 1, 2, 3, 12, 13, 14, 15,", "12, 13, 14, 15, 0, 1, 2, 3,", 1)),
         ("wrong lane index", base.replacen(", 13, 14, 15]", ", 13, 14, 13]", 1)),
         ("non-contiguous offsets", base.replace("p+16", "p+17")),

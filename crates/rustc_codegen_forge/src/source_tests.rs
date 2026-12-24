@@ -36,33 +36,6 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// `x86_64-apple-darwin` programs build and run on this Apple silicon Mac.
-fn rosetta_target() -> bool {
-    let has_std = rustc()
-        .args(["--print", "target-libdir", "--target", "x86_64-apple-darwin"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| std::fs::read_dir(String::from_utf8_lossy(&o.stdout).trim()).ok())
-        .is_some_and(|d| d.filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().starts_with("libstd-")));
-    has_std && Command::new("arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success())
-}
-
-=======
-/// `x86_64-apple-darwin` programs build and run on this Apple silicon Mac.
-fn rosetta_target() -> bool {
-    let has_std = rustc()
-        .args(["--print", "target-libdir", "--target", "x86_64-apple-darwin"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| std::fs::read_dir(String::from_utf8_lossy(&o.stdout).trim()).ok())
-        .is_some_and(|d| d.filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().starts_with("libstd-")));
-    has_std && Command::new("arch").args(["-x86_64", "/usr/bin/true"]).status().is_ok_and(|s| s.success())
-}
-
 /// A niche-producing unsafe constructor promises a nonzero result using a
 /// MIR assume; its following switch must not need another null check. The
 /// checked constructor still has a real zero case.
@@ -122,15 +95,17 @@ fn scalar_bmi_codegen_and_native_fallback() {
         return;
     }
     let Some(plugin) = plugin() else { return };
+    let host = rustc().arg("-vV").output().unwrap();
+    let host = String::from_utf8_lossy(&host.stdout).lines().find_map(|l| l.strip_prefix("host: ").map(str::to_owned)).unwrap();
     let out = Command::new("sh")
         .arg(workspace_root().join("tests/run_scalar_bmi.sh"))
         .env("PLUGIN", plugin)
+        .env("TARGET", host)
         .output()
         .unwrap();
     assert!(out.status.success(), "stdout: {}\nstderr: {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
 
->>>>>>> upstream/main
 /// C-variadic definitions and calls (`tests/interop/c_variadic.rs`) behave
 /// like LLVM's, against C, with a System V x86-64 `va_list` and with the
 /// pointer list of Apple arm64.
@@ -352,7 +327,7 @@ fn target_has_std(target: &str) -> bool {
 #[test]
 fn macho_executable_linker_flags() {
     let Some(plugin) = plugin() else { return };
-    let Some(target) = ["aarch64-apple-darwin", "x86_64-apple-darwin"].into_iter().find(|t| target_has_std(t)) else { return };
+    let Some(target) = Some("aarch64-apple-darwin").filter(|t| target_has_std(t)) else { return };
     let dir = scratch("macho-linker");
     let src = dir.join("main.rs");
     std::fs::write(&src, "fn main() {}").unwrap();
@@ -1024,109 +999,6 @@ pub fn tp_xyzw(x: f32, y: f32, z: f32, w: f32, n: u64) -> f32 {
                 "{tag} tp_xyzw: expected zero insertps inside loop body:\n{body}"
             );
         }
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn black_box_wasm32_default_emits_no_v128() {
-    use forge_ir::{InstData, MemFlags, Type};
-
-    let Some(plugin) = plugin() else { return };
-    let target = "wasm32-unknown-unknown";
-    if !target_has_std(target) {
-        eprintln!("skipped: {target} sysroot not installed");
-        return;
-    }
-    let dir = scratch("black-box-wasm32");
-    let src = dir.join("probe.rs");
-    std::fs::write(
-        &src,
-        r#"
-use std::hint::black_box;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Vec4 {
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-    pub w: f32,
-}
-
-#[unsafe(no_mangle)]
-pub fn vec4_struct(x: f32) -> f32 {
-    let v = black_box(Vec4 { x, y: 2.0, z: 3.0, w: 4.0 });
-    v.x + v.w
-}
-
-#[unsafe(no_mangle)]
-pub fn vec4_array(a: [f32; 4]) -> f32 {
-    let v = black_box(a);
-    v[0] + v[3]
-}
-
-#[unsafe(no_mangle)]
-pub fn f64_pair(a: [f64; 2]) -> f64 {
-    let v = black_box(a);
-    v[0] + v[1]
-}
-
-#[unsafe(no_mangle)]
-pub fn vec3_array(a: [f32; 3]) -> f32 {
-    let v = black_box(a);
-    v[0] + v[1] + v[2]
-}
-"#,
-    )
-    .unwrap();
-    let out = rustc()
-        .arg(format!("-Zcodegen-backend={}", plugin.display()))
-        .args([
-            "--edition=2024",
-            "--crate-type=lib",
-            "-Copt-level=3",
-            "-Cpanic=abort",
-            "--target",
-            target,
-            "--emit=llvm-ir,obj",
-        ])
-        .arg("--out-dir")
-        .arg(&dir)
-        .arg(&src)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let ir = std::fs::read_to_string(dir.join("probe.ll")).unwrap();
-    assert!(!ir.contains("v128"), "default wasm32 IR must not contain v128:\n{ir}");
-    let mut m = forge_ir::parse::parse_module(&ir).unwrap();
-    forge::optimize_module(&mut m, forge::OptLevel::O3);
-    for (name, size) in [("vec4_struct", 16), ("vec4_array", 16), ("f64_pair", 16), ("vec3_array", 12)] {
-        let id = m.decls.func_by_name(name).unwrap();
-        let f = m.bodies[id.index()].as_ref().unwrap();
-        let mut bytes = 0;
-        for &b in &f.layout {
-            for &i in f.block_insts(b) {
-                for r in f.inst_results(i) {
-                    assert_ne!(f.value_type(r), Type::V128, "{name}: unexpected v128 in optimized wasm32 IR:\n{f}");
-                }
-                if let InstData::Load { ty, flags, .. } = *f.inst(i)
-                    && flags.contains(MemFlags::VOLATILE)
-                {
-                    assert!(ty.is_int() && ty.bits() <= 64, "{name}: unexpected volatile load {ty}:\n{f}");
-                    bytes += ty.bits() / 8;
-                }
-            }
-        }
-        assert_eq!(bytes, size, "{name}:\n{f}");
-    }
-    if let Some(objdump) = find_llvm_objdump()
-        && objdump.file_name().is_some_and(|n| n.to_string_lossy().contains("llvm-objdump"))
-    {
-        let out = Command::new(&objdump).arg("-d").arg(dir.join("probe.o")).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let asm = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-        assert!(!asm.contains("v128"), "default wasm32 object must not contain v128:\n{asm}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3047,8 +2919,7 @@ pub fn plain_up8(src: &H<8>, out: &mut F<8>) { *out = unsafe { simd_cast(*src) }
 /// `vcvtph2ps`, with `vcvtps2ph` in each rounding mode and casts of 1 to 32
 /// lanes. Then a rounding mode known only at run time, which LLVM rejects,
 /// rounds as the constant one does, and a constant that is no byte is an
-/// error. Natively on an x86-64 host, and under Rosetta 2 on an Apple
-/// silicon Mac.
+/// error. Natively on an x86-64 host.
 #[test]
 fn x86_f16c_conversions_match_llvm() {
     let Some(plugin) = plugin() else { return };
@@ -3056,29 +2927,24 @@ fn x86_f16c_conversions_match_llvm() {
     let host = String::from_utf8_lossy(&host.stdout).lines().find_map(|l| l.strip_prefix("host: ").map(str::to_owned)).unwrap();
     let target = if host.starts_with("x86_64-") {
         host
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) && rosetta_target() {
-        "x86_64-apple-darwin".to_owned()
     } else {
         eprintln!("skipped: no x86-64 target runs here");
         return;
     };
     let dir = scratch("x86-f16c-run");
-    // Rust 1.100 replaced the "unadjusted" ABI of LLVM's intrinsics.
-    let (abi, feature) = if cfg!(forge_rustc_1_100) { ("llvm-intrinsic", "") } else { ("unadjusted", ", abi_unadjusted") };
-    let intrinsics = format!(
-        r#"
-#![feature(link_llvm_intrinsics, simd_ffi{feature})]
+    let intrinsics = r#"
+#![feature(link_llvm_intrinsics, simd_ffi)]
 #![allow(internal_features)]
 use std::arch::x86_64::*;
 
-unsafe extern "{abi}" {{
+unsafe extern "llvm-intrinsic" {
     #[link_name = "llvm.x86.vcvtps2ph.128"]
     fn cvt4(a: __m128, mode: i32) -> __m128i;
     #[link_name = "llvm.x86.vcvtps2ph.256"]
     fn cvt8(a: __m256, mode: i32) -> __m128i;
-}}
+}
 "#
-    );
+    .to_string();
     for (mode, valid) in [(-1, false), (0, true), (255, true), (256, false)] {
         let src = dir.join("constant.rs");
         let body = r#"
@@ -3574,8 +3440,7 @@ pub unsafe fn caller(acc: int32x4_t, a: int8x16_t, b: int8x16_t) -> int32x4_t {
 }
 
 /// Multiple `extern "C"` declarations sharing a `#[link_name]` with different
-/// signatures across CGUs (e.g. `fastly-sys` wasm host imports compiled for a
-/// native target) must lower cleanly at both `-O0` and `-O2` when CGUs are
+/// signatures across CGUs must lower cleanly at both `-O0` and `-O2` when CGUs are
 /// merged into one IR module.
 #[test]
 fn clashing_extern_call_signatures_across_cgus() {
@@ -4893,14 +4758,7 @@ pub fn calc_{idx}(mut a: u64, mut b: u64, n: usize) -> u64 {{
 #[test]
 fn core_prefetch_intrinsics_lower_to_x86_64_hints() {
     let Some(plugin) = plugin() else { return };
-    let Some(target) = [
-        "x86_64-apple-darwin",
-        "x86_64-unknown-linux-gnu",
-        "x86_64-pc-windows-msvc",
-        "x86_64-pc-windows-gnu",
-    ]
-    .into_iter()
-    .find(|t| has_target_core(t)) else {
+    let Some(target) = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"].into_iter().find(|t| has_target_core(t)) else {
         eprintln!("skipped: no x86_64 core sysroot installed");
         return;
     };
@@ -5092,10 +4950,7 @@ fn core_prefetch_intrinsics_run_without_faulting_and_keep_side_effects() {
         .lines()
         .find_map(|l| l.strip_prefix("host: ").map(str::to_owned))
         .unwrap();
-    let mut targets = vec![host];
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) && rosetta_target() {
-        targets.push("x86_64-apple-darwin".into());
-    }
+    let targets = vec![host];
     let dir = scratch("core-prefetch-run");
     let src = dir.join("run.rs");
     std::fs::write(
@@ -5297,7 +5152,7 @@ fn main() {
         let sidecar = out_dir.join("libhot_dep.forge-lto");
         assert!(sidecar.is_file(), "{tag}: expected LTO sidecar at {}", sidecar.display());
 
-        let exe = out_dir.join(if cfg!(windows) { "app.exe" } else { "app" });
+        let exe = out_dir.join("app");
         let mut bin_cmd = rustc();
         for (k, _) in std::env::vars_os() {
             if k.to_str().is_none_or(|s| s.starts_with("FORGE_") || s.starts_with("__FORGE_")) {
@@ -6488,7 +6343,7 @@ fn main() {
 }
 "#).unwrap();
     for level in ["0", "1", "2", "3"] {
-        let exe = dir.join(if cfg!(windows) { "probe.exe" } else { "probe" });
+        let exe = dir.join("probe");
         let out = rustc().env("FORGE_NO_LLVM_FALLBACK", "1")
             .arg(format!("-Zcodegen-backend={}", plugin.display()))
             .args(["--edition=2024", &format!("-Copt-level={level}"), "-o"])
@@ -6569,7 +6424,7 @@ fn main() {
 }
 "#).unwrap();
     for level in ["0", "1", "2", "3", "s"] {
-        let exe = dir.join(if cfg!(windows) { "probe.exe" } else { "probe" });
+        let exe = dir.join("probe");
         let out = rustc().env("FORGE_NO_LLVM_FALLBACK", "1")
             .arg(format!("-Zcodegen-backend={}", plugin.display()))
             .args(["--edition=2024", &format!("-Copt-level={level}"), "-o"])

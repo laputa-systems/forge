@@ -254,16 +254,8 @@ fn run_x86_64(name: &str, funcs: &[&CompiledFunction], c_main: &str) {
     let mut asm = String::from(".text\n");
     for (i, f) in funcs.iter().enumerate() {
         assert!(f.relocs.is_empty() && f.align.is_power_of_two());
-<<<<<<< HEAD
-        let bytes: Vec<_> = f.code.iter().map(|b| b.to_string()).collect();
-        asm += &format!(".globl f{i}\n.p2align {}\nf{i}: .byte {}\n", f.align.trailing_zeros(), bytes.join(","));
-||||||| 81cc71ec
-        let bytes: Vec<_> = f.code.iter().map(|b| b.to_string()).collect();
-        asm += &format!(".globl {p}f{i}\n.p2align {}\n{p}f{i}: .byte {}\n", f.align.trailing_zeros(), bytes.join(","));
-=======
         let bytes: Vec<_> = common::image(f).iter().map(|b| b.to_string()).collect();
-        asm += &format!(".globl {p}f{i}\n.p2align {}\n{p}f{i}: .byte {}\n", f.align.trailing_zeros(), bytes.join(","));
->>>>>>> upstream/main
+        asm += &format!(".globl f{i}\n.p2align {}\nf{i}: .byte {}\n", f.align.trailing_zeros(), bytes.join(","));
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let [s, c, exe] = ["s", "c", "exe"].map(|e| dir.join(format!("{name}.{e}")));

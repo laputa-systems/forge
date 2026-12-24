@@ -381,9 +381,6 @@ mod neon {
                 vpmaxnm_f32: vget_low_f32, vcombine_f32, vdup_n_f32;
                 vpminnm_f32: vget_low_f32, vcombine_f32, vdup_n_f32;
             }
-<<<<<<< HEAD
-||||||| 81cc71ec
-=======
             // Compare scalar reciprocal estimates and steps bit for bit, including
             // zero times infinity, subnormals, signed zeros and NaNs.
             macro_rules! reciprocal {
@@ -403,7 +400,6 @@ mod neon {
             }
             reciprocal!(f32, vrecpes_f32, vrsqrtes_f32, vrecpss_f32, vrsqrtss_f32);
             reciprocal!(f64, vrecped_f64, vrsqrted_f64, vrecpsd_f64, vrsqrtsd_f64);
->>>>>>> upstream/main
             for (lanes, expected) in [
                 ([1e30, 1.0, -1e30, 1.0], 0.0_f32),
                 ([1e30, -1e30, 1.0, 1.0], 2.0),
