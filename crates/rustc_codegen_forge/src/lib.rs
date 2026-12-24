@@ -3074,7 +3074,7 @@ fn main() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/rust/black_box_large.rs");
         let dir = test_temp_dir("black-box-large");
-        let bin = exe_path(&dir.0, "deep");
+        let bin = dir.0.join("deep");
         for opt in ["1", "2", "3", "s"] {
             let out = std::process::Command::new(&rustc)
                 .env("FORGE_NO_LLVM_FALLBACK", "1")

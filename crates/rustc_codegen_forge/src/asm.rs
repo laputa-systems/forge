@@ -1953,11 +1953,7 @@ pub(crate) fn codegen_out_of_line<'tcx>(
     if let Some(i) = x0_in {
         let _ = writeln!(w, "\tldr x0, [x0, #{}]", 16 * i);
     }
-    if elf {
-        w.push_str(&body);
-    } else {
-        w.push_str(&body);
-    }
+    w.push_str(&body);
     w.push('\n');
     let any_out = (0..ops.len()).any(|i| is_out(i) && matches!(ops[i], OolOp::Reg { .. }));
     if labels > 0 {

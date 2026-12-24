@@ -2916,8 +2916,7 @@ pub fn plain_up8(src: &H<8>, out: &mut F<8>) { *out = unsafe { simd_cast(*src) }
 /// `vcvtph2ps`, with `vcvtps2ph` in each rounding mode and casts of 1 to 32
 /// lanes. Then a rounding mode known only at run time, which LLVM rejects,
 /// rounds as the constant one does, and a constant that is no byte is an
-/// error. Natively on an x86-64 host, and under Rosetta 2 on an Apple
-/// silicon Mac.
+/// error. Natively on an x86-64 host.
 #[test]
 fn x86_f16c_conversions_match_llvm() {
     let Some(plugin) = plugin() else { return };
@@ -2930,20 +2929,19 @@ fn x86_f16c_conversions_match_llvm() {
         return;
     };
     let dir = scratch("x86-f16c-run");
-    let intrinsics = format!(
-        r#"
+    let intrinsics = r#"
 #![feature(link_llvm_intrinsics, simd_ffi)]
 #![allow(internal_features)]
 use std::arch::x86_64::*;
 
-unsafe extern "llvm-intrinsic" {{
+unsafe extern "llvm-intrinsic" {
     #[link_name = "llvm.x86.vcvtps2ph.128"]
     fn cvt4(a: __m128, mode: i32) -> __m128i;
     #[link_name = "llvm.x86.vcvtps2ph.256"]
     fn cvt8(a: __m256, mode: i32) -> __m128i;
-}}
+}
 "#
-    );
+    .to_string();
     for (mode, valid) in [(-1, false), (0, true), (255, true), (256, false)] {
         let src = dir.join("constant.rs");
         let body = r#"

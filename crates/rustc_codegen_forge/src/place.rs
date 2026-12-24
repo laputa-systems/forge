@@ -583,13 +583,13 @@ impl<'tcx> CPlace<'tcx> {
         if inner_layout.is_unsized() && fx.type_has_metadata(inner_layout.ty) {
             let (addr, extra) = self.to_cvalue(fx).load_scalar_pair(fx);
             let align = match inner_layout.ty.kind() {
-                ty::Slice(elem) => crate::layout_align(fx.layout_of(*elem)),
+                ty::Slice(elem) => fx.layout_of(*elem).align,
                 _ => Align::ONE,
             };
             CPlace::for_ptr_with_extra(Pointer::new_aligned(addr, align), extra, inner_layout)
         } else {
             let addr = self.to_cvalue(fx).load_scalar(fx);
-            CPlace::for_ptr(Pointer::new_aligned(addr, crate::layout_align(inner_layout)), inner_layout)
+            CPlace::for_ptr(Pointer::new_aligned(addr, inner_layout.align), inner_layout)
         }
     }
 

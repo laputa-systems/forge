@@ -320,7 +320,7 @@ fn whole_program_body_cache_survives_an_added_function() {
 
 #[test]
 fn opt_size_x86_64_objects_emit_align_1_and_aarch64_stays_4() {
-    use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
+    use object::{Object as _, ObjectSection as _};
 
     let oz_only = r#"
 func @f_a(i64) -> i64 export {

@@ -654,7 +654,7 @@ fn cvalue_for_param<'tcx>(
         PassMode::Cast { ref cast, pad_i32_count } => {
             from_casted_value(fx, &vals[pad_i32_count as usize..], arg_abi.layout, &cast_target_to_params(cast))
         }
-        PassMode::Indirect { .. } => CValue::by_ref(Pointer::new_aligned(vals[0], crate::layout_align(arg_abi.layout)), arg_abi.layout),
+        PassMode::Indirect { .. } => CValue::by_ref(Pointer::new_aligned(vals[0], arg_abi.layout.align), arg_abi.layout),
         PassMode::IndirectUnsized { .. } => CValue::by_ref_unsized(Pointer::new(vals[0]), vals[1], arg_abi.layout),
     })
 }
@@ -767,7 +767,7 @@ pub(crate) fn codegen_fn_prelude<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, start_
 
     let ret_layout = fx.fn_abi.ret.layout;
     let ret_place = match fx.fn_abi.ret.mode {
-        PassMode::Indirect { .. } => CPlace::for_ptr(Pointer::new_aligned(*params.split_off_first().unwrap(), crate::layout_align(ret_layout)), ret_layout),
+        PassMode::Indirect { .. } => CPlace::for_ptr(Pointer::new_aligned(*params.split_off_first().unwrap(), ret_layout.align), ret_layout),
         _ => make_local_place(fx, RETURN_PLACE, locals[RETURN_PLACE], is_debug_pinned(RETURN_PLACE)),
     };
     assert_eq!(fx.local_map.push(ret_place), RETURN_PLACE);

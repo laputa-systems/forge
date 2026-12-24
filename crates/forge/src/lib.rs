@@ -792,11 +792,9 @@ fn placed_cold(decls: &ir::ModuleDecls, layout: Option<&forge_opt::pgo::PgoLayou
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compile_one(
     isa: &dyn TargetIsa,
     decls: &ir::ModuleDecls,
-    layout: Option<&forge_opt::pgo::PgoLayout>,
     cache: Option<&ir::body_cache::FunctionCache>,
     relocatable_jump_tables: bool,
     id: ir::FuncId,
@@ -856,7 +854,7 @@ fn compile_functions_with_layout(
     };
     let compile = |k: usize, ctx: &mut codegen::CodegenContext| {
         let (id, f) = work[k];
-        compile_one(isa, decls, layout, cache.as_ref(), relocatable_jump_tables, id, f, ctx)
+        compile_one(isa, decls, cache.as_ref(), relocatable_jump_tables, id, f, ctx)
     };
     if nthreads <= 1 {
         let mut ctx = codegen::CodegenContext::new();
@@ -950,7 +948,7 @@ fn compile_functions_with_layout_consuming(
         for (k, result) in out.iter_mut().enumerate() {
             let id = ids[k];
             let f = raw_bodies[id.index()].take().unwrap();
-            let compiled = compile_one(isa, decls, layout, cache.as_ref(), relocatable_jump_tables, id, &f, &mut ctx);
+            let compiled = compile_one(isa, decls, cache.as_ref(), relocatable_jump_tables, id, &f, &mut ctx);
             drop(f);
             *result = Some(compiled);
         }
@@ -977,7 +975,7 @@ fn compile_functions_with_layout_consuming(
                 }
                 let k = order[i];
                 let f = slots[k].lock().unwrap().take().unwrap();
-                let compiled = compile_one(isa, decls, layout, cache.as_ref(), relocatable_jump_tables, ids[k], &f, &mut ctx);
+                let compiled = compile_one(isa, decls, cache.as_ref(), relocatable_jump_tables, ids[k], &f, &mut ctx);
                 drop(f);
                 local.push((k, compiled));
             }
