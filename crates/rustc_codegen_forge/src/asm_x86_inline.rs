@@ -510,31 +510,13 @@ mod tests {
     /// The section alignment covers every directive, `max_skip` included: the padding assumes it.
     #[test]
     fn aligned_templates_record_their_alignment() {
-<<<<<<< HEAD
         if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             return;
         }
-        let triple = "x86_64-unknown-linux-gnu";
+        let triple = AssemblerTarget { rust: "x86_64-unknown-linux-gnu", llvm: "x86_64-unknown-linux-gnu" };
         // GAS rejects LLVM's spaced `2 b`; joined, it assembles to the same jump.
         let spaced = super::super::gas_directional_labels(".intel_syntax noprefix\n2:\ndec rcx\njnz 2 b\njmp 3 f\n3:\n");
         assert_eq!(assemble(triple, &spaced).unwrap().code, [0x48, 0xff, 0xc9, 0x75, 0xfb, 0xeb, 0x00]);
-||||||| 81cc71ec
-        let triple = match () {
-            _ if cfg!(all(target_os = "linux", target_arch = "x86_64")) => "x86_64-unknown-linux-gnu",
-            _ if cfg!(target_vendor = "apple") => "x86_64-apple-macosx10.12.0",
-            _ => return,
-        };
-=======
-        let triple = match () {
-            _ if cfg!(all(target_os = "linux", target_arch = "x86_64")) => {
-                AssemblerTarget { rust: "x86_64-unknown-linux-gnu", llvm: "x86_64-unknown-linux-gnu" }
-            }
-            _ if cfg!(target_vendor = "apple") => {
-                AssemblerTarget { rust: "x86_64-apple-darwin", llvm: "x86_64-apple-macosx10.12.0" }
-            }
-            _ => return,
-        };
->>>>>>> upstream/main
         let a = assemble(triple, ".intel_syntax noprefix\n.p2align 5\n2:\ndec rcx\njnz 2b\n").unwrap();
         assert_eq!((a.align, a.code.len()), (32, 5));
         let a = assemble(triple, ".intel_syntax noprefix\nnop\n.p2align 5, , 9\nnop\n").unwrap();
@@ -625,76 +607,8 @@ mod tests {
                 exit_stubs(local, 2, "jmp", |k| format!("mov r10d, {k}\n"))
             )
         };
-<<<<<<< HEAD
         let triple = "x86_64-unknown-linux-gnu";
-        let a = match assemble(triple, &text(".L")) {
-||||||| 81cc71ec
-        let native = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
-        for (triple, local) in [("x86_64-unknown-linux-gnu", ".L"), ("x86_64-apple-darwin", "L"), ("x86_64-pc-windows-msvc", ".L")] {
-            let a = match assemble(triple, &text(local)) {
-                Err("no system assembler") => return,
-                // Elsewhere the system assembler may be for the host only.
-                Err(_) if !(cfg!(target_arch = "x86_64") && triple.contains(native)) => continue,
-                a => a.unwrap_or_else(|e| panic!("{triple}: {e}")),
-            };
-            // No symbol, no relocation: the code is position independent and goes in the function as is.
-            assert!(a.relocs.is_empty(), "{triple}: {:?}", a.relocs);
-            let mov = |k: u8| [0x41, 0xBA, k, 0, 0, 0];
-            #[rustfmt::skip]
-            let expected = [
-                &[0x48, 0x85, 0xFF][..],      // test rdi, rdi
-                &[0x74, 0x0A],                // jz exit 1
-                &[0x78, 0x10],                // js exit 2
-                &mov(0), &[0xEB, 0x0E],       // fall through
-                &mov(1), &[0xEB, 0x06],       // exit 1
-                &mov(2),                      // exit 2
-            ]
-            .concat();
-            assert_eq!(a.code, expected, "{triple}");
-        }
-    }
-
-    #[test]
-    fn coff_templates_keep_symbol_relocations_with_elf_addends() {
-        let triple = "x86_64-pc-windows-msvc";
-        if !cfg!(all(windows, target_arch = "x86_64")) {
-            return;
-        }
-        let a = match assemble(triple, ".intel_syntax noprefix\nlea rax, [rip + VALUE]\ncmp dword ptr [rip + VALUE], 5\ncall f\n") {
-=======
-        let native = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
-        for (triple, local) in [("x86_64-unknown-linux-gnu", ".L"), ("x86_64-apple-darwin", "L"), ("x86_64-pc-windows-msvc", ".L")] {
-            let a = match assemble(AssemblerTarget { rust: triple, llvm: triple }, &text(local)) {
-                Err("no system assembler") => return,
-                // Elsewhere the system assembler may be for the host only.
-                Err(_) if !(cfg!(target_arch = "x86_64") && triple.contains(native)) => continue,
-                a => a.unwrap_or_else(|e| panic!("{triple}: {e}")),
-            };
-            // No symbol, no relocation: the code is position independent and goes in the function as is.
-            assert!(a.relocs.is_empty(), "{triple}: {:?}", a.relocs);
-            let mov = |k: u8| [0x41, 0xBA, k, 0, 0, 0];
-            #[rustfmt::skip]
-            let expected = [
-                &[0x48, 0x85, 0xFF][..],      // test rdi, rdi
-                &[0x74, 0x0A],                // jz exit 1
-                &[0x78, 0x10],                // js exit 2
-                &mov(0), &[0xEB, 0x0E],       // fall through
-                &mov(1), &[0xEB, 0x06],       // exit 1
-                &mov(2),                      // exit 2
-            ]
-            .concat();
-            assert_eq!(a.code, expected, "{triple}");
-        }
-    }
-
-    #[test]
-    fn coff_templates_keep_symbol_relocations_with_elf_addends() {
-        let triple = AssemblerTarget { rust: "x86_64-pc-windows-msvc", llvm: "x86_64-pc-windows-msvc" };
-        if !cfg!(all(windows, target_arch = "x86_64")) {
-            return;
-        }
-        let a = match assemble(triple, ".intel_syntax noprefix\nlea rax, [rip + VALUE]\ncmp dword ptr [rip + VALUE], 5\ncall f\n") {
->>>>>>> upstream/main
+        let a = match assemble(AssemblerTarget { rust: triple, llvm: triple }, &text(".L")) {
             Err("no system assembler") => return,
             // Elsewhere the system assembler may be for the host only.
             Err(_) if !(cfg!(target_arch = "x86_64") && triple.contains(std::env::consts::OS)) => return,

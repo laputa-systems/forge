@@ -751,7 +751,7 @@ pub(crate) fn codegen_intrinsic_call<'tcx>(
                 let (src, _) = a.force_stack(fx);
                 let src = src.get_addr(fx);
                 let dst = ret.to_ptr().get_addr(fx);
-                let len = fx.bcx.iconst(fx.ptr_ty(), layout.size.bytes() as i64);
+                let len = fx.bcx.iconst(Type::I64, layout.size.bytes() as i64);
                 fx.bcx.memop(MemOpKind::Move, dst, src, len);
                 // Reload through an opaque pointer so no value can be
                 // forwarded across the barrier. At run time it names dst
@@ -1046,19 +1046,7 @@ fn escape_and_reload<'tcx>(
             // Through a pointer that is itself opaque: it may name `tmp` or
             // any other memory.
             let a = ptr.get_addr(fx);
-<<<<<<< HEAD
-            let slot = fx.create_stack_slot(8, 8).get_addr(fx);
-            fx.bcx.store(MemFlags::VOLATILE, a, slot, 0);
-            let p = fx.bcx.load(Type::I64, MemFlags::VOLATILE, slot, 0);
-            CValue::by_ref(Pointer::new(p), layout)
-||||||| 81cc71ec
-            let slot = fx.create_stack_slot(8, 8).get_addr(fx);
-            fx.bcx.store(MemFlags::VOLATILE, a, slot, 0);
-            let p = fx.bcx.load(fx.ptr_ty(), MemFlags::VOLATILE, slot, 0);
-            CValue::by_ref(Pointer::new(p), layout)
-=======
             CValue::by_ref(Pointer::new(opaque_pointer(fx, a)), layout)
->>>>>>> upstream/main
         }
     }
 }
@@ -1066,7 +1054,7 @@ fn escape_and_reload<'tcx>(
 fn opaque_pointer(fx: &mut FunctionCx<'_, '_, '_>, addr: Value) -> Value {
     let slot = fx.create_stack_slot(8, 8).get_addr(fx);
     fx.bcx.store(MemFlags::VOLATILE, addr, slot, 0);
-    fx.bcx.load(fx.ptr_ty(), MemFlags::VOLATILE, slot, 0)
+    fx.bcx.load(Type::I64, MemFlags::VOLATILE, slot, 0)
 }
 
 fn atomic_ty<'tcx>(
@@ -1486,8 +1474,6 @@ pub(crate) type GenericArgs<'tcx> = ty::GenericArgs<'tcx>;
 /// Extracts the `const LOCALITY: i32` generic argument of a `prefetch_*`
 /// intrinsic, returning `None` if it is not a concrete scalar `i32` value.
 fn prefetch_const_locality<'tcx>(args: GenericArgs<'tcx>) -> Option<i32> {
-    #[cfg(all(forge_rustc_1_100, not(forge_rustc_1_102)))]
-    use rustc_middle::ty::consts::ConstExt;
     let c = args.get(1)?.as_const()?;
     let leaf = c.try_to_value()?.try_to_leaf()?;
     (leaf.size() == Size::from_bytes(4)).then(|| leaf.to_i32())

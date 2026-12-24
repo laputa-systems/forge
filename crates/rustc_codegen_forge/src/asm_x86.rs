@@ -507,17 +507,7 @@ pub(crate) fn codegen<'tcx>(
     if !elf {
         return None;
     }
-<<<<<<< HEAD
     let mut exits = Exits { labels: 0, local: local_label_prefix(false) };
-    // Why the block cannot go in place, when its operands alone say so.
-    let mut out_of_line = None;
-||||||| 81cc71ec
-    let mut exits = Exits { labels: 0, local: local_label_prefix(darwin) };
-    // Why the block cannot go in place, when its operands alone say so.
-    let mut out_of_line = None;
-=======
-    let mut exits = Exits { labels: 0, local: local_label_prefix(darwin) };
->>>>>>> upstream/main
     let mut early_used = [0u32; 2];
     let mut late_used = [0u32; 2];
     let mut ops = Vec::new();

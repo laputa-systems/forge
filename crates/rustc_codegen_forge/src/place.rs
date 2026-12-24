@@ -693,16 +693,6 @@ fn allow_simd_vector_copy(
 
 pub(crate) fn simd_vector_copy_ok(fx: &FunctionCx<'_, '_, '_>, size_bytes: u64) -> bool {
     allow_simd_vector_copy(
-<<<<<<< HEAD
-||||||| 81cc71ec
-        fx.tcx.sess.target.arch == Arch::Wasm32,
-        fx.mcx.module.decls.wasm_simd(),
-        fx.tcx.asm_target_features(fx.instance.def_id()).iter().any(|f| f.as_str() == "simd128"),
-=======
-        fx.tcx.sess.target.arch == Arch::Wasm32,
-        fx.mcx.module.decls.wasm_simd(),
-        fx.target_features().any(|f| f == "simd128"),
->>>>>>> upstream/main
         crate::simd::v256_enabled(fx),
         crate::simd::v512_enabled(fx),
         size_bytes,

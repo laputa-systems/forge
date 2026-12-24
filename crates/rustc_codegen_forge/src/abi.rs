@@ -654,27 +654,7 @@ fn cvalue_for_param<'tcx>(
         PassMode::Cast { ref cast, pad_i32_count } => {
             from_casted_value(fx, &vals[pad_i32_count as usize..], arg_abi.layout, &cast_target_to_params(cast))
         }
-<<<<<<< HEAD
-        PassMode::Indirect { .. } => CValue::by_ref(Pointer::new(vals[0]), arg_abi.layout),
-||||||| 81cc71ec
-        #[cfg(not(forge_rustc_1_100))]
-        PassMode::Cast { ref cast, pad_i32 } => {
-            from_casted_value(fx, &vals[usize::from(pad_i32)..], arg_abi.layout, &cast_target_to_params(cast))
-        }
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Indirect { meta_attrs: Some(_), .. } => CValue::by_ref_unsized(Pointer::new(vals[0]), vals[1], arg_abi.layout),
-        PassMode::Indirect { .. } => CValue::by_ref(Pointer::new(vals[0]), arg_abi.layout),
-        #[cfg(forge_rustc_1_102)]
-=======
-        #[cfg(not(forge_rustc_1_100))]
-        PassMode::Cast { ref cast, pad_i32 } => {
-            from_casted_value(fx, &vals[usize::from(pad_i32)..], arg_abi.layout, &cast_target_to_params(cast))
-        }
-        #[cfg(not(forge_rustc_1_102))]
-        PassMode::Indirect { meta_attrs: Some(_), .. } => CValue::by_ref_unsized(Pointer::new(vals[0]), vals[1], arg_abi.layout),
         PassMode::Indirect { .. } => CValue::by_ref(Pointer::new_aligned(vals[0], crate::layout_align(arg_abi.layout)), arg_abi.layout),
-        #[cfg(forge_rustc_1_102)]
->>>>>>> upstream/main
         PassMode::IndirectUnsized { .. } => CValue::by_ref_unsized(Pointer::new(vals[0]), vals[1], arg_abi.layout),
     })
 }

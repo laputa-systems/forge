@@ -1109,13 +1109,8 @@ fn is_round_scale_scalar(rest: &str) -> bool {
     matches!(rest, "avx512.mask.rndscale.ss" | "avx512.mask.rndscale.sd")
 }
 
-<<<<<<< HEAD
 fn is_packed_range(rest: &str) -> bool {
     matches!(rest.rsplit_once('.'), Some(("avx512.mask.range.ps" | "avx512.mask.range.pd", "128" | "256" | "512")))
-}
-
-fn is_packed_fpclass(rest: &str) -> bool {
-    matches!(rest.rsplit_once('.'), Some(("avx512.fpclass.ps" | "avx512.fpclass.pd", "128" | "256" | "512")))
 }
 
 /// Integer representation, magnitude mask, infinity and quiet bit.
@@ -1125,40 +1120,6 @@ fn float_encoding(ft: Type) -> (Type, i64, i64, i64) {
     } else {
         (Type::I64, i64::MAX, 0x7ff0_0000_0000_0000, 1 << 51)
     }
-}
-
-/// VFPCLASS tests raw bits so a signaling NaN stays distinct from a quiet
-/// NaN. Negative subnormals match both the denormal and negative classes.
-fn fpclass_lane(fx: &mut FunctionCx<'_, '_, '_>, x: Value, imm: u8) -> Value {
-    let (it, magnitude, infinity, quiet) = float_encoding(fx.bcx.ty(x));
-    let bits = fx.bitcast_to(x, it);
-    let abs = fx.bcx.band_imm(bits, magnitude);
-    let mut hit = fx.bcx.iconst(Type::I8, 0);
-    for bit in 0..8 {
-        if imm & (1 << bit) == 0 {
-            continue;
-        }
-        let test = match bit {
-            0 => fx.bcx.icmp_imm(IntCC::Uge, abs, infinity + quiet),
-            1 => fx.bcx.icmp_imm(IntCC::Eq, bits, 0),
-            2 => fx.bcx.icmp_imm(IntCC::Eq, bits, !magnitude),
-            3 => fx.bcx.icmp_imm(IntCC::Eq, bits, infinity),
-            4 => fx.bcx.icmp_imm(IntCC::Eq, bits, !magnitude | infinity),
-            5..=7 => {
-                let (v, lo, hi) = match bit {
-                    5 => (abs, 0, quiet * 2),
-                    6 => (bits, !magnitude, !magnitude | infinity),
-                    _ => (abs, infinity, infinity + quiet),
-                };
-                let above = fx.bcx.icmp_imm(IntCC::Ugt, v, lo);
-                let below = fx.bcx.icmp_imm(IntCC::Ult, v, hi);
-                fx.bcx.band(above, below)
-            }
-            _ => unreachable!(),
-        };
-        hit = fx.bcx.bor(hit, test);
-    }
-    hit
 }
 
 /// VRANGE compares numbers or magnitudes. Equal magnitudes choose the negative
@@ -1211,11 +1172,6 @@ fn range_lane(fx: &mut FunctionCx<'_, '_, '_>, a: Value, b: Value, imm: i64) -> 
     fx.bitcast_to(r, ft)
 }
 
-/// Whether `llvm.x86.<rest>` is handled by [`codegen_x86_avx512_exact`].
-||||||| 81cc71ec
-/// Whether `llvm.x86.<rest>` is one of the conversions, gathers, scatters
-/// or scalar roundings of [`codegen_x86_avx512_exact`].
-=======
 /// Narrows one integer lane `x` (of type `it`) to `ot` (`ow` bits), with
 /// truncation (`""`), signed saturation (`"s"`), or unsigned saturation (`"us"`).
 fn narrow_lane(fx: &mut FunctionCx<'_, '_, '_>, x: Value, sat: &str, it: Type, ot: Type, ow: u32) -> Value {
@@ -1360,15 +1316,8 @@ fn dbpsadbw_form(rest: &str) -> Option<u32> {
 /// Whether `llvm.x86.<rest>` is one of the conversions, gathers, scatters,
 /// masked memory ops, fpclass, dbpsadbw, scalar compares, scalar min/max
 /// or scalar roundings of [`codegen_x86_avx512_exact`].
->>>>>>> upstream/main
 #[cfg(test)]
 pub(super) fn is_exact(rest: &str) -> bool {
-<<<<<<< HEAD
-    cvt_form(rest).is_some() || gather_form(rest).is_some() || is_round_scale_scalar(rest)
-        || is_packed_range(rest) || is_packed_fpclass(rest)
-||||||| 81cc71ec
-    cvt_form(rest).is_some() || gather_form(rest).is_some() || is_round_scale_scalar(rest)
-=======
     cvt_form(rest).is_some()
         || gather_form(rest).is_some()
         || is_round_scale_scalar(rest)
@@ -1381,7 +1330,7 @@ pub(super) fn is_exact(rest: &str) -> bool {
         || scalar_cvt_int_form(rest).is_some()
         || scalar_minmax_form(rest).is_some()
         || dbpsadbw_form(rest).is_some()
->>>>>>> upstream/main
+        || is_packed_range(rest)
 }
 
 /// A rounding direction.
@@ -1539,51 +1488,6 @@ pub(super) fn codegen_x86_avx512_exact<'tcx>(
         codegen_gather_scatter(fx, scatter, args, ret);
         return true;
     }
-<<<<<<< HEAD
-    if is_packed_fpclass(rest) {
-        let Some(imm) = const_arg(fx, args, 1).and_then(|i| u8::try_from(i).ok()) else {
-            fx.tcx.dcx().span_fatal(span, format!("(llvm.x86.{rest}): expected a constant byte"));
-        };
-        let BackendRepr::Scalar(s) = ret.layout().backend_repr else { return false };
-        let rty = fx.scalar_ty(s);
-        let a = codegen_operand(fx, &args[0].node);
-        let l = lanes(fx, a.layout().ty);
-        let p = mem(fx, a);
-        let mut mask = fx.bcx.iconst(rty, 0);
-        for i in 0..l.count {
-            let x = rd(fx, p, l.ty, i);
-            let hit = fpclass_lane(fx, x, imm);
-            let bit = fx.bcx.iconst(rty, 1 << i);
-            let set = fx.bcx.bor(mask, bit);
-            mask = fx.bcx.select(hit, set, mask);
-        }
-        ret.write_cvalue(fx, CValue::by_val(mask, ret.layout()));
-        return true;
-    }
-    if is_packed_range(rest) {
-        let Some(imm @ 0..=15) = const_arg(fx, args, 2) else {
-            fx.tcx.dcx().span_fatal(span, format!("(llvm.x86.{rest}): expected a constant range control in 0..=15"));
-        };
-        if rest.ends_with(".512") && !matches!(const_arg(fx, args, 5), Some(4 | 8)) {
-            fx.tcx.dcx().span_fatal(span, format!("(llvm.x86.{rest}): expected a constant SAE of 4 or 8"));
-        }
-        let [a, b, src, mask] = [0, 1, 3, 4].map(|i| codegen_operand(fx, &args[i].node));
-        let l = lanes(fx, a.layout().ty);
-        let (pa, pb, ps) = (mem(fx, a), mem(fx, b), mem(fx, src));
-        let k = mask.load_scalar(fx);
-        let k = ext(fx, k, Type::I64, false);
-        let mut out = Vec::new();
-        for i in 0..l.count {
-            let a = rd(fx, pa, l.ty, i);
-            let b = rd(fx, pb, l.ty, i);
-            let r = range_lane(fx, a, b, imm);
-            let s = rd(fx, ps, l.ty, i);
-            let enabled = mask_bit(fx, k, i);
-            out.push(fx.bcx.select(enabled, r, s));
-        }
-        finish(fx, ret, out);
-||||||| 81cc71ec
-=======
     if is_compress_store(rest) {
         if rest == "avx512.mask.compress.store.d.512"
             && let Some(name) = evex(fx).pseudo("compressstore_epi32", 512, None)
@@ -1629,7 +1533,30 @@ pub(super) fn codegen_x86_avx512_exact<'tcx>(
     }
     if let Some(bits) = dbpsadbw_form(rest) {
         codegen_dbpsadbw(fx, rest, bits, args, ret, span);
->>>>>>> upstream/main
+        return true;
+    }
+    if is_packed_range(rest) {
+        let Some(imm @ 0..=15) = const_arg(fx, args, 2) else {
+            fx.tcx.dcx().span_fatal(span, format!("(llvm.x86.{rest}): expected a constant range control in 0..=15"));
+        };
+        if rest.ends_with(".512") && !matches!(const_arg(fx, args, 5), Some(4 | 8)) {
+            fx.tcx.dcx().span_fatal(span, format!("(llvm.x86.{rest}): expected a constant SAE of 4 or 8"));
+        }
+        let [a, b, src, mask] = [0, 1, 3, 4].map(|i| codegen_operand(fx, &args[i].node));
+        let l = lanes(fx, a.layout().ty);
+        let (pa, pb, ps) = (mem(fx, a), mem(fx, b), mem(fx, src));
+        let k = mask.load_scalar(fx);
+        let k = ext(fx, k, Type::I64, false);
+        let mut out = Vec::new();
+        for i in 0..l.count {
+            let a = rd(fx, pa, l.ty, i);
+            let b = rd(fx, pb, l.ty, i);
+            let r = range_lane(fx, a, b, imm);
+            let s = rd(fx, ps, l.ty, i);
+            let enabled = mask_bit(fx, k, i);
+            out.push(fx.bcx.select(enabled, r, s));
+        }
+        finish(fx, ret, out);
         return true;
     }
     if is_round_scale_scalar(rest) {
@@ -1816,14 +1743,13 @@ fn codegen_compress_store<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, args: &[Spann
     let et = int_ty((dl.layout.size.bytes() * 8) as u32);
     let pd = mem(fx, data);
     let vals: Vec<Value> = (0..dl.count).map(|i| rd(fx, pd, et, i)).collect();
-    let ptr_ty = fx.ptr_ty();
     let step = i64::from(et.bytes());
     let mut cur = base;
     for (i, v) in vals.into_iter().enumerate() {
         let take = mask_bit(fx, k, i as u64);
         let store_bb = fx.bcx.create_block();
         let next_bb = fx.bcx.create_block();
-        let next_ptr = fx.bcx.append_block_param(next_bb, ptr_ty);
+        let next_ptr = fx.bcx.append_block_param(next_bb, Type::I64);
         fx.bcx.brif(take, store_bb, &[], next_bb, &[cur]);
         fx.bcx.seal_block(store_bb);
         fx.bcx.switch_to_block(store_bb);
@@ -1847,7 +1773,6 @@ fn codegen_expand_load<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, args: &[Spanned<
     let et = int_ty((dl.layout.size.bytes() * 8) as u32);
     let ps = mem(fx, src);
     let srcs: Vec<Value> = (0..dl.count).map(|i| rd(fx, ps, et, i)).collect();
-    let ptr_ty = fx.ptr_ty();
     let step = i64::from(et.bytes());
     let mut cur = base;
     let mut out = Vec::with_capacity(dl.count as usize);
@@ -1855,7 +1780,7 @@ fn codegen_expand_load<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, args: &[Spanned<
         let take = mask_bit(fx, k, i as u64);
         let load_bb = fx.bcx.create_block();
         let next_bb = fx.bcx.create_block();
-        let next_ptr = fx.bcx.append_block_param(next_bb, ptr_ty);
+        let next_ptr = fx.bcx.append_block_param(next_bb, Type::I64);
         let lane_val = fx.bcx.append_block_param(next_bb, et);
         fx.bcx.brif(take, load_bb, &[], next_bb, &[cur, s]);
         fx.bcx.seal_block(load_bb);

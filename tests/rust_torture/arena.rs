@@ -12,15 +12,8 @@ const BASE: usize = 0x4001_0000_0000u64 as usize;
 const LEN: usize = 1 << 20;
 const N: usize = LEN / 24 - 2;
 
-#[cfg(target_pointer_width = "64")]
 extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
-}
-// `BASE` does not fit a 32-bit pointer, and wasm32-wasip1 has no `mmap`: fail
-// there (`MAP_FAILED`), so the arena goes through its run-time base.
-#[cfg(not(target_pointer_width = "64"))]
-unsafe fn mmap(_: *mut u8, _: usize, _: i32, _: i32, _: i32, _: i64) -> *mut u8 {
-    !0usize as *mut u8
 }
 
 #[cfg(target_os = "macos")]

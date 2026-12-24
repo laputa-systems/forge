@@ -543,35 +543,13 @@ pub(crate) fn cli_requested(sess: &rustc_session::Session) -> bool {
     matches!(sess.opts.cg.lto, LtoCli::Yes | LtoCli::Fat | LtoCli::NoParam | LtoCli::Thin)
 }
 
-<<<<<<< HEAD
-/// The crate types `-C lto` is supported for: executables (and the rlibs
-/// they link). Under `-C lto` rustc links no Rust object of an rlib, and
-/// the objects Forge links again ([`relink_upstream_objects`]) are archives
-/// the linker takes members from only for undefined symbols. An executable
-/// needs nothing else; a `cdylib` or `dylib` would lose the `#[no_mangle]`
-/// and `#[used]` items of dependencies nothing references (rustc's
-/// `symbols.o`, which holds them, is not made under LTO), and a `staticlib`
-/// is an archive, which no linker argument reaches.
-||||||| 81cc71ec
-/// The crate types `-C lto` is supported for: an executable, and a
-/// WebAssembly `cdylib`. Under `-C lto` rustc links no Rust object of an
-/// rlib, and the objects Forge links again ([`relink_upstream_objects`])
-/// are archives the linker takes members from only for undefined symbols.
-/// An executable needs nothing else; a wasm32 `cdylib`'s exports are
-/// `--export` arguments, which make the linker take those members. A
-/// native `cdylib` or `dylib` would lose the `#[no_mangle]` and `#[used]`
-/// items of dependencies nothing references (rustc's `symbols.o`, which
-/// holds them, is not made under LTO), and a `staticlib` is an archive,
-/// which no linker argument reaches.
-=======
 /// The crate types `-C lto` is supported for: an executable (or rlib), a
 /// single-type `cdylib`, and a single-type `staticlib`.
 ///
 /// Under `-C lto` rustc links no Rust object of an rlib and omits
 /// `symbols.o`:
 /// * An executable links unmerged rlibs via [`relink_upstream_objects`].
-/// * A `wasm32` `cdylib` passes `--export` flags to `wasm-ld`.
-/// * A native `cdylib` merges every non-sysroot static dependency into
+/// * A `cdylib` merges every non-sysroot static dependency into
 ///   whole-program LTO under its export contract ([`Exports`]); if any
 ///   non-sysroot dependency remains unmerged, linking fails cleanly rather
 ///   than silently dropping unreferenced `#[no_mangle]`, `#[export_name]`,
@@ -584,28 +562,10 @@ pub(crate) fn cli_requested(sess: &rustc_session::Session) -> bool {
 /// (such as `["staticlib", "cdylib"]` or `["staticlib", "rlib"]`) are rejected
 /// because whole-program LTO and archive completion only run for single-type
 /// `staticlib` and `cdylib` crates.
->>>>>>> upstream/main
 pub(crate) fn check_cli_crate_types(sess: &rustc_session::Session, types: &[CrateType]) -> Result<(), String> {
     if !cli_requested(sess) {
         return Ok(());
     }
-<<<<<<< HEAD
-    match types.iter().find(|&&t| !(t == CrateType::Executable || t == CrateType::Rlib)) {
-        None => Ok(()),
-        Some(t) => Err(format!(
-            "rustc_codegen_forge: `-C lto` is supported for executables only, not for a `{t}`; \
-             build without it (cargo: `lto = false`) or with `FORGE_LTO=1`"
-        )),
-||||||| 81cc71ec
-    let wasm = sess.target.arch == rustc_target::spec::Arch::Wasm32;
-    match types.iter().find(|&&t| !(t == CrateType::Executable || t == CrateType::Rlib || (t == CrateType::Cdylib && wasm))) {
-        None => Ok(()),
-        Some(t) => Err(format!(
-            "rustc_codegen_forge: `-C lto` is supported for executables{} only, not for a `{t}`; \
-             build without it (cargo: `lto = false`) or with `FORGE_LTO=1`",
-            if wasm { " and cdylibs" } else { " (and wasm32 cdylibs)" },
-        )),
-=======
     check_cli_crate_types_list(types)
 }
 
@@ -615,7 +575,6 @@ fn check_cli_crate_types_list(types: &[CrateType]) -> Result<(), String> {
         || types.iter().all(|&t| matches!(t, CrateType::Executable | CrateType::Rlib))
     {
         return Ok(());
->>>>>>> upstream/main
     }
     if let Some(t) = types
         .iter()
@@ -1232,39 +1191,20 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
         };
     }
     let dylib = types == [CrateType::Dylib] && dylib_enabled();
-<<<<<<< HEAD
-    if !dylib && (types != [CrateType::Executable] || (auto() && tcx.sess.opts.test)) {
-||||||| 81cc71ec
-    // A WebAssembly `cdylib` (a module whose exports JavaScript or a host
-    // calls) is a whole program under the contract of its exports.
-    let cdylib = types == [CrateType::Cdylib] && tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32;
-    if !dylib && !cdylib && (types != [CrateType::Executable] || (auto() && tcx.sess.opts.test)) {
-=======
     let drops_upstream = drops_upstream_objects(tcx.sess);
-    // A WebAssembly `cdylib` (a module whose exports JavaScript or a host
-    // calls) is a whole program under the contract of its exports. A native
-    // `cdylib` only enters whole-program LTO when rustc drops upstream Rust
+    // A `cdylib` only enters whole-program LTO when rustc drops upstream Rust
     // objects and `symbols.o` (fat LTO, or thin LTO without
     // `-C linker-plugin-lto`).
-    let wasm = tcx.sess.target.arch == rustc_target::spec::Arch::Wasm32;
-    let cdylib = types == [CrateType::Cdylib] && (wasm || drops_upstream);
-    let native_cdylib_cli_lto = cdylib && !wasm;
+    let cdylib = types == [CrateType::Cdylib] && drops_upstream;
     // A `staticlib` when rustc drops upstream Rust objects (fat LTO, or thin
     // LTO without `-C linker-plugin-lto`): rustc bundles no Rust object of an
     // rlib into the archive, so the whole-program step is what puts the
     // dependencies' code in the crate's own object.
     let staticlib = types == [CrateType::StaticLib] && drops_upstream;
     if !dylib && !cdylib && !staticlib && (types != [CrateType::Executable] || (auto() && tcx.sess.opts.test)) {
->>>>>>> upstream/main
         return Role::None;
     }
-<<<<<<< HEAD
-    let crate_type = if dylib { CrateType::Dylib } else { CrateType::Executable };
-||||||| 81cc71ec
-    let crate_type = if dylib { CrateType::Dylib } else if cdylib { CrateType::Cdylib } else { CrateType::Executable };
-=======
     let crate_type = if dylib { CrateType::Dylib } else if cdylib { CrateType::Cdylib } else if staticlib { CrateType::StaticLib } else { CrateType::Executable };
->>>>>>> upstream/main
     use rustc_middle::middle::dependency_format::Linkage;
     let formats = tcx.dependency_formats(());
     let Some(list) = formats.get(&crate_type) else { return Role::None };
@@ -1309,7 +1249,7 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
                     }
                     Ok(None) => deps.push(ir),
                     Err(()) => {
-                        if native_cdylib_cli_lto {
+                        if cdylib {
                             tcx.dcx().fatal(native_cdylib_unmerged_error(&format!(
                                 "crate `{}` (contains unmergeable assembly)",
                                 tcx.crate_name(cnum),
@@ -1335,7 +1275,7 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
                 deps.push(ir);
             }
         } else if !(rlib.starts_with(&sysroot_libs) || tcx.is_compiler_builtins(cnum)) {
-            if native_cdylib_cli_lto {
+            if cdylib {
                 tcx.dcx().fatal(native_cdylib_unmerged_error(&format!(
                     "crate `{}` (missing Forge LTO IR)",
                     tcx.crate_name(cnum),
@@ -2760,16 +2700,8 @@ pub(crate) fn cache_root() -> Option<PathBuf> {
 fn is_known_forge_env(name: &str) -> bool {
     const KNOWN: &[&str] = &[
         "FORGE_LTO", "FORGE_DYLIB_LTO", "FORGE_DYLIB_EXPORTS", "FORGE_LAZY_LIBS", "FORGE_TIME", "FORGE_STORE", "FORGE_STORE_NO_CLONE", "FORGE_STORE_LINK_MODE", "FORGE_STORE_VERIFY", "FORGE_STORE_INCREMENTAL", "FORGE_HOME", "FORGE_BACKEND",
-<<<<<<< HEAD
-        "FORGE_ALLOW_UNTRUSTED_BACKEND", "FORGE_CARGO", "FORGE_RUSTC",
-        "FORGE_THREADS", "FORGE_VERBOSE", "FORGE_KEY_TRACE", "FORGE_NO_PROBE_CACHE", "FORGE_BUILD_STD",
-||||||| 81cc71ec
-        "FORGE_ALLOW_UNTRUSTED_BACKEND", "FORGE_CARGO", "FORGE_RUSTC",
-        "FORGE_THREADS", "FORGE_VERBOSE", "FORGE_KEY_TRACE", "FORGE_NO_PROBE_CACHE", "FORGE_BUILD_STD", "FORGE_EXPERIMENTAL_WINDOWS",
-=======
         "FORGE_ALLOW_UNTRUSTED_BACKEND", "FORGE_CARGO", "FORGE_RUSTC", "FORGE_TOOLCHAIN",
-        "FORGE_THREADS", "FORGE_VERBOSE", "FORGE_KEY_TRACE", "FORGE_NO_PROBE_CACHE", "FORGE_BUILD_STD", "FORGE_EXPERIMENTAL_WINDOWS",
->>>>>>> upstream/main
+        "FORGE_THREADS", "FORGE_VERBOSE", "FORGE_KEY_TRACE", "FORGE_NO_PROBE_CACHE", "FORGE_BUILD_STD",
         // These configure Cargo's native compiler cache or the Docker linker
         // and runner. The cached object precedes native assembly and linking.
         "FORGE_NATIVE_CACHE", "FORGE_LINUX_ARCH", "FORGE_LINUX_CC", "FORGE_LINUX_RUN",
@@ -6727,8 +6659,7 @@ pub(crate) fn relink_upstream_objects(sess: &rustc_session::Session, info: &mut 
         return Ok(());
     }
     let merged = crate::driver::merged();
-    let native_cdylib = info.crate_types == [CrateType::Cdylib]
-        && sess.target.arch != rustc_target::spec::Arch::Wasm32;
+    let cdylib = info.crate_types == [CrateType::Cdylib];
     let sysroot_libs = sess.opts.sysroot.path().join("lib").join("rustlib");
     let mut rlibs: Vec<PathBuf> = Vec::new();
     for ty in info.crate_types.iter().filter(|t| !matches!(**t, CrateType::Rlib | CrateType::StaticLib)) {
@@ -6741,7 +6672,7 @@ pub(crate) fn relink_upstream_objects(sess: &rustc_session::Session, info: &mut 
             if merged.contains(&sidecar(&rlib)) {
                 continue;
             }
-            if native_cdylib && !rlib.starts_with(&sysroot_libs) {
+            if cdylib && !rlib.starts_with(&sysroot_libs) {
                 let name = rlib.file_name().unwrap_or(rlib.as_os_str()).to_string_lossy();
                 return Err(native_cdylib_unmerged_error(&format!("`{name}`")));
             }
@@ -6782,15 +6713,7 @@ fn read_rmeta_link(
     rlib: &Path,
     is_like_aix: bool,
 ) -> Option<rustc_codegen_ssa::back::rmeta_link::RmetaLink> {
-    #[cfg(forge_rustc_1_102)]
-    {
-        rustc_codegen_ssa::back::rmeta_link::read_from_data(data, rlib, is_like_aix)
-    }
-    #[cfg(not(forge_rustc_1_102))]
-    {
-        let _ = is_like_aix;
-        rustc_codegen_ssa::back::rmeta_link::read_from_data(data, rlib)
-    }
+    rustc_codegen_ssa::back::rmeta_link::read_from_data(data, rlib, is_like_aix)
 }
 
 /// Reads the Rust object members listed in an unmerged `.rlib`'s
@@ -6900,8 +6823,6 @@ pub(crate) fn upstream_archive_objects(
                 bytecode: None,
                 assembly: None,
                 llvm_ir: None,
-                #[cfg(not(forge_rustc_1_100))]
-                links_from_incr_cache: Vec::new(),
             });
         }
     }
@@ -6956,13 +6877,8 @@ fn extract_rlib_cgu_objects_selects_only_rcgu_members() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    // Includes Wasm (`\0asm`), COFF bigobj, COFF ARMNT, COFF ARM64EC, ELF,
-    // Mach-O, and global_asm `*.rcgu.asm.o` members listed in `lib.rmeta-link`,
-    // plus bundled C / unlisted `.o` objects and metadata that must be skipped.
-    let wasm_obj = b"\0asm\x01\x00\x00\x00";
-    let coff_bigobj = b"\x00\x00\xff\xff\x02\x00\x64\x86";
-    let coff_armnt = b"\xc4\x01\x00\x00";
-    let coff_arm64ec = b"\x41\xa6\x00\x00";
+    // Includes ELF, Mach-O, and global_asm `*.rcgu.asm.o` members listed in
+    // `lib.rmeta-link`, plus bundled C / unlisted `.o` objects and metadata that must be skipped.
     let elf_obj = b"\x7fELF\x02\x01\x01\x00";
     let macho_obj = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01";
     let asm_obj = b"\x7fELFglobal-asm-object";
@@ -6971,10 +6887,6 @@ fn extract_rlib_cgu_objects_selects_only_rcgu_members() {
     let rmeta_link = make_test_rmeta_link(
         &[
             "g.rcgu.asm.o",
-            "w.rcgu.o",
-            "b.rcgu.o",
-            "a.rcgu.o",
-            "e.rcgu.o",
             "l.rcgu.o",
             "m.rcgu.o",
         ],
@@ -6989,13 +6901,9 @@ fn extract_rlib_cgu_objects_selects_only_rcgu_members() {
             ("lib.rmeta-link", &rmeta_link),
             ("meta.bin", b"old-meta"),
             ("c_helper.o", bundled_c_obj),
-            ("c_helper.obj", coff_bigobj),
+            ("c_helper.obj", bundled_c_obj),
             ("unlisted.rcgu.o", bundled_c_obj),
             ("g.rcgu.asm.o", asm_obj),
-            ("w.rcgu.o", wasm_obj),
-            ("b.rcgu.o", coff_bigobj),
-            ("a.rcgu.o", coff_armnt),
-            ("e.rcgu.o", coff_arm64ec),
             ("l.rcgu.o", elf_obj),
             ("m.rcgu.o", macho_obj),
         ]),
@@ -7006,10 +6914,6 @@ fn extract_rlib_cgu_objects_selects_only_rcgu_members() {
         extracted,
         vec![
             asm_obj.to_vec(),
-            wasm_obj.to_vec(),
-            coff_bigobj.to_vec(),
-            coff_armnt.to_vec(),
-            coff_arm64ec.to_vec(),
             elf_obj.to_vec(),
             macho_obj.to_vec(),
         ]

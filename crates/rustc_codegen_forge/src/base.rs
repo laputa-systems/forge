@@ -350,17 +350,11 @@ impl<'tcx> ModuleCx<'tcx> {
                 || std_leaf_never_unwinds(tcx, instance);
             decl.nounwind = agreed(decl.nounwind, nounwind);
         } else {
-<<<<<<< HEAD
-            decl.noreturn = fn_abi.ret.layout.is_uninhabited();
+            decl.noreturn = agreed(decl.noreturn, fn_abi.ret.layout.is_uninhabited());
             #[cfg(feature = "backend")]
             if linkage.is_definition() && instance.def_id().is_local() && crate::driver::audit_builtins(tcx) {
                 decl.nounwind = !fn_abi.can_unwind;
             }
-||||||| 81cc71ec
-            decl.noreturn = fn_abi.ret.layout.is_uninhabited();
-=======
-            decl.noreturn = agreed(decl.noreturn, fn_abi.ret.layout.is_uninhabited());
->>>>>>> upstream/main
         }
         self.instances.insert(instance, id);
         id
@@ -686,31 +680,9 @@ impl<'tcx> FunctionCx<'_, '_, 'tcx> {
     }
 
     pub fn create_stack_slot(&mut self, size: u32, align: u32) -> Pointer {
-<<<<<<< HEAD
-        // Keep x86 vector slots visible to promotion and copy propagation.
-        // The backend realigns the frame on System V.
-        let native_slot = self.tcx.sess.target.arch == rustc_target::spec::Arch::X86_64
-            && align <= (1 << 29);
-||||||| 81cc71ec
-        // Keep x86 vector slots visible to promotion and copy propagation.
-        // The backend aligns surviving slots inside a fixed frame on Win64
-        // (for SEH), and realigns the frame on System V.
-        let native_slot = self.tcx.sess.target.arch == rustc_target::spec::Arch::X86_64
-            && (align <= 4096 || (!self.tcx.sess.target.is_like_windows && align <= (1 << 29)));
-=======
         // Keep over-aligned locals visible to promotion and copy propagation.
-        // The x86-64 backend aligns surviving slots inside a fixed frame on
-        // Win64 (for SEH), and realigns the frame on System V. AArch64
-        // realigns the frame on every target (Windows ARM64 SEH restores sp
-        // from x29) up to the IR's 2^29 alignment limit.
-        let native_slot = match self.tcx.sess.target.arch {
-            rustc_target::spec::Arch::X86_64 => {
-                align <= 4096 || (!self.tcx.sess.target.is_like_windows && align <= (1 << 29))
-            }
-            rustc_target::spec::Arch::AArch64 => align <= (1 << 29),
-            _ => false,
-        };
->>>>>>> upstream/main
+        // The backend realigns the frame, up to the IR's 2^29 alignment limit.
+        let native_slot = align <= (1 << 29);
         if align <= 16 || native_slot {
             let ss = self.bcx.func.create_stack_slot(size.max(1), align);
             Pointer::stack_slot_aligned(ss, rustc_abi::Align::from_bytes(u64::from(align)).unwrap_or(rustc_abi::Align::ONE))
@@ -989,95 +961,6 @@ fn stamp_debug_loc(fx: &mut FunctionCx<'_, '_, '_>, before: usize, after: usize,
     fx.bcx.func.locs.resize(after, loc);
 }
 
-<<<<<<< HEAD
-||||||| 81cc71ec
-/// A function's name as LLVM's CodeView has it: its scope's path, its
-/// name and its generic arguments, as in
-/// `core::fmt::rt::Argument::new_display<u32>`. An inherent method is
-/// scoped by its self type, as `rustc_codegen_llvm` scopes it.
-fn codeview_name<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> String {
-    use rustc_codegen_ssa::debuginfo::type_names;
-    let def_id = instance.def_id();
-    let typing_env = ty::TypingEnv::fully_monomorphized();
-    let mut name = String::with_capacity(64);
-    let self_ty = tcx.inherent_impl_of_assoc(def_id).map(|imp| {
-        tcx.instantiate_and_normalize_erasing_regions(instance.args, typing_env, tcx.type_of(imp))
-    });
-    match self_ty.as_ref().map(|t| (t, t.kind())) {
-        Some((&t, &ty::Adt(def, _))) if !def.is_box() => {
-            if tcx.sess.opts.debuginfo == rustc_session::config::DebugInfo::Full && !t.has_param() {
-                name.push_str(&type_names::compute_debuginfo_type_name(tcx, t, true));
-            } else {
-                type_names::push_item_name(tcx, def.did(), true, &mut name);
-            }
-        }
-        _ => {
-            if let Some(index) = tcx.def_key(def_id).parent {
-                type_names::push_item_name(tcx, rustc_hir::def_id::DefId { krate: def_id.krate, index }, true, &mut name);
-            }
-        }
-    }
-    if !name.is_empty() {
-        name.push_str("::");
-    }
-    type_names::push_item_name(tcx, def_id, false, &mut name);
-    // A closure has the generic arguments of the function it is in. An
-    // instance's arguments are not always normalized: a provided trait
-    // method reached through an impl has the impl's trait arguments, as
-    // `<I as Stream>::Slice` for `impl<I: Stream> Parser<I, I::Slice>`, and
-    // `push_generic_args` asserts that they are (#1243). They are normalized
-    // first, as `rustc_codegen_llvm` does.
-    let generics = tcx.generics_of(tcx.typeck_root_def_id(def_id));
-    let args = instance.args.truncate_to(tcx, generics);
-    let args = tcx.normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(args));
-    type_names::push_generic_args(tcx, args, &mut name);
-    name
-}
-
-=======
-/// A function's name as LLVM's CodeView has it: its scope's path, its
-/// name and its generic arguments, as in
-/// `core::fmt::rt::Argument::new_display<u32>`. An inherent method is
-/// scoped by its self type, as `rustc_codegen_llvm` scopes it.
-fn codeview_name<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> String {
-    use rustc_codegen_ssa::debuginfo::type_names;
-    let def_id = instance.def_id();
-    let typing_env = ty::TypingEnv::fully_monomorphized();
-    let mut name = String::with_capacity(64);
-    let self_ty = tcx.inherent_impl_of_assoc(def_id).map(|imp| {
-        tcx.instantiate_and_normalize_erasing_regions(instance.args, typing_env, tcx.type_of(imp))
-    });
-    match self_ty.as_ref().map(|t| (t, t.kind())) {
-        Some((&t, &ty::Adt(def, _))) if !def.is_box() => {
-            if tcx.sess.opts.debuginfo == rustc_session::config::DebugInfo::Full && !t.has_param() {
-                name.push_str(&type_names::compute_debuginfo_type_name(tcx, t, true));
-            } else {
-                type_names::push_item_name(tcx, def.did(), true, &mut name);
-            }
-        }
-        _ => {
-            if let Some(index) = tcx.def_key(def_id).parent {
-                type_names::push_item_name(tcx, rustc_hir::def_id::DefId { krate: def_id.krate, index }, true, &mut name);
-            }
-        }
-    }
-    if !name.is_empty() {
-        name.push_str("::");
-    }
-    type_names::push_item_name(tcx, def_id, false, &mut name);
-    // A closure has the generic arguments of the function it is in. An
-    // instance's arguments are not always normalized: a provided trait
-    // method reached through an impl has the impl's trait arguments, as
-    // `<I as Stream>::Slice` for `impl<I: Stream> Parser<I, I::Slice>`, and
-    // `push_generic_args` asserts that they are (#1243). They are normalized
-    // first, as `rustc_codegen_llvm` does.
-    let generics = tcx.generics_of(tcx.typeck_root_def_id(def_id));
-    let args = instance.args.truncate_to(tcx, generics);
-    let args = tcx.normalize_erasing_regions(typing_env, ty::Unnormalized::new_wip(args));
-    type_names::push_generic_args(tcx, args, &mut name);
-    name
-}
-
 fn debug_type_kind(ty: Ty<'_>, size: u32, ptr_bytes: u32) -> forge_ir::DebugTypeKind {
     use forge_ir::DebugTypeKind;
     if ty.is_bool() {
@@ -1136,7 +1019,6 @@ fn collect_debug_vars(fx: &mut FunctionCx<'_, '_, '_>, func: FuncId) -> Vec<forg
     vars
 }
 
->>>>>>> upstream/main
 fn record_debug_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx>, func: FuncId, symbol_name: &str, span: Span) {
     let Some((file, line, _)) = debug_loc(mcx, span) else { return };
     let tcx = mcx.tcx;
@@ -1190,7 +1072,7 @@ pub(crate) fn codegen_fn<'tcx>(mcx: &mut ModuleCx<'tcx>, instance: Instance<'tcx
     let target_supports_debug_vars = matches!(
         tcx.sess.target.arch,
         rustc_target::spec::Arch::X86_64 | rustc_target::spec::Arch::AArch64
-    ) && (!tcx.sess.target.is_like_windows || tcx.sess.target.is_like_msvc);
+    );
     let debug_locals = mcx.module.decls.debug.is_some()
         && tcx.sess.opts.debuginfo == rustc_session::config::DebugInfo::Full
         && tcx.sess.opts.optimize == rustc_session::config::OptLevel::No
