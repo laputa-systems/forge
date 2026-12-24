@@ -57,16 +57,8 @@ fn run(name: &str, funcs: &[(impl Borrow<CompiledFunction>, Run)]) {
     let mut c = String::from("#include <stdio.h>\n#include <stdint.h>\n");
     let mut main = String::from("int main(void) {\n int bad = 0;\n");
     for (i, (f, run)) in funcs.iter().enumerate() {
-<<<<<<< HEAD
         let sym = format!("f{i}");
-        let bytes: Vec<_> = f.borrow().code.iter().map(|b| b.to_string()).collect();
-||||||| 81cc71ec
-        let sym = if cfg!(target_os = "macos") { format!("_f{i}") } else { format!("f{i}") };
-        let bytes: Vec<_> = f.borrow().code.iter().map(|b| b.to_string()).collect();
-=======
-        let sym = if cfg!(target_os = "macos") { format!("_f{i}") } else { format!("f{i}") };
         let bytes: Vec<_> = common::image(f.borrow()).iter().map(|b| b.to_string()).collect();
->>>>>>> upstream/main
         writeln!(asm, ".globl {sym}\n.p2align 4\n{sym}: .byte {}", bytes.join(",")).unwrap();
         writeln!(c, "uint64_t f{i}(uint64_t, uint64_t);").unwrap();
         match run {
@@ -160,31 +152,29 @@ block2(hv: i64):
         (2, 0, 15_100),
     ];
     let mut funcs = Vec::new();
-    for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
-        let isa = forge_x86_64::isa(Triple::parse(triple).unwrap());
-        for fast in [false, true] {
-            let mut ctx = forge_codegen::CodegenContext::new();
-            ctx.fast = fast;
-            let f = isa.compile_function(&module.decls, body, &mut ctx).unwrap();
-            let code = &f.code;
-            // test dil, 1 followed by a short or near jne.
-            let j = at(code, &[0x40, 0xf6, 0xc7, 1]) + 4;
-            let (len, disp) = match &code[j..] {
-                [0x75, d, ..] => (2, i32::from(*d as i8)),
-                [0x0f, 0x85, a, b, c, d, ..] => (6, i32::from_le_bytes([*a, *b, *c, *d])),
-                _ => panic!("expected jne at {j}: {code:02x?}"),
-            };
-            let target = (j + len).checked_add_signed(disp as isize).unwrap();
-            assert!(
-                target < code.len(),
-                "{triple} fast={fast}: jne to {target} in {code:02x?}"
-            );
-            assert_eq!(code.last(), Some(&0xc3), "{code:02x?}");
-            if !fast {
-                assert_eq!(code[target], 0xc3, "{code:02x?}");
-            }
-            funcs.push((f, Run::Values(cases.to_vec())));
+    let isa = forge_x86_64::isa(Triple::parse("x86_64-unknown-linux-gnu").unwrap());
+    for fast in [false, true] {
+        let mut ctx = forge_codegen::CodegenContext::new();
+        ctx.fast = fast;
+        let f = isa.compile_function(&module.decls, body, &mut ctx).unwrap();
+        let code = &f.code;
+        // test dil, 1 followed by a short or near jne.
+        let j = at(code, &[0x40, 0xf6, 0xc7, 1]) + 4;
+        let (len, disp) = match &code[j..] {
+            [0x75, d, ..] => (2, i32::from(*d as i8)),
+            [0x0f, 0x85, a, b, c, d, ..] => (6, i32::from_le_bytes([*a, *b, *c, *d])),
+            _ => panic!("expected jne at {j}: {code:02x?}"),
+        };
+        let target = (j + len).checked_add_signed(disp as isize).unwrap();
+        assert!(
+            target < code.len(),
+            "fast={fast}: jne to {target} in {code:02x?}"
+        );
+        assert_eq!(code.last(), Some(&0xc3), "{code:02x?}");
+        if !fast {
+            assert_eq!(code[target], 0xc3, "{code:02x?}");
         }
+        funcs.push((f, Run::Values(cases.to_vec())));
     }
     run("empty-edge", &funcs);
 }

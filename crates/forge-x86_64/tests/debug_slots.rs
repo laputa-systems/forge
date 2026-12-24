@@ -3,8 +3,6 @@ use forge_ir::{DebugFunc, DebugInfo, DebugTypeKind, DebugVar};
 use forge_x86_64::X64Isa;
 
 const LINUX: &str = "x86_64-unknown-linux-gnu";
-const DARWIN: &str = "x86_64-apple-darwin";
-const WIN64: &str = "x86_64-pc-windows-msvc";
 
 fn attach_debug_vars(m: &mut forge_ir::Module, func_name: &str, slots: &[u32]) {
     let fid = m.decls.func_by_name(func_name).unwrap();
@@ -205,7 +203,7 @@ block0(a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64):
 }
 
 #[test]
-fn non_leaf_large_frame_incoming_args_and_macho_offsets() {
+fn non_leaf_large_frame_incoming_args_offsets() {
     let ir = r#"
 decl @ext(i64) -> i64 import
 func @non_leaf(i64, i64, i64, i64, i64, i64, i64) -> i64 export {
@@ -237,34 +235,32 @@ block0(v0: i64):
   return r
 }
 "#;
-    for triple in [LINUX, DARWIN] {
-        for fast in [false, true] {
-            let mut m = forge_ir::parse::parse_module(ir).unwrap();
-            attach_debug_vars(&mut m, "non_leaf", &[0, 1]);
-            attach_debug_vars(&mut m, "large_frame", &[0, 1]);
+    for fast in [false, true] {
+        let mut m = forge_ir::parse::parse_module(ir).unwrap();
+        attach_debug_vars(&mut m, "non_leaf", &[0, 1]);
+        attach_debug_vars(&mut m, "large_frame", &[0, 1]);
 
-            let cf = compile_fn(&m, "non_leaf", triple, fast);
-            let (has_fp, pushed, locals) = parse_x64_prologue(&cf.code);
-            assert!(has_fp, "{triple} fast={fast}: non-leaf must establish rbp frame");
-            assert_eq!(cf.debug_frame_base, DebugFrameBase::Cfa);
-            let cfa_dist = 16 + pushed + locals;
-            let mut rsp_offs: Vec<i64> = cf.debug_slots.iter().map(|&(_, o)| o + cfa_dist).collect();
-            rsp_offs.sort();
-            assert_eq!(rsp_offs, [0, 8], "{triple} fast={fast}: pushed={pushed} locals={locals}");
+        let cf = compile_fn(&m, "non_leaf", LINUX, fast);
+        let (has_fp, pushed, locals) = parse_x64_prologue(&cf.code);
+        assert!(has_fp, "fast={fast}: non-leaf must establish rbp frame");
+        assert_eq!(cf.debug_frame_base, DebugFrameBase::Cfa);
+        let cfa_dist = 16 + pushed + locals;
+        let mut rsp_offs: Vec<i64> = cf.debug_slots.iter().map(|&(_, o)| o + cfa_dist).collect();
+        rsp_offs.sort();
+        assert_eq!(rsp_offs, [0, 8], "fast={fast}: pushed={pushed} locals={locals}");
 
-            let lf = compile_fn(&m, "large_frame", triple, fast);
-            let (l_fp, l_pushed, l_locals) = parse_x64_prologue(&lf.code);
-            assert!(l_fp, "{triple} fast={fast}: large frame (>4 KiB) must establish rbp frame");
-            assert!(l_locals >= 8200, "{triple} fast={fast}: l_locals={l_locals}");
-            assert_eq!(lf.debug_frame_base, DebugFrameBase::Cfa);
-            let l_cfa_dist = 16 + l_pushed + l_locals;
-            for &(slot, off) in &lf.debug_slots {
-                let rsp_off = off + l_cfa_dist;
-                assert!(
-                    (0..l_locals).contains(&rsp_off),
-                    "{triple} fast={fast}: slot {slot} rsp_off={rsp_off} outside 0..{l_locals}"
-                );
-            }
+        let lf = compile_fn(&m, "large_frame", LINUX, fast);
+        let (l_fp, l_pushed, l_locals) = parse_x64_prologue(&lf.code);
+        assert!(l_fp, "fast={fast}: large frame (>4 KiB) must establish rbp frame");
+        assert!(l_locals >= 8200, "fast={fast}: l_locals={l_locals}");
+        assert_eq!(lf.debug_frame_base, DebugFrameBase::Cfa);
+        let l_cfa_dist = 16 + l_pushed + l_locals;
+        for &(slot, off) in &lf.debug_slots {
+            let rsp_off = off + l_cfa_dist;
+            assert!(
+                (0..l_locals).contains(&rsp_off),
+                "fast={fast}: slot {slot} rsp_off={rsp_off} outside 0..{l_locals}"
+            );
         }
     }
 }
@@ -286,41 +282,6 @@ block0(v0: i64):
     let cf = compile_fn(&m, "aligned", LINUX, true);
     assert_eq!(cf.debug_frame_base, DebugFrameBase::StackPointer);
     assert_eq!(cf.debug_slots, vec![(0, 0)]);
-}
-
-#[test]
-fn win64_msvc_uses_rbp_relative_offsets() {
-    let ir = r#"
-decl @ext(i64) -> i64 import
-func @win_fn(i64) -> i64 export {
-  ss0 = slot 8 align 8
-  ss1 = slot 8 align 8
-block0(v0: i64):
-  p0 = stack_addr ss0
-  store v0, p0
-  p1 = stack_addr ss1
-  v1 = iconst.i64 99
-  store v1, p1
-  c = call @ext(v0)
-  a = load.i64 p0
-  b = load.i64 p1
-  s = iadd a, b
-  r = iadd s, c
-  return r
-}
-"#;
-    let mut m = forge_ir::parse::parse_module(ir).unwrap();
-    attach_debug_vars(&mut m, "win_fn", &[0, 1]);
-    let cf = compile_fn(&m, "win_fn", WIN64, true);
-    let (has_fp, pushed, locals) = parse_x64_prologue(&cf.code);
-    assert!(has_fp, "Win64 non-leaf must establish rbp frame");
-    assert_eq!(cf.debug_frame_base, DebugFrameBase::FramePointer);
-    // Win64 rbp points to saved rbp, so rsp = rbp - pushed - locals.
-    // Slot offsets relative to rsp start at 32 (Win64 32-byte shadow space!).
-    let rbp_dist = pushed + locals;
-    let mut rsp_offs: Vec<i64> = cf.debug_slots.iter().map(|&(_, o)| o + rbp_dist).collect();
-    rsp_offs.sort();
-    assert_eq!(rsp_offs, [32, 40], "Win64 slots must sit above 32-byte shadow space: pushed={pushed} locals={locals}");
 }
 
 #[test]

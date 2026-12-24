@@ -473,9 +473,7 @@ fn overlaps(l: Loc, l_class: RegClass, w: Loc, wc: RegClass, vector_units: u32) 
 /// something writes `to` or `from`; `from` is an allocator register, a
 /// spill slot or a constant (not the base register of a rematerialized
 /// value); two integer constants of the same value are the same source.
-/// A call ends the facts of a vector in a register it saves only partly
-/// (`RegEnv::partially_saved`, e.g. the upper halves of `ymm6`..`ymm15`
-/// across a Win64 call). Edits hoisted into `si` itself (`ins`, at its
+/// Edits hoisted into `si` itself (`ins`, at its
 /// end) bound the walk.
 #[allow(clippy::too_many_arguments)]
 fn drop_repeated_moves(lc: &LowerCtx, edits: &[Edit], removed: &mut [bool], hoisted: &[Edit], si: usize, ins: &[Edit], env: &RegEnv, remat_def: &[u32]) {
@@ -531,9 +529,7 @@ fn drop_repeated_moves(lc: &LowerCtx, edits: &[Edit], removed: &mut [bool], hois
         let mi = lc.insts[i as usize];
         let (_, d) = uses_defs(mi, &lc.call_infos);
         let r = |l: Loc| if let Loc::Reg(p) = l { bit(p) } else { 0 };
-        let partly = if mi.clobbers(&lc.call_infos).is_some() { env.partially_saved } else { PRegSet::EMPTY };
-        let p = |l: Loc| matches!(l, Loc::Reg(q) if partly.contains(q));
-        facts.retain(|&(to, from, c)| (r(to) | r(from)) & d == 0 && !(c == RegClass::Vector && (p(to) || p(from))));
+        facts.retain(|&(to, from, _)| (r(to) | r(from)) & d == 0);
     }
 }
 
@@ -559,8 +555,6 @@ mod tests {
         // 0: what `ret` returns; 1: a call.
         lc.call_infos.push(CallInfo { uses: PRegSet::EMPTY.with(RAX), ..Default::default() });
         lc.call_infos.push(CallInfo { clobbers: caller_saved(), ..Default::default() });
-        // 2: a Win64 call.
-        lc.call_infos.push(CallInfo { clobbers: call_clobbers(true), ..Default::default() });
         lc
     }
 
@@ -801,33 +795,6 @@ mod tests {
                 let kept = edits.contains(&again);
                 assert_eq!(kept, units > 2, "{units} {write:?}");
             }
-        }
-    }
-
-    #[test]
-    fn a_win64_call_ends_what_a_wide_vector_register_holds() {
-        // S reloads xmm6 (as the hoisted move did), calls a Win64 function,
-        // and reloads it again.
-        let s = 2;
-        let call = MInst::CallInd { rn: r(R10), info: 2 };
-        let reload = |gap, class| Edit { gap, from: Loc::Stack(2), to: Loc::Reg(xmm(6)), class };
-        let cases = [
-            (RegClass::Vector, win64_avx_reg_env(), true),
-            (RegClass::Vector, avx_reg_env(), true),
-            // A 128-bit vector, or a float: the call keeps the low 128 bits.
-            (RegClass::Vector, win64_reg_env(), false),
-            (RegClass::Float, win64_avx_reg_env(), false),
-        ];
-        for (class, env, kept) in cases {
-            let (mut lc, g) = diamond(&[call, add(RAX, RAX, RSI), RET]);
-            let mut edits = vec![reload(s, class), reload(s + 1, class), reload(g, class)];
-            let forward: Vec<u32> = (0..lc.num_mblock_ids).collect();
-            assert_eq!(hoist(&mut lc, &forward, &mut edits, true, &env, &[]), 1);
-            let mut want = vec![reload(0, class)];
-            if kept {
-                want.push(reload(s + 1, class));
-            }
-            assert_eq!(edits, want, "{class:?} {}", env.vector_units);
         }
     }
 

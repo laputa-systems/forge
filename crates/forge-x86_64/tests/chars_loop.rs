@@ -54,16 +54,12 @@ fn contains_bytes(code: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Runs a compiled `(ptr, len) -> u64` x86-64 function on byte slices (native
-/// x86-64 Linux or Rosetta on macOS) and verifies exact return values.
+/// x86-64 Linux) and verifies exact return values.
 fn run_bytes_cases(tag: &str, cf: &CompiledFunction, cases: &[(&[u8], u64)]) {
-    let arch: &[&str] = if cfg!(target_os = "macos") {
-        &["-arch", "x86_64"]
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        &[]
-    } else {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return;
-    };
-    let sym = if cfg!(target_os = "macos") { "_f0" } else { "f0" };
+    }
+    let sym = "f0";
     let bytes: Vec<_> = common::image(cf).iter().map(|b| b.to_string()).collect();
     let asm = format!(".text\n.globl {sym}\n.p2align 4\n{sym}: .byte {}\n", bytes.join(","));
     let mut c = String::from("#include <stdio.h>\n#include <stdint.h>\nuint64_t f0(const uint8_t *, uint64_t);\nint main(void) {\n int bad = 0;\n");
@@ -86,7 +82,7 @@ fn run_bytes_cases(tag: &str, cf: &CompiledFunction, cases: &[(&[u8], u64)]) {
     let [s, src, exe] = ["s", "c", "exe"].map(|e| dir.join(format!("x64-chars-{tag}.{e}")));
     std::fs::write(&s, asm).unwrap();
     std::fs::write(&src, c).unwrap();
-    let built = Command::new("cc").args(arch).arg("-w").arg(&s).arg(&src).arg("-o").arg(&exe).output();
+    let built = Command::new("cc").arg("-w").arg(&s).arg(&src).arg("-o").arg(&exe).output();
     if built.is_ok_and(|b| b.status.success())
         && let Ok(out) = Command::new(&exe).output()
     {
@@ -100,14 +96,10 @@ fn run_bytes_cases(tag: &str, cf: &CompiledFunction, cases: &[(&[u8], u64)]) {
 
 /// Runs a compiled `(u64, u64) -> u64` x86-64 function on integer pairs.
 fn run_u64_cases(tag: &str, cf: &CompiledFunction, cases: &[(u64, u64, u64)]) {
-    let arch: &[&str] = if cfg!(target_os = "macos") {
-        &["-arch", "x86_64"]
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        &[]
-    } else {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return;
-    };
-    let sym = if cfg!(target_os = "macos") { "_f0" } else { "f0" };
+    }
+    let sym = "f0";
     let bytes: Vec<_> = common::image(cf).iter().map(|b| b.to_string()).collect();
     let asm = format!(".text\n.globl {sym}\n.p2align 4\n{sym}: .byte {}\n", bytes.join(","));
     let mut c = String::from("#include <stdio.h>\n#include <stdint.h>\nuint64_t f0(uint64_t, uint64_t);\nint main(void) {\n int bad = 0;\n");
@@ -123,7 +115,7 @@ fn run_u64_cases(tag: &str, cf: &CompiledFunction, cases: &[(u64, u64, u64)]) {
     let [s, src, exe] = ["s", "c", "exe"].map(|e| dir.join(format!("x64-chars-{tag}.{e}")));
     std::fs::write(&s, asm).unwrap();
     std::fs::write(&src, c).unwrap();
-    let built = Command::new("cc").args(arch).arg("-w").arg(&s).arg(&src).arg("-o").arg(&exe).output();
+    let built = Command::new("cc").arg("-w").arg(&s).arg(&src).arg("-o").arg(&exe).output();
     if built.is_ok_and(|b| b.status.success())
         && let Ok(out) = Command::new(&exe).output()
     {

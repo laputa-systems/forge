@@ -416,32 +416,12 @@ fn v512_constants() {
     let full = format!(
         "func @k(i64) export {F} {{\nblock0(p: i64):\n  a = vconst 0x0706050403020100, 0x0f0e0d0c0b0a0908\n  b = vconst 0x1716151413121110, 0x1f1e1d1c1b1a1918\n  c = vconst 0x2726252423222120, 0x2f2e2d2c2b2a2928\n  d = vconst 0x3736353433323130, 0x3f3e3d3c3b3a3938\n  ab = vconcat a, b\n  cd = vconcat c, d\n  v = vconcat ab, cd\n  store v, p\n  return\n}}\n"
     );
-<<<<<<< HEAD
     let cf = ok(SYSV, &full);
     let literal: Vec<u8> = (0..64).collect();
-    let at = cf.code.windows(64).position(|w| w == literal.as_slice()).expect("the 64-byte literal is in the pool");
-    assert_eq!(at % 64, 0, "the literal is 64-byte aligned in the function");
-    assert!(cf.align >= 64, "the function is 64-byte aligned for its literal");
+    let [c] = &cf.constants[..] else { panic!("{:?}", cf.constants) };
+    assert_eq!((&c.bytes, c.align, c.refs.len()), (&literal, 64, 1));
+    assert!(cf.align < 64, "the literal does not align the function");
     expect("literal", &cf, &[("vmovdqu64", "zmmword ptr [rip")]);
-||||||| 81cc71ec
-    for triple in [SYSV, WIN64] {
-        let cf = ok(triple, &full);
-        let literal: Vec<u8> = (0..64).collect();
-        let at = cf.code.windows(64).position(|w| w == literal.as_slice()).expect("the 64-byte literal is in the pool");
-        assert_eq!(at % 64, 0, "{triple}: the literal is 64-byte aligned in the function");
-        assert!(cf.align >= 64, "{triple}: the function is 64-byte aligned for its literal");
-        expect("literal", &cf, &[("vmovdqu64", "zmmword ptr [rip")]);
-    }
-=======
-    for triple in [SYSV, WIN64] {
-        let cf = ok(triple, &full);
-        let literal: Vec<u8> = (0..64).collect();
-        let [c] = &cf.constants[..] else { panic!("{triple}: {:?}", cf.constants) };
-        assert_eq!((&c.bytes, c.align, c.refs.len()), (&literal, 64, 1), "{triple}");
-        assert!(cf.align < 64, "{triple}: the literal does not align the function");
-        expect("literal", &cf, &[("vmovdqu64", "zmmword ptr [rip")]);
-    }
->>>>>>> upstream/main
 }
 
 /// The lane-wise operations are single EVEX.512 instructions with the
@@ -1236,7 +1216,7 @@ fn evex_fma_folds_negated_inputs() {
 /// Models the XXH3 512-bit accumulate loop from 0xtlt/forge#1406 with global
 /// AVX-512 features (`avx512f,avx512vl,avx512bw,avx512dq,avx512ifma`):
 /// verifies zmm EVEX encoding, upper register allocation, and zero spills
-/// inside the loop across SysV/Win64 and fast/opt codegen.
+/// inside the loop across fast/opt codegen.
 #[test]
 fn xxh3_512_accumulate_loop_uses_zmm_and_upper_registers_cleanly() {
     let ir = r#"decl @__forge_x86_vpshufd_512_78(v512) -> v512 import
@@ -1275,21 +1255,19 @@ block2:
     let m = forge_ir::parse::parse_module(ir).unwrap();
     forge_ir::verify::verify_module(&m).unwrap();
     let (_, f) = m.defined_funcs().next().unwrap();
-    for triple in [SYSV, WIN64] {
-        for fast in [false, true] {
-            let isa = X64Isa::new(Triple::parse(triple).unwrap());
-            let mut ctx = CodegenContext::default();
-            ctx.fast = fast;
-            let cf = isa.compile_function(&m.decls, f, &mut ctx).unwrap_or_else(|e| panic!("{triple} fast={fast}: {e:?}"));
-            let tag = format!("xxh3-acc-{}-{}", if triple == SYSV { "sysv" } else { "win64" }, if fast { "fast" } else { "opt" });
-            if let Some(lines) = disasm(&tag, &cf) {
-                assert!(has(&lines, "vpxorq", "zmm") || has(&lines, "vpxord", "zmm"), "{tag}:\n{}", listing(&lines));
-                assert!(has(&lines, "vpmullq", "zmm") || has(&lines, "vpmuludq", "zmm"), "{tag}:\n{}", listing(&lines));
-                assert!(has(&lines, "vpaddq", "zmm"), "{tag}:\n{}", listing(&lines));
-                if !fast && triple == SYSV {
-                    let body = loop_body(&lines);
-                    assert!(!body.iter().any(|l| l.text.contains("rsp") || l.text.contains("rbp")), "{tag} spilled in loop:\n{}", listing(&lines));
-                }
+    for fast in [false, true] {
+        let isa = X64Isa::new(Triple::parse(SYSV).unwrap());
+        let mut ctx = CodegenContext::default();
+        ctx.fast = fast;
+        let cf = isa.compile_function(&m.decls, f, &mut ctx).unwrap_or_else(|e| panic!("fast={fast}: {e:?}"));
+        let tag = format!("xxh3-acc-{}", if fast { "fast" } else { "opt" });
+        if let Some(lines) = disasm(&tag, &cf) {
+            assert!(has(&lines, "vpxorq", "zmm") || has(&lines, "vpxord", "zmm"), "{tag}:\n{}", listing(&lines));
+            assert!(has(&lines, "vpmullq", "zmm") || has(&lines, "vpmuludq", "zmm"), "{tag}:\n{}", listing(&lines));
+            assert!(has(&lines, "vpaddq", "zmm"), "{tag}:\n{}", listing(&lines));
+            if !fast {
+                let body = loop_body(&lines);
+                assert!(!body.iter().any(|l| l.text.contains("rsp") || l.text.contains("rbp")), "{tag} spilled in loop:\n{}", listing(&lines));
             }
         }
     }
@@ -1325,29 +1303,25 @@ block2:
 }}
 "#
     );
-    for triple in [SYSV, WIN64] {
-        let cf = ok(triple, &ir);
-        let tag = format!("masked-slot-{}", if triple == SYSV { "sysv" } else { "win64" });
-        if let Some(lines) = disasm(&tag, &cf) {
-            assert!(has(&lines, "vmovdqu32", "zmm"), "{tag}:\n{}", listing(&lines));
-            if triple == SYSV {
-                // Prologue stack allocation must precede the stack-slot masked store.
-                let sub_rsp = lines.iter().position(|l| l.text.starts_with("sub rsp") || l.text.starts_with("push rbp"));
-                let first_evex = lines.iter().position(|l| l.text.starts_with("vmovdqu32"));
-                assert!(
-                    sub_rsp.zip(first_evex).is_some_and(|(p, e)| p < e),
-                    "prologue must run before stack-slot EvexMaskStore:\n{}",
-                    listing(&lines)
-                );
-            }
-        }
+    let cf = ok(SYSV, &ir);
+    let tag = "masked-slot";
+    if let Some(lines) = disasm(tag, &cf) {
+        assert!(has(&lines, "vmovdqu32", "zmm"), "{tag}:\n{}", listing(&lines));
+        // Prologue stack allocation must precede the stack-slot masked store.
+        let sub_rsp = lines.iter().position(|l| l.text.starts_with("sub rsp") || l.text.starts_with("push rbp"));
+        let first_evex = lines.iter().position(|l| l.text.starts_with("vmovdqu32"));
+        assert!(
+            sub_rsp.zip(first_evex).is_some_and(|(p, e)| p < e),
+            "prologue must run before stack-slot EvexMaskStore:\n{}",
+            listing(&lines)
+        );
     }
 }
 
 /// Global AVX-512VL enables `xmm16..xmm31` allocation across 128-, 256-, and
 /// 512-bit vector functions. Stress register pressure (> 18 live vectors)
-/// with constants, `vconcat`/`vhalf`, blends, and mixed VEX/EVEX ops on both
-/// SysV and Win64 and in fast (`-O0`) and optimized modes.
+/// with constants, `vconcat`/`vhalf`, blends, and mixed VEX/EVEX ops in
+/// fast (`-O0`) and optimized modes.
 #[test]
 fn global_avx512_upper_xmm_pressure_encodes_cleanly() {
     let mut body = String::new();
@@ -1383,20 +1357,18 @@ fn global_avx512_upper_xmm_pressure_encodes_cleanly() {
     let m = forge_ir::parse::parse_module(&ir).unwrap();
     forge_ir::verify::verify_module(&m).unwrap();
     let (_, f) = m.defined_funcs().next().unwrap();
-    for triple in [SYSV, WIN64] {
-        for fast in [false, true] {
-            let isa = X64Isa::new(Triple::parse(triple).unwrap());
-            let mut ctx = CodegenContext::default();
-            ctx.fast = fast;
-            let cf = isa.compile_function(&m.decls, f, &mut ctx).unwrap_or_else(|e| panic!("{triple} fast={fast}: {e:?}"));
-            let tag = format!("upper-pressure-{}-{}", if triple == SYSV { "sysv" } else { "win64" }, if fast { "fast" } else { "opt" });
-            if let Some(lines) = disasm(&tag, &cf) {
-                assert!(
-                    lines.iter().any(|l| (16..32).any(|n| l.text.contains(&format!("ymm{n}")))),
-                    "{tag}: expected ymm16..ymm31 allocation:\n{}",
-                    listing(&lines)
-                );
-            }
+    for fast in [false, true] {
+        let isa = X64Isa::new(Triple::parse(SYSV).unwrap());
+        let mut ctx = CodegenContext::default();
+        ctx.fast = fast;
+        let cf = isa.compile_function(&m.decls, f, &mut ctx).unwrap_or_else(|e| panic!("fast={fast}: {e:?}"));
+        let tag = format!("upper-pressure-{}", if fast { "fast" } else { "opt" });
+        if let Some(lines) = disasm(&tag, &cf) {
+            assert!(
+                lines.iter().any(|l| (16..32).any(|n| l.text.contains(&format!("ymm{n}")))),
+                "{tag}: expected ymm16..ymm31 allocation:\n{}",
+                listing(&lines)
+            );
         }
     }
 }

@@ -1,7 +1,7 @@
 //! `abs(x) < inf` with AVX2 is an integer test of the exponent when `x` is a
 //! parameter or loaded. The functions run on both zeros, subnormals, the
 //! largest finite values, both infinities and NaNs of every kind (on x86-64
-//! Linux / macOS a failure to build or run fails the test), next to the
+//! Linux a failure to build or run fails the test), next to the
 //! `ucomis` form that code without AVX2 keeps.
 
 mod common;
@@ -118,7 +118,7 @@ fn finite_compares_run_on_every_kind_of_value() {
                 let integer = f.code.windows(4).any(|w| w == t.limit.to_le_bytes());
                 assert_eq!(integer, !features.is_empty(), "{name}: {:02x?}", f.code);
                 assert!(features.is_empty() || f.constants.is_empty(), "{name}: loads a constant");
-                let sym = if cfg!(target_os = "macos") { format!("_f{n}") } else { format!("f{n}") };
+                let sym = format!("f{n}");
                 let bytes: Vec<_> = common::image(&f).iter().map(|b| b.to_string()).collect();
                 writeln!(asm, ".globl {sym}\n.p2align 4\n{sym}: .byte {}", bytes.join(",")).unwrap();
                 writeln!(c, "uint8_t f{n}(const void *, {});", t.c).unwrap();
@@ -143,15 +143,11 @@ fn finite_compares_run_on_every_kind_of_value() {
     let [s, o, exe] = ["s", "c", "exe"].map(|e| dir.join(format!("x64-finite-compare.{e}")));
     std::fs::write(&s, asm).unwrap();
     std::fs::write(&o, c).unwrap();
-    let arch: &[&str] = if cfg!(target_os = "macos") {
-        &["-arch", "x86_64"]
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        &[]
-    } else {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         eprintln!("x86-64 programs do not run here: only compiled");
         return;
-    };
-    let built = Command::new("cc").args(arch).arg("-w").arg(&s).arg(&o).arg("-o").arg(&exe).output().expect("cc");
+    }
+    let built = Command::new("cc").arg("-w").arg(&s).arg(&o).arg("-o").arg(&exe).output().expect("cc");
     assert!(built.status.success(), "cc failed: {}\n{}", built.status, String::from_utf8_lossy(&built.stderr));
     let out = Command::new(&exe).output().expect("running the test program");
     let text = String::from_utf8_lossy(&out.stdout);

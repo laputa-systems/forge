@@ -173,18 +173,14 @@ fn nv12_row_folds_loads_and_duplicated_words_into_byte_shuffle() {
 
 #[test]
 fn nv12_row_byte_shuffle_matches_scalar_output() {
-    // Run only where an x86-64 host (native or Rosetta) can execute the code.
-    let exec_arch: &[&str] = if cfg!(all(target_os = "macos", not(target_arch = "x86_64"))) {
-        &["-arch", "x86_64"]
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) || cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        &[]
-    } else {
+    // Run only where an x86-64 host can execute the code.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return;
-    };
+    }
     let cf = compile(ROW_KERNEL);
     assert!(!cf.code.is_empty());
     let mut asm = String::from(".text\n");
-    let sym = if cfg!(target_os = "macos") { "_row" } else { "row" };
+    let sym = "row";
     let bytes: Vec<_> = common::image(&cf).iter().map(|b| b.to_string()).collect();
     write!(asm, ".globl {sym}\n.p2align 4\n{sym}: .byte {}\n", bytes.join(",")).unwrap();
     let c = String::from(r#"#include <stdint.h>
@@ -220,17 +216,13 @@ int main(void) {
     let [s, src, exe] = ["s", "c", "exe"].map(|e| dir.join(format!("x64-nv12-run.{e}")));
     std::fs::write(&s, asm).unwrap();
     std::fs::write(&src, &c).unwrap();
-    let built = Command::new("cc").args(exec_arch).arg("-w").arg(&s).arg(&src).arg("-o").arg(&exe).output();
+    let built = Command::new("cc").arg("-w").arg(&s).arg(&src).arg("-o").arg(&exe).output();
     let built = built.unwrap_or_else(|e| panic!("failed to invoke cc for x86-64 nv12 test: {e}"));
     assert!(built.status.success(), "x86-64 nv12 test failed to compile:\n{}", String::from_utf8_lossy(&built.stderr));
     match Command::new(&exe).output() {
         Ok(out) => {
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success() && text == "ok\n", "{}\n{text}", out.status);
-        }
-        Err(e) if cfg!(target_os = "macos") || cfg!(not(target_arch = "x86_64")) => {
-            // macOS arm64 without Rosetta cannot execute the x86-64 binary.
-            eprintln!("x86-64 nv12 program could not execute here: {e}");
         }
         Err(e) => panic!("failed to run x86-64 nv12 test: {e}"),
     }

@@ -3,8 +3,6 @@
 use forge_codegen::{CompiledFunction, FramePointers, TargetIsa, Triple, UnwindInfo};
 
 const LINUX: &str = "x86_64-unknown-linux-gnu";
-const DARWIN: &str = "x86_64-apple-darwin";
-const WINDOWS: &str = "x86_64-pc-windows-msvc";
 
 fn compile(ir: &str, triple: &str) -> CompiledFunction {
     compile_named(ir, triple, None)
@@ -35,22 +33,18 @@ fn size_policy_skips_optional_function_and_loop_padding() {
     assert!(speed.align >= 16);
 }
 
-/// Cold functions skip optional fetch padding only where their cold text is
-/// link-isolated from hot text (Mach-O `__text_cold`, COFF `.text$z`): ELF
-/// linkers interleave `.text.unlikely.*` with hot `.text`, so on ELF cold
-/// placement must not change one byte. `noreturn` (`-> !`) functions keep
-/// padding on every format (diverging functions commonly host hot
-/// worker/event loops); a measured hot PGO entry count overrides a static
-/// `cold` hint, and without a layout only a `cold` declaration ever skips.
+/// ELF linkers interleave `.text.unlikely.*` with hot `.text`, so cold
+/// placement must not remove optional fetch padding. `noreturn` (`-> !`)
+/// functions keep it too (they commonly host hot worker/event loops).
 #[test]
-fn cold_fetch_padding_matrix_is_gated_by_object_format() {
-    let compile_pgo = |ir: &str, triple: &str, pgo: Option<u64>| -> CompiledFunction {
+fn cold_and_noreturn_functions_keep_fetch_padding() {
+    let compile_pgo = |ir: &str, pgo: Option<u64>| -> CompiledFunction {
         let mut module = forge_ir::parse::parse_module(ir).unwrap();
         forge_ir::verify::verify_module(&module).unwrap();
         let id = module.decls.func_by_name("exits").unwrap();
         let body = module.bodies[id.index()].as_mut().unwrap();
         body.pgo_entry_count = pgo;
-        let isa = forge_x86_64::isa(Triple::parse(triple).unwrap());
+        let isa = forge_x86_64::isa(Triple::parse(LINUX).unwrap());
         isa.compile_function(&module.decls, body, &mut Default::default()).unwrap()
     };
     let hot_ir = leaf_loop(4, None);
@@ -73,56 +67,18 @@ block3:
   trap 1
 }
 "#;
-    for triple in [LINUX, DARWIN, WINDOWS] {
-        let isolated = triple != LINUX;
-        let hot = compile_pgo(&hot_ir, triple, None);
-        assert!(hot.align >= 16, "{triple}");
-        let cold = compile_pgo(&cold_ir, triple, None);
-        if isolated {
-            assert_eq!(cold.align, 4, "{triple}");
-            assert!(cold.code.len() < hot.code.len(), "{triple}: cold loop got padding");
-        } else {
-            // Padding must match hot code exactly (a cold caller also drops
-            // its GOT tail call for an imported callee, but that is
-            // pre-existing main behavior, not this gate).
-            assert_eq!(cold.align, hot.align, "{triple}: ELF cold placement lost fetch padding");
-        }
-        // `-> !` functions keep their fetch padding on every format.
-        assert!(compile_pgo(noreturn_ir, triple, None).align >= 16, "{triple}");
-        // Without a `cold` declaration a measured zero entry count alone must
-        // not shrink a function: without a layout it stays in hot text.
-        assert!(compile_pgo(&hot_ir, triple, Some(0)).align >= 16, "{triple}");
-        // A measured hot entry count overrides the static cold hint.
-        assert!(compile_pgo(&cold_ir, triple, Some(1000)).align >= 16, "{triple}");
-        assert!(compile_pgo(noreturn_ir, triple, Some(1000)).align >= 16, "{triple}");
-        // A measured zero count on a `cold` declaration skips padding only
-        // where cold text is link-isolated.
-        let cold_zero = compile_pgo(&cold_ir, triple, Some(0));
-        if isolated {
-            assert_eq!(cold_zero.align, 4, "{triple}");
-        } else {
-            assert!(cold_zero.align >= 16, "{triple}");
-        }
-    }
-}
-
-/// COFF weak cold functions keep fetch padding: they use per-symbol
-/// `.text$<name>` COMDAT subsections that linkers merge into `.text` in name
-/// order, not the isolated `.text$z` cold section.
-#[test]
-fn coff_weak_cold_keeps_fetch_padding() {
-    // COFF places weak definitions in per-symbol `.text$<name>` COMDAT
-    // subsections that linkers merge into `.text` in name order, not in the
-    // isolated `.text$z` cold section; they must keep padding so shrinking
-    // one cannot shift neighboring hot sections.
-    let hot_ir = leaf_loop(4, None);
-    let cold_ir = hot_ir.replace("export {\n", "export cold {\n");
-    let weak_ir = hot_ir.replace("export {\n", "weak cold {\n");
-    assert_eq!(compile(&cold_ir, WINDOWS).align, 4);
-    let weak = compile(&weak_ir, WINDOWS);
-    assert!(weak.align >= 16, "COFF weak cold lost fetch padding: {}", weak.align);
-    // Mach-O keeps weak cold functions in the shared `__text_cold`.
-    assert_eq!(compile(&weak_ir, DARWIN).align, 4);
+    let hot = compile_pgo(&hot_ir, None);
+    assert!(hot.align >= 16);
+    let cold = compile_pgo(&cold_ir, None);
+    // Padding must match hot code exactly (a cold caller also drops
+    // its GOT tail call for an imported callee, but that is
+    // pre-existing main behavior, not this gate).
+    assert_eq!(cold.align, hot.align, "ELF cold placement lost fetch padding");
+    assert!(compile_pgo(noreturn_ir, None).align >= 16);
+    assert!(compile_pgo(&hot_ir, Some(0)).align >= 16);
+    assert!(compile_pgo(&cold_ir, Some(1000)).align >= 16);
+    assert!(compile_pgo(noreturn_ir, Some(1000)).align >= 16);
+    assert!(compile_pgo(&cold_ir, Some(0)).align >= 16);
 }
 
 /// On ELF, cold placement must not change generated code at all (for a
