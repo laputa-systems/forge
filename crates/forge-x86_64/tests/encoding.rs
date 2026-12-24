@@ -1056,6 +1056,7 @@ fn cases() -> Vec<Case> {
         (SHUFPS, "shufps"),
         (SHUFPD, "shufpd"),
         (PALIGNR, "palignr"),
+        (PBLENDW, "pblendw"),
         (INSERTPS, "insertps"),
         (ROUNDSS, "roundss"),
         (ROUNDSD, "roundsd"),
@@ -1068,7 +1069,7 @@ fn cases() -> Vec<Case> {
     for (k, &(op, m)) in valui.iter().enumerate() {
         let (ra, rb, rc) = (xm(3 * k), xm(3 * k + 4), xm(3 * k + 11));
         let (a, b_, c) = (xn(ra), xn(rb), xn(rc));
-        let imm = [1u8, 2, 5, 7, 0x4e, 3, 8, 0x30, 9, 0x0b, 0xf1, 0x33, 0x05, 0x11, 3][k];
+        let imm = [1u8, 2, 5, 7, 0x4e, 3, 8, 0xaa, 0x30, 9, 0x0b, 0xf1, 0x33, 0x05, 0x11, 3][k];
         t.c(MInst::VAluImm { op, rd: ra, rn: ra, rm: rb, imm }, format!("{m} {a}, {b_}, {imm}"));
         t.c(MInst::VAluImm { op, rd: ra, rn: rb, rm: rc, imm }, format!("movaps {a}, {b_}; {m} {a}, {c}, {imm}"));
         t.c(
@@ -1429,7 +1430,10 @@ fn cases() -> Vec<Case> {
         }
     }
 
+    t.c(MInst::SeqCstFence, "lock or qword ptr [rsp], 0");
     t.c(MInst::Mfence, "mfence");
+    t.c(MInst::Lfence, "lfence");
+    t.c(MInst::Sfence, "sfence");
     t.c(MInst::CallInd { rn: rax, info: 0 }, "call rax");
     t.c(MInst::CallInd { rn: r10, info: 0 }, "call r10");
     t.c(MInst::CallInd { rn: rbx, info: 0 }, "call rbx");
@@ -1440,6 +1444,7 @@ fn cases() -> Vec<Case> {
     // ------------------------------------------------- FMinMax / FToInt
     // Ordered: combine op(b, a) and op(a, b) so that -0 < +0 either way;
     // a NaN input selects the other one, two NaNs the first, quieted.
+    // Any zero: op(a, b) alone.
     for (k, &(max, sz)) in [(false, FSz::S), (true, FSz::S), (false, FSz::D), (true, FSz::D)].iter().enumerate() {
         for (rd, ra, rb) in [(x(0), x(1), x(2)), (x(9), x(3), x(12)), (x(4), x(10), x(k as u8))] {
             let (dn, a, b_) = (xn(rd), xn(ra), xn(rb));
@@ -1452,14 +1457,20 @@ fn cases() -> Vec<Case> {
             };
             let join = if max { "andps" } else { "orps" };
             let sub = if sz == FSz::S { "subss" } else { "subsd" };
-            t.c(
-                MInst::FMinMax { max, sz, rd, rn: ra, rm: rb },
-                format!(
-                    "{cmp} {a}, {b_}; jp L@nan; movaps xmm15, {b_}; {op} xmm15, {a}; movaps {dn}, {a}; \
-                     {op} {dn}, {b_}; {join} {dn}, xmm15; jmp L@done; L@nan:; {cmp} {b_}, {b_}; movaps {dn}, {b_}; \
-                     jnp L@done; xorps xmm15, xmm15; movaps {dn}, {a}; {sub} {dn}, xmm15; L@done:"
-                ),
-            );
+            for any_zero in [false, true] {
+                let ordered = if any_zero {
+                    format!("movaps {dn}, {a}; {op} {dn}, {b_}")
+                } else {
+                    format!("movaps xmm15, {b_}; {op} xmm15, {a}; movaps {dn}, {a}; {op} {dn}, {b_}; {join} {dn}, xmm15")
+                };
+                t.c(
+                    MInst::FMinMax { max, any_zero, sz, rd, rn: ra, rm: rb },
+                    format!(
+                        "{cmp} {a}, {b_}; jp L@nan; {ordered}; jmp L@done; L@nan:; {cmp} {b_}, {b_}; movaps {dn}, {b_}; \
+                         jnp L@done; xorps xmm15, xmm15; movaps {dn}, {a}; {sub} {dn}, xmm15; L@done:"
+                    ),
+                );
+            }
         }
     }
 
@@ -2657,6 +2668,7 @@ fn avx_ymm_and_vex128_reencoding_match_clang() {
     push(MInst::VexUnImm256 { op: sse::PSHUFHW, rd: x(1), rn: x(2), imm: 0x4E }, true, true, "vpshufhw ymm1, ymm2, 0x4E");
     push(MInst::VexUnImm256 { op: sse::PSHUFLW, rd: x(8), rn: x(9), imm: 0x1B }, true, true, "vpshuflw ymm8, ymm9, 0x1B");
     push(MInst::VexUnImm256 { op: sse::VPERMQ, rd: x(8), rn: x(9), imm: 0xD8 }, true, true, "vpermq ymm8, ymm9, 0xD8");
+    push(MInst::VexUnImm256 { op: sse::PERMILPS_IMM, rd: x(8), rn: x(9), imm: 0x1B }, false, true, "vpermilps ymm8, ymm9, 0x1B");
     push(MInst::VexShiftImm256 { op: sse::PSHIFTW, ext: 6, rd: x(8), rn: x(9), amt: 3 }, true, true, "vpsllw ymm8, ymm9, 3");
     push(MInst::VexShiftImm256 { op: sse::PSHIFTD, ext: 2, rd: x(1), rn: x(2), amt: 7 }, true, true, "vpsrld ymm1, ymm2, 7");
     push(MInst::VexShiftImm256 { op: sse::PSHIFTD, ext: 4, rd: x(8), rn: x(9), amt: 5 }, true, true, "vpsrad ymm8, ymm9, 5");
@@ -2692,6 +2704,12 @@ fn avx_ymm_and_vex128_reencoding_match_clang() {
     push(MInst::VAlu { op: sse::MOVSD, comm: false, rd: x(8), rn: x(9), rm: x(10) }, false, false, "vmovsd xmm8, xmm9, xmm10");
     push(MInst::VAluImm { op: sse::CMPPS, rd: x(8), rn: x(9), rm: x(10), imm: 1 }, false, false, "vcmpps xmm8, xmm9, xmm10, 1");
     push(MInst::VAluImm { op: sse::PALIGNR, rd: x(8), rn: x(9), rm: x(10), imm: 4 }, false, false, "vpalignr xmm8, xmm9, xmm10, 4");
+    push(MInst::VAluImm { op: sse::PBLENDW, rd: x(8), rn: x(9), rm: x(10), imm: 0xAA }, false, false, "vpblendw xmm8, xmm9, xmm10, 0xAA");
+    push(MInst::VUn { op: sse::PMOVZXBW, rd: x(8), rn: x(9) }, false, false, "vpmovzxbw xmm8, xmm9");
+    push(MInst::VUn { op: sse::PMOVZXBD, rd: x(1), rn: x(2) }, false, false, "vpmovzxbd xmm1, xmm2");
+    push(MInst::VUn { op: sse::PMOVZXBQ, rd: x(8), rn: x(9) }, false, false, "vpmovzxbq xmm8, xmm9");
+    push(MInst::VUn { op: sse::PMOVZXWD, rd: x(1), rn: x(2) }, false, false, "vpmovzxwd xmm1, xmm2");
+    push(MInst::VUn { op: sse::PMOVZXWQ, rd: x(8), rn: x(9) }, false, false, "vpmovzxwq xmm8, xmm9");
     push(MInst::VAluImm { op: sse::ROUNDSS, rd: x(8), rn: x(9), rm: x(10), imm: 9 }, false, false, "vroundss xmm8, xmm9, xmm10, 9");
     push(MInst::VAluMem { op: sse::ADDSD, rd: x(8), rn: x(9), mem: mb(r12, 16) }, false, false, "vaddsd xmm8, xmm9, qword ptr [r12 + 16]");
     push(MInst::VUn { op: sse::SQRTPS, rd: x(8), rn: x(9) }, false, false, "vsqrtps xmm8, xmm9");
@@ -2699,10 +2717,14 @@ fn avx_ymm_and_vex128_reencoding_match_clang() {
     push(MInst::VUn { op: sse::CVTSS2SD, rd: x(8), rn: x(9) }, false, false, "vcvtss2sd xmm8, xmm9, xmm9");
     push(MInst::VUn { op: sse::MOVDDUP, rd: x(8), rn: x(9) }, false, false, "vmovddup xmm8, xmm9");
     push(MInst::VUnImm { op: sse::PSHUFD, rd: x(8), rn: x(9), imm: 0x44 }, false, false, "vpshufd xmm8, xmm9, 0x44");
+    push(MInst::VUnImm { op: sse::PSHUFLW, rd: x(8), rn: x(9), imm: 0x1B }, false, false, "vpshuflw xmm8, xmm9, 0x1B");
+    push(MInst::VUnImm { op: sse::PSHUFHW, rd: x(1), rn: x(2), imm: 0x4E }, false, false, "vpshufhw xmm1, xmm2, 0x4E");
     push(MInst::VUnImm { op: sse::ROUNDPS, rd: x(8), rn: x(9), imm: 10 }, false, false, "vroundps xmm8, xmm9, 10");
     push(MInst::VUnImm { op: sse::ROUNDSD, rd: x(8), rn: x(9), imm: 11 }, false, false, "vroundsd xmm8, xmm9, xmm9, 11");
     push(MInst::VShiftImm { op: sse::PSHIFTD, ext: 6, rd: x(8), rn: x(9), amt: 5 }, false, false, "vpslld xmm8, xmm9, 5");
     push(MInst::VShiftImm { op: sse::PSHIFTQ, ext: 2, rd: x(0), rn: x(1), amt: 7 }, false, false, "vpsrlq xmm0, xmm1, 7");
+    push(MInst::VShiftImm { op: sse::PSHIFTQ, ext: 7, rd: x(8), rn: x(9), amt: 4 }, false, false, "vpslldq xmm8, xmm9, 4");
+    push(MInst::VShiftImm { op: sse::PSHIFTQ, ext: 3, rd: x(1), rn: x(2), amt: 6 }, false, false, "vpsrldq xmm1, xmm2, 6");
     push(MInst::VInsr { size: 0, rd: x(8), rn: x(9), rm: r10, lane: 3 }, false, false, "vpinsrb xmm8, xmm9, r10d, 3");
     push(MInst::VInsr { size: 1, rd: x(8), rn: x(9), rm: r10, lane: 2 }, false, false, "vpinsrw xmm8, xmm9, r10d, 2");
     push(MInst::VInsr { size: 2, rd: x(8), rn: x(9), rm: r10, lane: 1 }, false, false, "vpinsrd xmm8, xmm9, r10d, 1");
@@ -2746,6 +2768,48 @@ fn avx_ymm_and_vex128_reencoding_match_clang() {
     push(MInst::Sha256Rnds2 { rd: x(8), rn: x(8), rm: x(9) }, false, false, "sha256rnds2 xmm8, xmm9, xmm0");
 
     check_bytes("avx-ymm-vex128", &cases);
+}
+
+/// F16C has only `VEX` forms. `vcvtps2ph` is the one whose destination is
+/// ModRM.rm and whose source is ModRM.reg, so each operand takes low and
+/// high registers, apart and together.
+#[test]
+fn f16c_encodings_match_clang() {
+    let exact = |mi: MInst, ymm: bool| encode_inst_avx(&mi, false, false, ymm).unwrap();
+    let up = |rd: u8, rn: u8| MInst::VUn { op: sse::VCVTPH2PS, rd: x(rd), rn: x(rn) };
+    let up256 = |rd: u8, rn: u8| MInst::VexUn256 { op: sse::VCVTPH2PS, rd: x(rd), rn: x(rn) };
+    let down = |wide: bool, rd: u8, rn: u8, imm: u8| MInst::Vcvtps2ph { wide, rd: x(rd), rn: x(rn), imm };
+    assert_eq!(exact(up(0, 1), false), [0xC4, 0xE2, 0x79, 0x13, 0xC1]);
+    assert_eq!(exact(up(8, 9), false), [0xC4, 0x42, 0x79, 0x13, 0xC1]);
+    assert_eq!(exact(up256(0, 1), true), [0xC4, 0xE2, 0x7D, 0x13, 0xC1]);
+    assert_eq!(exact(up256(8, 9), true), [0xC4, 0x42, 0x7D, 0x13, 0xC1]);
+    assert_eq!(exact(down(false, 0, 1, 4), false), [0xC4, 0xE3, 0x79, 0x1D, 0xC8, 0x04]);
+    assert_eq!(exact(down(false, 8, 1, 0), false), [0xC4, 0xC3, 0x79, 0x1D, 0xC8, 0x00]);
+    assert_eq!(exact(down(false, 0, 9, 0), false), [0xC4, 0x63, 0x79, 0x1D, 0xC8, 0x00]);
+    assert_eq!(exact(down(true, 0, 1, 3), true), [0xC4, 0xE3, 0x7D, 0x1D, 0xC8, 0x03]);
+    assert_eq!(exact(down(true, 8, 9, 3), true), [0xC4, 0x43, 0x7D, 0x1D, 0xC8, 0x03]);
+
+    let mut cases: Vec<(Vec<u8>, String)> = Vec::new();
+    for rd in 0..15u8 {
+        for rn in 0..15u8 {
+            let imm = (rd * 17) ^ rn;
+            cases.push((exact(up(rd, rn), false), format!("vcvtph2ps xmm{rd}, xmm{rn}")));
+            cases.push((exact(up256(rd, rn), true), format!("vcvtph2ps ymm{rd}, xmm{rn}")));
+            cases.push((exact(down(false, rd, rn, imm), false), format!("vcvtps2ph xmm{rd}, xmm{rn}, {imm}")));
+            cases.push((exact(down(true, rd, rn, imm), true), format!("vcvtps2ph xmm{rd}, ymm{rn}, {imm}")));
+        }
+    }
+    for imm in 0..=255u8 {
+        cases.push((exact(down(false, 3, 12, imm), false), format!("vcvtps2ph xmm3, xmm12, {imm}")));
+        cases.push((exact(down(true, 12, 3, imm), true), format!("vcvtps2ph xmm12, ymm3, {imm}")));
+    }
+    for (k, (mem, text)) in amodes().into_iter().enumerate() {
+        let r = (k % 15) as u8;
+        let op = sse::VCVTPH2PS;
+        cases.push((exact(MInst::VUnMem { op, rd: x(r), mem }, false), format!("vcvtph2ps xmm{r}, qword ptr {text}")));
+        cases.push((exact(MInst::VexUnMem256 { op, rd: x(r), mem }, true), format!("vcvtph2ps ymm{r}, xmmword ptr {text}")));
+    }
+    check_bytes("f16c", &cases);
 }
 
 #[test]
@@ -2987,4 +3051,108 @@ fn avx_float_and_fma3_encodings_match_clang() {
     }
 
     check_bytes("avx-float-fma3", &cases);
+}
+
+fn disassemble_code(tag: &str, code: &[u8]) -> Option<String> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let s = dir.join(format!("x64-dis-{tag}.s"));
+    let o = dir.join(format!("x64-dis-{tag}.o"));
+    let mut asm = String::from(".text\n.globl _fn\n_fn:\n");
+    for chunk in code.chunks(16) {
+        let list = chunk.iter().map(|b| format!("{b:#04x}")).collect::<Vec<_>>().join(", ");
+        writeln!(asm, "\t.byte {list}").unwrap();
+    }
+    std::fs::write(&s, &asm).ok()?;
+    let out = clang(&s, &o)?;
+    let _ = std::fs::remove_file(&s);
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&o);
+        return None;
+    }
+    let dis = Command::new("objdump").args(["-d"]).arg(&o).output().ok()?;
+    let _ = std::fs::remove_file(&o);
+    if !dis.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&dis.stdout).into_owned())
+}
+
+#[test]
+fn const_shuffle_and_vpshufb_disassembly_matches_expected_mnemonics() {
+    let ir_avx2 = r#"
+decl @__forge_x86_vpshufb_256(v256, v256) -> v256 import nounwind
+
+func @j2k_avx2(v256, v256) -> v256 export target_features "avx2" {
+block0(a: v256, b: v256):
+  m1_lo = vconst 0x8080808080808080, 0x0706050403020100
+  m1 = vconcat m1_lo, m1_lo
+  s1 = call @__forge_x86_vpshufb_256(a, m1)
+
+  ma3_lo = vconst 0x0b0a090807060504, 0x808080800f0e0d0c
+  ma3 = vconcat ma3_lo, ma3_lo
+  mb3_lo = vconst 0x8080808080808080, 0x0302010080808080
+  mb3 = vconcat mb3_lo, mb3_lo
+  t3a = call @__forge_x86_vpshufb_256(s1, ma3)
+  t3b = call @__forge_x86_vpshufb_256(b, mb3)
+  s3 = vbor.i8x32 t3a, t3b
+
+  ma4_lo = vconst 0x0b0a090803020100, 0x8080808080808080
+  ma4 = vconcat ma4_lo, ma4_lo
+  mb4_lo = vconst 0x8080808080808080, 0x0b0a090803020100
+  mb4 = vconcat mb4_lo, mb4_lo
+  t4a = call @__forge_x86_vpshufb_256(s3, ma4)
+  t4b = call @__forge_x86_vpshufb_256(a, mb4)
+  s4 = vbor.i8x32 t4a, t4b
+
+  ma6_lo = vconst 0x0f0e0b0a07060302, 0x8080808080808080
+  ma6 = vconcat ma6_lo, ma6_lo
+  mb6_lo = vconst 0x8080808080808080, 0x0f0e0b0a07060302
+  mb6 = vconcat mb6_lo, mb6_lo
+  t6a = call @__forge_x86_vpshufb_256(s4, ma6)
+  t6b = call @__forge_x86_vpshufb_256(b, mb6)
+  s6 = vbor.i8x32 t6a, t6b
+
+  m7_lo = vconst 0x0b0a09080f0e0d0c, 0x0302010007060504
+  m7 = vconcat m7_lo, m7_lo
+  s7 = call @__forge_x86_vpshufb_256(s6, m7)
+
+  m8_lo = vconst 0x0002010703050406, 0x800f0e0d0c0b0a09
+  m8 = vconcat m8_lo, m8_lo
+  s8 = call @__forge_x86_vpshufb_256(s7, m8)
+  return s8
+}
+"#;
+    let cf_avx2 = compile(ir_avx2, "x86_64-unknown-linux-gnu");
+    if let Some(dis) = disassemble_code("const-shuf-avx2", &cf_avx2.code) {
+        // Only the code bytes up to `ret` matter.
+        let body = dis.split("\tret").next().unwrap_or(&dis);
+        for mnem in ["vpslldq", "vpalignr", "vshufps", "vpsrad", "vpackssdw", "vpshufd", "vpshufb"] {
+            assert!(body.contains(mnem), "missing `{mnem}` in disassembly:\n{body}");
+        }
+        assert_eq!(body.matches("vpshufb").count(), 1, "expected exactly 1 vpshufb:\n{body}");
+        assert!(!body.contains("vmovdqa"), "expected zero vmovdqa mask loads:\n{body}");
+    }
+
+    let ir_sse = r#"
+func @shuf_sse(v128, v128) -> v128 export {
+block0(a: v128, b: v128):
+  z = vconst 0, 0
+  s1 = shuffle a, z, [16, 16, 16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  s2 = shuffle s1, z, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 16, 16, 16, 16]
+  s3 = shuffle s2, b, [0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23]
+  s4 = shuffle s3, s3, [6, 7, 4, 5, 2, 3, 0, 1, 8, 9, 10, 11, 12, 13, 14, 15]
+  s5 = shuffle s4, s4, [0, 1, 2, 3, 4, 5, 6, 7, 14, 15, 12, 13, 10, 11, 8, 9]
+  s6 = shuffle s5, b, [0, 1, 18, 19, 4, 5, 22, 23, 8, 9, 26, 27, 12, 13, 30, 31]
+  s7 = shuffle s6, a, [0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23]
+  return s7
+}
+"#;
+    let cf_sse = compile(ir_sse, "x86_64-unknown-linux-gnu");
+    if let Some(dis) = disassemble_code("const-shuf-sse", &cf_sse.code) {
+        let body = dis.split("\tret").next().unwrap_or(&dis);
+        for mnem in ["pslldq", "psrldq", "punpcklbw", "pshuflw", "pshufhw", "pblendw", "punpckldq"] {
+            assert!(body.contains(mnem), "missing `{mnem}` in disassembly:\n{body}");
+        }
+        assert!(!body.contains("pshufb"), "unexpected pshufb in SSE disassembly:\n{body}");
+    }
 }

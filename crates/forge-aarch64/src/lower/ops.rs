@@ -56,6 +56,19 @@ impl<'a> Lower<'a> {
             }
             InstData::Store { flags, value, addr, offset } => {
                 let ty = self.ty(value);
+                if ty == Type::I32
+                    && !flags.contains(MemFlags::VOLATILE)
+                    && let Some(d) = self.fusable(value, inst)
+                    && let InstData::Binary { op: BinaryOp::Bor, args: [a, b] } = *f.inst(d)
+                    && let Some(rt) = self.joined_byte_masks(d, a, b)
+                {
+                    self.fuse(d);
+                    let mem = self.amode(addr, offset as i64, ty.bytes(), inst);
+                    // Store the low word in the SIMD register without a
+                    // round trip through a general-purpose register.
+                    self.emit_access(MInst::Store { op: StoreOp::F32, rt, mem }, false);
+                    return Ok(());
+                }
                 let rt = if ty.is_int() && self.iconst(value) == Some(0) {
                     self.consume(value);
                     zr()
@@ -440,6 +453,54 @@ impl<'a> Lower<'a> {
         if separate { self.emit(MInst::CompilerBarrier); }
     }
 
+    /// Keep a wide numeric base visible to `reuse_consts`. A `RegOff`
+    /// here would leave the shift separate and rebuild the constant in
+    /// the emitter's scratch register at every access.
+    fn wide_indexed(&mut self, add: Inst, index: Value, off: i64, size: u32) -> Option<AMode> {
+        let index = self.f.resolve(index);
+        let d = self.f.value_inst(index)?;
+        let InstData::Binary { op: BinaryOp::Ishl, args: [i, shift] } = *self.f.inst(d) else { return None };
+        let scale = size.trailing_zeros();
+        if size <= 1
+            || !size.is_power_of_two()
+            || self.ty(index) != Type::I64
+            || self.iconst(shift)? & 63 != u64::from(scale)
+            || self.iconst(i).is_some()
+            || self.c.inst_block[d.index()] != self.c.inst_block[add.index()]
+            || self.c.fused[d.index()]
+            || self.c.hoist_to[d.index()] != NONE
+        {
+            return None;
+        }
+
+        // A64 cannot encode both a register index and a displacement.
+        // Only spend an ADD on a field if dropping the low halfword
+        // saves at least one move even without another use of the base.
+        let low = off as u16;
+        let high = off as u64 & !0xffff;
+        let scaled = u32::from(low).is_multiple_of(size) && (u32::from(low) >> scale) < 4096;
+        let split = low != 0 && (low < 256 || scaled) && const_cost(high, Size::X) < const_cost(off as u64, Size::X);
+        if self.c.uses[index.index()] == 1 {
+            self.fuse(d);
+            self.consume(shift);
+        } else {
+            // Other readers still need the shift. This access now
+            // reads its input directly instead of the shifted result.
+            self.consume(index);
+            self.c.uses[self.f.resolve(i).index()] += 1;
+        }
+        let rn = self.new_int();
+        self.mark_fresh(rn);
+        self.emit(MInst::LoadConst { sz: Size::X, rd: rn, value: if split { high } else { off as u64 } });
+        let rm = self.reg(i);
+        if !split {
+            return Some(AMode::RegReg { rn, rm, scaled: true });
+        }
+        let rd = self.new_int();
+        self.emit(MInst::AluRRRShift { op: AluOp::Add, sz: Size::X, rd, rn, rm, shift: ShiftOp::Lsl, amt: scale as u8 });
+        Some(AMode::RegOff { rn: rd, off: i64::from(low) })
+    }
+
     /// Address mode for an access of `size` bytes at `addr + offset`.
     pub(super) fn amode(&mut self, addr: Value, offset: i64, size: u32, user: Inst) -> AMode {
         let addr = self.f.resolve(addr);
@@ -581,8 +642,16 @@ impl<'a> Lower<'a> {
                             }
                             self.fuse(d);
                             self.consume(y);
+                            let off = c.wrapping_add(offset);
+                            // Leave ordinary fields and shifted-page offsets to `access`.
+                            if off.unsigned_abs() > u64::from(u32::MAX)
+                                && !self.c.fast
+                                && let Some(mem) = self.wide_indexed(d, x, off, size)
+                            {
+                                return mem;
+                            }
                             let rn = self.reg(x);
-                            return AMode::RegOff { rn, off: c.wrapping_add(offset) };
+                            return AMode::RegOff { rn, off };
                         }
                     }
                     if offset == 0 {
@@ -716,6 +785,23 @@ impl<'a> Lower<'a> {
                     }
                     let rn = self.reg(src);
                     self.emit(MInst::Bfm { signed: true, sz, rd, rn, immr: lsb, imms: lsb });
+                } else if let Some((rm, shift, amt)) = self.shifted_operand(arg, inst, ty) {
+                    self.emit(MInst::AluRRRShift { op: AluOp::Sub, sz, rd, rn: zr(), rm, shift, amt });
+                } else if let Some(d) = self.fusable(arg, inst)
+                    && let InstData::Binary { op: BinaryOp::Imul, args: [a, b] } = *f.inst(d)
+                    && self.iconst(a).is_none() && self.iconst(b).is_none()
+                    && self.mul_plus_one_operands(d, a, b).is_none()
+                {
+                    // Negate a variable product directly (MNEG is MSUB with
+                    // the zero accumulator). Leave products with constants
+                    // or an existing one-instruction MADD to multiply lowering.
+                    self.fuse(d);
+                    if sz == Size::X && self.lower_mul_wide32(d, rd, a, b, true) {
+                        return Ok(());
+                    }
+                    let rn = self.reg(a);
+                    let rm = self.reg(b);
+                    self.emit(MInst::AluRRRR { op: Alu3Op::Msub, sz, rd, rn, rm, ra: zr() });
                 } else {
                     let rn = self.reg(arg);
                     self.emit(MInst::AluRRR { op: AluOp::Sub, sz, rd, rn: zr(), rm: rn });
@@ -784,6 +870,21 @@ impl<'a> Lower<'a> {
             UnaryOp::Sext | UnaryOp::Uext => {
                 let signed = op == UnaryOp::Sext;
                 let fb = aty.bits();
+                // An arithmetic right shift of a narrow value already uses
+                // its original sign bit; extend that same bit through the
+                // final result width in the shift's SBFM.
+                if signed
+                    && let Some(d) = self.fusable(arg, inst)
+                    && let InstData::Binary { op: BinaryOp::Sshr, args: [x, amount] } = *f.inst(d)
+                    && let Some(k) = self.iconst(amount).map(|n| (n & u64::from(fb - 1)) as u8)
+                    && k != 0
+                {
+                    self.fuse(d);
+                    self.consume(amount);
+                    let rn = self.reg(x);
+                    self.emit(MInst::Bfm { signed: true, sz, rd, rn, immr: k, imms: (fb - 1) as u8 });
+                    return Ok(());
+                }
                 // Extending loads.
                 if let Some(d) = self.fusable(arg, inst)
                     && let InstData::Load { ty: lty, addr, offset, .. } = *f.inst(d)
@@ -935,13 +1036,51 @@ impl<'a> Lower<'a> {
         }
         let bits = ty.bits();
         let sz = size_of(ty);
+        // CLS is CLZ(x ^ (x >> sign_bit)) - 1. CLZ fits in i32
+        // even for a 64-bit source, so a truncation may sit before the subtract.
+        let decrement = match op {
+            BinaryOp::Isub if self.iconst(b) == Some(1) => Some((a, b)),
+            BinaryOp::Iadd if self.iconst(b) == Some(ty.mask()) => Some((a, b)),
+            BinaryOp::Iadd if self.iconst(a) == Some(ty.mask()) => Some((b, a)),
+            _ => None,
+        };
+        if bits >= 32 && let Some((a, b)) = decrement
+            && let Some(outer) = self.fusable(a, inst)
+        {
+            let (cv, user, trunc) = match *f.inst(outer) {
+                InstData::Unary { op: UnaryOp::Trunc, arg, .. } => (arg, outer, Some(outer)),
+                _ => (a, inst, None),
+            };
+            if let Some(clz) = self.fusable(cv, user)
+                && let InstData::Unary { op: UnaryOp::Clz, arg: v, .. } = *f.inst(clz)
+                && let Some(xor) = self.fusable(v, clz)
+                && let InstData::Binary { op: BinaryOp::Bxor, args: [x, y] } = *f.inst(xor)
+            {
+                let width = self.ty(v).bits();
+                for (raw, sign) in [(x, y), (y, x)] {
+                    if matches!(width, 32 | 64)
+                        && let Some(shift) = self.fusable(sign, xor)
+                        && let InstData::Binary { op: BinaryOp::Sshr, args: [src, count] } = *f.inst(shift)
+                        && f.resolve(src) == f.resolve(raw)
+                        && self.iconst(count).is_some_and(|n| n & (u64::from(width) - 1) == u64::from(width - 1))
+                    {
+                        if let Some(t) = trunc { self.fuse(t); }
+                        for d in [clz, xor, shift] { self.fuse(d); }
+                        for unused in [b, count, src] { self.consume(unused); }
+                        let rn = self.reg(raw);
+                        self.emit(MInst::BitRR { op: BitOp::Cls, sz: size_of(self.ty(raw)), rd, rn });
+                        return Ok(());
+                    }
+                }
+            }
+        }
         match op {
             BinaryOp::Iadd | BinaryOp::Isub => self.lower_addsub(inst, op == BinaryOp::Iadd, rd, a, b, ty),
             BinaryOp::Imul => {
                 if self.lower_mul_const(rd, a, b, sz, bits) {
                     return Ok(());
                 }
-                if sz == Size::X && self.lower_mul_wide32(inst, rd, a, b) {
+                if sz == Size::X && self.lower_mul_wide32(inst, rd, a, b, false) {
                     return Ok(());
                 }
                 if self.lower_mul_plus_one(inst, rd, a, b, sz) {
@@ -1060,7 +1199,7 @@ impl<'a> Lower<'a> {
                             self.c.uses[w.index()] += 1;
                             let rm = self.reg(w);
                             let rn = self.reg(x);
-                            self.emit(MInst::VecFmulElem { rd, rn, rm, lane: 1, scalar: true });
+                            self.emit(MInst::VecFmulElem { size: 3, rd, rn, rm, lane: 1, scalar: true });
                             return Ok(());
                         }
                     }
@@ -1220,8 +1359,14 @@ impl<'a> Lower<'a> {
 
     /// Lowers widening `u32 * u32 -> u64` (`umull`) and `i32 * i32 -> i64` (`smull`),
     /// fusing `uext`/`sext` from `i32`, `band(_, 0xffff_ffff)`, or a 32-bit constant
-    /// paired with a fused extension.
-    fn lower_mul_wide32(&mut self, inst: Inst, rd: Reg, a: Value, b: Value) -> bool {
+    /// paired with a fused extension. `negate` selects the subtract-long form.
+    fn lower_mul_wide32(&mut self, inst: Inst, rd: Reg, a: Value, b: Value, negate: bool) -> bool {
+        let opcode = |signed| match (signed, negate) {
+            (false, false) => Alu3Op::Umaddl,
+            (true, false) => Alu3Op::Smaddl,
+            (false, true) => Alu3Op::Umsubl,
+            (true, true) => Alu3Op::Smsubl,
+        };
         #[derive(Copy, Clone)]
         enum WideArg {
             FusedExt(Inst, Value),
@@ -1248,7 +1393,7 @@ impl<'a> Lower<'a> {
             self.fuse(da);
             self.c.uses[ar.index()] = 0;
             let r = self.reg(arg);
-            let mop = if op == UnaryOp::Sext { Alu3Op::Smaddl } else { Alu3Op::Umaddl };
+            let mop = opcode(op == UnaryOp::Sext);
             self.emit(MInst::AluRRRR { op: mop, sz: Size::X, rd, rn: r, rm: r, ra: zr() });
             return true;
         }
@@ -1318,7 +1463,7 @@ impl<'a> Lower<'a> {
                 };
                 let rn = materialize(wa);
                 let rm = materialize(wb);
-                let mop = if signed { Alu3Op::Smaddl } else { Alu3Op::Umaddl };
+                let mop = opcode(signed);
                 self.emit(MInst::AluRRRR { op: mop, sz: Size::X, rd, rn, rm, ra: zr() });
                 return true;
             }
@@ -1342,6 +1487,85 @@ impl<'a> Lower<'a> {
             let InstData::Overflow { op, args } = *self.f.inst(o) else { return None };
             (op == want && matches!(self.ty(args[0]).bits(), 32 | 64)).then_some((d, x, o))
         })
+    }
+
+    /// `acc + (a * b + (x shift #k))` where the inner add, multiply, and
+    /// shift are all single-use: `(acc + a*b) + shift` in two instructions,
+    /// `madd` then a shifted `add`. Only additions are matched; subtraction,
+    /// shared intermediate values, non-constant shifts and other widths keep
+    /// the generic lowering.
+    fn lower_addsub_madd_shift(&mut self, inst: Inst, rd: Reg, a: Value, b: Value, ty: Type) -> bool {
+        let bits = ty.bits();
+        let sz = size_of(ty);
+        for (acc, sum) in [(a, b), (b, a)] {
+            let Some(sum_inst) = self.fusable(sum, inst) else { continue };
+            let InstData::Binary { op: BinaryOp::Iadd, args: [p, q] } = *self.f.inst(sum_inst) else { continue };
+            if self.ty(p) != ty || self.ty(q) != ty {
+                continue;
+            }
+            for (mul_val, shift_val) in [(p, q), (q, p)] {
+                let Some(mul_inst) = self.fusable(mul_val, sum_inst) else { continue };
+                let InstData::Binary { op: BinaryOp::Imul, args: [ma, mb] } = *self.f.inst(mul_inst) else { continue };
+                if self.ty(ma) != ty || self.ty(mb) != ty {
+                    continue;
+                }
+                // The generic `lower_addsub` path strength-reduces a
+                // single-use, non-hoisted structured constant factor into
+                // shifted adds. Taking this path first would replace that
+                // with a materialized constant and `madd` instead. Hoisted
+                // loop constants (as `muldiv` creates for a constant rate)
+                // already take the generic `madd` path, so they can stay.
+                if [ma, mb].iter().any(|&v| {
+                    self.iconst(v).is_some() && !self.is_hoisted(v) && self.c.uses[self.f.resolve(v).index()] == 1
+                }) {
+                    continue;
+                }
+                // A 32x32 -> 64 multiply of two same-signedness extensions
+                // is one widening `umaddl`/`smaddl` in the generic path;
+                // materializing the extensions separately here would lose
+                // that fold.
+                if sz == Size::X {
+                    let wide32 = |v: Value| -> Option<bool> {
+                        let d = self.fusable(v, mul_inst)?;
+                        match *self.f.inst(d) {
+                            InstData::Unary { op: op @ (UnaryOp::Uext | UnaryOp::Sext), arg, .. } if self.ty(arg) == Type::I32 => {
+                                Some(op == UnaryOp::Sext)
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let (Some(sx), Some(sy)) = (wide32(ma), wide32(mb))
+                        && sx == sy
+                    {
+                        continue;
+                    }
+                }
+                let Some(shift_inst) = self.fusable(shift_val, sum_inst) else { continue };
+                let InstData::Binary { op: sop @ (BinaryOp::Ishl | BinaryOp::Ushr | BinaryOp::Sshr), args: [sx, sk] } = *self.f.inst(shift_inst) else {
+                    continue;
+                };
+                if self.ty(sx) != ty || self.ty(shift_val) != ty || (matches!(sop, BinaryOp::Ushr | BinaryOp::Sshr) && bits < 32) {
+                    continue;
+                }
+                let Some(k) = self.iconst(sk) else { continue };
+                if (k & (bits as u64 - 1)) == 0 {
+                    continue;
+                }
+                let Some((rm, shift, amt)) = self.shifted_operand(shift_val, inst, ty) else { continue };
+                self.fuse(mul_inst);
+                self.fuse(sum_inst);
+                let (x, y, neg) = self.negated_factor(mul_inst, [ma, mb]);
+                let rn = self.reg(x);
+                let rmul = self.reg(y);
+                let ra = self.reg(acc);
+                let op = if neg { Alu3Op::Msub } else { Alu3Op::Madd };
+                let tmp = self.new_int();
+                self.emit(MInst::AluRRRR { op, sz, rd: tmp, rn, rm: rmul, ra });
+                self.emit(MInst::AluRRRShift { op: AluOp::Add, sz, rd, rn: tmp, rm, shift, amt });
+                return true;
+            }
+        }
+        false
     }
 
     fn lower_addsub(&mut self, inst: Inst, is_add: bool, rd: Reg, a: Value, b: Value, ty: Type) {
@@ -1403,6 +1627,13 @@ impl<'a> Lower<'a> {
                 self.emit(MInst::AluRRImmLogic { op: AluOp::Eor, sz, rd, rn, bits: m });
                 return;
             }
+        }
+        // `acc + (a*b + (x >> k))`: one `madd` into `acc` and one shifted
+        // `add` of `x`, folding the inner addition away. Keeping the inner
+        // addition separate makes the lowerer emit `lsr; madd; add` (three
+        // instructions) instead of `madd; add ..., lsr #k` (two).
+        if is_add && matches!(bits, 32 | 64) && self.lower_addsub_madd_shift(inst, rd, a, b, ty) {
+            return;
         }
         // Add / subtract with carry: `(p + q) + carry` is `adc p, q` and
         // `(p - q) - borrow` is `sbc p, q`, with the `adds` / `subs` that
@@ -1752,7 +1983,9 @@ impl<'a> Lower<'a> {
             InstData::Binary { op: BinaryOp::Band, args: [a, b] } => self.iconst(a).or_else(|| self.iconst(b)),
             InstData::Binary { op: BinaryOp::Ushr, args: [a, b] } => {
                 let k = self.iconst(b)? & (self.ty(v).bits() as u64 - 1);
-                let mask = self.ty(v).mask();
+                // A zero shift can be a whole-register copy in lower_shift.
+                // Only a real extraction discards bits above the IR width.
+                let mask = if k == 0 { u64::MAX } else { self.ty(v).mask() };
                 let hi = if depth == 0 { mask } else { self.possible_int_bits(a, depth - 1).unwrap_or(mask) & mask };
                 Some(hi >> k)
             }
@@ -1760,9 +1993,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// `x * (y + 1)` is `x * y + x`: one `madd`, not `add; mul` (the
-    /// triangular numbers `s * (s + 1) / 2`).
-    fn lower_mul_plus_one(&mut self, inst: Inst, rd: Reg, a: Value, b: Value, sz: Size) -> bool {
+    fn mul_plus_one_operands(&self, inst: Inst, a: Value, b: Value) -> Option<(Inst, Value, Value, Value)> {
         for (x, t) in [(a, b), (b, a)] {
             let Some(d) = self.fusable(t, inst) else { continue };
             let InstData::Binary { op: BinaryOp::Iadd, args: [p, q] } = *self.f.inst(d) else { continue };
@@ -1773,14 +2004,21 @@ impl<'a> Lower<'a> {
             } else {
                 continue;
             };
-            self.fuse(d);
-            self.consume(one);
-            let rn = self.reg(x);
-            let rm = self.reg(y);
-            self.emit(MInst::AluRRRR { op: Alu3Op::Madd, sz, rd, rn, rm, ra: rn });
-            return true;
+            return Some((d, x, y, one));
         }
-        false
+        None
+    }
+
+    /// `x * (y + 1)` is `x * y + x`: one `madd`, not `add; mul` (the
+    /// triangular numbers `s * (s + 1) / 2`).
+    fn lower_mul_plus_one(&mut self, inst: Inst, rd: Reg, a: Value, b: Value, sz: Size) -> bool {
+        let Some((d, x, y, one)) = self.mul_plus_one_operands(inst, a, b) else { return false };
+        self.fuse(d);
+        self.consume(one);
+        let rn = self.reg(x);
+        let rm = self.reg(y);
+        self.emit(MInst::AluRRRR { op: Alu3Op::Madd, sz, rd, rn, rm, ra: rn });
+        true
     }
 
     /// `((uext(icmp/fcmp) << k) | 1)` or `((uext(icmp/fcmp) << k) + 1)`:
@@ -1844,6 +2082,10 @@ impl<'a> Lower<'a> {
     }
 
     fn lower_logic(&mut self, inst: Inst, op: BinaryOp, rd: Reg, a: Value, b: Value, ty: Type) {
+        if op == BinaryOp::Bor && ty == Type::I32 && let Some(rn) = self.joined_byte_masks(inst, a, b) {
+            self.emit(MInst::MovFromFpu { sz: FSize::S, rd, rn });
+            return;
+        }
         if let Some(c) = self.boolean_compare_flags(inst) {
             self.cset(rd, c);
             return;
@@ -2012,6 +2254,19 @@ impl<'a> Lower<'a> {
                             if let Some((sv, immr, imms, fuse_y)) = matched {
                                 self.fuse(dx);
                                 self.consume(mask_v);
+                                let (sv, immr, imms) = if let Some((dy, Some(_))) = fuse_y
+                                    && immr == 0
+                                    && matches!(self.f.inst(dy), InstData::Binary { op: BinaryOp::Band, .. })
+                                    && let Some(ds) = self.fusable(sv, dy)
+                                    && let InstData::Binary { op: BinaryOp::Ushr, args: [raw, count] } = *self.f.inst(ds)
+                                    && let Some(k) = self.iconst(count)
+                                    && let k = (k & (u64::from(bits) - 1)) as u32
+                                    && k + width <= bits
+                                {
+                                    self.fuse(ds);
+                                    self.consume(count);
+                                    (raw, k as u8, (k + width - 1) as u8)
+                                } else { (sv, immr, imms) };
                                 if let Some((dy, ec)) = fuse_y {
                                     self.fuse(dy);
                                     if let Some(ec) = ec {
@@ -2142,18 +2397,22 @@ impl<'a> Lower<'a> {
             _ => (AluOp::Eor, AluOp::Eon),
         };
         for (x, y) in [(a, b), (b, a)] {
-            if op == BinaryOp::Band
-                && let Some(mask) = self.iconst(y)
-                && self.possible_int_bits(x, 3).is_some_and(|bits| bits & !mask == 0)
-            {
+            let Some(c) = self.iconst(y) else { continue };
+            if op == BinaryOp::Band && self.possible_int_bits(x, 3).is_some_and(|bits| bits & !c == 0) {
                 self.consume(y);
                 let rm = self.reg(x);
                 self.emit(MInst::Mov { rd, rm });
                 return;
             }
-            if let Some(c) = self.iconst(y)
-                && let Some(bits) = logical_imm(c, sz.bits())
-            {
+            // An all-ones word isn't a logical immediate. A W move clears
+            // the upper half without materializing the mask in a register.
+            if op == BinaryOp::Band && ty == Type::I32 && c == ty.mask() {
+                self.consume(y);
+                let rm = self.reg(x);
+                self.emit(MInst::AluRRR { op: AluOp::Orr, sz: Size::W, rd, rn: zr(), rm });
+                return;
+            }
+            if let Some(bits) = logical_imm(c, sz.bits()) {
                 self.consume(y);
                 // A mask within the low word of a zero-extended word is
                 // the `w` instruction on the word: no extension to make.
@@ -2182,8 +2441,16 @@ impl<'a> Lower<'a> {
             {
                 self.fuse(d);
                 let rn = self.logic_operand(op, x, ty);
-                let rm = self.reg(arg);
-                self.emit(MInst::AluRRR { op: nop, sz, rd, rn, rm });
+                // BIC/ORN/EON can both shift and invert their second operand.
+                let shifted = self.shifted_operand(arg, d, ty).or_else(|| {
+                    self.rotated_operand(arg, d, ty).map(|(rm, amt)| (rm, ShiftOp::Ror, amt))
+                });
+                if let Some((rm, shift, amt)) = shifted {
+                    self.emit(MInst::AluRRRShift { op: nop, sz, rd, rn, rm, shift, amt });
+                } else {
+                    let rm = self.reg(arg);
+                    self.emit(MInst::AluRRR { op: nop, sz, rd, rn, rm });
+                }
                 return;
             }
         }
@@ -2251,6 +2518,22 @@ impl<'a> Lower<'a> {
                         self.emit(MInst::Bfm { signed: false, sz, rd, rn, immr: k as u8, imms: (k + field.trailing_ones() - 1) as u8 });
                         return;
                     }
+                }
+            }
+            // A left shift followed by an arithmetic right shift selects
+            // and sign-extends a field when the right shift is at least as big.
+            if op == BinaryOp::Sshr && bits >= 32
+                && let Some(d) = self.fusable(a, inst)
+                && let InstData::Binary { op: BinaryOp::Ishl, args: [raw, amount] } = *self.f.inst(d)
+                && let Some(l) = self.iconst(amount)
+            {
+                let l = (l & (u64::from(bits) - 1)) as u32;
+                if l > 0 && k >= l {
+                    self.fuse(d);
+                    self.consume(amount);
+                    let rn = self.reg(raw);
+                    self.emit(MInst::Bfm { signed: true, sz, rd, rn, immr: (k-l) as u8, imms: (bits-l-1) as u8 });
+                    return;
                 }
             }
             let rn = if op == BinaryOp::Ishl { self.left_shift_input(a, inst, bits, k) } else { self.reg(a) };
@@ -2713,13 +2996,14 @@ impl<'a> Lower<'a> {
 
     // ------------------------------------------------------------- calls
 
-    /// `__forge_a64_raw_<encoding>_<fields>[_<types>]`: the instruction with
-    /// that encoding (8 hex digits, register fields zero). `<fields>` names
-    /// the register field of each result (upper case) and each argument
+    /// `__forge_a64_<raw|asm>_<encoding>_<fields>[_<types>]`: the instruction
+    /// with that encoding (8 hex digits, register fields zero). `<fields>`
+    /// names the register field of each result (upper case) and each argument
     /// (lower case), in order: `d` bits 0-4, `n` 5-9, `a` 10-14, `m` 16-20.
     /// A last argument `t` is the value the first result's register holds
     /// before the instruction (which reads and writes that register).
-    /// The Rust frontend assembles inline assembly into these.
+    /// The Rust frontend emits compiler-generated instructions as `raw_` and
+    /// inline assembly as `asm_`.
     fn lower_a64_raw(&mut self, inst: Inst, spec: &str, args: &[Value]) -> R<()> {
         let mut parts = spec.split('_');
         let (Some(hex), Some(fields)) = (parts.next(), parts.next()) else {
@@ -2825,10 +3109,14 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    /// Calls to `__forge_a64_<mnemonic>`: one instruction of the CRC32 or
-    /// crypto extensions each, emitted by the Rust frontend for the
+    /// Calls to `__forge_a64_<mnemonic>`: one AArch64 extension instruction
+    /// each, emitted by the Rust frontend for the
     /// `llvm.aarch64.*` intrinsics behind `core::arch`.
     fn lower_a64_intrinsic(&mut self, inst: Inst, name: &str, args: &[Value]) -> R<()> {
+        if name == "fjcvtzs" {
+            // FJCVTZS Wd, Dn implements JavaScript ToInt32, including wraparound.
+            return self.lower_a64_raw(inst, "1e7e0000_Dn", args);
+        }
         if name == "fma16" {
             let rd = self.vreg(self.f.first_result(inst));
             let mut regs = [rd, self.reg(args[0]), self.reg(args[1]), self.reg(args[2])];
@@ -2840,7 +3128,10 @@ impl<'a> Lower<'a> {
             if !self.fp16 { self.emit(MInst::FpuRR { op: FpuOp1::CvtTo(FSize::H), sz: FSize::S, rd, rn: regs[0] }); }
             return Ok(());
         }
-        if let Some(spec) = name.strip_prefix("raw_") {
+        if let Some(spec) = name.strip_prefix("raw_").or_else(|| name.strip_prefix("asm_")) {
+            if name.starts_with("raw_") && self.try_neon_raw_fold(inst, spec, args) {
+                return Ok(());
+            }
             return self.lower_a64_raw(inst, spec, args);
         }
         if let Some(hex) = name.strip_prefix("ldst_") {
@@ -2859,6 +3150,19 @@ impl<'a> Lower<'a> {
             _ => None,
         };
         let tys: SmallVec<[Type; 4]> = args.iter().map(|&a| self.ty(a)).collect();
+        if let Some(op) = DotMmlaOp::from_name(name) {
+            if tys[..] != [Type::V128, Type::V128, Type::V128] || self.ty(res) != Type::V128 {
+                return unsupported(format!("aarch64 intrinsic {name} with operands {tys:?}"));
+            }
+            let rd = self.vreg(res);
+            let (acc, rn, rm) = if op.is_64bit() {
+                (self.low64_src(args[0], inst), self.low64_src(args[1], inst), self.low64_src(args[2], inst))
+            } else {
+                (self.reg(args[0]), self.reg(args[1]), self.reg(args[2]))
+            };
+            self.emit(MInst::VecDotMmla { op, rd, acc, rn, rm });
+            return Ok(());
+        }
         if let Some(op) = crc {
             let wide = matches!(op, AluOp::Crc32x | AluOp::Crc32cx);
             if tys[..] != [Type::I32, if wide { Type::I64 } else { Type::I32 }] {
@@ -3443,7 +3747,7 @@ impl<'a> Lower<'a> {
     }
 
     /// `r` is a constant that `reuse_consts` may share within its block.
-    fn mark_fresh(&mut self, r: Reg) {
+    pub(super) fn mark_fresh(&mut self, r: Reg) {
         let k = r.as_vreg().unwrap().0 as usize;
         if self.c.fresh_const.len() <= k {
             self.c.fresh_const.resize(k + 1, false);

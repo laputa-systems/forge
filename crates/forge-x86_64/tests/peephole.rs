@@ -5,6 +5,8 @@
 //! x86-64 hosts, on a buffer whose every byte is known: a store that moved past an access it may
 //! not pass shows in the buffer or in the result.
 
+mod common;
+
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -78,8 +80,16 @@ fn run(name: &str, funcs: &[(&CompiledFunction, Run)]) {
     let mut c = String::from("#include <stdio.h>\n#include <stdint.h>\n");
     let mut main = String::from("int main(void) {\n int bad = 0;\n");
     for (i, (f, run)) in funcs.iter().enumerate() {
+<<<<<<< HEAD
         let sym = format!("f{i}");
         let bytes: Vec<_> = f.code.iter().map(|b| b.to_string()).collect();
+||||||| 81cc71ec
+        let sym = if cfg!(target_os = "macos") { format!("_f{i}") } else { format!("f{i}") };
+        let bytes: Vec<_> = f.code.iter().map(|b| b.to_string()).collect();
+=======
+        let sym = if cfg!(target_os = "macos") { format!("_f{i}") } else { format!("f{i}") };
+        let bytes: Vec<_> = common::image(f).iter().map(|b| b.to_string()).collect();
+>>>>>>> upstream/main
         writeln!(asm, ".globl {sym}\n.p2align 4\n{sym}: .byte {}", bytes.join(",")).unwrap();
         writeln!(c, "uint64_t f{i}(uint64_t, uint64_t);").unwrap();
         match run {
@@ -1920,6 +1930,76 @@ block0(bits: i64, _unused: i64):
     );
 }
 
+/// With `unordered_float_zeros`, `fmin`/`fmax` of two unknown values are one
+/// `minss`/`maxss`, and so they are without a NaN check when one operand is
+/// known not to be a NaN. A form that keeps the order of zeros is still taken
+/// where one exists. The result plus +0 reads either zero as +0.
+#[test]
+fn unordered_float_zeros_take_one_min_or_max() {
+    let vals = [0.0f32, -0.0, 1.5, -2.5, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+    let mut funcs = Vec::new();
+    for features in ["", " target_features \"avx2\""] {
+        for op in ["fmin", "fmax"] {
+            let ir = |header: &str, y: &str| {
+                format!(
+                    "{header}func @f(i64, i64) -> i64 export{features} {{
+block0(p: i64, q: i64):
+  xi = trunc.i32 p
+  x = bitcast.f32 xi
+  yi = trunc.i32 q
+  y = {y}
+  m = {op} x, y
+  z = fconst.f32 0x0
+  s = fadd m, z
+  i = bitcast.i32 s
+  r = uext.i64 i
+  return r
+}}"
+                )
+            };
+            let apply = |x: f32, y: f32| if op == "fmin" { x.min(y) } else { x.max(y) };
+            let mins_and_tests = |f: &CompiledFunction| {
+                // `ucomiss` and `minss`/`maxss`, as SSE and as VEX.
+                let opcode = if op == "fmin" { 0x5d } else { 0x5f };
+                let tests = f.code.windows(2).filter(|w| matches!(w[0], 0x0f | 0xf8 | 0x78) && w[1] == 0x2e).count();
+                (f.code.iter().filter(|&&b| b == opcode).count(), tests)
+            };
+            let strict = compile(&ir("", "bitcast.f32 yi"));
+            let relaxed = compile(&ir("unordered_float_zeros\n", "bitcast.f32 yi"));
+            assert_eq!(mins_and_tests(&strict).0, 2, "{op}{features}: {:02x?}", strict.code);
+            assert_eq!(mins_and_tests(&relaxed).0, 1, "{op}{features}: {:02x?}", relaxed.code);
+            let pairs = || vals.iter().flat_map(|&x| vals.iter().map(move |&y| (x, y))).filter(|(x, y)| !(x.is_nan() && y.is_nan()));
+            let want = |(x, y): (f32, f32)| (x.to_bits() as u64, y.to_bits() as u64, (apply(x, y) + 0.0).to_bits() as u64);
+            for f in [strict, relaxed] {
+                funcs.push((f, pairs().map(want).collect::<Vec<_>>()));
+            }
+
+            // `y` is an integer as a float: never a NaN, and +0 or not zero.
+            let number = compile(&ir("unordered_float_zeros\n", "stof.f32 yi"));
+            assert_eq!(mins_and_tests(&number), (1, 0), "{op}{features}: {:02x?}", number.code);
+            let cases = vals.iter().flat_map(|&x| [0i32, 3, -3].map(|y| (x.to_bits() as u64, y as u32 as u64, (apply(x, y as f32) + 0.0).to_bits() as u64)));
+            funcs.push((number, cases.collect()));
+        }
+    }
+    // Neither operand is a NaN, and `maxss n, z` alone gives +0 for -0 and +0.
+    let exact = compile(
+        "unordered_float_zeros
+func @f(i64, i64) -> i64 export {
+block0(p: i64, q: i64):
+  x = stof.f32 p
+  n = fneg.f32 x
+  z = fconst.f32 0x0
+  m = fmax z, n
+  i = bitcast.i32 m
+  r = uext.i64 i
+  return r
+}",
+    );
+    funcs.push((exact, vec![(0, 0, 0), (2, 0, 0), (-2i64 as u64, 0, 2.0f32.to_bits() as u64)]));
+    let runs: Vec<_> = funcs.iter().map(|(f, values)| (f, Run::Values(values.clone()))).collect();
+    run("unordered_float_zeros", &runs);
+}
+
 #[test]
 fn value_switch_join_param_fprop() {
     let value_switch_ir = |trap_default: bool, ybits: u64| {
@@ -2735,8 +2815,26 @@ block0(p: i64, q: i64):
     );
     // LSLS descending in both: same base, the first store misses the second load.
     let same_base = on_buffer(" l1 = load.i64 p+8\n store l1, p+16\n l2 = load.i64 p\n store l2, p+8\n return z\n");
-    // LSLS descending from a stack slot into an entry parameter.
+    // LSLS descending from a stack slot (populated by a 16-byte store, so no
+    // narrow-store STLF hazard) into an entry parameter.
     let slot_src = compile(
+        "func @f(i64, i64) -> i64 export {
+  ss0 = slot 16 align 8
+block0(p: i64, q: i64):
+  z = iconst.i64 0
+  a = stack_addr ss0
+  v = load.v128 p
+  store v, a
+  l1 = load.i64 a+8
+  store l1, q+16
+  l2 = load.i64 a
+  store l2, q+8
+  return z
+}",
+    );
+    // Same LSLS shape, but `ss0` was written by two 8-byte stores: must stay
+    // scalar to avoid a store-to-load forwarding stall on Zen 4.
+    let slot_src_narrow = compile(
         "func @f(i64, i64) -> i64 export {
   ss0 = slot 16 align 8
 block0(p: i64, q: i64):
@@ -2755,9 +2853,10 @@ block0(p: i64, q: i64):
     );
     // The second load's address is an `iadd` constant, the rest offsets.
     let mixed = on_buffer(" k = iconst.i64 8\n s = iadd p, k\n l1 = load.i64 p\n l2 = load.i64 s\n store l1, p+8\n store l2, p+16\n return z\n");
-    for f in [&slot_dst, &same_base, &slot_src, &mixed] {
+    for f in [&slot_dst, &same_base, &mixed] {
         assert_eq!(sse_stores(f), 1, "{:02x?}", f.code);
     }
+    assert_eq!(sse_stores(&slot_src), 2, "{:02x?}", slot_src.code);
 
     // First store overlaps the second load: the load must see the new data.
     let overlap = on_buffer(" l1 = load.i64 p\n store l1, p+8\n l2 = load.i64 p+8\n store l2, p+16\n return z\n");
@@ -2768,7 +2867,7 @@ block0(p: i64, q: i64):
     let vol_store = on_buffer(" l1 = load.i64 p\n store volatile l1, p+8\n l2 = load.i64 p+8\n store l2, p+16\n return z\n");
     // Two pointer parameters may alias.
     let alias = on_buffer(" l1 = load.i64 p\n store l1, q+8\n l2 = load.i64 p+8\n store l2, q+16\n return z\n");
-    for f in [&overlap, &reverse, &vol_load, &vol_store, &alias] {
+    for f in [&slot_src_narrow, &overlap, &reverse, &vol_load, &vol_store, &alias] {
         assert_eq!(sse_stores(f), 0, "{:02x?}", f.code);
     }
 
@@ -2777,6 +2876,7 @@ block0(p: i64, q: i64):
         (&slot_dst, Run::Buffer(buffer(&[]), Some(w0 ^ w1))),
         (&same_base, Run::Buffer(buffer(&[(1, w0), (2, w1)]), Some(0))),
         (&slot_src, Run::Buffer(buffer(&[(1, 0x1111_1111_1111_1111), (2, 0x2222_2222_2222_2222)]), Some(0))),
+        (&slot_src_narrow, Run::Buffer(buffer(&[(1, 0x1111_1111_1111_1111), (2, 0x2222_2222_2222_2222)]), Some(0))),
         (&mixed, Run::Buffer(buffer(&[(1, w0), (2, w1)]), Some(0))),
         (&overlap, Run::Buffer(buffer(&[(1, w0), (2, w0)]), Some(0))),
         (&reverse, Run::Buffer(buffer(&[(1, w0)]), Some(0))),
@@ -2811,4 +2911,249 @@ fn sync_atomic_loads_end_the_copy_epoch() {
         (&seqcst, Run::Buffer(want, Some(w0))),
         (&relaxed, Run::Buffer(want, Some(w0))),
     ]);
+}
+
+#[test]
+fn seqcst_fence_uses_lock_or_rsp_and_clobbers_flags() {
+    assert!(!forge_x86_64::inst::MInst::SeqCstFence.keeps_flags());
+    let lock_or_rsp = [0xF0, 0x48, 0x83, 0x0C, 0x24, 0x00];
+    let mfence = [0x0F, 0xAE, 0xF0];
+    let lfence = [0x0F, 0xAE, 0xE8];
+    let sfence = [0x0F, 0xAE, 0xF8];
+
+    // Explicit hardware fence intrinsics must emit exact mfence/lfence/sfence bytes,
+    // never `lock or qword ptr [rsp], 0`.
+    for (sym, want) in [
+        ("__forge_x86_mfence", mfence),
+        ("__forge_x86_lfence", lfence),
+        ("__forge_x86_sfence", sfence),
+    ] {
+        let f = compile(&format!(
+            "decl @{sym}() import
+func @f() export {{
+block0:
+  call @{sym}()
+  return
+}}"
+        ));
+        assert_eq!(count(&f.code, &want), 1, "{sym}: expected {:02x?} in {:02x?}", want, f.code);
+        assert_eq!(count(&f.code, &lock_or_rsp), 0, "{sym}: unexpected lock or [rsp], 0: {:02x?}", f.code);
+    }
+
+    // Compare used both before (select) and after (brif) a SeqCst fence:
+    // flags from before the fence must NOT be reused after `lock or qword ptr [rsp], 0`.
+    let cmp_across_fence = compile(
+        "func @f(i64, i64) -> i64 export {
+block0(x: i64, y: i64):
+  a = iconst.i64 11
+  b = iconst.i64 29
+  c = icmp eq x, y
+  s0 = select c, a, b
+  fence seqcst
+  brif c, block1, block2
+block1:
+  r1 = iadd s0, a
+  return r1
+block2:
+  r2 = iadd s0, b
+  return r2
+}",
+    );
+    // Bitwise `and` flags must NOT be reused across a SeqCst fence either.
+    let and_across_fence = compile(
+        "func @f(i64, i64) -> i64 export {
+block0(x: i64, y: i64):
+  m = iconst.i64 3
+  a = iconst.i64 100
+  b = iconst.i64 200
+  k = band x, m
+  s0 = select k, a, b
+  fence seqcst
+  s1 = select k, y, a
+  r = iadd s0, s1
+  return r
+}",
+    );
+    for (name, f) in [("cmp_across_fence", &cmp_across_fence), ("and_across_fence", &and_across_fence)] {
+        assert_eq!(count(&f.code, &lock_or_rsp), 1, "{name}: expected lock or qword ptr [rsp], 0: {:02x?}", f.code);
+        assert_eq!(count(&f.code, &mfence), 0, "{name}: unexpected mfence: {:02x?}", f.code);
+    }
+
+    run(
+        "fence-flags",
+        &[
+            (
+                &cmp_across_fence,
+                Run::Values(vec![
+                    (0, 0, 22),
+                    (7, 7, 22),
+                    (0, 1, 58),
+                    (7, 8, 58),
+                    (u64::MAX, u64::MAX, 22),
+                    (u64::MAX, 0, 58),
+                ]),
+            ),
+            (
+                &and_across_fence,
+                Run::Values(vec![
+                    (0, 5, 300),
+                    (4, 5, 300),
+                    (1, 5, 105),
+                    (3, 7, 107),
+                    (u64::MAX, 9, 109),
+                ]),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn phase_pinned_multi_line_loop_aligns_to_cache_line() {
+    // Find a call-free > 64 B loop body whose conditional backedge triggers
+    // JCC-erratum phase pinning (`phase == 16`, `w == 32`) by sweeping the
+    // number of body operations, and verify that its function alignment steps
+    // up to 64 bytes under -O3 while staying 1-byte aligned under -Oz.
+    let mut found_ir = None;
+    for ops in 14..=40 {
+        let mut ir = String::from(
+            "func @phase_kernel(i64, i64) -> i64 export {\n\
+             block0(n: i64, seed: i64):\n\
+               z = iconst.i64 0\n\
+               jump block1(z, seed)\n\
+             block1(i: i64, acc: i64):\n\
+               c = icmp ult i, n\n\
+               brif c, block2, block3\n\
+             block2:\n\
+               v0 = iadd acc, i\n",
+        );
+        for k in 1..=ops {
+            let op = if k % 2 == 1 { "bxor" } else { "iadd" };
+            let imm = 0x1234_5678u64.wrapping_add(k as u64 * 17);
+            ir += &format!("  k{k} = iconst.i64 {imm}\n  v{k} = {op} v{}, k{k}\n", k - 1);
+        }
+        ir += &format!(
+            "  one = iconst.i64 1\n\
+               i1 = iadd i, one\n\
+               jump block1(i1, v{ops})\n\
+             block3:\n\
+               return acc\n\
+             }}\n"
+        );
+        let cf = compile(&ir);
+        if cf.align == 64 {
+            found_ir = Some((ir, cf));
+            break;
+        }
+    }
+    let (ir, cf_speed) = found_ir.expect("expected a > 64B phase-pinned call-free loop to align to 64B");
+    assert_eq!(cf_speed.align, 64);
+
+    let mut m = forge_ir::parse::parse_module(&ir).unwrap();
+    forge_ir::verify::verify_module(&m).unwrap();
+    m.bodies.iter_mut().find_map(|b| b.as_mut()).unwrap().opt_size = forge_ir::OptSize::MinSize;
+    let isa = forge_x86_64::X64Isa::new(forge_codegen::Triple::parse("x86_64-unknown-linux-gnu").unwrap());
+    let (_, f) = m.defined_funcs().next().unwrap();
+    let cf_oz = forge_codegen::TargetIsa::compile_function(&isa, &m.decls, f, &mut forge_codegen::CodegenContext::default()).unwrap();
+    assert_eq!(cf_oz.align, 1, "-Oz function must stay 1-byte aligned");
+}
+
+#[test]
+fn compatible_nonzero_ctz_and_defined_zero_for_generic_and_bmi1() {
+    let guarded = r#"
+func @f(i64, i64) -> i64 export {
+block0(x: i64, y: i64):
+  brif x, block1, block2
+block1:
+  v = nonnull.i64 x
+  t = ctz.i64 v
+  z = iconst.i64 0
+  eq = icmp eq t, z
+  r = select eq, y, t
+  return r
+block2:
+  n = iconst.i64 64
+  return n
+}
+"#;
+    let arbitrary = r#"
+func @f(i64, i64) -> i64 export {
+block0(x: i64, y: i64):
+  t = ctz.i64 x
+  return t
+}
+"#;
+    let f = compile(guarded);
+    let g = compile(arbitrary);
+    let bmi = |ir: &str| compile(&ir.replace("export {", "export target_features \"bmi1\" {"));
+    let fb = bmi(guarded);
+    let gb = bmi(arbitrary);
+
+    // Known nonzero: generic and BMI1 both use F3 0F BC (with optional
+    // REX). Unknown zero: generic retains plain BSF + CMOVE, BMI1 may
+    // use TZCNT directly because its zero result is defined.
+    let prefixed = |cf: &CompiledFunction| {
+        cf.code.windows(4).any(|w| w[0] == 0xf3 && (0x40..=0x4f).contains(&w[1]) && w[2..] == [0x0f, 0xbc])
+            || count(&cf.code, &[0xf3, 0x0f, 0xbc]) != 0
+    };
+    assert!(prefixed(&f) && prefixed(&fb) && prefixed(&gb));
+    assert!(!prefixed(&g));
+    assert_eq!(count(&g.code, &[0x0f, 0x44]), 1);
+    assert_eq!(count(&gb.code, &[0x0f, 0x44]), 0);
+
+    let mut cases = vec![(0, 101, 64), (1, 101, 101), (3, 101, 101)];
+    cases.extend((1..64).map(|n| (1u64 << n, 101, n)));
+    let mut arbitrary_cases = vec![(0, 0, 64), (1, 0, 0), (3, 0, 0)];
+    arbitrary_cases.extend((1..64).map(|n| (1u64 << n, 0, n)));
+    // The generic encoding executes on either CPU class; on older x86
+    // the result-dependent select also checks that we did not use BSF's
+    // different condition flags. Only run forced-BMI code on BMI1 hosts.
+    let mut refs = vec![(&f, Run::Values(cases.clone())), (&g, Run::Values(arbitrary_cases.clone()))];
+    #[cfg(target_arch = "x86_64")]
+    let bmi1 = std::arch::is_x86_feature_detected!("bmi1");
+    #[cfg(not(target_arch = "x86_64"))]
+    let bmi1 = false;
+    if bmi1 {
+        refs.extend([(&fb, Run::Values(cases)), (&gb, Run::Values(arbitrary_cases))]);
+    }
+    run("compatible-ctz", &refs);
+}
+
+#[test]
+fn dynamic_bit_set_and_test_wrap_32_and_64_bit_counts() {
+    let mut functions = Vec::new();
+    for ty in ["i32", "i64"] {
+        let bits = if ty == "i32" { 32 } else { 64 };
+        let mask = if bits == 32 { u64::from(u32::MAX) } else { u64::MAX };
+        let inputs = [0, 1, 0xfeed_face_1234_5678, u64::MAX, 1 << 63];
+        let counts = (0..130).chain([255, 256, u64::MAX, 1 << 63]);
+        for operation in ["set", "test", "clear"] {
+            let combine = match operation {
+                "set" if bits == 32 => "  r = bor x, m\n  z = uext.i64 r",
+                "set" => "  z = bor x, m",
+                "test" => "  b = band x, m\n  c = icmp ne b, zval\n  z = uext.i64 c",
+                _ => "  b = band x, m\n  c = icmp eq b, zval\n  z = uext.i64 c",
+            };
+            let src = format!("func @f(i64, i64) -> i64 export {{\nblock0(a: i64, n: i64):\n  zero = iconst.i64 0\n  zval = iconst.{ty} 0\n  x = {}\n  k = {}\n  one = iconst.{ty} 1\n  m = ishl one, k\n{combine}\n  return z\n}}",
+                if bits == 32 { "trunc.i32 a" } else { "iadd a, zero" },
+                if bits == 32 { "trunc.i32 n" } else { "iadd n, zero" });
+            let f = compile(&src);
+            let opcode = if operation == "set" { 0xab } else { 0xa3 };
+            assert_eq!(count(&f.code, &[0x0f, opcode]), 1, "{ty} {operation}: {:02x?}", f.code);
+            let mut cases = Vec::new();
+            for a in inputs {
+                for n in counts.clone() {
+                    let bit = 1u64 << (n % bits);
+                    let want = match operation {
+                        "set" => (a | bit) & mask,
+                        "test" => u64::from((a & mask & bit) != 0),
+                        _ => u64::from((a & mask & bit) == 0),
+                    };
+                    cases.push((a, n, want));
+                }
+            }
+            functions.push((f, Run::Values(cases)));
+        }
+    }
+    let refs: Vec<_> = functions.iter().map(|(f, cases)| (f, cases.clone())).collect();
+    run("dynamic_bitops", &refs);
 }

@@ -1,14 +1,25 @@
 //! Merge equivalent local monomorphizations, on compact, numbered SSA.
 //! In whole-program O2+ builds `merge_direct_duplicates_pre_late` merges
 //! direct duplicates before `argfacts` and the late per-function pipeline,
-//! keeping only bodies whose `opt_cap`, argument facts and PGO counts agree,
-//! so duplicates are optimized and codegen'd once; `run_sized` merges them
-//! again after that pipeline, where those facts no longer block a match.
+//! keeping only bodies whose `opt_cap`, `opt_size`, `pre_opt` and argument
+//! facts agree while summing PGO counts into the representative, so duplicates
+//! are optimized and codegen'd once; `run_sized` merges them again after that
+//! pipeline, where those facts no longer block a match and the shared body
+//! keeps the argument facts all its members have.
 //! `FORGE_NO_ICF` turns both off. Direct-only duplicates can share an entry
 //! point. A body specialized on one callee can also be shared through
 //! wrappers that bind that callee to an extra pointer argument. Bodies that
 //! differ in a few constants or symbol addresses share one that takes them as
 //! arguments. `FORGE_NO_PARAM_MERGE=1` turns off both kinds of shared body.
+<<<<<<< HEAD
+||||||| 81cc71ec
+//! A function that leaves with a guaranteed tail call keeps its body
+//! ([`MustTail`]).
+=======
+//! A function that leaves with a guaranteed tail call keeps its body
+//! ([`MustTail`]), and so does one of an `opt-level=1` crate
+//! ([`keeps_identity`]).
+>>>>>>> upstream/main
 use std::hash::{Hash, Hasher};
 use std::sync::{OnceLock, atomic::{AtomicUsize, Ordering}};
 
@@ -16,6 +27,70 @@ use forge_ir::*;
 use rustc_hash::{FxHashMap, FxHasher};
 use smallvec::SmallVec;
 
+<<<<<<< HEAD
+||||||| 81cc71ec
+/// The marker of a guaranteed WebAssembly tail call (Rust's `become`,
+/// `forge_ir::wasm_intrinsic::MUSTTAIL`), to find the functions that leave
+/// with one.
+///
+/// No entry point may stand in for such a function: a forwarding thunk, or
+/// one that binds the constants and callees of a shared body, is a call and
+/// a `return`, which keeps a frame where the `become` was to free one, once
+/// for every round of a cycle of them. (Only a module with `tail-call` makes
+/// that call a tail call too; a function may enable the feature for itself,
+/// or be linked into a module without it.) So these functions keep their
+/// bodies, and a shared body never holds a marker, whose callee stays the
+/// literal `symbol_addr` the backend needs for a `return_call`.
+#[derive(Clone, Copy)]
+struct MustTail(Option<FuncId>);
+
+impl MustTail {
+    fn new(decls: &ModuleDecls) -> Self {
+        Self(decls.func_by_name(forge_ir::wasm_intrinsic::MUSTTAIL).filter(|&id| decls.func(id).linkage == Linkage::Import))
+    }
+
+    /// Whether `f` holds a guaranteed tail call.
+    fn in_body(self, f: &Function) -> bool {
+        self.0.is_some_and(|marker| f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Call { callee, .. } if callee == marker)))
+    }
+}
+
+=======
+/// The marker of a guaranteed WebAssembly tail call (Rust's `become`,
+/// `forge_ir::wasm_intrinsic::MUSTTAIL`), to find the functions that leave
+/// with one.
+///
+/// No entry point may stand in for such a function: a forwarding thunk, or
+/// one that binds the constants and callees of a shared body, is a call and
+/// a `return`, which keeps a frame where the `become` was to free one, once
+/// for every round of a cycle of them. (Only a module with `tail-call` makes
+/// that call a tail call too; a function may enable the feature for itself,
+/// or be linked into a module without it.) So these functions keep their
+/// bodies, and a shared body never holds a marker, whose callee stays the
+/// literal `symbol_addr` the backend needs for a `return_call`.
+#[derive(Clone, Copy)]
+struct MustTail(Option<FuncId>);
+
+impl MustTail {
+    fn new(decls: &ModuleDecls) -> Self {
+        Self(decls.func_by_name(forge_ir::wasm_intrinsic::MUSTTAIL).filter(|&id| decls.func(id).linkage == Linkage::Import))
+    }
+
+    /// Whether `f` holds a guaranteed tail call.
+    fn in_body(self, f: &Function) -> bool {
+        self.0.is_some_and(|marker| f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::Call { callee, .. } if callee == marker)))
+    }
+}
+
+/// Whether `f` comes from an `opt-level=1` crate that LTO put in a module
+/// optimized at a higher level (no function is merged in an O1 module).
+/// Such a function keeps its own body, so that backtraces name it, as they
+/// do without LTO.
+fn keeps_identity(f: &Function) -> bool {
+    f.opt_cap == 1
+}
+
+>>>>>>> upstream/main
 /// Deduplicate identical local anonymous read-only data allocations
 /// (`__forge_alloc.*`) across crates in a whole-program module before
 /// `cold_outline`, `merge_funcs`, and `cold_args` run. Two crates that
@@ -122,7 +197,11 @@ fn same_tables(f: &Function, g: &Function) -> bool {
         && f.results == g.results
         && f.pool == g.pool
         && f.layout == g.layout
-        && f.blocks == g.blocks
+        && f.blocks.len() == g.blocks.len()
+        && f.blocks
+            .iter()
+            .zip(&g.blocks)
+            .all(|(a, b)| a.params == b.params && a.insts == b.insts)
         && f.sigs == g.sigs
         && f.slots == g.slots
         && f.switches == g.switches
@@ -135,8 +214,295 @@ fn same_pre_late_facts(f: &Function, g: &Function) -> bool {
         && f.ro_args == g.ro_args
         && f.noalias_args == g.noalias_args
         && f.deref_args == g.deref_args
-        && f.pgo_entry_count == g.pgo_entry_count
-        && f.pgo_block_counts == g.pgo_block_counts
+}
+
+/// Keeps in `f` only the argument facts `g` has too: a body the callers of
+/// both share may not rely on what only the callers of one promise. Later
+/// passes (`sret_promote`'s cleanup on wasm32) and the backends read them.
+fn keep_shared_arg_facts(f: &mut Function, g: &Function) {
+    let keep = |facts: &mut Vec<(u32, u32)>, other: &[(u32, u32)]| {
+        facts.retain_mut(|(arg, bytes)| {
+            let shared = other.iter().find(|o| o.0 == *arg);
+            *bytes = shared.map_or(0, |o| o.1.min(*bytes));
+            shared.is_some()
+        });
+    };
+    keep(&mut f.ro_args, &g.ro_args);
+    keep(&mut f.deref_args, &g.deref_args);
+    f.noalias_args.retain(|arg| g.noalias_args.contains(arg));
+}
+
+/// Deterministic DFS preorder of `f`'s blocks starting from `entry_block()`,
+/// visiting each terminator's successors in source order. Two functions with
+/// identical CFGs produce the same canonical block order even if PGO block
+/// layout and compaction permuted their `Block` IDs differently.
+fn canon_dfs_blocks(f: &Function) -> Vec<Block> {
+    let mut order = Vec::with_capacity(f.layout.len());
+    let Some(entry) = f.entry_block() else {
+        return order;
+    };
+    let mut visited = BitSet::new(f.blocks.len());
+    let mut stack: SmallVec<[Block; 16]> = SmallVec::new();
+    stack.push(entry);
+    while let Some(b) = stack.pop() {
+        if !visited.insert(b.index()) {
+            continue;
+        }
+        order.push(b);
+        let succs = f.successors(b);
+        for &s in succs.iter().rev() {
+            if !visited.contains(s.index()) {
+                stack.push(s);
+            }
+        }
+    }
+    if order.len() < f.layout.len() {
+        for &b in &f.layout {
+            if visited.insert(b.index()) {
+                order.push(b);
+            }
+        }
+    }
+    order
+}
+
+type CanonView = Option<(Function, Vec<Block>)>;
+
+#[cfg(test)]
+thread_local! {
+    static CANON_CLONE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns a compacted copy of `f` in canonical DFS block order together with
+/// `canon_to_orig` (mapping canonical block index `k` to `f`'s original
+/// `Block`), or `None` if `f` is already in identity DFS block order.
+fn canonicalize_for_merge(f: &Function) -> CanonView {
+    if f.layout.is_empty() {
+        return None;
+    }
+    let canon = canon_dfs_blocks(f);
+    let is_identity = canon == f.layout
+        && f.layout.len() == f.blocks.len()
+        && f.layout.iter().enumerate().all(|(k, &b)| b.index() == k);
+    if is_identity {
+        return None;
+    }
+    #[cfg(test)]
+    CANON_CLONE_COUNT.with(|c| c.set(c.get() + 1));
+    let mut clone = f.clone();
+    clone.layout = canon.clone();
+    crate::compact::compact(&mut clone);
+    Some((clone, canon))
+}
+
+/// Hash one instruction using only fields invariant under block permutation
+/// and compaction (no `Block`, `Value`, `Inst`, `StackSlot`, `SigRef`, or
+/// `SwitchRef` IDs).
+fn coarse_inst_hash(f: &Function, i: Inst, is_cand: &[bool]) -> u64 {
+    let mut h = FxHasher::default();
+    let d = *f.inst(i);
+    std::mem::discriminant(&d).hash(&mut h);
+    for v in f.inst_results(i) {
+        f.value_type(v).hash(&mut h);
+    }
+    match d {
+        InstData::Iconst { ty, imm } => (ty, imm).hash(&mut h),
+        InstData::Fconst { ty, bits } => (ty, bits).hash(&mut h),
+        InstData::Unary { op, ty, .. } => (op, ty).hash(&mut h),
+        InstData::Binary { op, .. } => op.hash(&mut h),
+        InstData::Overflow { op, .. } => op.hash(&mut h),
+        InstData::Icmp { cc, .. } => {
+            // `canonical_inst` may swap operands and invert `cc` when
+            // renumbered value IDs invert order across block permutations.
+            let a = cc as u8;
+            let b = cc.swap() as u8;
+            (a.min(b), a.max(b)).hash(&mut h);
+        }
+        InstData::Fcmp { cc, .. } => cc.hash(&mut h),
+        InstData::Load { ty, flags, offset, .. } => (ty, flags, offset).hash(&mut h),
+        InstData::Store { flags, offset, .. } => (flags, offset).hash(&mut h),
+        InstData::StackAddr { slot, offset } => (f.slots[slot.index()], offset).hash(&mut h),
+        InstData::Lifetime { kind, slot } => (kind, f.slots[slot.index()]).hash(&mut h),
+        InstData::SymbolAddr { sym, offset } => (sym, offset).hash(&mut h),
+        InstData::TlsAddr { data } => data.hash(&mut h),
+        InstData::Call { callee, args } => {
+            let masked = if is_cand[callee.index()] {
+                FuncId::new(CAND_PLACEHOLDER as usize)
+            } else {
+                callee
+            };
+            (masked, args.len).hash(&mut h);
+        }
+        InstData::CallIndirect { sig, args, .. } => {
+            f.sigs[sig.index()].hash(&mut h);
+            args.len.hash(&mut h);
+        }
+        InstData::MemOp { kind, .. } => kind.hash(&mut h),
+        InstData::AtomicLoad { ty, order, .. } => (ty, order).hash(&mut h),
+        InstData::AtomicStore { order, .. } => order.hash(&mut h),
+        InstData::AtomicRmw { op, ty, order, .. } => (op, ty, order).hash(&mut h),
+        InstData::AtomicCas { ty, order, .. } => (ty, order).hash(&mut h),
+        InstData::Fence { order } => order.hash(&mut h),
+        InstData::Vconst { bits } => bits.hash(&mut h),
+        InstData::Splat { shape, .. } | InstData::VBitmask { shape, .. } => shape.hash(&mut h),
+        InstData::ExtractLane { shape, lane, .. } | InstData::InsertLane { shape, lane, .. } => {
+            (shape, lane).hash(&mut h);
+        }
+        InstData::VUnary { op, shape, .. } => (op, shape).hash(&mut h),
+        InstData::VBinary { op, shape, .. } | InstData::VReduce { op, shape, .. } => (op, shape).hash(&mut h),
+        InstData::VIcmp { cc, shape, .. } => (cc, shape).hash(&mut h),
+        InstData::VFcmp { cc, shape, .. } => (cc, shape).hash(&mut h),
+        InstData::Shuffle { idx, .. } => idx.hash(&mut h),
+        InstData::VHalf { hi, .. } => hi.hash(&mut h),
+        InstData::Jump { dest } => dest.args.len.hash(&mut h),
+        InstData::Brif { then_dest, else_dest, .. } => (then_dest.args.len, else_dest.args.len).hash(&mut h),
+        InstData::Switch { table, .. } => {
+            let sw = &f.switches[table.index()];
+            (sw.cases.len(), sw.default.args.len).hash(&mut h);
+            for &(lbl, bc) in &sw.cases {
+                (lbl, bc.args.len).hash(&mut h);
+            }
+        }
+        InstData::Return { args } => args.len.hash(&mut h),
+        InstData::Trap { code } => code.hash(&mut h),
+        InstData::Invoke { normal, unwind, catch } => (normal.args.len, unwind.args.len, catch).hash(&mut h),
+        InstData::Select { .. }
+        | InstData::VariadicStart
+        | InstData::VSelect { .. }
+        | InstData::VConcat { .. }
+        | InstData::LandingPad => {}
+    }
+    h.finish()
+}
+
+/// Zero-allocation, block-order-invariant coarse fingerprint used to pre-bucket
+/// PGO candidates before canonicalizing only multi-member buckets.
+fn coarse_pgo_fingerprint(
+    f: &Function,
+    decl: &FuncDecl,
+    is_cand: &[bool],
+    pre_late: bool,
+    dispatch_key: Option<(FuncId, Block)>,
+) -> u64 {
+    let mut h = FxHasher::default();
+    f.sig.hash(&mut h);
+    f.aarch64_fp16.hash(&mut h);
+    f.stack_protector.hash(&mut h);
+    (decl.nounwind, decl.noreturn, decl.cold, decl.drop_glue, decl.align, decl.inline).hash(&mut h);
+    decl.target_features.hash(&mut h);
+    dispatch_key.hash(&mut h);
+    if pre_late {
+        f.opt_cap.hash(&mut h);
+        f.opt_size.hash(&mut h);
+        f.pre_opt.hash(&mut h);
+        f.ro_args.hash(&mut h);
+        f.noalias_args.hash(&mut h);
+        f.deref_args.hash(&mut h);
+    }
+    f.layout.len().hash(&mut h);
+    let mut total_params = 0usize;
+    let mut total_insts = 0usize;
+    let mut block_sum = 0u64;
+    let mut block_xor = 0u64;
+    for &b in &f.layout {
+        let bd = &f.blocks[b.index()];
+        total_params += bd.params.len();
+        total_insts += bd.insts.len();
+        let mut bh = FxHasher::default();
+        bd.params.len().hash(&mut bh);
+        for &p in &bd.params {
+            f.value_type(p).hash(&mut bh);
+        }
+        bd.insts.len().hash(&mut bh);
+        for &i in &bd.insts {
+            coarse_inst_hash(f, i, is_cand).hash(&mut bh);
+        }
+        let bval = bh.finish();
+        block_sum = block_sum.wrapping_add(bval);
+        block_xor ^= bval.rotate_left(17);
+    }
+    (total_params, total_insts, block_sum, block_xor).hash(&mut h);
+    h.finish()
+}
+
+fn add_pgo_block_count(a: u64, b: u64) -> u64 {
+    use crate::pgo::{PGO_COUNT_MAX, PGO_COUNT_UNKNOWN};
+    if a == PGO_COUNT_UNKNOWN || b == PGO_COUNT_UNKNOWN {
+        PGO_COUNT_UNKNOWN
+    } else {
+        a.saturating_add(b).min(PGO_COUNT_MAX)
+    }
+}
+
+/// Fold `dup`'s PGO entry and per-block execution counts into `rep`, mapping
+/// each canonical block index `k` through `rep_canon` and `dup_canon` so
+/// functions whose `Block` IDs were permuted differently (for example by PGO
+/// block layout) still sum matching CFG blocks 1:1.
+fn merge_pgo_counts(
+    rep: &mut Function,
+    dup: &Function,
+    rep_canon: Option<&[Block]>,
+    dup_canon: Option<&[Block]>,
+) {
+    let rep_orig_entry = rep.pgo_entry_count;
+    let dup_orig_entry = dup.pgo_entry_count;
+    rep.pgo_entry_count = match (rep_orig_entry, dup_orig_entry) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
+    let nb = rep_canon.map_or(rep.blocks.len(), |c| c.len());
+    debug_assert_eq!(nb, dup_canon.map_or(dup.blocks.len(), |c| c.len()));
+    let rep_block = |k: usize| rep_canon.map_or(Block::new(k), |c| c[k]);
+    let dup_block = |k: usize| dup_canon.map_or(Block::new(k), |c| c[k]);
+
+    match (rep.pgo_block_counts.is_empty(), dup.pgo_block_counts.is_empty()) {
+        (true, true) => {}
+        (false, false) => {
+            if rep.pgo_block_counts.len() < rep.blocks.len() {
+                rep.pgo_block_counts.resize(rep.blocks.len(), crate::pgo::PGO_COUNT_UNKNOWN);
+            }
+            for k in 0..nb {
+                let rb = rep_block(k).index();
+                let db = dup_block(k).index();
+                let a = rep.pgo_block_counts[rb];
+                let b = dup
+                    .pgo_block_counts
+                    .get(db)
+                    .copied()
+                    .unwrap_or(crate::pgo::PGO_COUNT_UNKNOWN);
+                rep.pgo_block_counts[rb] = add_pgo_block_count(a, b);
+                rep.blocks[rb].pgo_trust = rep.blocks[rb].pgo_trust.max(dup.blocks[db].pgo_trust);
+            }
+        }
+        (true, false) => {
+            // If `rep` had a positive entry count with no per-block counts,
+            // do not poison it with `dup`'s block counts (which may be all zero).
+            if !rep_orig_entry.is_some_and(|c| c > 0) {
+                let mut mapped = vec![0u64; rep.blocks.len()];
+                for k in 0..nb {
+                    let rb = rep_block(k).index();
+                    let db = dup_block(k).index();
+                    mapped[rb] = dup
+                        .pgo_block_counts
+                        .get(db)
+                        .copied()
+                        .unwrap_or(crate::pgo::PGO_COUNT_UNKNOWN);
+                    rep.blocks[rb].pgo_trust = dup.blocks[db].pgo_trust;
+                }
+                rep.pgo_block_counts = mapped;
+            }
+        }
+        (false, true) => {
+            // If `dup` had a positive entry count with no per-block counts,
+            // `rep`'s per-block counts no longer reflect all executions.
+            if dup_orig_entry.is_some_and(|c| c > 0) {
+                rep.pgo_block_counts.clear();
+            }
+        }
+    }
 }
 
 /// Sentinel class id used to mask candidate callees during structural bucketing.
@@ -194,6 +560,255 @@ fn same_insts_modulo(f: &Function, g: &Function, class: &[u32]) -> bool {
         })
 }
 
+/// The candidates that the members of the merge groups call, in instruction
+/// order and once per call. The members of a group make the same number of them.
+#[derive(Default)]
+struct CandidateCallees {
+    list: Vec<FuncId>,
+    /// The range in `list` of each member, in the order of the groups.
+    of_member: Vec<(u32, u32)>,
+}
+
+impl CandidateCallees {
+    /// Add the callees of the next member, whose body is `f`.
+    fn push(&mut self, f: &Function, is_cand: &[bool]) {
+        self.extend(f.insts.iter().filter_map(|d| match *d {
+            InstData::Call { callee, .. } if is_cand[callee.index()] => Some(callee),
+            _ => None,
+        }));
+    }
+
+    fn extend(&mut self, callees: impl Iterator<Item = FuncId>) {
+        let start = self.list.len() as u32;
+        self.list.extend(callees);
+        self.of_member.push((start, self.list.len() as u32));
+    }
+}
+
+/// A function of a merge group and the range of its callees in
+/// [`CandidateCallees`].
+#[derive(Clone, Copy)]
+struct Member {
+    id: FuncId,
+    callees: (u32, u32),
+}
+
+/// Groups of functions, each a run of `members`. A split cuts a run in place,
+/// so the runs always follow each other in group order. A run of one is a
+/// function with no duplicate.
+struct GroupRuns<'a> {
+    callees: &'a [FuncId],
+    members: Vec<Member>,
+    /// The length of the run that starts at each position.
+    len: Vec<u32>,
+    next_class: u32,
+    /// The runs split off in this round, with the class each one gets.
+    fresh: Vec<(u32, u32)>,
+}
+
+impl GroupRuns<'_> {
+    fn run(&self, start: usize) -> &[Member] {
+        &self.members[start..start + self.len[start] as usize]
+    }
+
+    fn callees(&self, m: Member) -> &[FuncId] {
+        &self.callees[m.callees.0 as usize..m.callees.1 as usize]
+    }
+
+    /// The start of every run between two run boundaries.
+    fn starts(&self, from: usize, to: usize) -> impl Iterator<Item = usize> {
+        let mut next = from;
+        std::iter::from_fn(move || {
+            let start = next;
+            (start < to).then(|| {
+                next += self.len[start] as usize;
+                start
+            })
+        })
+    }
+
+    /// Cut the run at `start` into one run per distinct list of callee
+    /// classes, in the order the lists first occur. The first run keeps its
+    /// class. Returns whether there was more than one list.
+    fn split(&mut self, start: usize, class: &[u32]) -> bool {
+        let callees = self.callees;
+        let run = &mut self.members[start..start + self.len[start] as usize];
+        let first = run[0];
+        if first.callees.0 == first.callees.1 {
+            return false;
+        }
+        let classes = |m: Member| callees[m.callees.0 as usize..m.callees.1 as usize].iter().map(|c| class[c.index()]);
+        let Some(odd) = run[1..].iter().position(|&m| !classes(m).eq(classes(first))) else {
+            return false;
+        };
+        let odd = odd + 1;
+        let mut lens: SmallVec<[u32; 8]> = SmallVec::from_slice(&[odd as u32, 1]);
+        if odd + 1 < run.len() {
+            let mut index: FxHashMap<SmallVec<[u32; 4]>, usize> = FxHashMap::default();
+            index.insert(classes(first).collect(), 0);
+            let mut parts: Vec<SmallVec<[Member; 2]>> = vec![SmallVec::from_slice(&run[..odd])];
+            let mut list: Vec<u32> = Vec::new();
+            for &m in &run[odd..] {
+                list.clear();
+                list.extend(classes(m));
+                if let Some(&k) = index.get(list.as_slice()) {
+                    parts[k].push(m);
+                } else {
+                    index.insert(SmallVec::from_slice(&list), parts.len());
+                    parts.push(SmallVec::from_slice(&[m]));
+                }
+            }
+            lens = parts.iter().map(|p| p.len() as u32).collect();
+            for (slot, m) in run.iter_mut().zip(parts.into_iter().flatten()) {
+                *slot = m;
+            }
+        }
+        let mut at = start;
+        for (k, len) in lens.into_iter().enumerate() {
+            self.len[at] = len;
+            if k > 0 {
+                self.fresh.push((at as u32, self.next_class));
+                self.next_class += 1;
+            }
+            at += len as usize;
+        }
+        true
+    }
+
+    /// End a round: every split in it saw the classes from before the round.
+    fn commit(&self, class: &mut [u32]) {
+        for &(start, cid) in &self.fresh {
+            for m in self.run(start as usize) {
+                class[m.id.index()] = cid;
+            }
+        }
+    }
+}
+
+/// Rounds of [`refine_groups`] that visit every group. Most modules need no
+/// more than this, and then never pay for the lists of callers, which cost
+/// more than a few rounds over a small number of groups.
+const FULL_ROUNDS: usize = 4;
+
+/// Split `multi` until the members of each group call the same classes in the
+/// same order, and return the groups that still have more than one member.
+/// `callees` lists the callees of the members in the order of `multi`.
+///
+/// Every round uses the classes the previous one left, numbers the new ones in
+/// group order and keeps the members of a group in order. After `FULL_ROUNDS`,
+/// a round only visits the groups that call a function whose class the previous
+/// round changed: no other group can split, as its members already agreed and
+/// their callees kept their classes.
+fn refine_groups(
+    multi: Vec<SmallVec<[FuncId; 2]>>,
+    callees: &CandidateCallees,
+    class: &mut [u32],
+    next_class: u32,
+) -> Vec<SmallVec<[FuncId; 2]>> {
+    if callees.list.is_empty() {
+        return multi;
+    }
+    let total = multi.iter().map(|g| g.len()).sum();
+    debug_assert_eq!(callees.of_member.len(), total);
+    let mut groups = GroupRuns {
+        callees: &callees.list,
+        members: Vec::with_capacity(total),
+        len: vec![0; total],
+        next_class,
+        fresh: Vec::new(),
+    };
+    let mut ranges = callees.of_member.iter();
+    for g in &multi {
+        groups.len[groups.members.len()] = g.len() as u32;
+        groups.members.extend(g.iter().zip(&mut ranges).map(|(&id, &callees)| Member { id, callees }));
+    }
+    let collect = |groups: &GroupRuns| {
+        let runs = groups.starts(0, total).map(|p| groups.run(p)).filter(|r| r.len() > 1);
+        runs.map(|r| r.iter().map(|m| m.id).collect()).collect()
+    };
+    let mut first_fresh = next_class;
+    for _ in 0..FULL_ROUNDS {
+        first_fresh = groups.next_class;
+        groups.fresh.clear();
+        let mut p = 0;
+        while p < total {
+            let next = p + groups.len[p] as usize;
+            groups.split(p, class);
+            p = next;
+        }
+        groups.commit(class);
+        if groups.fresh.is_empty() {
+            return collect(&groups);
+        }
+    }
+
+    // The functions that still have a possible duplicate, with the start of
+    // their run plus one. Zero is none here and below: these are the only
+    // arrays as long as the module, and zeroed pages cost nothing until used.
+    let mut owner = vec![0u32; class.len()];
+    for p in groups.starts(0, total).filter(|&p| groups.len[p] > 1) {
+        for m in groups.run(p) {
+            owner[m.id.index()] = p as u32 + 1;
+        }
+    }
+    // The callers of each of them that also have one, as linked lists: the
+    // last entry for each callee, and for each entry its caller and the
+    // entry before it. Entry 0 ends every list.
+    let mut last_call = vec![0u32; class.len()];
+    let mut calls = vec![(FuncId::INVALID, 0u32)];
+    let mut dirty: Vec<u32> = Vec::new();
+    for p in groups.starts(0, total).filter(|&p| groups.len[p] > 1) {
+        let mut changed = false;
+        for &m in groups.run(p) {
+            for c in groups.callees(m) {
+                changed |= class[c.index()] >= first_fresh;
+                let last = &mut last_call[c.index()];
+                if owner[c.index()] != 0 && calls[*last as usize].0 != m.id {
+                    calls.push((m.id, *last));
+                    *last = calls.len() as u32 - 1;
+                }
+            }
+        }
+        if changed {
+            dirty.push(p as u32);
+        }
+    }
+    let mut marked = vec![false; total];
+    while !dirty.is_empty() {
+        groups.fresh.clear();
+        for p in dirty.drain(..) {
+            let p = p as usize;
+            marked[p] = false;
+            let end = p + groups.len[p] as usize;
+            if groups.split(p, class) {
+                for q in groups.starts(p, end) {
+                    let run = groups.run(q);
+                    for m in run {
+                        owner[m.id.index()] = if run.len() > 1 { q as u32 + 1 } else { 0 };
+                    }
+                }
+            }
+        }
+        groups.commit(class);
+        for &(start, _) in &groups.fresh {
+            for m in groups.run(start as usize) {
+                let mut call = last_call[m.id.index()];
+                while call != 0 {
+                    let (caller, before) = calls[call as usize];
+                    if let Some(p) = owner[caller.index()].checked_sub(1)
+                        && !std::mem::replace(&mut marked[p as usize], true)
+                    {
+                        dirty.push(p);
+                    }
+                    call = before;
+                }
+            }
+        }
+        dirty.sort_unstable();
+    }
+    collect(&groups)
+}
+
 /// An unused trailing ABI argument can keep two monomorphizations from
 /// sharing a body. Removing it also saves setup at every direct call.
 fn trim_unused_trailing_params(m: &mut Module, candidates: &[FuncId]) {
@@ -249,15 +864,64 @@ fn trim_unused_trailing_params(m: &mut Module, candidates: &[FuncId]) {
     }
 }
 
+struct DispatchHelpers {
+    // Switch identity and explicit destination of the helper's call.
+    arms: FxHashMap<FuncId, ((FuncId, Block), Block)>,
+    few_sites: usize,
+}
+
+/// Only compare direct callees of wide switch arms (the 1/16 tier in
+/// `rare_blocks`). Multiple cases may target the same block.
+pub(crate) fn merge_dispatch_helpers(m: &mut Module, few_sites: usize) {
+    let mut arms = FxHashMap::default();
+    for (caller, f) in m.defined_funcs() {
+        if f.layout.len() < 16 || f.switches.is_empty() {
+            continue;
+        }
+        let mut seen = BitSet::new(f.blocks.len());
+        for &b in &f.layout {
+            let Some(InstData::Switch { table, .. }) = f.terminator(b).map(|t| f.inst(t)) else { continue };
+            let cases = &f.switches[table.index()].cases;
+            if cases.len() < 16 {
+                continue;
+            }
+            // Equal bodies must have equal lengths, so reject undersized
+            // buckets before paying for a module-wide scan.
+            let mut sizes = FxHashMap::<usize, Vec<_>>::default();
+            for (_, arm) in cases {
+                if seen.insert(arm.block.index()) {
+                    for &i in f.block_insts(arm.block) {
+                        if let InstData::Call { callee, .. } = *f.inst(i)
+                            && let Some(body) = m.body(callee)
+                            && m.decls.func(callee).linkage == Linkage::Local
+                            && !matches!(m.decls.func(callee).inline, InlineHint::Always | InlineHint::Never)
+                        {
+                            sizes.entry(body.insts.len()).or_default().push((callee, arm.block));
+                        }
+                    }
+                }
+            }
+            for group in sizes.values().filter(|g| g.len() > few_sites) {
+                for &(callee, arm) in group {
+                    arms.insert(callee, ((caller, b), arm));
+                }
+            }
+        }
+    }
+    if arms.len() > few_sites {
+        merge_direct_duplicates_impl(m, true, Some(DispatchHelpers { arms, few_sites }));
+    }
+}
+
 pub(crate) fn merge_direct_duplicates_pre_late(m: &mut Module) {
-    merge_direct_duplicates_impl(m, true);
+    merge_direct_duplicates_impl(m, true, None);
 }
 
-fn merge_direct_duplicates(m: &mut Module) {
-    merge_direct_duplicates_impl(m, false);
+pub(crate) fn merge_direct_duplicates(m: &mut Module) {
+    merge_direct_duplicates_impl(m, false, None);
 }
 
-fn merge_direct_duplicates_impl(m: &mut Module, pre_late: bool) {
+fn merge_direct_duplicates_impl(m: &mut Module, pre_late: bool, mut dispatch: Option<DispatchHelpers>) {
     // These entry points may be named by something other than a direct
     // call, even when they have local linkage.
     let nf = m.decls.funcs.len();
@@ -274,7 +938,23 @@ fn merge_direct_duplicates_impl(m: &mut Module, pre_late: bool) {
     }
     let live_funcs: Vec<&Function> = m.defined_funcs().map(|(_, f)| f).collect();
     let addr_threads = forge_ir::threads::limit().min(live_funcs.len() / 64 + 1);
-    if addr_threads <= 1 {
+    if let Some(h) = &mut dispatch {
+        // A second call would lose its own inlining opportunity. Exclude
+        // such helpers before refinement, in the same walk as symbol uses.
+        let mut seen = BitSet::new(nf);
+        for f in &live_funcs {
+            for (_, i) in f.layout_insts() {
+                match *f.inst(i) {
+                    InstData::SymbolAddr { sym: Symbol::Func(id), .. } => { address_taken.insert(id.index()); }
+                    InstData::Call { callee, .. } if !seen.insert(callee.index()) => { h.arms.remove(&callee); }
+                    _ => {}
+                }
+            }
+        }
+        if h.arms.len() <= h.few_sites {
+            return;
+        }
+    } else if addr_threads <= 1 {
         for f in &live_funcs {
             for (_, i) in f.layout_insts() {
                 if let InstData::SymbolAddr { sym: Symbol::Func(id), .. } = *f.inst(i) {
@@ -314,11 +994,15 @@ fn merge_direct_duplicates_impl(m: &mut Module, pre_late: bool) {
             }
         }
     }
-    let whole = m.decls.whole_program;
+    // Before inlining, leave address-taken entries and noinline bodies
+    // alone even in whole-program mode; never introduce forwarding thunks.
+    let helpers = dispatch.as_ref();
+    let allow_thunks = m.decls.whole_program && helpers.is_none();
     let personality = m.decls.personality.or_else(|| m.decls.func_by_name("rust_eh_personality"));
     let candidates: Vec<_> = m.defined_funcs().filter_map(|(id, f)| {
         let decl = m.decls.func(id);
         (decl.linkage == Linkage::Local
+            && helpers.is_none_or(|h| h.arms.contains_key(&id))
             && Some(id) != personality
             && decl.name != "rust_eh_personality"
             // Outside whole-program mode, keep individually named no-inline
@@ -327,8 +1011,9 @@ fn merge_direct_duplicates_impl(m: &mut Module, pre_late: bool) {
             // drop_glue entries) join the bisimulation: direct calls rewrite to
             // the canonical representative, and address-taken duplicates shrink
             // to tiny forwarding thunks so their addresses stay distinct.
-            && (whole || (!address_taken.contains(id.index()) && decl.inline != InlineHint::Never))
+            && (allow_thunks || (!address_taken.contains(id.index()) && decl.inline != InlineHint::Never))
             && !decl.name.starts_with("__forge_")
+            && !keeps_identity(f)
             && decl.sig == f.sig).then_some(id)
     }).collect();
     if candidates.len() < 2 {
@@ -342,139 +1027,260 @@ fn merge_direct_duplicates_impl(m: &mut Module, pre_late: bool) {
     for &id in &candidates {
         is_cand[id.index()] = true;
     }
+    let module_has_pgo = candidates.iter().any(|&id| {
+        m.body(id)
+            .is_some_and(|f| f.pgo_entry_count.is_some() || !f.pgo_block_counts.is_empty())
+    });
     // Step 1: coarse structural partition ignoring which candidate callee a
     // direct call targets (fixed non-candidate callees stay exact).
+    // When PGO data is present, pre-bucket with a zero-allocation, block-order-
+    // invariant coarse key and only canonicalize (clone + compact) candidates
+    // in multi-member coarse buckets, dropping temporary clones per bucket so
+    // peak RSS stays bounded on large whole-program PGO builds.
     let nc = candidates.len();
     let threads = forge_ir::threads::limit().min(nc / 64 + 1);
-    let hashes: Vec<u64> = if threads <= 1 {
-        candidates
-            .iter()
-            .map(|&id| structural_fingerprint(m.body(id).unwrap(), m.decls.func(id), &is_cand, pre_late))
-            .collect()
-    } else {
-        let out: Vec<std::sync::atomic::AtomicU64> = (0..nc).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
-        let next = AtomicUsize::new(0);
-        let m_ref = &*m;
-        let is_cand_ref = &is_cand;
-        forge_ir::threads::run(threads, || {
-            loop {
-                let k = next.fetch_add(1, Ordering::Relaxed);
-                if k >= nc {
-                    break;
-                }
-                let id = candidates[k];
-                let h = structural_fingerprint(m_ref.body(id).unwrap(), m_ref.decls.func(id), is_cand_ref, pre_late);
-                out[k].store(h, Ordering::Relaxed);
-            }
-        });
-        out.into_iter().map(|a| a.into_inner()).collect()
-    };
     let all_same: Vec<u32> = is_cand.iter().map(|&c| if c { CAND_PLACEHOLDER } else { NOT_CAND }).collect();
     let mut class: Vec<u32> = vec![NOT_CAND; nf];
-    let mut groups: Vec<SmallVec<[FuncId; 2]>> = Vec::new();
-    let mut buckets = FxHashMap::<u64, SmallVec<[u32; 1]>>::with_capacity_and_hasher(nc, Default::default());
-    for (&id, h) in candidates.iter().zip(hashes) {
-        let f = m.body(id).unwrap();
-        let decl = m.decls.func(id);
-        let bucket = buckets.entry(h).or_default();
-        if let Some(&gid) = bucket.iter().find(|&&gid| {
-            let rep = groups[gid as usize][0];
-            let d = m.decls.func(rep);
-            let g = m.body(rep).unwrap();
-            // A body merged across different inline hints would hand the
-            // call sites of a `never` function to an `always` one (inlined
-            // by the late/tiny pass that runs after this merge), or lose an
-            // `always` one to a `never` representative.
-            (decl.nounwind, decl.noreturn, decl.cold, decl.drop_glue, decl.align, decl.inline) == (d.nounwind, d.noreturn, d.cold, d.drop_glue, d.align, d.inline)
-                && decl.target_features == d.target_features
-                && same_tables(f, g)
-                && (!pre_late || same_pre_late_facts(f, g))
-                && (whole || f.emit_order == g.emit_order)
-                && same_insts_modulo(f, g, &all_same)
-        }) {
-            class[id.index()] = gid;
-            groups[gid as usize].push(id);
-        } else {
-            let gid = groups.len() as u32;
-            class[id.index()] = gid;
-            groups.push(SmallVec::from_slice(&[id]));
-            bucket.push(gid);
-        }
-    }
-    let mut multi: Vec<SmallVec<[FuncId; 2]>> = groups.into_iter().filter(|g| g.len() > 1).collect();
-    if multi.is_empty() {
-        return;
-    }
-    let mut next_class = nc as u32;
-    // Pre-extract each non-singleton candidate's sequence of candidate callees
-    // (guaranteed to align 1:1 across members of the same structural group).
-    let mut callees: FxHashMap<FuncId, SmallVec<[FuncId; 4]>> = FxHashMap::default();
-    for grp in &multi {
-        for &id in grp {
-            let f = m.body(id).unwrap();
-            let list: SmallVec<[FuncId; 4]> = f
-                .insts
+    let mut multi: Vec<SmallVec<[FuncId; 2]>> = Vec::new();
+    let mut callees = CandidateCallees::default();
+    let mut canon_blocks: FxHashMap<FuncId, Vec<Block>> = FxHashMap::default();
+    let next_class: u32;
+
+    if !module_has_pgo {
+        let hashes: Vec<u64> = if threads <= 1 {
+            candidates
                 .iter()
-                .filter_map(|d| match *d {
-                    InstData::Call { callee, .. } if is_cand[callee.index()] => Some(callee),
-                    _ => None,
-                })
-                .collect();
-            callees.insert(id, list);
+                .map(|&id| structural_fingerprint(m.body(id).unwrap(), m.decls.func(id), &is_cand, pre_late))
+                .collect()
+        } else {
+            let out: Vec<std::sync::atomic::AtomicU64> = (0..nc).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
+            let next = AtomicUsize::new(0);
+            let m_ref = &*m;
+            let is_cand_ref = &is_cand;
+            forge_ir::threads::run(threads, || {
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    if k >= nc {
+                        break;
+                    }
+                    let id = candidates[k];
+                    let h = structural_fingerprint(m_ref.body(id).unwrap(), m_ref.decls.func(id), is_cand_ref, pre_late);
+                    out[k].store(h, Ordering::Relaxed);
+                }
+            });
+            out.into_iter().map(|a| a.into_inner()).collect()
+        };
+        let mut groups: Vec<SmallVec<[FuncId; 2]>> = Vec::new();
+        let mut buckets = FxHashMap::<u64, SmallVec<[u32; 1]>>::with_capacity_and_hasher(nc, Default::default());
+        for (&id, h) in candidates.iter().zip(hashes) {
+            let f = m.body(id).unwrap();
+            let decl = m.decls.func(id);
+            let key = helpers.map_or(h, |d| {
+                let mut hash = FxHasher::default();
+                (h, d.arms[&id].0).hash(&mut hash);
+                hash.finish()
+            });
+            let bucket = buckets.entry(key).or_default();
+            if let Some(&gid) = bucket.iter().find(|&&gid| {
+                let rep = groups[gid as usize][0];
+                if helpers.is_some_and(|h| h.arms[&id].0 != h.arms[&rep].0) {
+                    return false;
+                }
+                let d = m.decls.func(rep);
+                let g = m.body(rep).unwrap();
+                // A body merged across different inline hints would hand the
+                // call sites of a `never` function to an `always` one (inlined
+                // by the late/tiny pass that runs after this merge), or lose an
+                // `always` one to a `never` representative.
+                (decl.nounwind, decl.noreturn, decl.cold, decl.drop_glue, decl.align, decl.inline)
+                    == (d.nounwind, d.noreturn, d.cold, d.drop_glue, d.align, d.inline)
+                    && decl.target_features == d.target_features
+                    && same_tables(f, g)
+                    && (!pre_late || same_pre_late_facts(f, g))
+                    && (m.decls.whole_program || f.emit_order == g.emit_order)
+                    && same_insts_modulo(f, g, &all_same)
+            }) {
+                class[id.index()] = gid;
+                groups[gid as usize].push(id);
+            } else {
+                let gid = groups.len() as u32;
+                class[id.index()] = gid;
+                groups.push(SmallVec::from_slice(&[id]));
+                bucket.push(gid);
+            }
         }
+        multi = groups.into_iter().filter(|g| g.len() > 1).collect();
+        if multi.is_empty() {
+            return;
+        }
+        next_class = nc as u32;
+        // Pre-extract each non-singleton candidate's sequence of candidate callees
+        // (guaranteed to align 1:1 across members of the same structural group).
+        for grp in &multi {
+            for &id in grp {
+                callees.push(m.body(id).unwrap(), &is_cand);
+            }
+        }
+    } else {
+        let coarse_keys: Vec<u64> = if threads <= 1 {
+            candidates
+                .iter()
+                .map(|&id| {
+                    let dk = helpers.map(|h| h.arms[&id].0);
+                    coarse_pgo_fingerprint(m.body(id).unwrap(), m.decls.func(id), &is_cand, pre_late, dk)
+                })
+                .collect()
+        } else {
+            let out: Vec<std::sync::atomic::AtomicU64> = (0..nc).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
+            let next = AtomicUsize::new(0);
+            let m_ref = &*m;
+            let is_cand_ref = &is_cand;
+            forge_ir::threads::run(threads, || {
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    if k >= nc {
+                        break;
+                    }
+                    let id = candidates[k];
+                    let dk = helpers.map(|h| h.arms[&id].0);
+                    let h = coarse_pgo_fingerprint(m_ref.body(id).unwrap(), m_ref.decls.func(id), is_cand_ref, pre_late, dk);
+                    out[k].store(h, Ordering::Relaxed);
+                }
+            });
+            out.into_iter().map(|a| a.into_inner()).collect()
+        };
+        let mut coarse_groups: Vec<SmallVec<[FuncId; 2]>> = Vec::new();
+        let mut coarse_map = FxHashMap::<u64, usize>::with_capacity_and_hasher(nc, Default::default());
+        for (&id, key) in candidates.iter().zip(coarse_keys) {
+            match coarse_map.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => {
+                    coarse_groups[*e.get()].push(id);
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let idx = coarse_groups.len();
+                    e.insert(idx);
+                    coarse_groups.push(SmallVec::from_slice(&[id]));
+                }
+            }
+        }
+        let mut next_gid = 0u32;
+        for cgrp in coarse_groups {
+            if cgrp.len() == 1 {
+                class[cgrp[0].index()] = next_gid;
+                next_gid += 1;
+                continue;
+            }
+            let c_len = cgrp.len();
+            let c_threads = threads.min(c_len / 64 + 1);
+            let (hashes, mut views): (Vec<u64>, Vec<CanonView>) = if c_threads <= 1 {
+                let mut hashes = Vec::with_capacity(c_len);
+                let mut views = Vec::with_capacity(c_len);
+                for &id in &cgrp {
+                    let orig = m.body(id).unwrap();
+                    let canon = canonicalize_for_merge(orig);
+                    let view = canon.as_ref().map_or(orig, |(f, _)| f);
+                    hashes.push(structural_fingerprint(view, m.decls.func(id), &is_cand, pre_late));
+                    views.push(canon);
+                }
+                (hashes, views)
+            } else {
+                let slots: Vec<OnceLock<(u64, CanonView)>> = (0..c_len).map(|_| OnceLock::new()).collect();
+                let next = AtomicUsize::new(0);
+                let m_ref = &*m;
+                let is_cand_ref = &is_cand;
+                let cgrp_ref = &cgrp;
+                forge_ir::threads::run(c_threads, || {
+                    loop {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        if k >= c_len {
+                            break;
+                        }
+                        let id = cgrp_ref[k];
+                        let orig = m_ref.body(id).unwrap();
+                        let canon = canonicalize_for_merge(orig);
+                        let view = canon.as_ref().map_or(orig, |(f, _)| f);
+                        let h = structural_fingerprint(view, m_ref.decls.func(id), is_cand_ref, pre_late);
+                        let _ = slots[k].set((h, canon));
+                    }
+                });
+                let mut hashes = Vec::with_capacity(c_len);
+                let mut views = Vec::with_capacity(c_len);
+                for slot in slots {
+                    let (h, c) = slot.into_inner().unwrap();
+                    hashes.push(h);
+                    views.push(c);
+                }
+                (hashes, views)
+            };
+            let mut local_groups: Vec<SmallVec<[usize; 2]>> = Vec::new();
+            let mut fine_buckets = FxHashMap::<u64, SmallVec<[usize; 1]>>::with_capacity_and_hasher(c_len, Default::default());
+            for (idx, (&id, h)) in cgrp.iter().zip(hashes).enumerate() {
+                let f = views[idx].as_ref().map_or_else(|| m.body(id).unwrap(), |(f, _)| f);
+                let decl = m.decls.func(id);
+                let key = helpers.map_or(h, |d| {
+                    let mut hash = FxHasher::default();
+                    (h, d.arms[&id].0).hash(&mut hash);
+                    hash.finish()
+                });
+                let bucket = fine_buckets.entry(key).or_default();
+                if let Some(&lgid) = bucket.iter().find(|&&lgid| {
+                    let rep_idx = local_groups[lgid][0];
+                    let rep = cgrp[rep_idx];
+                    if helpers.is_some_and(|h| h.arms[&id].0 != h.arms[&rep].0) {
+                        return false;
+                    }
+                    let d = m.decls.func(rep);
+                    let g = views[rep_idx].as_ref().map_or_else(|| m.body(rep).unwrap(), |(f, _)| f);
+                    (decl.nounwind, decl.noreturn, decl.cold, decl.drop_glue, decl.align, decl.inline)
+                        == (d.nounwind, d.noreturn, d.cold, d.drop_glue, d.align, d.inline)
+                        && decl.target_features == d.target_features
+                        && same_tables(f, g)
+                        && (!pre_late || same_pre_late_facts(f, g))
+                        && same_insts_modulo(f, g, &all_same)
+                }) {
+                    local_groups[lgid].push(idx);
+                } else {
+                    let lgid = local_groups.len();
+                    local_groups.push(SmallVec::from_slice(&[idx]));
+                    bucket.push(lgid);
+                }
+            }
+            for lgrp in local_groups {
+                let gid = next_gid;
+                next_gid += 1;
+                for &idx in &lgrp {
+                    class[cgrp[idx].index()] = gid;
+                }
+                if lgrp.len() > 1 {
+                    let mut grp = SmallVec::with_capacity(lgrp.len());
+                    for &idx in &lgrp {
+                        let id = cgrp[idx];
+                        grp.push(id);
+                        let f = views[idx].as_ref().map_or_else(|| m.body(id).unwrap(), |(f, _)| f);
+                        callees.push(f, &is_cand);
+                        if let Some((_, order)) = views[idx].take() {
+                            canon_blocks.insert(id, order);
+                        }
+                    }
+                    multi.push(grp);
+                }
+            }
+        }
+        if multi.is_empty() {
+            return;
+        }
+        next_class = next_gid;
     }
     // Step 2: partition refinement (bisimulation) to fixpoint. Handles
     // self-recursion, mutual recursion, and arbitrarily deep call chains.
-    loop {
-        let mut split_any = false;
-        let mut next_multi: Vec<SmallVec<[FuncId; 2]>> = Vec::with_capacity(multi.len());
-        let mut reclass: Vec<(FuncId, u32)> = Vec::new();
-        for grp in multi {
-            let first_callees = &callees[&grp[0]];
-            if first_callees.is_empty() {
-                next_multi.push(grp);
-                continue;
-            }
-            let mut sub: Vec<SmallVec<[FuncId; 2]>> = Vec::new();
-            let mut sig_to_sub: FxHashMap<SmallVec<[u32; 4]>, usize> = FxHashMap::default();
-            for &id in &grp {
-                let sig: SmallVec<[u32; 4]> = callees[&id].iter().map(|c| class[c.index()]).collect();
-                match sig_to_sub.entry(sig) {
-                    std::collections::hash_map::Entry::Occupied(e) => {
-                        sub[*e.get()].push(id);
-                    }
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        let idx = sub.len();
-                        e.insert(idx);
-                        sub.push(SmallVec::from_slice(&[id]));
-                    }
-                }
-            }
-            if sub.len() == 1 {
-                next_multi.push(grp);
-            } else {
-                split_any = true;
-                for (idx, members) in sub.into_iter().enumerate() {
-                    if idx > 0 {
-                        let cid = next_class;
-                        next_class += 1;
-                        for &id in &members {
-                            reclass.push((id, cid));
-                        }
-                    }
-                    if members.len() > 1 {
-                        next_multi.push(members);
-                    }
-                }
-            }
-        }
-        for (id, cid) in reclass {
-            class[id.index()] = cid;
-        }
-        multi = next_multi;
-        if !split_any || multi.is_empty() {
-            break;
-        }
+    multi = refine_groups(multi, &callees, &mut class, next_class);
+    // Leave small groups to the normal merge: they may still qualify for
+    // the inliner's few-site budget. Only count groups after refinement.
+    if let Some(h) = helpers {
+        multi.retain(|g| {
+            g.len() > h.few_sites
+                && g.iter().map(|id| h.arms[id].1).collect::<rustc_hash::FxHashSet<_>>().len() > h.few_sites
+        });
     }
     if multi.is_empty() {
         return;
@@ -483,24 +1289,121 @@ fn merge_direct_duplicates_impl(m: &mut Module, pre_late: bool) {
     let mut thunks: Vec<(FuncId, FuncId)> = Vec::new();
     for grp in multi {
         // Prefer an address-taken member as representative so non-address-taken
-        // duplicates can be deleted outright without adding a thunk.
-        let rep = grp.iter().copied().find(|id| address_taken.contains(id.index())).unwrap_or(grp[0]);
+        // duplicates can be deleted outright without adding a thunk; break ties
+        // by highest PGO entry count and then least restrictive `opt_size`
+        // (keeping the first member on equal keys for deterministic output).
+        let rep = {
+            let rep_key = |id: FuncId| {
+                let body = m.body(id);
+                (
+                    address_taken.contains(id.index()),
+                    body.and_then(|f| f.pgo_entry_count).unwrap_or(0),
+                    u8::MAX - body.map_or(0, |f| f.opt_size.level()),
+                )
+            };
+            let mut best = grp[0];
+            let mut best_key = rep_key(best);
+            for &id in &grp[1..] {
+                let key = rep_key(id);
+                if key > best_key {
+                    best = id;
+                    best_key = key;
+                }
+            }
+            best
+        };
+        let rep_canon = canon_blocks.get(&rep).map(Vec::as_slice);
+        let mut rep_body = m.bodies[rep.index()].take().unwrap();
+        let nb = rep_canon.map_or(rep_body.blocks.len(), |c| c.len());
+        let rep_block = |k: usize| rep_canon.map_or(Block::new(k), |c| c[k]);
+        let mut all_cold: SmallVec<[bool; 16]> = (0..nb).map(|k| rep_body.blocks[rep_block(k).index()].cold).collect();
+        let mut any_cold: SmallVec<[bool; 16]> = all_cold.clone();
+        let mut best_emit_count = rep_body.pgo_entry_count.unwrap_or(0);
+        let mut best_emit_order: Option<Vec<Block>> = None;
         for &dup in &grp {
             if dup == rep {
                 continue;
             }
+            let dup_canon = canon_blocks.get(&dup).map(Vec::as_slice);
+            let dup_block = |k: usize| dup_canon.map_or(Block::new(k), |c| c[k]);
+            let dup_body = m.body(dup).unwrap();
+            // Do not let a size-optimized or capped duplicate (e.g. a cold `-Oz` copy)
+            // downgrade a speed-optimized peer before `pgo_split` / codegen.
+            if !pre_late {
+                (rep_body.opt_cap, rep_body.opt_size) = crate::util::combine_opt_meta([&rep_body, dup_body]);
+                // (Before the late passes, members have the same facts.)
+                keep_shared_arg_facts(&mut rep_body, dup_body);
+            }
+            for k in 0..nb {
+                let c = dup_body.blocks[dup_block(k).index()].cold;
+                all_cold[k] &= c;
+                any_cold[k] |= c;
+            }
+            if !dup_body.emit_order.is_empty() && dup_body.pgo_entry_count.unwrap_or(0) > best_emit_count {
+                let mut dup_to_rep = vec![Block::INVALID; dup_body.blocks.len()];
+                for k in 0..nb {
+                    dup_to_rep[dup_block(k).index()] = rep_block(k);
+                }
+                let mapped: Vec<Block> = dup_body
+                    .emit_order
+                    .iter()
+                    .filter_map(|&b| {
+                        let t = dup_to_rep.get(b.index()).copied().unwrap_or(Block::INVALID);
+                        t.is_valid().then_some(t)
+                    })
+                    .collect();
+                if mapped.len() == rep_body.layout.len() {
+                    best_emit_count = dup_body.pgo_entry_count.unwrap_or(0);
+                    best_emit_order = Some(mapped);
+                }
+            }
+            merge_pgo_counts(&mut rep_body, dup_body, rep_canon, dup_canon);
             canonical[dup.index()] = rep;
             if !address_taken.contains(dup.index()) {
                 m.bodies[dup.index()] = None;
+<<<<<<< HEAD
             } else if let Some(f) = m.body(dup)
                 && f.num_live_insts() > 10
                 && f.sig.variadic_from.is_none()
                 && f.sig.call_conv == CallConv::default()
                 && !f.sig.params.iter().any(|p| matches!(p.purpose, ArgPurpose::ByVal { .. }))
+||||||| 81cc71ec
+            } else if let Some(f) = m.body(dup)
+                && f.num_live_insts() > 10
+                && f.sig.variadic_from.is_none()
+                && f.sig.call_conv == CallConv::default()
+                && !f.sig.params.iter().any(|p| matches!(p.purpose, ArgPurpose::ByVal { .. }))
+                // Named by its address, a duplicate that leaves with a
+                // guaranteed tail call keeps its body.
+                && !musttail.in_body(f)
+=======
+            } else if dup_body.num_live_insts() > 10
+                && dup_body.sig.variadic_from.is_none()
+                && dup_body.sig.call_conv == CallConv::default()
+                && !dup_body.sig.params.iter().any(|p| matches!(p.purpose, ArgPurpose::ByVal { .. }))
+                // Named by its address, a duplicate that leaves with a
+                // guaranteed tail call keeps its body.
+                && !musttail.in_body(dup_body)
+>>>>>>> upstream/main
             {
                 thunks.push((dup, rep));
             }
         }
+        let entry_idx = rep_body.entry_block().map(|b| b.index());
+        let hot_pgo = crate::pgo::has_hot_pgo(&rep_body);
+        for k in 0..nb {
+            let rb = rep_block(k).index();
+            let zero_in_hot = hot_pgo
+                && Some(rb) != entry_idx
+                && rep_body.pgo_block_counts.get(rb).copied() == Some(0);
+            // Preserve `all_cold[k]` for non-zero blocks so blocks marked cold
+            // in every member (such as trap or landing-pad blocks) stay cold.
+            rep_body.blocks[rb].cold = if zero_in_hot { any_cold[k] } else { all_cold[k] };
+        }
+        if let Some(order) = best_emit_order {
+            rep_body.emit_order = order;
+        }
+        m.bodies[rep.index()] = Some(rep_body);
     }
     for f in m.bodies.iter_mut().flatten() {
         for d in &mut f.insts {
@@ -557,10 +1460,18 @@ pub fn run(m: &mut Module) {
 /// parameterized merging of warm functions at `-Os` and above
 /// (`size_level > 0`), shared-callee merging of warm functions only at `-Oz`
 /// (`size_level > 1`).
+#[cfg(test)]
 pub fn run_sized(m: &mut Module, size_level: u8) {
+    run_sized_inner(m, size_level, true);
+}
+
+/// Runs parameterized and shared-callee merging (plus direct-duplicate merging
+/// when `run_direct` is true; `lib.rs` passes `false` when a pre-`pgo_split`
+/// direct pass just ran and `pgo_split` outlined no new cold helpers).
+pub(crate) fn run_sized_inner(m: &mut Module, size_level: u8, run_direct: bool) {
     let timing = crate::options().time;
     let t0 = timing.then(std::time::Instant::now);
-    if std::env::var_os("FORGE_NO_ICF").is_none() {
+    if run_direct && std::env::var_os("FORGE_NO_ICF").is_none() {
         merge_direct_duplicates(m);
     }
     let direct_ms = t0.map(|t| t.elapsed().as_secs_f64() * 1e3);
@@ -608,18 +1519,50 @@ fn merge_parameterized(m: &mut Module) -> bool {
 /// symbol addresses). Each member becomes a small tail-call thunk binding
 /// its callees and constants into trailing arguments of one
 /// `forge.shared.*` helper.
+///
+/// Outside `-Oz` (`allow_warm == false`), avoid introducing indirect calls on
+/// hot paths: skip PGO-hot functions, skip small/medium non-cold vtable /
+/// data-table entries (`in_data`) that lack direct callers, skip small/medium
+/// warm atomic refcount drop glues and small vtable drop glues, and never turn
+/// direct calls inside non-cold loops into `call_indirect`.
 fn merge_shared_callees_with_uses(m: &mut Module, cached_uses: Option<Uses>, allow_warm: bool) {
     let uses = cached_uses.unwrap_or_else(|| Uses::new(m));
+<<<<<<< HEAD
     let candidates: Vec<(FuncId, &Function, &FuncDecl)> = m
+||||||| 81cc71ec
+    let musttail = MustTail::new(&m.decls);
+    let candidates: Vec<(FuncId, &Function, &FuncDecl)> = m
+=======
+    let musttail = MustTail::new(&m.decls);
+    let candidates: Vec<(FuncId, &Function, &FuncDecl, bool)> = m
+>>>>>>> upstream/main
         .defined_funcs()
         .filter_map(|(id, f)| {
             let decl = m.decls.func(id);
-            let warm_ok = (allow_warm || f.opt_size.level() >= 2) && f.insts.len() >= 40;
-            if !(decl.drop_glue || decl.cold || uses.warm[id.index()] == 0 || warm_ok)
+            let size_opt = allow_warm || f.opt_size.level() >= 2;
+            let warm_ok = size_opt && f.insts.len() >= 40;
+            let is_cold = uses.cold_func[id.index()];
+            let in_data = uses.in_data.contains(id.index());
+            // Outside `-Oz`, a data-referenced function (vtable or
+            // function-pointer table entry such as `Future::poll` or
+            // `Service::call`) has no direct callers (`uses.warm == 0`), so it
+            // is not cold unless explicitly marked or proven cold. Large table
+            // entries (> MAX_HOT_SHARED_TABLE_INSTS) may still merge outside
+            // warm loops so multi-KB monomorphizations do not bloat `.text`.
+            let cold_only = is_cold || (uses.warm[id.index()] == 0 && (size_opt || !in_data));
+            let large_table_ok = uses.warm[id.index()] == 0 && in_data && f.insts.len() > MAX_HOT_SHARED_TABLE_INSTS;
+            if (!size_opt && is_pgo_hot(f))
+                || !(warm_ok || cold_only || large_table_ok || decl.drop_glue)
+                || (!size_opt
+                    && !cold_only
+                    && decl.drop_glue
+                    && ((f.insts.len() <= MAX_HOT_DROP_ATOMIC_INSTS && has_warm_atomic_rmw(f))
+                        || (in_data && warm_live_insts(f) <= SMALL_SHARED_TABLE_BODY)))
                 || Some(id) == m.decls.personality
                 || decl.name == "rust_eh_personality"
                 || (decl.name.starts_with("__forge_") && !decl.name.starts_with("__forge_cold_"))
                 || decl.name.starts_with("forge.")
+                || crate::is_forge_cold_helper(&decl.name)
                 || uses.calls_self.contains(id.index())
                 || f.insts.len() < 16
                 || decl.sig != f.sig
@@ -628,6 +1571,15 @@ fn merge_shared_callees_with_uses(m: &mut Module, cached_uses: Option<Uses>, all
                 || f.sig.params.len() >= 7
                 || f.sig.params.iter().any(|p| matches!(p.purpose, ArgPurpose::ByVal { .. }))
                 || decl.linkage != Linkage::Local
+<<<<<<< HEAD
+||||||| 81cc71ec
+                // Every member becomes a thunk.
+                || musttail.in_body(f)
+=======
+                || keeps_identity(f)
+                // Every member becomes a thunk.
+                || musttail.in_body(f)
+>>>>>>> upstream/main
             {
                 return None;
             }
@@ -635,14 +1587,19 @@ fn merge_shared_callees_with_uses(m: &mut Module, cached_uses: Option<Uses>, all
             if f.layout.iter().any(|&b| f.successors(b).contains(&entry)) {
                 return None;
             }
-            Some((id, f, decl))
+            let pgo_cold = f.pgo_entry_count == Some(0);
+            let allow_loop_indirect = size_opt || cold_only || pgo_cold;
+            Some((id, f, decl, allow_loop_indirect))
         })
         .collect();
     if candidates.len() < 2 {
         return;
     }
     let decls = &m.decls;
-    let build = |&(id, f, decl): &(FuncId, &Function, &FuncDecl)| (id, Skeleton::build(f, decl, decls, true));
+    let build = |&(id, f, decl, allow_loop_indirect): &(FuncId, &Function, &FuncDecl, bool)| {
+        let mode = if allow_loop_indirect { BlankCalls::All } else { BlankCalls::OutsideLoops };
+        (id, Skeleton::build(f, decl, decls, mode, false))
+    };
     let threads = forge_ir::threads::limit().min(candidates.len() / 32).max(1);
     let skels: Vec<(FuncId, Skeleton)> = if threads > 1 {
         let slots: Vec<_> = (0..candidates.len()).map(|_| OnceLock::new()).collect();
@@ -828,13 +1785,11 @@ fn merge_shared_callees_with_uses(m: &mut Module, cached_uses: Option<Uses>, all
         let rep = skels[group_si[0]].0;
         let rep_sk = &skels[group_si[0]].1;
         let mut body = m.body(rep).unwrap().clone();
+        (body.opt_cap, body.opt_size) = crate::util::combine_opt_meta(group_si.iter().filter_map(|&si| m.body(skels[si].0)));
         body.ro_args.clear();
         body.noalias_args.clear();
         body.deref_args.clear();
-        body.name = format!("forge.shared.{}", rep.0);
-        while m.decls.func_by_name(&body.name).is_some() || m.decls.data_by_name(&body.name).is_some() {
-            body.name.push('_');
-        }
+        body.name = merged_name(m, "forge.shared.", rep);
         let entry = body.entry_block().unwrap();
         // Reserve callee parameters first to match the thunk argument order.
         let mut indirect = Vec::new();
@@ -906,6 +1861,10 @@ fn merge_shared_callees_with_uses(m: &mut Module, cached_uses: Option<Uses>, all
             let d = m.decls.func(id);
             let mut thunk = Function::new(d.name.clone(), d.sig.clone());
             (thunk.aarch64_fp16, thunk.stack_protector) = fp16;
+            if let Some(old) = m.body(id) {
+                thunk.opt_cap = old.opt_cap;
+                thunk.opt_size = old.opt_size;
+            }
             let b = thunk.append_block();
             let mut vals: Vec<_> = d.sig.params.iter().map(|p| thunk.append_block_param(b, p.ty)).collect();
             let ptr_ty = Type::I64;
@@ -938,12 +1897,123 @@ const MAX_EXTRA: usize = 6;
 /// Smallest body worth sharing (instructions, dead ones included).
 const MIN_PARAM_INSTS: usize = 8;
 /// A short vtable method can spend much of its time setting up a thunk's
-/// arguments and jumping to the shared body. Count live instructions only.
+/// arguments and jumping to the shared body. Count non-cold live instructions.
 const SMALL_TABLE_BODY: usize = 16;
+/// Shared-callee merging also introduces an indirect call and callee-saved
+/// register pressure, so small vtable drop glues stay direct outside `-Oz`.
+const SMALL_SHARED_TABLE_BODY: usize = 24;
+/// Maximum IR instruction count for excluding non-cold vtable / data-table
+/// entries from shared-callee merging outside `-Oz`. Larger monomorphic table
+/// entries still merge outside warm loops to avoid multi-KB code growth.
+const MAX_HOT_SHARED_TABLE_INSTS: usize = 48;
+/// Maximum IR instruction count for excluding warm atomic-RMW `drop_glue`
+/// bodies from shared-callee merging outside `-Oz`. Keeps small/medium
+/// refcount fast paths direct while allowing large compound drop glues to merge.
+const MAX_HOT_DROP_ATOMIC_INSTS: usize = 64;
+/// Maximum IR instruction count for excluding non-cold vtable entries with
+/// warm atomic RMW/CAS ops from constant-parameterized merging outside
+/// `-Os`/`-Oz`. `forge.param.*` thunks add no indirect calls, so large bodies
+/// should still share code.
+const MAX_HOT_PARAM_ATOMIC_INSTS: usize = 32;
+/// Maximum IR instruction count for keeping strength-reducible loop integer
+/// constants fixed in non-cold vtable entries during parameterized merging
+/// outside `-Os`/`-Oz`.
+const MAX_HOT_PARAM_LOOP_INSTS: usize = 128;
 /// Live instructions a merge must save, net of argument setup and thunks.
 const MIN_PARAM_SAVED: isize = 6;
 /// Arguments AArch64 and x86-64 pass in registers, about.
 const MAX_REG_ARGS: usize = 8;
+
+/// Whether PGO observed this function executing at runtime (including the hot
+/// half kept after `pgo_split`, whereas outlined cold halves have count 0).
+fn is_pgo_hot(f: &Function) -> bool {
+    f.pgo_entry_count.is_some_and(|c| c > 0)
+}
+
+/// Live instructions in non-cold blocks of `f`.
+fn warm_live_insts(f: &Function) -> usize {
+    f.layout
+        .iter()
+        .filter(|&&b| !f.blocks[b.index()].cold)
+        .map(|&b| f.block_insts(b).len())
+        .sum()
+}
+
+/// Whether a non-cold block of `f` performs an atomic read-modify-write or CAS
+/// (typical of reference-count fast paths such as `Arc::drop` or `Bytes::clone`).
+fn has_warm_atomic_rmw(f: &Function) -> bool {
+    f.layout.iter().any(|&b| {
+        !f.blocks[b.index()].cold
+            && f.block_insts(b)
+                .iter()
+                .any(|&i| matches!(*f.inst(i), InstData::AtomicRmw { .. } | InstData::AtomicCas { .. }))
+    })
+}
+
+/// Whether `f`'s CFG contains a cycle reachable from its entry block.
+/// When `skip_cold` is true, edges into cold blocks are ignored.
+fn has_loop(f: &Function, skip_cold: bool) -> bool {
+    let Some(entry) = f.entry_block() else { return false };
+    if skip_cold && f.blocks[entry.index()].cold {
+        return false;
+    }
+    let n = f.blocks.len();
+    if f.layout.len() <= 1 {
+        return f.successors(entry).contains(&entry);
+    }
+    // 0 = unvisited, 1 = on DFS stack, 2 = finished.
+    type DfsFrame = (Block, SmallVec<[Block; 2]>, usize);
+    let mut state: SmallVec<[u8; 32]> = smallvec::smallvec![0u8; n];
+    let mut stack: SmallVec<[DfsFrame; 32]> = smallvec::smallvec![(entry, f.successors(entry), 0)];
+    state[entry.index()] = 1;
+    while let Some((b, succs, idx)) = stack.last_mut() {
+        if *idx < succs.len() {
+            let s = succs[*idx];
+            *idx += 1;
+            if skip_cold && f.blocks[s.index()].cold {
+                continue;
+            }
+            match state[s.index()] {
+                0 => {
+                    state[s.index()] = 1;
+                    stack.push((s, f.successors(s), 0));
+                }
+                1 => return true,
+                _ => {}
+            }
+        } else {
+            state[b.index()] = 2;
+            stack.pop();
+        }
+    }
+    false
+}
+
+/// Non-cold blocks inside any loop of `f`, or `None` when `f` has no warm cycle.
+fn warm_loop_blocks(f: &Function) -> Option<BitSet> {
+    if !has_loop(f, true) {
+        return None;
+    }
+    let cfg = forge_ir::analysis::Cfg::compute(f);
+    let dt = forge_ir::analysis::DomTree::compute(f, &cfg);
+    let loops = forge_ir::analysis::LoopInfo::compute(f, &cfg, &dt);
+    let mut in_loop = BitSet::new(f.blocks.len());
+    if !loops.loops.is_empty() {
+        for &b in &f.layout {
+            if !f.blocks[b.index()].cold && loops.loop_depth(b) > 0 {
+                in_loop.insert(b.index());
+            }
+        }
+    } else {
+        // Irreducible cycle: conservatively mark all non-cold reachable blocks.
+        for &b in &dt.rpo {
+            if !f.blocks[b.index()].cold {
+                in_loop.insert(b.index());
+            }
+        }
+    }
+    Some(in_loop)
+}
 
 /// A position where members of a group may differ: an integer constant or
 /// a symbol address. (Differing callees would become indirect calls, which
@@ -966,10 +2036,20 @@ fn bindable_callee(decls: &ModuleDecls, callee: FuncId) -> bool {
     cd.sig.variadic_from.is_none() && !cd.name.starts_with("__forge_")
 }
 
+#[derive(Clone, Copy)]
+enum BlankCalls {
+    /// Keep all direct calls literal (`merge_parameterized`).
+    None,
+    /// Blank every bindable direct call (cold bodies and `-Oz`).
+    All,
+    /// Blank bindable direct calls except those inside non-cold loop blocks.
+    OutsideLoops,
+}
+
 /// Blank `d`'s value operands and remap block targets to layout indices so
 /// two functions with identical non-constant skeletons compare equal even when
 /// CSE merged equal constants in one of them.
-fn skel_op(f: &Function, i: Inst, block_idx: &[u32], blank_calls: Option<&ModuleDecls>) -> InstData {
+fn skel_op(f: &Function, i: Inst, block_idx: &[u32], blank_call: bool) -> InstData {
     let mut d = *f.inst(i);
     let z = Value::new(0);
     let blank_list = |l: ValueList| ValueList { start: 0, len: l.len };
@@ -979,7 +2059,7 @@ fn skel_op(f: &Function, i: Inst, block_idx: &[u32], blank_calls: Option<&Module
     };
     match &mut d {
         InstData::Call { callee, args } => {
-            if blank_calls.is_some_and(|decls| bindable_callee(decls, *callee)) {
+            if blank_call {
                 *callee = FuncId::INVALID;
             }
             *args = blank_list(*args);
@@ -1036,7 +2116,7 @@ struct Skeleton {
 }
 
 impl Skeleton {
-    fn build(f: &Function, decl: &FuncDecl, decls: &ModuleDecls, blank_calls: bool) -> Self {
+    fn build(f: &Function, decl: &FuncDecl, decls: &ModuleDecls, blank_mode: BlankCalls, keep_loop_consts: bool) -> Self {
         let nb = f.blocks.len();
         let mut block_idx = vec![u32::MAX; nb];
         for (idx, &b) in f.layout.iter().enumerate() {
@@ -1045,7 +2125,9 @@ impl Skeleton {
         // Lowering uses a literal length to expand small memory operations inline,
         // and x86-64 inline `asm!` `sym` operands require literal `symbol_addr`s.
         let mut fixed = BitSet::new(f.insts.len());
-        for (_, i) in f.layout_insts() {
+        let check_loop_calls = matches!(blank_mode, BlankCalls::OutsideLoops);
+        let mut has_warm_bindable_call = false;
+        for (b, i) in f.layout_insts() {
             match *f.inst(i) {
                 InstData::MemOp { args: [_, _, len], .. } => {
                     if let ValueDef::Result(def, _) = f.value_def(f.resolve(len))
@@ -1054,25 +2136,80 @@ impl Skeleton {
                         fixed.insert(def.index());
                     }
                 }
-                InstData::Call { callee, args } if crate::util::is_inline_asm_call(decls, callee) => {
-                    for &a in f.list(args) {
-                        if let ValueDef::Result(def, _) = f.value_def(f.resolve(a))
-                            && matches!(f.inst(def), InstData::SymbolAddr { .. })
-                        {
-                            fixed.insert(def.index());
+                InstData::Call { callee, args } => {
+                    if crate::util::is_inline_asm_call(decls, callee) {
+                        for &a in f.list(args) {
+                            if let ValueDef::Result(def, _) = f.value_def(f.resolve(a))
+                                && matches!(f.inst(def), InstData::SymbolAddr { .. })
+                            {
+                                fixed.insert(def.index());
+                            }
                         }
+                    } else if check_loop_calls
+                        && !has_warm_bindable_call
+                        && !f.blocks[b.index()].cold
+                        && bindable_callee(decls, callee)
+                    {
+                        has_warm_bindable_call = true;
                     }
                 }
                 _ => {}
             }
         }
-        let blank_calls = blank_calls.then_some(decls);
+        let loop_blks = if has_warm_bindable_call || keep_loop_consts { warm_loop_blocks(f) } else { None };
+        // Keep integer constants feeding mul/div/shift/rotate ops inside warm
+        // loops literal so parameterized merging does not turn immediate shifts
+        // or constant multipliers into live-across-loop parameters.
+        if keep_loop_consts
+            && let Some(ref loops) = loop_blks
+        {
+            for &b in &f.layout {
+                if !loops.contains(b.index()) {
+                    continue;
+                }
+                for &i in f.block_insts(b) {
+                    if !matches!(
+                        *f.inst(i),
+                        InstData::Binary {
+                            op: forge_ir::BinaryOp::Imul
+                                | forge_ir::BinaryOp::Umulhi
+                                | forge_ir::BinaryOp::Smulhi
+                                | forge_ir::BinaryOp::Udiv
+                                | forge_ir::BinaryOp::Sdiv
+                                | forge_ir::BinaryOp::Urem
+                                | forge_ir::BinaryOp::Srem
+                                | forge_ir::BinaryOp::Ishl
+                                | forge_ir::BinaryOp::Ushr
+                                | forge_ir::BinaryOp::Sshr
+                                | forge_ir::BinaryOp::Rotl
+                                | forge_ir::BinaryOp::Rotr,
+                            ..
+                        }
+                    ) {
+                        continue;
+                    }
+                    f.for_each_arg(i, |v| {
+                        let v = f.resolve(v);
+                        if let ValueDef::Result(def, 0) = f.value_def(v)
+                            && matches!(*f.inst(def), InstData::Iconst { .. })
+                        {
+                            fixed.insert(def.index());
+                        }
+                    });
+                }
+            }
+        }
         let is_const_inst = |i: Inst| !fixed.contains(i.index()) && variant_slot(*f.inst(i));
         let mut val_id = vec![u32::MAX; f.values.len()];
         let mut next_id = 0u32;
         let mut block_shapes = Vec::with_capacity(f.layout.len());
         let mut insts = Vec::with_capacity(f.insts.len());
+        let mut inst_in_loop = Vec::new();
+        if loop_blks.is_some() {
+            inst_in_loop.reserve(f.insts.len());
+        }
         for &b in &f.layout {
+            let in_loop = loop_blks.as_ref().is_some_and(|l| l.contains(b.index()));
             let p_tys: SmallVec<[Type; 4]> = f.block_params(b).iter().map(|&p| {
                 val_id[p.index()] = next_id;
                 next_id += 1;
@@ -1084,6 +2221,9 @@ impl Skeleton {
                     continue;
                 }
                 insts.push(i);
+                if loop_blks.is_some() {
+                    inst_in_loop.push(in_loop);
+                }
                 count += 1;
                 for r in f.inst_results(i) {
                     val_id[r.index()] = next_id;
@@ -1100,13 +2240,21 @@ impl Skeleton {
         let mut consts = Vec::new();
         let mut calls = Vec::new();
         for (si, &i) in insts.iter().enumerate() {
-            let op = skel_op(f, i, &block_idx, blank_calls);
+            let blank_call = match *f.inst(i) {
+                InstData::Call { callee, .. } => match blank_mode {
+                    BlankCalls::None => false,
+                    BlankCalls::All => bindable_callee(decls, callee),
+                    BlankCalls::OutsideLoops => {
+                        !inst_in_loop.get(si).copied().unwrap_or(false) && bindable_callee(decls, callee)
+                    }
+                },
+                _ => false,
+            };
+            let op = skel_op(f, i, &block_idx, blank_call);
             let rtys: SmallVec<[Type; 2]> = f.inst_results(i).map(|v| f.value_type(v)).collect();
             match *f.inst(i) {
                 InstData::Call { callee, .. } => {
-                    if let Some(decls) = blank_calls
-                        && bindable_callee(decls, callee)
-                    {
+                    if blank_call {
                         let cd = decls.func(callee);
                         call_meta.push((cd.sig.clone(), cd.nounwind, cd.noreturn));
                         calls.push((si as u32, callee));
@@ -1180,12 +2328,20 @@ struct Uses {
     warm: Vec<u32>,
     calls_self: BitSet,
     tail_targets: BitSet,
+    /// `cold`, `noreturn`, or `returns_through_cold` functions.
+    cold_func: Vec<bool>,
 }
 
 impl Uses {
     fn new(m: &Module) -> Self {
         let n = m.decls.funcs.len();
-        let mut u = Uses { referenced: BitSet::new(n), in_data: BitSet::new(n), sites: vec![0; n], warm: vec![0; n], calls_self: BitSet::new(n), tail_targets: BitSet::new(n) };
+        let cold_func: Vec<bool> = (0..n)
+            .map(|i| {
+                let d = &m.decls.funcs[i];
+                d.cold || d.noreturn || m.bodies[i].as_ref().is_some_and(|b| crate::inline::returns_through_cold(b, &m.decls))
+            })
+            .collect();
+        let mut u = Uses { referenced: BitSet::new(n), in_data: BitSet::new(n), sites: vec![0; n], warm: vec![0; n], calls_self: BitSet::new(n), tail_targets: BitSet::new(n), cold_func };
         if let Some(id) = m.decls.personality {
             u.referenced.insert(id.index());
         }
@@ -1200,15 +2356,9 @@ impl Uses {
         let funcs: Vec<(FuncId, &Function)> = m.defined_funcs().collect();
         let nf = funcs.len();
         let threads = forge_ir::threads::limit().min(nf / 64 + 1);
-        let cold_func: Vec<bool> = (0..n)
-            .map(|i| {
-                let d = &m.decls.funcs[i];
-                d.cold || d.noreturn || m.bodies[i].as_ref().is_some_and(|b| crate::inline::returns_through_cold(b, &m.decls))
-            })
-            .collect();
         if threads <= 1 {
             for &(id, f) in &funcs {
-                let cold_caller = cold_func[id.index()];
+                let cold_caller = u.cold_func[id.index()];
                 for &b in &f.layout {
                     let insts = f.block_insts(b);
                     // Backends recognize a call immediately followed by a return.
@@ -1237,7 +2387,7 @@ impl Uses {
                             }
                             _ => continue,
                         };
-                        if warm_block && !cold_func[t.index()] {
+                        if warm_block && !u.cold_func[t.index()] {
                             u.warm[t.index()] += 1;
                         }
                     }
@@ -1249,7 +2399,7 @@ impl Uses {
             let partials: Vec<std::sync::Mutex<Option<UsagePartial>>> =
                 (0..threads).map(|_| std::sync::Mutex::new(None)).collect();
             let next_chunk = AtomicUsize::new(0);
-            let cold_ref = &cold_func;
+            let cold_ref = &u.cold_func;
             let funcs_ref = &funcs;
             forge_ir::threads::run(threads, || {
                 loop {
@@ -1332,9 +2482,11 @@ impl Uses {
 ///
 /// Direct callers pass the operands themselves; a member whose address
 /// escapes (a vtable entry) keeps its name as a thunk that adds them. Both
-/// cost each call a few instructions, so only functions that nothing warm
-/// calls or names take part: whose direct calls and address uses all sit
-/// in cold blocks or cold functions. Returns whether anything changed.
+/// cost each call a few instructions, so outside size-opt builds (`-Os`/`-Oz`)
+/// only non-PGO-hot functions that nothing warm calls or names take part;
+/// small non-cold table entries (and small atomic-RMW table entries) stay
+/// un-thunked, and small/medium table entries keep mul/div/shift integer
+/// constants inside warm loops fixed. Returns whether anything changed.
 fn merge_parameterized_with_uses(m: &mut Module, allow_warm: bool) -> (bool, Uses) {
     let uses = Uses::new(m);
     let candidates: Vec<_> = m
@@ -1342,11 +2494,16 @@ fn merge_parameterized_with_uses(m: &mut Module, allow_warm: bool) -> (bool, Use
         .filter_map(|(id, f)| {
             let decl = m.decls.func(id);
             let warm_ok = allow_warm || f.opt_size.level() >= 1;
+            let hot_table = !warm_ok && !uses.cold_func[id.index()] && uses.in_data.contains(id.index());
             if decl.linkage != Linkage::Local
                 || (decl.name.starts_with("__forge_") && !decl.name.starts_with("__forge_cold_"))
                 || decl.name.starts_with("forge.")
+                || crate::is_forge_cold_helper(&decl.name)
+                || (!warm_ok && is_pgo_hot(f))
                 || (!warm_ok && uses.warm[id.index()] != 0)
-                || (!warm_ok && !decl.cold && uses.in_data.contains(id.index()) && f.num_live_insts() <= SMALL_TABLE_BODY)
+                || (hot_table
+                    && (warm_live_insts(f) <= SMALL_TABLE_BODY
+                        || (f.insts.len() <= MAX_HOT_PARAM_ATOMIC_INSTS && has_warm_atomic_rmw(f))))
                 || uses.calls_self.contains(id.index())
                 || Some(id) == m.decls.personality
                 || decl.name == "rust_eh_personality"
@@ -1356,17 +2513,29 @@ fn merge_parameterized_with_uses(m: &mut Module, allow_warm: bool) -> (bool, Use
                 || f.sig.call_conv != CallConv::default()
                 || f.sig.params.len() >= MAX_REG_ARGS
                 || f.entry_block().is_none()
+<<<<<<< HEAD
+||||||| 81cc71ec
+                // A member whose address escapes becomes a thunk.
+                || musttail.in_body(f)
+=======
+                || keeps_identity(f)
+                // A member whose address escapes becomes a thunk.
+                || musttail.in_body(f)
+>>>>>>> upstream/main
             {
                 return None;
             }
-            Some((id, f, decl))
+            let keep_loop_consts = hot_table && f.insts.len() <= MAX_HOT_PARAM_LOOP_INSTS;
+            Some((id, f, decl, keep_loop_consts))
         })
         .collect();
     if candidates.len() < 2 {
         return (false, uses);
     }
     let decls = &m.decls;
-    let build = |&(id, f, decl): &(FuncId, &Function, &FuncDecl)| (id, Skeleton::build(f, decl, decls, false));
+    let build = |&(id, f, decl, keep_loop_consts): &(FuncId, &Function, &FuncDecl, bool)| {
+        (id, Skeleton::build(f, decl, decls, BlankCalls::None, keep_loop_consts))
+    };
     let threads = forge_ir::threads::limit().min(candidates.len() / 32).max(1);
     let skels: Vec<_> = if threads > 1 {
         let slots: Vec<_> = (0..candidates.len()).map(|_| OnceLock::new()).collect();
@@ -1572,10 +2741,11 @@ fn merge_parameterized_with_uses(m: &mut Module, allow_warm: bool) -> (bool, Use
             }
         }
     }
-    for (id, helper, extra_args, returns, fp16) in deferred_thunks {
+    for (id, helper, extra_args, returns, fp16, opt_meta) in deferred_thunks {
         let d = m.decls.func(id);
         let mut thunk = Function::new(d.name.clone(), d.sig.clone());
         (thunk.aarch64_fp16, thunk.stack_protector) = fp16;
+        (thunk.opt_cap, thunk.opt_size) = opt_meta;
         let b = thunk.append_block();
         let mut vals: Vec<_> = d.sig.params.iter().map(|p| thunk.append_block_param(b, p.ty)).collect();
         for &(a, ty) in &extra_args {
@@ -1595,8 +2765,22 @@ fn merge_parameterized_with_uses(m: &mut Module, allow_warm: bool) -> (bool, Use
     (changed, uses)
 }
 
+/// A free name for a function made from the body of `rep`: `prefix` and a
+/// hash of `rep`'s name. Not its ID: a function added or removed elsewhere
+/// moves the IDs, and the name would then change, and with it every cached
+/// result that covers the function.
+fn merged_name(m: &Module, prefix: &str, rep: FuncId) -> String {
+    // FNV-1a: the same on every host.
+    let hash = m.decls.func(rep).name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let mut name = format!("{prefix}{hash:016x}");
+    while m.decls.func_by_name(&name).is_some() || m.decls.data_by_name(&name).is_some() {
+        name.push('_');
+    }
+    name
+}
+
 type ParamArgs = SmallVec<[(InstData, Type); MAX_EXTRA]>;
-type DeferredThunk = (FuncId, FuncId, ParamArgs, Vec<Type>, (Option<bool>, forge_ir::StackProtector));
+type DeferredThunk = (FuncId, FuncId, ParamArgs, Vec<Type>, (Option<bool>, forge_ir::StackProtector), (u8, OptSize));
 
 #[allow(clippy::too_many_arguments)]
 fn prepare_parameterized(
@@ -1620,14 +2804,12 @@ fn prepare_parameterized(
         })
         .collect();
     let mut body = m.body(rep).unwrap().clone();
+    (body.opt_cap, body.opt_size) = crate::util::combine_opt_meta(group.iter().filter_map(|&id| m.body(id)));
     // Facts about one member's arguments need not hold for the others'.
     body.ro_args.clear();
     body.noalias_args.clear();
     body.deref_args.clear();
-    body.name = format!("forge.param.{}", rep.0);
-    while m.decls.func_by_name(&body.name).is_some() || m.decls.data_by_name(&body.name).is_some() {
-        body.name.push('_');
-    }
+    body.name = merged_name(m, "forge.param.", rep);
     let entry = body.entry_block().unwrap();
     // Map `(inst, arg_idx_within_inst) -> new block param`.
     let mut rewrites: FxHashMap<(Inst, u32), Value> = FxHashMap::default();
@@ -1667,7 +2849,8 @@ fn prepare_parameterized(
     m.define_func(helper, body);
     for (&id, extra_args) in group.iter().zip(args) {
         if referenced.contains(id.index()) {
-            deferred_thunks.push((id, helper, extra_args.clone(), returns.clone(), fp16));
+            let opt_meta = m.body(id).map_or((0, OptSize::None), |old| (old.opt_cap, old.opt_size));
+            deferred_thunks.push((id, helper, extra_args.clone(), returns.clone(), fp16, opt_meta));
         } else {
             m.bodies[id.index()] = None;
         }
@@ -2510,6 +3693,50 @@ block0:
         assert_eq!(Interpreter::new(&m).call("caller", &[Val::i64(5)]).unwrap(), before);
     }
 
+    /// Functions of an `opt-level=1` crate (`opt_cap 1`) keep their bodies
+    /// in an LTO module optimized at O3, with each kind of merging. The same
+    /// functions without the cap, or capped at O2, do merge.
+    #[test]
+    fn functions_capped_at_o1_are_not_merged() {
+        // `twin_*` are identical, `param_*` differ in a constant, and
+        // `callee_*` in the function they call.
+        let src = |cap: &str| {
+            let mut s = String::from("decl @ext_a(i64) -> i64 import\ndecl @ext_b(i64) -> i64 import\n");
+            for (name, k, callee) in
+                [("twin_a", 7, "ext_a"), ("twin_b", 7, "ext_a"), ("param_a", 1001, "ext_a"), ("param_b", 2002, "ext_a"), ("callee_a", 5, "ext_a"), ("callee_b", 5, "ext_b")]
+            {
+                s.push_str(&format!("func @{name}(i64) -> i64 local noinline cold {{\n{cap}block0(x: i64):\n  v0 = iadd x, x\n"));
+                let family = name.len() as i64;
+                for i in 0..24 {
+                    s.push_str(&format!("  k{i} = iconst.i64 {}\n  t{i} = imul v{i}, k{i}\n  v{} = bxor t{i}, x\n", 1000 * family + 2 * i + 3, i + 1));
+                }
+                s.push_str(&format!("  c = iconst.i64 {k}\n  r = iadd v24, c\n  z = call @{callee}(r)\n  return z\n}}\n"));
+            }
+            s.push_str("func @driver(i64) -> i64 export {\nblock0(x: i64):\n  a = call @twin_a(x)\n  b = call @twin_b(a)\n  c = call @param_a(b)\n  d = call @param_b(c)\n  e = call @callee_a(d)\n  f = call @callee_b(e)\n  return f\n}\n");
+            s
+        };
+        let names = ["twin_a", "twin_b", "param_a", "param_b", "callee_a", "callee_b"];
+        // How many functions still have the body they started with.
+        let kept = |cap: &str, pre_late: bool| {
+            let mut m = forge_ir::parse::parse_module(&src(cap)).unwrap();
+            m.decls.whole_program = true;
+            let size = |m: &Module, name: &str| m.body(m.decls.func_by_name(name).unwrap()).map(|f| f.layout_insts().count());
+            let before = names.map(|n| size(&m, n));
+            if pre_late {
+                merge_direct_duplicates_pre_late(&mut m);
+            }
+            run_sized(&mut m, 0);
+            forge_ir::verify::verify_module(&m).unwrap();
+            names.iter().zip(before).filter(|&(n, old)| size(&m, n) == old).count()
+        };
+        for pre_late in [false, true] {
+            assert_eq!(kept("  opt_cap 1\n", pre_late), names.len(), "pre_late={pre_late}: an O1 function was merged");
+            for cap in ["", "  opt_cap 2\n"] {
+                assert!(kept(cap, pre_late) <= 1, "pre_late={pre_late} {cap:?}: {} bodies left", kept(cap, pre_late));
+            }
+        }
+    }
+
     #[test]
     fn pre_late_merges_direct_duplicates_and_respects_opt_cap() {
         let src = r#"
@@ -2577,6 +3804,124 @@ block0(x: i64):
         assert!(m.body(f2).is_none(), "post-late should merge identical bodies across opt_cap");
         assert!(m.body(f3).is_none(), "post-late should merge identical bodies across pre-late arg facts");
         assert_eq!(Interpreter::new(&m).call("driver", &[Val::i64(10)]).unwrap(), before);
+    }
+
+    /// Every pass and backend after the merge may rely on the facts of the
+    /// body it keeps, so they must hold for the callers of each member,
+    /// whichever one is kept.
+    #[test]
+    fn a_late_merge_keeps_only_the_argument_facts_all_members_share() {
+        let body = |name: &str, facts: &str| format!(r#"
+func @{name}(i64, i64, i64) -> i64 local {{
+{facts}
+block0(x: i64, y: i64, z: i64):
+  a = imul x, y
+  b = iadd a, z
+  return b
+}}
+"#);
+        let members = [
+            "  ro_args 0 16 1 8\n  deref_args 0 16 1 8 2 0\n  noalias_args 0 1 2",
+            "  ro_args 1 8 0 4\n  deref_args 2 24 1 8 0 4\n  noalias_args 2 0",
+            "  ro_args 0 8\n  deref_args 0 8 2 8\n  noalias_args 1 2",
+        ];
+        let sorted = |v: &[(u32, u32)]| {
+            let mut v = v.to_vec();
+            v.sort_unstable();
+            v
+        };
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let mut src: String = order.iter().map(|&k| body(&format!("f{k}"), members[k])).collect();
+            src.push_str("func @driver(i64) -> i64 export {\nblock0(x: i64):\n  a = call @f0(x, x, x)\n  b = call @f1(a, x, x)\n  c = call @f2(b, x, x)\n  return c\n}\n");
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            merge_direct_duplicates_pre_late(&mut m);
+            assert_eq!(m.defined_funcs().count(), 4, "members with different facts merged before the late passes");
+            merge_direct_duplicates(&mut m);
+            forge_ir::verify::verify_module(&m).unwrap();
+            let kept: Vec<_> = m.defined_funcs().filter(|(_, f)| f.name != "driver").map(|(_, f)| f).collect();
+            assert_eq!(kept.len(), 1, "{m}");
+            assert_eq!(sorted(&kept[0].ro_args), [(0, 4)], "{order:?}\n{m}");
+            // Zero bytes still says that the argument is never zero.
+            assert_eq!(sorted(&kept[0].deref_args), [(0, 4), (2, 0)], "{order:?}\n{m}");
+            assert_eq!(kept[0].noalias_args, [2], "{order:?}\n{m}");
+        }
+    }
+
+    /// `x != null && x == p`, with a first store to the result between the
+    /// two tests, for a `p` declared nonzero (`@by_ref`) and one that is not
+    /// (`@by_ptr`). The final merge shares one body. On wasm32,
+    /// `sret_promote` then removes the store and `cfg_simplify` runs again:
+    /// it must not drop the zero test, which `@by_ptr(0, 0)` needs.
+    #[test]
+    fn a_merged_body_keeps_the_zero_test_that_one_member_needs() {
+        let body = |name: &str, facts: &str| format!(r#"
+func @{name}(i32 sret, i32, i32) local noinline {{
+{facts}
+block0(out: i32, x: i32, p: i32):
+  brif x, block1, block2
+block1:
+  one = iconst.i32 1
+  store notrap aligned one, out
+  c = icmp eq x, p
+  brif c, block3, block2
+block2:
+  two = iconst.i32 2
+  store notrap aligned two, out
+  three = iconst.i32 3
+  store notrap aligned three, out+4
+  five = iconst.i32 5
+  store notrap aligned five, out+8
+  return
+block3:
+  zero = iconst.i32 0
+  store notrap aligned zero, out+4
+  store notrap aligned zero, out+8
+  return
+}}
+"#);
+        let by_ref = body("by_ref", "  ro_args 2 4\n  deref_args 0 12 2 4\n  noalias_args 0 2");
+        let by_ptr = body("by_ptr", "  deref_args 0 12\n  noalias_args 0");
+        let entry = |name: &str| format!(r#"
+func @call_{name}(i32, i32) -> i32 export {{
+  ss0 = slot 12 align 4
+block0(x: i32, p: i32):
+  out = stack_addr ss0
+  call @{name}(out, x, p)
+  tag = load.i32 notrap stack out
+  a = load.i32 notrap stack out+4
+  b = load.i32 notrap stack out+8
+  ten = iconst.i32 10
+  t = imul tag, ten
+  u = iadd t, a
+  v = imul u, ten
+  w = iadd v, b
+  return w
+}}
+"#);
+        for bodies in [[&by_ref, &by_ptr], [&by_ptr, &by_ref]] {
+            let src = format!("ptr32\n{}{}{}{}", bodies[0], bodies[1], entry("by_ref"), entry("by_ptr"));
+            for level in [crate::OptLevel::O2, crate::OptLevel::O3] {
+                let mut m = forge_ir::parse::parse_module(&src).unwrap();
+                m.decls.whole_program = true;
+                crate::optimize_module(&mut m, level);
+                forge_ir::verify::verify_module(&m).unwrap();
+                let kept: Vec<_> = m.defined_funcs().filter(|(_, f)| f.name.starts_with("by_")).map(|(_, f)| f).collect();
+                assert_eq!(kept.len(), 1, "the two bodies no longer merge\n{m}");
+                assert_eq!(kept[0].sig.returns.len(), 3, "the result is no longer promoted\n{m}");
+                // (`@by_ref` is never called with a zero `p`.)
+                for (name, x, p, want) in [
+                    ("call_by_ptr", 0, 0, 235),
+                    ("call_by_ptr", 0, 64, 235),
+                    ("call_by_ptr", 64, 0, 235),
+                    ("call_by_ptr", 64, 64, 100),
+                    ("call_by_ref", 0, 64, 235),
+                    ("call_by_ref", 64, 64, 100),
+                ] {
+                    let got = Interpreter::new(&m).call(name, &[Val::i32(x), Val::i32(p)]).unwrap();
+                    assert_eq!(got, [Val::i32(want)], "{level:?}: {name}({x}, {p})\n{m}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -2907,6 +4252,239 @@ block0(n: i64):
         assert_eq!(m.defined_funcs().count(), 2 * k);
     }
 
+    /// The refinement [`refine_groups`] must agree with: every round visits
+    /// every group. Also returns how many rounds split a group.
+    fn refine_by_full_scans(
+        mut multi: Vec<SmallVec<[FuncId; 2]>>,
+        calls: &[Vec<usize>],
+        class: &mut [u32],
+        mut next_class: u32,
+    ) -> (Vec<SmallVec<[FuncId; 2]>>, usize) {
+        let mut rounds = 0;
+        loop {
+            let mut next_multi = Vec::new();
+            let mut reclass = Vec::new();
+            for grp in multi {
+                let mut sub: Vec<SmallVec<[FuncId; 2]>> = Vec::new();
+                let mut index = FxHashMap::<Vec<u32>, usize>::default();
+                for &id in &grp {
+                    let classes = calls[id.index()].iter().map(|&c| class[c]).collect();
+                    let k = *index.entry(classes).or_insert(sub.len());
+                    if k == sub.len() {
+                        sub.push(SmallVec::new());
+                    }
+                    sub[k].push(id);
+                }
+                for (k, members) in sub.into_iter().enumerate() {
+                    if k > 0 {
+                        reclass.extend(members.iter().map(|&id| (id, next_class)));
+                        next_class += 1;
+                    }
+                    if members.len() > 1 {
+                        next_multi.push(members);
+                    }
+                }
+            }
+            multi = next_multi;
+            if reclass.is_empty() {
+                return (multi, rounds);
+            }
+            rounds += 1;
+            for (id, cid) in reclass {
+                class[id.index()] = cid;
+            }
+        }
+    }
+
+    /// Refine `groups` of functions, where function `i` calls `calls[i]`, and
+    /// check the groups left, their order and every class against
+    /// [`refine_by_full_scans`]. Returns the groups left and the rounds it took.
+    fn check_refinement(groups: &[Vec<usize>], calls: &[Vec<usize>]) -> (Vec<Vec<usize>>, usize) {
+        let mut class = vec![NOT_CAND; calls.len()];
+        let mut callees = CandidateCallees::default();
+        for (k, g) in groups.iter().enumerate() {
+            for &i in g {
+                class[i] = k as u32;
+                if g.len() > 1 {
+                    callees.extend(calls[i].iter().copied().map(FuncId::new));
+                }
+            }
+        }
+        let multi: Vec<SmallVec<[FuncId; 2]>> =
+            groups.iter().filter(|g| g.len() > 1).map(|g| g.iter().copied().map(FuncId::new).collect()).collect();
+        let mut full_class = class.clone();
+        let (full, rounds) = refine_by_full_scans(multi.clone(), calls, &mut full_class, groups.len() as u32);
+        let refined = refine_groups(multi, &callees, &mut class, groups.len() as u32);
+        assert_eq!(refined, full, "groups {groups:?} calls {calls:?}");
+        assert_eq!(class, full_class, "groups {groups:?} calls {calls:?}");
+        (refined.iter().map(|g| g.iter().map(|id| id.index()).collect()).collect(), rounds)
+    }
+
+    #[test]
+    fn refinement_of_call_chains_matches_full_scans() {
+        // Functions 0 and 1 are different leaves. Each level has three copies
+        // that call their own copy one level down. The first and the last
+        // chain end in the same leaf, so they stay duplicates, and the
+        // middle one leaves one level per round.
+        for depth in [1, 2, FULL_ROUNDS - 1, FULL_ROUNDS, FULL_ROUNDS + 1, 8, 64, 256, 1024] {
+            for callers_first in [false, true] {
+                let mut groups = vec![vec![0], vec![1]];
+                let mut calls = vec![vec![], vec![]];
+                for level in 0..depth {
+                    let i = 2 + 3 * level;
+                    groups.push(vec![i, i + 1, i + 2]);
+                    for (copy, leaf) in [0, 1, 0].into_iter().enumerate() {
+                        calls.push(vec![if level == 0 { leaf } else { i - 3 + copy }]);
+                    }
+                }
+                let mut expected: Vec<_> = (0..depth).map(|level| vec![2 + 3 * level, 4 + 3 * level]).collect();
+                if callers_first {
+                    groups.reverse();
+                    expected.reverse();
+                }
+                assert_eq!(check_refinement(&groups, &calls), (expected, depth));
+            }
+        }
+    }
+
+    #[test]
+    fn refinement_of_cycles_and_dense_graphs_matches_full_scans() {
+        let pairs = |n: usize| (0..n).map(|k| vec![2 * k, 2 * k + 1]).collect::<Vec<_>>();
+
+        // No call, and calls that all agree.
+        assert_eq!(check_refinement(&pairs(3), &vec![vec![]; 6]), (pairs(3), 0));
+        assert_eq!(check_refinement(&[], &[]), (vec![], 0));
+        assert_eq!(check_refinement(&pairs(2), &[vec![2, 2], vec![2, 2], vec![], vec![]]), (pairs(2), 0));
+        // The same callees in another order.
+        let swapped = [vec![], vec![], vec![0, 1], vec![1, 0]];
+        assert_eq!(check_refinement(&[vec![0], vec![1], vec![2, 3]], &swapped), (vec![], 1));
+        // Self-recursion, then two rings of mutual recursion.
+        assert_eq!(check_refinement(&pairs(1), &[vec![0], vec![1]]), (pairs(1), 0));
+        let ring = |n: usize| (0..2 * n).map(|i| vec![(i + 2) % (2 * n)]).collect::<Vec<_>>();
+        assert_eq!(check_refinement(&pairs(50), &ring(50)), (pairs(50), 0));
+        // One ring also calls another leaf at one place, which separates the
+        // two rings around the whole cycle.
+        let mut groups = pairs(50);
+        let mut calls = ring(50);
+        groups.extend([vec![100], vec![101]]);
+        calls.extend([vec![], vec![]]);
+        calls[0].push(100);
+        calls[1].push(101);
+        assert_eq!(check_refinement(&groups, &calls), (vec![], 50));
+
+        // One group whose first member leaves in every round, so that all the
+        // others change their class.
+        let calls: Vec<_> = (0..300usize).map(|i| vec![i.saturating_sub(1); 3]).collect();
+        assert_eq!(check_refinement(&[vec![0], (1..300).collect()], &calls), (vec![], 298));
+
+        // Every pair calls all the others, so each round that splits one pair
+        // affects the rest, and its own copy of the pair before it.
+        let n = 60;
+        let calls: Vec<_> = (0..2 * n)
+            .map(|i| {
+                let others = (2..2 * n).filter(|c| c / 2 != i / 2);
+                others.chain((i >= 2).then(|| i - 2)).collect()
+            })
+            .collect();
+        let mut groups = pairs(n);
+        groups.splice(0..1, [vec![0], vec![1]]);
+        assert_eq!(check_refinement(&groups, &calls), (vec![], n - 1));
+    }
+
+    #[test]
+    fn refinement_of_random_call_graphs_matches_full_scans() {
+        let mut most_rounds = 0;
+        let mut past_full_rounds = 0;
+        let mut with_duplicates = 0;
+        for seed in 0..2_000u64 {
+            let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut below = |n: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                ((state >> 32) as usize) % n
+            };
+            let mut groups;
+            let mut calls = Vec::new();
+            if seed % 2 == 0 {
+                // Members of random groups that call anything.
+                let n = 1 + below(120);
+                groups = vec![Vec::new(); 1 + below(n)];
+                let arity: Vec<usize> = groups.iter().map(|_| below(5)).collect();
+                for i in 0..n {
+                    let g = below(groups.len());
+                    groups[g].push(i);
+                    calls.push((0..arity[g]).map(|_| below(n)).collect::<Vec<_>>());
+                }
+                groups.retain(|g| !g.is_empty());
+            } else {
+                // Copies of one random graph, with a few calls that go to
+                // another copy or another function.
+                let copies = 2 + below(5);
+                let n = 1 + below(40);
+                groups = (0..n).map(|g| (g * copies..(g + 1) * copies).collect()).collect();
+                for g in 0..n {
+                    let callees: Vec<usize> = (0..1 + below(3)).map(|_| (g + n - 1 - below(n.min(3))) % n).collect();
+                    for copy in 0..copies {
+                        calls.push(
+                            callees
+                                .iter()
+                                .map(|c| if below(60) == 0 { below(n * copies) } else { c * copies + copy })
+                                .collect(),
+                        );
+                    }
+                }
+            }
+            let (left, rounds) = check_refinement(&groups, &calls);
+            most_rounds = most_rounds.max(rounds);
+            past_full_rounds += usize::from(rounds > FULL_ROUNDS);
+            with_duplicates += usize::from(!left.is_empty());
+        }
+        // The graphs have to reach the rounds that only visit some groups.
+        assert!(past_full_rounds > 500 && with_duplicates > 500 && most_rounds > 16);
+    }
+
+    #[test]
+    fn deep_call_chains_merge_only_with_their_duplicates() {
+        use std::fmt::Write;
+        for depth in [8, 64, 256, 1024] {
+            let mut src = String::new();
+            for (chain, c) in [("a", 11), ("b", 29), ("c", 11)] {
+                writeln!(
+                    src,
+                    "func @{chain}_0(i64) -> i64 local {{\nblock0(x: i64):\n  c = iconst.i64 {c}\n  y = imul x, c\n  return y\n}}"
+                ).unwrap();
+                for i in 1..=depth {
+                    writeln!(
+                        src,
+                        "func @{chain}_{i}(i64) -> i64 local {{\nblock0(x: i64):\n  c = iconst.i64 {i}\n  y = iadd x, c\n  r = call @{chain}_{}(y)\n  return r\n}}",
+                        i - 1
+                    ).unwrap();
+                }
+            }
+            writeln!(
+                src,
+                "func @driver(i64) -> i64 export {{\nblock0(x: i64):\n  a = call @a_{depth}(x)\n  b = call @b_{depth}(x)\n  c = call @c_{depth}(x)\n  s = isub a, b\n  r = iadd s, c\n  return r\n}}"
+            ).unwrap();
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            m.decls.whole_program = true;
+            merge_direct_duplicates(&mut m);
+            forge_ir::verify::verify_module(&m).unwrap();
+
+            let defined = |name: String| m.body(m.decls.func_by_name(&name).unwrap()).is_some();
+            for i in 0..=depth {
+                assert!(defined(format!("a_{i}")) && defined(format!("b_{i}")), "depth {depth} level {i}");
+                assert!(!defined(format!("c_{i}")), "depth {depth} level {i}");
+            }
+            // The interpreter's stack is not deep enough for the longer chains.
+            if depth <= 64 {
+                let sum = depth * (depth + 1) / 2;
+                let result = Interpreter::new(&m).call("driver", &[Val::i64(5)]).unwrap();
+                assert_eq!(result, [Val::i64((5 + sum) * (11 - 29 + 11))]);
+            }
+        }
+    }
+
     #[test]
     fn parallel_merge_direct_duplicates_matches_single_threaded() {
         use std::fmt::Write;
@@ -2997,9 +4575,10 @@ block0(n: i64):
     /// A body its producing crate already optimized (`pre_opt`) and a fresh
     /// one make different inlining decisions in the late pipeline: the
     /// inliner judges a callee once in the first and afresh in the second.
-    /// The pre-late merge keeps `opt_cap`, `opt_size`, argument facts and
-    /// PGO counts apart for the same reason; `pre_opt`, which the late
-    /// inliner reads, was not in that list.
+    /// The pre-late merge keeps `opt_cap`, `opt_size` and argument facts apart
+    /// for the same reason (while PGO counts are summed into the merged
+    /// representative); `pre_opt`, which the late inliner reads, was not in
+    /// that list.
     #[test]
     fn pre_late_merge_keeps_pre_opt_apart() {
         let mut m = forge_ir::parse::parse_module(r#"
@@ -3041,5 +4620,1840 @@ block0(x: i64):
         merge_direct_duplicates(&mut m);
         assert!(m.body(b).is_none(), "{m}");
         forge_interp::check_refines(&before, &forge_interp::run_outcome(&m, driver, &args, 10_000)).unwrap();
+    }
+
+    #[test]
+    fn excludes_forge_cold_helpers_from_parameterized_and_shared_merge() {
+        let build_shared = |prefix: &str| {
+            let mut shared_src = String::from("decl @effect(i64) -> i64 import nounwind\n");
+            for k in 0..3 {
+                shared_src += &format!(
+                    "func @leaf{k}(i64, i64) -> i64 local noinline {{\nblock0(x: i64, y: i64):\n  c = iconst.i64 {}\n  scaled = imul x, c\n  diff = isub scaled, y\n  z = call @effect(diff)\n  return z\n}}\n",
+                    k + 1
+                );
+            }
+            for k in 0..3 {
+                shared_src += &format!("func @{prefix}{k}(i64) -> i64 local cold {{\nblock0(x: i64):\n  k = iconst.i64 {}\n", (k + 1) * 11);
+                shared_src += "  v0 = iadd x, k\n";
+                for j in 1..10 {
+                    shared_src += &format!("  t{j} = imul v{}, v{}\n  v{j} = iadd t{j}, k\n", j - 1, j - 1);
+                }
+                shared_src += &format!("  a = call @leaf{k}(k, v9)\n  r = call @leaf{k}(a, k)\n  return r\n}}\n");
+            }
+            shared_src += &format!(
+                "func @driver(i64) -> i64 export {{\nblock0(x: i64):\n  a = call @{prefix}0(x)\n  b = call @{prefix}1(a)\n  c = call @{prefix}2(b)\n  return c\n}}\n"
+            );
+            let mut m = forge_ir::parse::parse_module(&shared_src).unwrap();
+            m.decls.whole_program = true;
+            m
+        };
+
+        // Baseline: normal cold functions merge in both passes.
+        let mut base_param = variant_module(4, "i64", "cold", "cold", false);
+        assert!(merge_parameterized(&mut base_param));
+        let mut base_shared = build_shared("cold_fn_");
+        merge_shared_callees(&mut base_shared);
+        assert_eq!(
+            base_shared
+                .defined_funcs()
+                .filter(|(id, _)| base_shared.decls.func(*id).name.starts_with("forge.shared."))
+                .count(),
+            1
+        );
+
+        for prefix in ["forge_cold_return_", "forge_cold_args_"] {
+            let src = variant_source(4, "i64", "cold", "cold", false).replace("@fmt", &format!("@{prefix}"));
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            m.decls.whole_program = true;
+            assert!(!merge_parameterized(&mut m), "{prefix} should be excluded from merge_parameterized:\n{m}");
+            assert!(shared_bodies(&m).is_empty(), "{m}");
+
+            let mut m = build_shared(prefix);
+            merge_shared_callees(&mut m);
+            let helpers = m
+                .defined_funcs()
+                .filter(|(id, _)| m.decls.func(*id).name.starts_with("forge.shared."))
+                .count();
+            assert_eq!(helpers, 0, "{prefix} should be excluded from merge_shared_callees:\n{m}");
+        }
+    }
+
+    #[test]
+    fn non_cold_vtable_entries_avoid_shared_callee_indirect_calls() {
+        let make = |attrs: &str, same_callee: bool| {
+            let mut src = String::from("decl @sink(i64) -> i64 import nounwind\n");
+            for k in 0..2 {
+                src += &format!(
+                    "func @inner{k}(i64) -> i64 local noinline {{\nblock0(x: i64):\n  c = iconst.i64 {}\n  y = iadd x, c\n  z = call @sink(y)\n  return z\n}}\n",
+                    k + 3
+                );
+            }
+            for k in 0..2 {
+                let target = if same_callee { 0 } else { k };
+                src += &format!("func @poll{k}(i64) -> i64 local {attrs} {{\nblock0(v0: i64):\n");
+                for j in 1..40 {
+                    src += &format!("  v{j} = iadd v{}, v0\n", j - 1);
+                }
+                src += &format!("  r = call @inner{target}(v39)\n  return r\n}}\n");
+            }
+            src += "data @vtable local rodata align 8 zero 16 reloc 0 @poll0 reloc 8 @poll1\n";
+            src += r#"func @driver(i64) -> i64 export {
+  sig0 = (i64) -> i64
+block0(x: i64):
+  t = symbol_addr @vtable
+  p0 = load.i64 t
+  p1 = load.i64 t+8
+  r0 = call_indirect sig0, p0(x)
+  r1 = call_indirect sig0, p1(r0)
+  return r1
+}
+"#;
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            m.decls.whole_program = true;
+            m
+        };
+        let eval = |m: &Module, x: i64| {
+            let mut interp = Interpreter::new(m);
+            interp.register_host("sink", |_, args| Ok(vec![Val::i64(args[0].bits as i64 ^ 7)]));
+            interp.call("driver", &[Val::i64(x)]).unwrap()
+        };
+
+        // Non-cold vtable entries calling different inner functions must NOT get
+        // turned into `forge.shared.*` indirect-call thunks at O2/O3.
+        let mut m = make("", false);
+        let before = eval(&m, 5);
+        run_sized(&mut m, 0);
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(shared_callee_helpers(&m), 0, "non-cold vtable entry should stay direct:\n{m}");
+        assert_eq!(eval(&m, 5), before);
+
+        // Under -Oz (`size_level = 2`), warm shared merging is allowed.
+        run_sized(&mut m, 2);
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(shared_callee_helpers(&m), 1, "-Oz may merge vtable entries:\n{m}");
+        assert_eq!(eval(&m, 5), before);
+
+        // Explicitly cold vtable entries still share a body at `size_level = 0`.
+        let mut cold_m = make("cold", false);
+        let cold_before = eval(&cold_m, 5);
+        run_sized(&mut cold_m, 0);
+        forge_ir::verify::verify_module(&cold_m).unwrap();
+        assert_eq!(shared_callee_helpers(&cold_m), 1, "cold vtable entries should still merge:\n{cold_m}");
+        assert_eq!(eval(&cold_m, 5), cold_before);
+
+        // Identical vtable entries still deduplicate via exact ICF.
+        let mut exact_m = make("", true);
+        let exact_before = eval(&exact_m, 5);
+        let old_size = live_size(&exact_m);
+        run_sized(&mut exact_m, 0);
+        forge_ir::verify::verify_module(&exact_m).unwrap();
+        assert_eq!(shared_callee_helpers(&exact_m), 0);
+        assert!(live_size(&exact_m) < old_size, "identical vtable entries must still ICF:\n{exact_m}");
+        assert_eq!(eval(&exact_m, 5), exact_before);
+    }
+
+    #[test]
+    fn shared_callee_merge_keeps_loop_calls_direct_in_non_cold_bodies() {
+        let make = |attrs: &str, loop_differs: bool, after_differs: bool| {
+            let mut src = String::from("decl @sink(i64) -> i64 import nounwind\n");
+            for name in ["common", "elem0", "elem1", "fin0", "fin1"] {
+                let c = match name {
+                    "common" => 1,
+                    "elem0" => 2,
+                    "elem1" => 3,
+                    "fin0" => 5,
+                    _ => 7,
+                };
+                src += &format!(
+                    "func @{name}(i64) -> i64 local noinline {{\nblock0(x: i64):\n  c = iconst.i64 {c}\n  y = iadd x, c\n  z = call @sink(y)\n  return z\n}}\n"
+                );
+            }
+            for k in 0..2 {
+                let loop_callee = if loop_differs { format!("elem{k}") } else { "common".to_string() };
+                let fin_callee = if after_differs { format!("fin{k}") } else { "fin0".to_string() };
+                src += &format!(
+                    r#"func @drop{k}(i64) -> i64 local {attrs} {{
+block0(n: i64):
+  zero = iconst.i64 0
+  one = iconst.i64 1
+  jump block1(zero, n)
+block1(i: i64, acc: i64):
+  cond = icmp ult i, n
+  brif cond, block2, block3
+block2:
+  v0 = iadd acc, i
+  v1 = imul v0, v0
+  v2 = bxor v1, i
+  v3 = iadd v2, v0
+  v4 = imul v3, v2
+  v5 = iadd v4, acc
+  v6 = bxor v5, v1
+  v7 = iadd v6, i
+  v8 = imul v7, v0
+  v9 = iadd v8, v6
+  step = call @{loop_callee}(v9)
+  ni = iadd i, one
+  jump block1(ni, step)
+block3:
+  done = call @{fin_callee}(acc)
+  return done
+}}
+"#
+                );
+            }
+            src += "func @driver(i64) -> i64 export {\nblock0(n: i64):\n  a = call @drop0(n)\n  b = call @drop1(n)\n  s = iadd a, b\n  return s\n}\n";
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            m.decls.whole_program = true;
+            m
+        };
+        let eval = |m: &Module, n: i64| {
+            let mut interp = Interpreter::new(m);
+            interp.register_host("sink", |_, args| Ok(vec![Val::i64(args[0].bits as i64 + 1)]));
+            interp.call("driver", &[Val::i64(n)]).unwrap()
+        };
+
+        // Differing call inside a warm loop must NOT become `call_indirect`.
+        let mut m = make("dropglue", true, false);
+        let before = eval(&m, 4);
+        run_sized(&mut m, 0);
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(shared_callee_helpers(&m), 0, "loop call must stay direct:\n{m}");
+        assert_eq!(eval(&m, 4), before);
+
+        // Identical loop call stays direct while a differing outside-loop call
+        // still merges cleanly.
+        let mut m = make("dropglue", false, true);
+        let before = eval(&m, 4);
+        run_sized(&mut m, 0);
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(shared_callee_helpers(&m), 1, "outside-loop callee should still merge:\n{m}");
+        let common_id = m.decls.func_by_name("common").unwrap();
+        let helper = m
+            .defined_funcs()
+            .find(|(id, _)| m.decls.func(*id).name.starts_with("forge.shared."))
+            .unwrap()
+            .1;
+        assert!(
+            helper.layout_insts().any(|(_, i)| matches!(*helper.inst(i), InstData::Call { callee, .. } if callee == common_id)),
+            "loop call to @common must remain direct in shared helper:\n{helper}"
+        );
+        assert_eq!(eval(&m, 4), before);
+
+        // Explicitly cold functions may still merge differing loop calls.
+        let mut cold_m = make("cold", true, false);
+        let cold_before = eval(&cold_m, 4);
+        run_sized(&mut cold_m, 0);
+        forge_ir::verify::verify_module(&cold_m).unwrap();
+        assert_eq!(shared_callee_helpers(&cold_m), 1, "cold function loop calls may still merge:\n{cold_m}");
+        assert_eq!(eval(&cold_m, 4), cold_before);
+
+        // Non-cold bodies only called from cold code (`cold_only`) may still merge differing loop calls.
+        let mut cold_caller_m = make("", true, false);
+        let driver_id = cold_caller_m.decls.func_by_name("driver").unwrap();
+        cold_caller_m.decls.funcs[driver_id.index()].cold = true;
+        let cc_before = eval(&cold_caller_m, 4);
+        run_sized(&mut cold_caller_m, 0);
+        forge_ir::verify::verify_module(&cold_caller_m).unwrap();
+        assert_eq!(shared_callee_helpers(&cold_caller_m), 1, "cold-only caller loop calls may still merge:\n{cold_caller_m}");
+        assert_eq!(eval(&cold_caller_m, 4), cc_before);
+
+        // PGO-cold (`Some(0)`) drop_glue bodies may still merge differing loop calls.
+        let mut pgo_cold_m = make("dropglue", true, false);
+        for name in ["drop0", "drop1"] {
+            let id = pgo_cold_m.decls.func_by_name(name).unwrap();
+            pgo_cold_m.bodies[id.index()].as_mut().unwrap().pgo_entry_count = Some(0);
+        }
+        let pgo_before = eval(&pgo_cold_m, 4);
+        run_sized(&mut pgo_cold_m, 0);
+        forge_ir::verify::verify_module(&pgo_cold_m).unwrap();
+        assert_eq!(shared_callee_helpers(&pgo_cold_m), 1, "PGO-cold loop calls may still merge:\n{pgo_cold_m}");
+        assert_eq!(eval(&pgo_cold_m, 4), pgo_before);
+
+        // Under -Oz (`size_level = 2`), even < 40-inst warm drop_glue may merge differing loop calls.
+        let mut oz_m = make("dropglue", true, false);
+        let d0 = oz_m.decls.func_by_name("drop0").unwrap();
+        assert!(oz_m.body(d0).unwrap().insts.len() < 40);
+        let oz_before = eval(&oz_m, 4);
+        run_sized(&mut oz_m, 2);
+        forge_ir::verify::verify_module(&oz_m).unwrap();
+        assert_eq!(shared_callee_helpers(&oz_m), 1, "-Oz may merge loop calls in < 40-inst bodies:\n{oz_m}");
+        assert_eq!(eval(&oz_m, 4), oz_before);
+    }
+
+    #[test]
+    fn oz_still_merges_small_non_cold_vtable_entries_under_40_insts() {
+        let mut src = String::from("decl @sink(i64) -> i64 import nounwind\n");
+        for k in 0..2 {
+            src += &format!(
+                "func @inner{k}(i64) -> i64 local noinline {{\nblock0(x: i64):\n  c = iconst.i64 {}\n  y = iadd x, c\n  z = call @sink(y)\n  return z\n}}\n",
+                k + 3
+            );
+        }
+        for k in 0..2 {
+            src += &format!("func @entry{k}(i64) -> i64 local {{\nblock0(v0: i64):\n");
+            for j in 1..24 {
+                src += &format!("  v{j} = iadd v{}, v0\n", j - 1);
+            }
+            src += &format!("  r = call @inner{k}(v23)\n  return r\n}}\n");
+        }
+        src += "data @vtable local rodata align 8 zero 16 reloc 0 @entry0 reloc 8 @entry1\n";
+        src += r#"func @driver(i64) -> i64 export {
+  sig0 = (i64) -> i64
+block0(x: i64):
+  t = symbol_addr @vtable
+  p0 = load.i64 t
+  p1 = load.i64 t+8
+  r0 = call_indirect sig0, p0(x)
+  r1 = call_indirect sig0, p1(r0)
+  return r1
+}
+"#;
+        let eval = |m: &Module, x: i64| {
+            let mut interp = Interpreter::new(m);
+            interp.register_host("sink", |_, args| Ok(vec![Val::i64(args[0].bits as i64 ^ 11)]));
+            interp.call("driver", &[Val::i64(x)]).unwrap()
+        };
+
+        let mut m = forge_ir::parse::parse_module(&src).unwrap();
+        m.decls.whole_program = true;
+        let e0 = m.decls.func_by_name("entry0").unwrap();
+        let len = m.body(e0).unwrap().insts.len();
+        assert!((16..40).contains(&len), "expected 16..40 insts, got {len}");
+        let before = eval(&m, 5);
+
+        // At O2/O3 (`size_level = 0`), non-cold vtable entries stay direct.
+        run_sized(&mut m, 0);
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(shared_callee_helpers(&m), 0, "non-cold vtable entry should stay direct at O2/O3:\n{m}");
+        assert_eq!(eval(&m, 5), before);
+
+        // Under -Oz (`size_level = 2`), even < 40-inst non-cold vtable entries still merge.
+        run_sized(&mut m, 2);
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(shared_callee_helpers(&m), 1, "-Oz must still merge < 40-inst vtable entries:\n{m}");
+        assert_eq!(eval(&m, 5), before);
+    }
+
+    #[test]
+    fn warm_atomic_drop_glue_and_small_vtable_drop_glue_avoid_shared_merge() {
+        // Case A: Atomic refcount drop glue (fast path + cold drop_slow +
+        // continuation) avoids indirect-call merging when warm, but still
+        // merges when only called from cold code.
+        let make_atomic = |driver_attrs: &str| {
+            let mut src = String::from("decl @sink(i64) -> i64 import nounwind\n");
+            for k in 0..2 {
+                src += &format!(
+                    "func @slow{k}(i64) -> i64 local cold noinline {{\nblock0(x: i64):\n  c = iconst.i64 {}\n  y = iadd x, c\n  z = call @sink(y)\n  return z\n}}\n",
+                    k + 10
+                );
+                src += &format!(
+                    "func @cont{k}(i64) -> i64 local noinline {{\nblock0(x: i64):\n  c = iconst.i64 {}\n  y = iadd x, c\n  z = call @sink(y)\n  return z\n}}\n",
+                    k + 20
+                );
+            }
+            for k in 0..2 {
+                src += &format!(
+                    r#"func @arc_drop{k}(ptr, i64) -> i64 local dropglue {{
+block0(rc: ptr, x: i64):
+  one = iconst.i64 1
+  old = atomic_rmw.i64 sub acqrel rc, one
+  is_last = icmp eq old, one
+  v0 = iadd x, old
+  v1 = imul v0, v0
+  v2 = bxor v1, x
+  v3 = iadd v2, v0
+  v4 = imul v3, v2
+  v5 = iadd v4, x
+  v6 = bxor v5, v1
+  v7 = iadd v6, v2
+  v8 = imul v7, v3
+  v9 = iadd v8, v4
+  v10 = bxor v9, v5
+  v11 = iadd v10, v6
+  v12 = imul v11, v7
+  v13 = iadd v12, v8
+  v14 = bxor v13, v9
+  v15 = iadd v14, x
+  brif is_last, block1, block2(v15)
+block1: cold
+  s = call @slow{k}(v15)
+  jump block2(s)
+block2(acc: i64):
+  r = call @cont{k}(acc)
+  return r
+}}
+"#
+                );
+            }
+            src += &format!(
+                r#"func @driver(i64) -> i64 export {driver_attrs} {{
+  ss0 = slot 8 align 8
+block0(x: i64):
+  p = stack_addr ss0
+  two = iconst.i64 2
+  store two, p
+  a = call @arc_drop0(p, x)
+  b = call @arc_drop1(p, a)
+  return b
+}}
+"#
+            );
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            m.decls.whole_program = true;
+            m
+        };
+        let eval = |m: &Module, x: i64| {
+            let mut interp = Interpreter::new(m);
+            interp.register_host("sink", |_, args| Ok(args.to_vec()));
+            interp.call("driver", &[Val::i64(x)]).unwrap()
+        };
+
+        let mut warm_m = make_atomic("");
+        let before = eval(&warm_m, 7);
+        run_sized(&mut warm_m, 0);
+        forge_ir::verify::verify_module(&warm_m).unwrap();
+        assert_eq!(shared_callee_helpers(&warm_m), 0, "warm atomic drop_glue should stay direct:\n{warm_m}");
+        assert_eq!(eval(&warm_m, 7), before);
+
+        let mut cold_caller_m = make_atomic("cold");
+        let cold_before = eval(&cold_caller_m, 7);
+        run_sized(&mut cold_caller_m, 0);
+        forge_ir::verify::verify_module(&cold_caller_m).unwrap();
+        assert_eq!(shared_callee_helpers(&cold_caller_m), 1, "cold-only atomic drop_glue may still merge:\n{cold_caller_m}");
+        assert_eq!(eval(&cold_caller_m, 7), cold_before);
+
+        // Case B: Small vtable `drop_glue` stays un-merged, while a larger
+        // non-atomic vtable `drop_glue` still merges.
+        let make_vtable_drop = |extra_ops: usize| {
+            let mut src = String::from("decl @sink(i64) -> i64 import nounwind\n");
+            for k in 0..2 {
+                src += &format!(
+                    "func @sub{k}(i64) -> i64 local noinline {{\nblock0(x: i64):\n  c = iconst.i64 {}\n  y = iadd x, c\n  z = call @sink(y)\n  return z\n}}\n",
+                    k + 1
+                );
+            }
+            for k in 0..2 {
+                src += &format!("func @vdrop{k}(i64) -> i64 local dropglue {{\nblock0(v0: i64):\n");
+                for j in 1..=extra_ops {
+                    src += &format!("  v{j} = iadd v{}, v0\n", j - 1);
+                }
+                src += &format!("  r = call @sub{k}(v{extra_ops})\n  return r\n}}\n");
+            }
+            src += "data @vtable local rodata align 8 zero 16 reloc 0 @vdrop0 reloc 8 @vdrop1\n";
+            src += r#"func @driver(i64) -> i64 export {
+  sig0 = (i64) -> i64
+block0(x: i64):
+  t = symbol_addr @vtable
+  p0 = load.i64 t
+  p1 = load.i64 t+8
+  a = call_indirect sig0, p0(x)
+  b = call_indirect sig0, p1(a)
+  return b
+}
+"#;
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            m.decls.whole_program = true;
+            m
+        };
+
+        let mut small_v = make_vtable_drop(16);
+        let sb = eval(&small_v, 3);
+        run_sized(&mut small_v, 0);
+        forge_ir::verify::verify_module(&small_v).unwrap();
+        assert_eq!(shared_callee_helpers(&small_v), 0, "small vtable drop_glue should stay direct:\n{small_v}");
+        assert_eq!(eval(&small_v, 3), sb);
+
+        let mut large_v = make_vtable_drop(30);
+        let lb = eval(&large_v, 3);
+        run_sized(&mut large_v, 0);
+        forge_ir::verify::verify_module(&large_v).unwrap();
+        assert_eq!(shared_callee_helpers(&large_v), 1, "large non-atomic vtable drop_glue may merge:\n{large_v}");
+        assert_eq!(eval(&large_v, 3), lb);
+    }
+
+    #[test]
+    fn pgo_hot_bodies_avoid_parameterized_and_shared_merging_while_pgo_cold_merges() {
+        // Parameterized merging: PGO-hot functions stay un-merged; PGO-cold
+        // functions (e.g. outlined cold helpers with count 0) still merge.
+        let mut hot_param = variant_module(4, "i64", "cold", "cold", false);
+        for k in 0..4 {
+            let id = hot_param.decls.func_by_name(&format!("fmt{k}")).unwrap();
+            hot_param.bodies[id.index()].as_mut().unwrap().pgo_entry_count = Some(5_000);
+        }
+        assert!(!merge_parameterized(&mut hot_param), "PGO-hot bodies must not merge:\n{hot_param}");
+
+        let mut cold_param = variant_module(4, "i64", "cold", "cold", false);
+        for k in 0..4 {
+            let id = cold_param.decls.func_by_name(&format!("fmt{k}")).unwrap();
+            cold_param.bodies[id.index()].as_mut().unwrap().pgo_entry_count = Some(0);
+        }
+        let before = effect_trace(&cold_param, 5);
+        assert!(merge_parameterized(&mut cold_param), "PGO-cold bodies should still merge:\n{cold_param}");
+        forge_ir::verify::verify_module(&cold_param).unwrap();
+        assert_eq!(effect_trace(&cold_param, 5), before);
+
+        // Shared-callee merging: PGO-hot functions stay un-merged; PGO-cold merge.
+        let mut hot_shared = specialized_module();
+        for name in ["a", "b"] {
+            let id = hot_shared.decls.func_by_name(name).unwrap();
+            hot_shared.bodies[id.index()].as_mut().unwrap().pgo_entry_count = Some(5_000);
+        }
+        run_sized(&mut hot_shared, 0);
+        assert_eq!(shared_callee_helpers(&hot_shared), 0, "PGO-hot bodies must not share indirect callees:\n{hot_shared}");
+
+        let mut cold_shared = specialized_module();
+        for name in ["a", "b"] {
+            let id = cold_shared.decls.func_by_name(name).unwrap();
+            cold_shared.bodies[id.index()].as_mut().unwrap().pgo_entry_count = Some(0);
+        }
+        let before = Interpreter::new(&cold_shared).call("caller", &[Val::i64(4)]).unwrap();
+        run_sized(&mut cold_shared, 0);
+        forge_ir::verify::verify_module(&cold_shared).unwrap();
+        assert_eq!(shared_callee_helpers(&cold_shared), 1, "PGO-cold bodies should still share callees:\n{cold_shared}");
+        assert_eq!(Interpreter::new(&cold_shared).call("caller", &[Val::i64(4)]).unwrap(), before);
+    }
+
+    #[test]
+    fn vtable_entries_with_warm_atomics_loops_or_cold_padding_avoid_param_merge() {
+        // 1) Small warm fast path padded by a cold abort block (> SMALL_TABLE_BODY
+        // total live insts, <= SMALL_TABLE_BODY warm live insts).
+        let mut cold_pad_src = String::from("decl @abort_cold(i64) import cold noreturn\n");
+        for k in 0..3 {
+            cold_pad_src += &format!(
+                r#"func @t{k}(i64) -> i64 local {{
+block0(x: i64):
+  off = iconst.i64 {}
+  a = iadd x, off
+  z = iconst.i64 0
+  bad = icmp slt a, z
+  brif bad, block1, block2
+block2:
+  b = imul a, off
+  r = bxor b, x
+  return r
+block1: cold
+  c0 = iadd a, off
+  c1 = imul c0, off
+  c2 = bxor c1, x
+  c3 = iadd c2, c0
+  c4 = imul c3, c1
+  c5 = bxor c4, c2
+  c6 = iadd c5, c3
+  c7 = imul c6, c4
+  call @abort_cold(c7)
+  trap
+}}
+"#,
+                8 * (k + 1)
+            );
+        }
+        cold_pad_src += "data @table local rodata align 8 zero 24 reloc 0 @t0 reloc 8 @t1 reloc 16 @t2\n";
+        cold_pad_src += r#"func @driver(i64) -> i64 export {
+  sig0 = (i64) -> i64
+block0(x: i64):
+  t = symbol_addr @table
+  p0 = load.i64 t
+  p1 = load.i64 t+8
+  p2 = load.i64 t+16
+  r0 = call_indirect sig0, p0(x)
+  r1 = call_indirect sig0, p1(r0)
+  r2 = call_indirect sig0, p2(r1)
+  return r2
+}
+"#;
+        let mut m = forge_ir::parse::parse_module(&cold_pad_src).unwrap();
+        m.decls.whole_program = true;
+        let t0_body = m.body(m.decls.func_by_name("t0").unwrap()).unwrap();
+        assert!(t0_body.num_live_insts() > SMALL_TABLE_BODY);
+        assert!(warm_live_insts(t0_body) <= SMALL_TABLE_BODY);
+        let before = Interpreter::new(&m).call("driver", &[Val::i64(5)]).unwrap();
+        assert!(!merge_parameterized(&mut m), "small warm path padded with cold block should stay un-thunked:\n{m}");
+        assert!(merge_parameterized_with_uses(&mut m, true).0, "-Os may still merge it:\n{m}");
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(Interpreter::new(&m).call("driver", &[Val::i64(5)]).unwrap(), before);
+
+        // 2) Larger vtable entry with a warm atomic RMW (e.g. refcount clone).
+        let mut atomic_src = String::new();
+        for k in 0..3 {
+            atomic_src += &format!(
+                r#"func @clone{k}(ptr, i64) -> i64 local {{
+block0(p: ptr, x: i64):
+  off = iconst.i64 {}
+  one = iconst.i64 1
+  old = atomic_rmw.i64 add relaxed p, one
+  v0 = iadd old, off
+"#,
+                8 * (k + 1)
+            );
+            for j in 1..18 {
+                atomic_src += &format!("  v{j} = iadd v{}, x\n", j - 1);
+            }
+            atomic_src += "  return v17\n}\n";
+        }
+        atomic_src += "data @table local rodata align 8 zero 24 reloc 0 @clone0 reloc 8 @clone1 reloc 16 @clone2\n";
+        atomic_src += r#"func @driver(i64) -> i64 export {
+  ss0 = slot 8 align 8
+  sig0 = (ptr, i64) -> i64
+block0(x: i64):
+  p = stack_addr ss0
+  one = iconst.i64 1
+  store one, p
+  t = symbol_addr @table
+  p0 = load.i64 t
+  p1 = load.i64 t+8
+  p2 = load.i64 t+16
+  r0 = call_indirect sig0, p0(p, x)
+  r1 = call_indirect sig0, p1(p, r0)
+  r2 = call_indirect sig0, p2(p, r1)
+  return r2
+}
+"#;
+        let mut m = forge_ir::parse::parse_module(&atomic_src).unwrap();
+        m.decls.whole_program = true;
+        let before = Interpreter::new(&m).call("driver", &[Val::i64(3)]).unwrap();
+        assert!(!merge_parameterized(&mut m), "vtable entry with warm atomic RMW should stay un-thunked:\n{m}");
+        assert!(merge_parameterized_with_uses(&mut m, true).0, "-Os may still merge it:\n{m}");
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(Interpreter::new(&m).call("driver", &[Val::i64(3)]).unwrap(), before);
+
+        // 3) Larger vtable entry containing a warm loop.
+        let mut loop_src = String::new();
+        for k in 0..3 {
+            loop_src += &format!(
+                r#"func @scan{k}(i64) -> i64 local {{
+block0(n: i64):
+  off = iconst.i64 {}
+  zero = iconst.i64 0
+  one = iconst.i64 1
+  jump block1(zero, zero)
+block1(i: i64, acc: i64):
+  cond = icmp ult i, n
+  brif cond, block2, block3
+block2:
+  v0 = iadd acc, off
+  v1 = imul v0, off
+  v2 = bxor v1, i
+  v3 = iadd v2, v0
+  v4 = imul v3, v2
+  v5 = iadd v4, acc
+  v6 = bxor v5, v1
+  v7 = iadd v6, i
+  v8 = imul v7, v0
+  v9 = iadd v8, v6
+  ni = iadd i, one
+  jump block1(ni, v9)
+block3:
+  return acc
+}}
+"#,
+                3 + 7 * k
+            );
+        }
+        loop_src += "data @table local rodata align 8 zero 24 reloc 0 @scan0 reloc 8 @scan1 reloc 16 @scan2\n";
+        loop_src += r#"func @driver(i64) -> i64 export {
+  sig0 = (i64) -> i64
+block0(n: i64):
+  t = symbol_addr @table
+  p0 = load.i64 t
+  p1 = load.i64 t+8
+  p2 = load.i64 t+16
+  r0 = call_indirect sig0, p0(n)
+  r1 = call_indirect sig0, p1(n)
+  r2 = call_indirect sig0, p2(n)
+  s0 = iadd r0, r1
+  s1 = iadd s0, r2
+  return s1
+}
+"#;
+        let mut m = forge_ir::parse::parse_module(&loop_src).unwrap();
+        m.decls.whole_program = true;
+        let before = Interpreter::new(&m).call("driver", &[Val::i64(4)]).unwrap();
+        assert!(!merge_parameterized(&mut m), "vtable entry with warm loop should stay un-thunked:\n{m}");
+        assert!(merge_parameterized_with_uses(&mut m, true).0, "-Os may still merge it:\n{m}");
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(Interpreter::new(&m).call("driver", &[Val::i64(4)]).unwrap(), before);
+    }
+
+    #[test]
+    fn large_param_vtable_bodies_merge_above_size_caps() {
+        // 1) Large (> MAX_HOT_PARAM_ATOMIC_INSTS) vtable entry with a warm atomic RMW
+        // still merges via `merge_parameterized` (zero indirect calls added).
+        let mut atomic_src = String::new();
+        for k in 0..3 {
+            atomic_src += &format!(
+                r#"func @big_clone{k}(ptr, i64) -> i64 local {{
+block0(p: ptr, x: i64):
+  off = iconst.i64 {}
+  one = iconst.i64 1
+  old = atomic_rmw.i64 add relaxed p, one
+  v0 = iadd old, off
+"#,
+                8 * (k + 1)
+            );
+            for j in 1..40 {
+                atomic_src += &format!("  v{j} = iadd v{}, x\n", j - 1);
+            }
+            atomic_src += "  return v39\n}\n";
+        }
+        atomic_src += "data @table local rodata align 8 zero 24 reloc 0 @big_clone0 reloc 8 @big_clone1 reloc 16 @big_clone2\n";
+        atomic_src += r#"func @driver(i64) -> i64 export {
+  ss0 = slot 8 align 8
+  sig0 = (ptr, i64) -> i64
+block0(x: i64):
+  p = stack_addr ss0
+  one = iconst.i64 1
+  store one, p
+  t = symbol_addr @table
+  p0 = load.i64 t
+  p1 = load.i64 t+8
+  p2 = load.i64 t+16
+  r0 = call_indirect sig0, p0(p, x)
+  r1 = call_indirect sig0, p1(p, r0)
+  r2 = call_indirect sig0, p2(p, r1)
+  return r2
+}
+"#;
+        let mut m = forge_ir::parse::parse_module(&atomic_src).unwrap();
+        m.decls.whole_program = true;
+        let f0 = m.body(m.decls.func_by_name("big_clone0").unwrap()).unwrap();
+        assert!(f0.insts.len() > MAX_HOT_PARAM_ATOMIC_INSTS);
+        let before = Interpreter::new(&m).call("driver", &[Val::i64(3)]).unwrap();
+        assert!(merge_parameterized(&mut m), "large atomic vtable body should still param-merge:\n{m}");
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(Interpreter::new(&m).call("driver", &[Val::i64(3)]).unwrap(), before);
+
+        // 2) Large (> MAX_HOT_PARAM_LOOP_INSTS) vtable entry with a warm loop
+        // still merges via `merge_parameterized`.
+        let mut big_loop_src = String::new();
+        for k in 0..3 {
+            big_loop_src += &format!(
+                r#"func @big_scan{k}(i64) -> i64 local {{
+block0(n: i64):
+  off = iconst.i64 {}
+  zero = iconst.i64 0
+  one = iconst.i64 1
+  jump block1(zero, zero)
+block1(i: i64, acc: i64):
+  cond = icmp ult i, n
+  brif cond, block2, block3
+block2:
+  v0 = imul acc, off
+"#,
+                3 + 7 * k
+            );
+            for j in 1..130 {
+                big_loop_src += &format!("  v{j} = iadd v{}, i\n", j - 1);
+            }
+            big_loop_src += "  ni = iadd i, one\n  jump block1(ni, v129)\nblock3:\n  return acc\n}\n";
+        }
+        big_loop_src += "data @table local rodata align 8 zero 24 reloc 0 @big_scan0 reloc 8 @big_scan1 reloc 16 @big_scan2\n";
+        big_loop_src += r#"func @driver(i64) -> i64 export {
+  sig0 = (i64) -> i64
+block0(n: i64):
+  t = symbol_addr @table
+  p0 = load.i64 t
+  p1 = load.i64 t+8
+  p2 = load.i64 t+16
+  r0 = call_indirect sig0, p0(n)
+  r1 = call_indirect sig0, p1(n)
+  r2 = call_indirect sig0, p2(n)
+  s0 = iadd r0, r1
+  s1 = iadd s0, r2
+  return s1
+}
+"#;
+        let mut m = forge_ir::parse::parse_module(&big_loop_src).unwrap();
+        m.decls.whole_program = true;
+        let f0 = m.body(m.decls.func_by_name("big_scan0").unwrap()).unwrap();
+        assert!(f0.insts.len() > MAX_HOT_PARAM_LOOP_INSTS);
+        let before = Interpreter::new(&m).call("driver", &[Val::i64(4)]).unwrap();
+        assert!(merge_parameterized(&mut m), "large loop vtable body should still param-merge:\n{m}");
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(Interpreter::new(&m).call("driver", &[Val::i64(4)]).unwrap(), before);
+
+        // 3) Medium (<= MAX_HOT_PARAM_LOOP_INSTS) loop-bearing vtable entry whose
+        // differing constant is only used outside the loop still merges.
+        let mut outside_const_src = String::new();
+        for k in 0..3 {
+            outside_const_src += &format!(
+                r#"func @tag_loop{k}(i64) -> i64 local {{
+block0(n: i64):
+  tag = iconst.i64 {}
+  zero = iconst.i64 0
+  one = iconst.i64 1
+  step = iconst.i64 5
+  jump block1(zero, tag)
+block1(i: i64, acc: i64):
+  cond = icmp ult i, n
+  brif cond, block2, block3
+block2:
+  v0 = imul acc, step
+  v1 = iadd v0, i
+  v2 = bxor v1, acc
+  v3 = iadd v2, v0
+  v4 = imul v3, step
+  v5 = iadd v4, i
+  v6 = bxor v5, v1
+  v7 = iadd v6, v2
+  v8 = iadd v7, v3
+  v9 = iadd v8, v4
+  ni = iadd i, one
+  jump block1(ni, v9)
+block3:
+  res = iadd acc, tag
+  return res
+}}
+"#,
+                11 + 13 * k
+            );
+        }
+        outside_const_src += "data @table local rodata align 8 zero 24 reloc 0 @tag_loop0 reloc 8 @tag_loop1 reloc 16 @tag_loop2\n";
+        outside_const_src += r#"func @driver(i64) -> i64 export {
+  sig0 = (i64) -> i64
+block0(n: i64):
+  t = symbol_addr @table
+  p0 = load.i64 t
+  p1 = load.i64 t+8
+  p2 = load.i64 t+16
+  r0 = call_indirect sig0, p0(n)
+  r1 = call_indirect sig0, p1(n)
+  r2 = call_indirect sig0, p2(n)
+  s0 = iadd r0, r1
+  s1 = iadd s0, r2
+  return s1
+}
+"#;
+        let mut m = forge_ir::parse::parse_module(&outside_const_src).unwrap();
+        m.decls.whole_program = true;
+        let f0 = m.body(m.decls.func_by_name("tag_loop0").unwrap()).unwrap();
+        assert!(f0.insts.len() <= MAX_HOT_PARAM_LOOP_INSTS);
+        let before = Interpreter::new(&m).call("driver", &[Val::i64(4)]).unwrap();
+        assert!(
+            merge_parameterized(&mut m),
+            "loop vtable entry differing only in outside-loop constant should still merge:\n{m}"
+        );
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(Interpreter::new(&m).call("driver", &[Val::i64(4)]).unwrap(), before);
+    }
+
+    #[test]
+    fn large_warm_atomic_drop_glue_and_vtable_entries_merge_above_caps() {
+        // 1) Large (> MAX_HOT_DROP_ATOMIC_INSTS) warm atomic-RMW `drop_glue`
+        // merges via `merge_shared_callees` instead of duplicating multi-KB bodies.
+        let mut drop_src = String::from("decl @sink(i64) -> i64 import nounwind\n");
+        for k in 0..2 {
+            drop_src += &format!(
+                "func @slow{k}(i64) -> i64 local cold noinline {{\nblock0(x: i64):\n  c = iconst.i64 {}\n  y = iadd x, c\n  z = call @sink(y)\n  return z\n}}\n",
+                k + 10
+            );
+            drop_src += &format!(
+                "func @cont{k}(i64) -> i64 local noinline {{\nblock0(x: i64):\n  c = iconst.i64 {}\n  y = iadd x, c\n  z = call @sink(y)\n  return z\n}}\n",
+                k + 20
+            );
+        }
+        for k in 0..2 {
+            drop_src += &format!(
+                r#"func @big_drop{k}(ptr, i64) -> i64 local dropglue {{
+block0(rc: ptr, x: i64):
+  one = iconst.i64 1
+  old = atomic_rmw.i64 sub acqrel rc, one
+  is_last = icmp eq old, one
+  v0 = iadd x, old
+"#
+            );
+            for j in 1..65 {
+                drop_src += &format!("  v{j} = iadd v{}, x\n", j - 1);
+            }
+            drop_src += &format!(
+                r#"  brif is_last, block1, block2(v64)
+block1: cold
+  s = call @slow{k}(v64)
+  jump block2(s)
+block2(acc: i64):
+  r = call @cont{k}(acc)
+  return r
+}}
+"#
+            );
+        }
+        drop_src += r#"func @driver(i64) -> i64 export {
+  ss0 = slot 8 align 8
+block0(x: i64):
+  p = stack_addr ss0
+  two = iconst.i64 2
+  store two, p
+  a = call @big_drop0(p, x)
+  b = call @big_drop1(p, a)
+  return b
+}
+"#;
+        let eval = |m: &Module, x: i64| {
+            let mut interp = Interpreter::new(m);
+            interp.register_host("sink", |_, args| Ok(args.to_vec()));
+            interp.call("driver", &[Val::i64(x)]).unwrap()
+        };
+        let mut m = forge_ir::parse::parse_module(&drop_src).unwrap();
+        m.decls.whole_program = true;
+        assert!(m.body(m.decls.func_by_name("big_drop0").unwrap()).unwrap().insts.len() > MAX_HOT_DROP_ATOMIC_INSTS);
+        let before = eval(&m, 7);
+        run_sized(&mut m, 0);
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(shared_callee_helpers(&m), 1, "large atomic drop_glue should merge above cap:\n{m}");
+        assert_eq!(eval(&m, 7), before);
+
+        // 2) Large (> MAX_HOT_SHARED_TABLE_INSTS) non-cold vtable entry merges
+        // differing calls outside loops, but still keeps differing direct calls
+        // inside a warm loop direct (never turning loop calls into call_indirect).
+        let make_large_vtable = |in_loop: bool| {
+            let mut src = String::from("decl @sink(i64) -> i64 import nounwind\n");
+            for k in 0..2 {
+                src += &format!(
+                    "func @inner{k}(i64) -> i64 local noinline {{\nblock0(x: i64):\n  c = iconst.i64 {}\n  y = iadd x, c\n  z = call @sink(y)\n  return z\n}}\n",
+                    k + 3
+                );
+            }
+            for k in 0..2 {
+                if !in_loop {
+                    src += &format!("func @vt{k}(i64) -> i64 local {{\nblock0(v0: i64):\n");
+                    for j in 1..55 {
+                        src += &format!("  v{j} = iadd v{}, v0\n", j - 1);
+                    }
+                    src += &format!("  r = call @inner{k}(v54)\n  return r\n}}\n");
+                } else {
+                    src += &format!(
+                        r#"func @vt{k}(i64) -> i64 local {{
+block0(n: i64):
+  zero = iconst.i64 0
+  one = iconst.i64 1
+  jump block1(zero, n)
+block1(i: i64, acc: i64):
+  cond = icmp ult i, n
+  brif cond, block2, block3
+block2:
+  v0 = iadd acc, i
+"#
+                    );
+                    for j in 1..50 {
+                        src += &format!("  v{j} = iadd v{}, i\n", j - 1);
+                    }
+                    src += &format!(
+                        "  step = call @inner{k}(v49)\n  ni = iadd i, one\n  jump block1(ni, step)\nblock3:\n  return acc\n}}\n"
+                    );
+                }
+            }
+            src += "data @vtable local rodata align 8 zero 16 reloc 0 @vt0 reloc 8 @vt1\n";
+            src += r#"func @driver(i64) -> i64 export {
+  sig0 = (i64) -> i64
+block0(x: i64):
+  t = symbol_addr @vtable
+  p0 = load.i64 t
+  p1 = load.i64 t+8
+  r0 = call_indirect sig0, p0(x)
+  r1 = call_indirect sig0, p1(r0)
+  return r1
+}
+"#;
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            m.decls.whole_program = true;
+            m
+        };
+
+        let mut straight = make_large_vtable(false);
+        assert!(straight.body(straight.decls.func_by_name("vt0").unwrap()).unwrap().insts.len() > MAX_HOT_SHARED_TABLE_INSTS);
+        let sb = eval(&straight, 5);
+        run_sized(&mut straight, 0);
+        forge_ir::verify::verify_module(&straight).unwrap();
+        assert_eq!(shared_callee_helpers(&straight), 1, "large loop-free vtable entry should merge:\n{straight}");
+        assert_eq!(eval(&straight, 5), sb);
+
+        let mut looped = make_large_vtable(true);
+        assert!(looped.body(looped.decls.func_by_name("vt0").unwrap()).unwrap().insts.len() > MAX_HOT_SHARED_TABLE_INSTS);
+        let lb = eval(&looped, 3);
+        run_sized(&mut looped, 0);
+        forge_ir::verify::verify_module(&looped).unwrap();
+        assert_eq!(
+            shared_callee_helpers(&looped),
+            0,
+            "large non-cold vtable entry must still keep differing loop calls direct:\n{looped}"
+        );
+        assert_eq!(eval(&looped, 3), lb);
+    }
+
+    #[test]
+    fn direct_duplicates_merge_across_different_pgo_counts_and_sum_counts() {
+        let eval = |m: &Module, x: i64| Interpreter::new(m).call("driver", &[Val::i64(x)]).unwrap();
+
+        // Subcase 1: identical block order, different entry and block counts.
+        let same_order_src = r#"
+func @a(i64) -> i64 local {
+block0(x: i64):
+  c0 = iconst.i64 5
+  cond = icmp sgt x, c0
+  brif cond, block1, block2
+block1:
+  r1 = imul x, c0
+  return r1
+block2:
+  r2 = iadd x, c0
+  return r2
+}
+func @b(i64) -> i64 local {
+block0(x: i64):
+  c0 = iconst.i64 5
+  cond = icmp sgt x, c0
+  brif cond, block1, block2
+block1:
+  r1 = imul x, c0
+  return r1
+block2:
+  r2 = iadd x, c0
+  return r2
+}
+func @driver(i64) -> i64 export {
+block0(x: i64):
+  p = call @a(x)
+  q = call @b(x)
+  s = iadd p, q
+  return s
+}
+"#;
+        for pre_late in [true, false] {
+            let mut m = forge_ir::parse::parse_module(same_order_src).unwrap();
+            m.decls.whole_program = true;
+            let a = m.decls.func_by_name("a").unwrap();
+            let b = m.decls.func_by_name("b").unwrap();
+            {
+                let fa = m.bodies[a.index()].as_mut().unwrap();
+                fa.pgo_entry_count = Some(700);
+                fa.pgo_block_counts = vec![700, 600, 100];
+                let fb = m.bodies[b.index()].as_mut().unwrap();
+                fb.pgo_entry_count = Some(300);
+                fb.pgo_block_counts = vec![300, 50, 250];
+                fb.blocks[2].pgo_trust = PgoTrust::Guess;
+                m.bodies[a.index()].as_mut().unwrap().blocks[1].pgo_trust = PgoTrust::Rounded;
+            }
+            let before = [0, 5, 9].map(|x| eval(&m, x));
+            if pre_late {
+                merge_direct_duplicates_pre_late(&mut m);
+            } else {
+                merge_direct_duplicates(&mut m);
+            }
+            forge_ir::verify::verify_module(&m).unwrap();
+            let surviving: Vec<_> = [a, b].into_iter().filter(|&id| m.body(id).is_some()).collect();
+            assert_eq!(surviving.len(), 1, "pre_late={pre_late}: duplicates should merge:\n{m}");
+            let rep = m.body(surviving[0]).unwrap();
+            assert_eq!(rep.pgo_entry_count, Some(1000), "pre_late={pre_late}");
+            assert_eq!(rep.pgo_block_counts, vec![1000, 650, 350], "pre_late={pre_late}");
+            let trust: Vec<_> = rep.blocks.iter().map(|b| b.pgo_trust).collect();
+            assert_eq!(trust, [PgoTrust::Exact, PgoTrust::Rounded, PgoTrust::Guess], "pre_late={pre_late}");
+            assert_eq!([0, 5, 9].map(|x| eval(&m, x)), before);
+        }
+
+        // Subcase 2: structurally identical CFGs with genuinely swapped `Block` IDs
+        // (`Block(1)` = else, `Block(2)` = then in `@b`, after `compact`, while
+        // `@a` has `Block(1)` = then, `Block(2)` = else). Counts must map by CFG
+        // block, never by raw `Block::index()`.
+        for (a_hotter, pre_late) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut m = forge_ir::parse::parse_module(same_order_src).unwrap();
+            m.decls.whole_program = true;
+            let a = m.decls.func_by_name("a").unwrap();
+            let b = m.decls.func_by_name("b").unwrap();
+            // Swap `b`'s block layout (`[entry, else, then]`) and compact so
+            // `b` has `Block(1) = else` and `Block(2) = then` (`brif cond, block2, block1`).
+            {
+                let fb = m.bodies[b.index()].as_mut().unwrap();
+                fb.layout.swap(1, 2);
+                crate::compact::compact(fb);
+                let term = fb.terminator(fb.entry_block().unwrap()).unwrap();
+                let InstData::Brif { then_dest, else_dest, .. } = *fb.inst(term) else {
+                    panic!("expected brif");
+                };
+                assert_eq!(else_dest.block, Block::new(1));
+                assert_eq!(then_dest.block, Block::new(2));
+            }
+            if a_hotter {
+                let fa = m.bodies[a.index()].as_mut().unwrap();
+                fa.pgo_entry_count = Some(700);
+                fa.pgo_block_counts = vec![700, 600, 100]; // entry=700, then=600, else=100
+                let fb = m.bodies[b.index()].as_mut().unwrap();
+                fb.pgo_entry_count = Some(300);
+                fb.pgo_block_counts = vec![300, 250, 50]; // entry=300, else=250, then=50
+            } else {
+                let fa = m.bodies[a.index()].as_mut().unwrap();
+                fa.pgo_entry_count = Some(300);
+                fa.pgo_block_counts = vec![300, 50, 250]; // entry=300, then=50, else=250
+                let fb = m.bodies[b.index()].as_mut().unwrap();
+                fb.pgo_entry_count = Some(700);
+                fb.pgo_block_counts = vec![700, 100, 600]; // entry=700, else=100, then=600
+            }
+            let before = [0, 5, 9].map(|x| eval(&m, x));
+            if pre_late {
+                merge_direct_duplicates_pre_late(&mut m);
+            } else {
+                merge_direct_duplicates(&mut m);
+            }
+            forge_ir::verify::verify_module(&m).unwrap();
+            let surviving: Vec<_> = [a, b].into_iter().filter(|&id| m.body(id).is_some()).collect();
+            assert_eq!(surviving.len(), 1, "a_hotter={a_hotter} pre_late={pre_late}:\n{m}");
+            let rep_id = surviving[0];
+            let rep = m.body(rep_id).unwrap();
+            assert_eq!(rep.pgo_entry_count, Some(1000));
+            if rep_id == a {
+                // @a: block0=entry, block1=then(600+50=650), block2=else(100+250=350)
+                assert_eq!(rep.pgo_block_counts, vec![1000, 650, 350]);
+            } else {
+                // @b: block0=entry, block1=else(100+250=350), block2=then(600+50=650)
+                assert_eq!(rep.pgo_block_counts, vec![1000, 350, 650]);
+            }
+            assert_eq!([0, 5, 9].map(|x| eval(&m, x)), before);
+        }
+
+        // Subcase 3: saturating arithmetic clamps block counts at `PGO_COUNT_MAX`
+        // (never colliding with `PGO_COUNT_UNKNOWN`) and handles `Some + None`.
+        {
+            let mut m = forge_ir::parse::parse_module(same_order_src).unwrap();
+            m.decls.whole_program = true;
+            let a = m.decls.func_by_name("a").unwrap();
+            let b = m.decls.func_by_name("b").unwrap();
+            let fa = m.bodies[a.index()].as_mut().unwrap();
+            fa.pgo_entry_count = Some(u64::MAX - 5);
+            fa.pgo_block_counts = vec![crate::pgo::PGO_COUNT_MAX - 5, 10, 0];
+            let fb = m.bodies[b.index()].as_mut().unwrap();
+            fb.pgo_entry_count = Some(100);
+            fb.pgo_block_counts = vec![100, 20, 0];
+            merge_direct_duplicates_pre_late(&mut m);
+            forge_ir::verify::verify_module(&m).unwrap();
+            let rep_id = [a, b].into_iter().find(|&id| m.body(id).is_some()).unwrap();
+            let rep = m.body(rep_id).unwrap();
+            assert_eq!(rep.pgo_entry_count, Some(u64::MAX));
+            assert_eq!(rep.pgo_block_counts, vec![crate::pgo::PGO_COUNT_MAX, 30, 0]);
+            assert_ne!(rep.pgo_block_counts[0], crate::pgo::PGO_COUNT_UNKNOWN);
+        }
+        {
+            let mut m = forge_ir::parse::parse_module(same_order_src).unwrap();
+            m.decls.whole_program = true;
+            let a = m.decls.func_by_name("a").unwrap();
+            let b = m.decls.func_by_name("b").unwrap();
+            // @a has None, @b has Some with swapped block order (`Block(1)=else, Block(2)=then`).
+            let fb = m.bodies[b.index()].as_mut().unwrap();
+            fb.layout.swap(1, 2);
+            crate::compact::compact(fb);
+            fb.pgo_entry_count = Some(400);
+            fb.pgo_block_counts = vec![400, 120, 280];
+            fb.blocks[1].pgo_trust = PgoTrust::Guess;
+            merge_direct_duplicates_pre_late(&mut m);
+            forge_ir::verify::verify_module(&m).unwrap();
+            let rep_id = [a, b].into_iter().find(|&id| m.body(id).is_some()).unwrap();
+            let rep = m.body(rep_id).unwrap();
+            assert_eq!(rep.pgo_entry_count, Some(400));
+            if rep_id == b {
+                assert_eq!(rep.pgo_block_counts, vec![400, 120, 280]);
+            } else {
+                assert_eq!(rep.pgo_block_counts, vec![400, 280, 120]);
+            }
+            for (b, &count) in rep.blocks.iter().zip(&rep.pgo_block_counts) {
+                assert_eq!(b.pgo_trust == PgoTrust::Guess, count == 120);
+            }
+        }
+    }
+
+    #[test]
+    fn hot_and_cold_identical_duplicates_merge_before_pgo_split_and_stay_hot() {
+        let build_module = |whole_program: bool, cold_addr_taken: bool| {
+            let mut src = String::from("decl @sink(i64) -> i64 import nounwind\n");
+            // Two identical functions whose `block1` has > 12 instructions so
+            // `pgo_split` splits it when zero-count inside a hot function, and
+            // whose total size + external calls prevent inlining into `@driver`.
+            for name in ["f_cold", "f_hot"] {
+                src += &format!(
+                    r#"
+func @{name}(i64) -> i64 local {{
+block0(x: i64):
+  z = iconst.i64 0
+  cond = icmp eq x, z
+  brif cond, block1, block2
+block1:
+  c1 = iconst.i64 17
+  t0 = call @sink(x)
+  t1 = iadd t0, c1
+  t2 = imul t1, c1
+  t3 = call @sink(t2)
+  t4 = bxor t3, t1
+  t5 = iadd t4, c1
+  t6 = imul t5, t2
+  t7 = call @sink(t6)
+  t8 = iadd t7, t4
+  t9 = imul t8, c1
+  t10 = bxor t9, t6
+  t11 = iadd t10, t8
+  return t11
+block2:
+  c2 = iconst.i64 31
+  h0 = call @sink(x)
+  h1 = iadd h0, c2
+  h2 = imul h1, c2
+  h3 = call @sink(h2)
+  h4 = iadd h3, h1
+  h5 = bxor h4, h2
+  h6 = iadd h5, c2
+  h7 = imul h6, h1
+  h8 = call @sink(h7)
+  h9 = iadd h8, h5
+  return h9
+}}
+"#
+                );
+            }
+            // Call each helper from multiple call sites so the inliner keeps
+            // them out-of-line in both whole-program and single-crate modes.
+            if cold_addr_taken {
+                src += "data @vtable export rodata align 8 zero 8 reloc 0 @f_cold\n";
+                src += r#"
+func @driver(i64) -> i64 export {
+  sig0 = (i64) -> i64
+block0(x: i64):
+  vt = symbol_addr @vtable
+  fp = load.i64 vt
+  a = call_indirect sig0, fp(x)
+  b0 = call @f_hot(x)
+  b1 = call @f_hot(b0)
+  b2 = call @f_hot(b1)
+  b3 = call @f_hot(b2)
+  c0 = call @f_cold(x)
+  c1 = call @f_cold(c0)
+  c2 = call @f_cold(c1)
+  c3 = call @f_cold(c2)
+  s0 = iadd a, b3
+  s1 = iadd s0, c3
+  return s1
+}
+"#;
+            } else {
+                src += r#"
+func @driver(i64) -> i64 export {
+block0(x: i64):
+  a0 = call @f_cold(x)
+  a1 = call @f_cold(a0)
+  a2 = call @f_cold(a1)
+  a3 = call @f_cold(a2)
+  b0 = call @f_hot(x)
+  b1 = call @f_hot(b0)
+  b2 = call @f_hot(b1)
+  b3 = call @f_hot(b2)
+  s = iadd a3, b3
+  return s
+}
+"#;
+            }
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            m.decls.whole_program = whole_program;
+            let f_cold = m.decls.func_by_name("f_cold").unwrap();
+            let f_hot = m.decls.func_by_name("f_hot").unwrap();
+            {
+                let fc = m.bodies[f_cold.index()].as_mut().unwrap();
+                fc.pgo_entry_count = Some(0);
+                fc.pgo_block_counts = vec![0, 0, 0];
+                let fh = m.bodies[f_hot.index()].as_mut().unwrap();
+                fh.pgo_entry_count = Some(1000);
+                fh.pgo_block_counts = vec![1000, 0, 1000];
+            }
+            m
+        };
+        let eval = |m: &Module, x: i64| {
+            let mut interp = Interpreter::new(m);
+            interp.register_host("sink", |_, args| Ok(vec![Val::i64(args[0].bits.wrapping_mul(3).wrapping_add(1) as i64)]));
+            interp.call("driver", &[Val::i64(x)]).unwrap()
+        };
+
+        for (whole_program, cold_addr_taken, cold_pre_opt) in [
+            (true, false, false),
+            (false, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let mut m = build_module(whole_program, cold_addr_taken);
+            if cold_pre_opt {
+                let f_cold = m.decls.func_by_name("f_cold").unwrap();
+                m.bodies[f_cold.index()].as_mut().unwrap().pre_opt = true;
+            }
+            let before = [0, 7].map(|x| eval(&m, x));
+
+            crate::optimize_module(&mut m, crate::OptLevel::O2);
+            forge_ir::verify::verify_module(&m).unwrap();
+
+            let f_cold = m.decls.func_by_name("f_cold").unwrap();
+            let f_hot = m.decls.func_by_name("f_hot").unwrap();
+            let surviving: Vec<_> = [f_cold, f_hot]
+                .into_iter()
+                .filter(|&id| m.body(id).is_some())
+                .collect();
+            assert_eq!(
+                surviving.len(),
+                1,
+                "whole_program={whole_program} cold_addr_taken={cold_addr_taken} cold_pre_opt={cold_pre_opt}: expected merge before pgo_split:\n{m}"
+            );
+            let rep_id = surviving[0];
+            if cold_addr_taken {
+                assert_eq!(rep_id, f_cold, "address-taken f_cold must be representative");
+            }
+            let rep = m.body(rep_id).unwrap();
+            assert_eq!(
+                rep.pgo_entry_count,
+                Some(1000),
+                "surviving representative must stay hot (entry_count=1000)"
+            );
+            // Only one `.cold.` helper should be outlined for the single merged body.
+            let cold_helpers = m
+                .defined_funcs()
+                .filter(|(id, _)| m.decls.func(*id).name.contains(".cold."))
+                .count();
+            assert_eq!(cold_helpers, 1, "expected 1 split cold helper:\n{m}");
+
+            // Representative must remain in the hot partition of C3/HFSort layout.
+            let c3 = crate::pgo::compute_c3_layout(&m);
+            assert!(
+                !c3.is_cold[rep_id.index()],
+                "merged representative must stay hot in C3 layout (whole_program={whole_program}, cold_addr_taken={cold_addr_taken}, cold_pre_opt={cold_pre_opt})"
+            );
+
+            assert_eq!([0, 7].map(|x| eval(&m, x)), before);
+        }
+    }
+
+    #[test]
+    fn pgo_insensitive_direct_merge_still_respects_non_pgo_attributes() {
+        let src = r#"
+func @base(i64) -> i64 local {
+block0(x: i64):
+  c = iconst.i64 9
+  y = iadd x, c
+  return y
+}
+func @diff_opt_size(i64) -> i64 local {
+block0(x: i64):
+  c = iconst.i64 9
+  y = iadd x, c
+  return y
+}
+func @diff_cold(i64) -> i64 local cold {
+block0(x: i64):
+  c = iconst.i64 9
+  y = iadd x, c
+  return y
+}
+func @diff_features(i64) -> i64 local {
+block0(x: i64):
+  c = iconst.i64 9
+  y = iadd x, c
+  return y
+}
+func @diff_abi(i64) -> i64 local {
+block0(x: i64):
+  c = iconst.i64 9
+  y = iadd x, c
+  return y
+}
+func @diff_align(i64) -> i64 local {
+block0(x: i64):
+  c = iconst.i64 9
+  y = iadd x, c
+  return y
+}
+func @diff_body(i64) -> i64 local {
+block0(x: i64):
+  c = iconst.i64 11
+  y = iadd x, c
+  return y
+}
+"#;
+        let mut m = forge_ir::parse::parse_module(src).unwrap();
+        m.decls.whole_program = true;
+        let fid = |m: &Module, name: &str| m.decls.func_by_name(name).unwrap();
+        let names = [
+            "base",
+            "diff_opt_size",
+            "diff_cold",
+            "diff_features",
+            "diff_abi",
+            "diff_align",
+            "diff_body",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            let id = fid(&m, name);
+            let f = m.bodies[id.index()].as_mut().unwrap();
+            f.pgo_entry_count = Some((i as u64 + 1) * 100);
+            f.pgo_block_counts = vec![(i as u64 + 1) * 100];
+        }
+        let opt_size_id = fid(&m, "diff_opt_size");
+        m.bodies[opt_size_id.index()].as_mut().unwrap().opt_size = OptSize::Size;
+        let feat_id = fid(&m, "diff_features");
+        m.decls.funcs[feat_id.index()].target_features = TargetFeatures::new(vec!["avx2".into()]);
+        let abi_id = fid(&m, "diff_abi");
+        m.decls.funcs[abi_id.index()].sig.call_conv = CallConv::Win64;
+        m.bodies[abi_id.index()].as_mut().unwrap().sig.call_conv = CallConv::Win64;
+        let align_id = fid(&m, "diff_align");
+        m.decls.funcs[align_id.index()].align = 64;
+
+        let before_count = m.defined_funcs().count();
+        merge_direct_duplicates_pre_late(&mut m);
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(
+            m.defined_funcs().count(),
+            before_count,
+            "non-PGO attribute/body differences must still prevent pre-late merge:\n{m}"
+        );
+
+        // Post-late merge ignores `opt_size` (late pipeline already ran), so
+        // only `diff_opt_size` may fold with `base`; all other differences stay apart.
+        merge_direct_duplicates(&mut m);
+        forge_ir::verify::verify_module(&m).unwrap();
+        assert_eq!(m.defined_funcs().count(), before_count - 1, "{m}");
+        for kept in ["diff_cold", "diff_features", "diff_abi", "diff_align", "diff_body"] {
+            assert!(
+                m.body(fid(&m, kept)).is_some(),
+                "{kept} must not merge with base:\n{m}"
+            );
+        }
+    }
+
+    #[test]
+    fn pgo_coarse_bucketing_skips_canonical_clones_for_singletons() {
+        let mut src = String::new();
+        // Two identical candidates (dup_b will have swapped block IDs).
+        for name in ["dup_a", "dup_b"] {
+            src += &format!(
+                r#"
+func @{name}(i64) -> i64 local {{
+block0(x: i64):
+  c0 = iconst.i64 5
+  cond = icmp sgt x, c0
+  brif cond, block1, block2
+block1:
+  r1 = imul x, c0
+  return r1
+block2:
+  r2 = iadd x, c0
+  return r2
+}}
+"#
+            );
+        }
+        // Ten unique singleton candidates whose layouts will also be permuted
+        // out of DFS order so `canonicalize_for_merge` would clone every one
+        // of them if coarse pre-bucketing did not filter singletons first.
+        for i in 0..10 {
+            let k = 100 + i;
+            src += &format!(
+                r#"
+func @uniq_{i}(i64) -> i64 local {{
+block0(x: i64):
+  c0 = iconst.i64 {k}
+  cond = icmp sgt x, c0
+  brif cond, block1, block2
+block1:
+  r1 = imul x, c0
+  return r1
+block2:
+  r2 = iadd x, c0
+  return r2
+}}
+"#
+            );
+        }
+        src += r#"
+func @driver(i64) -> i64 export {
+block0(x: i64):
+  a = call @dup_a(x)
+  b = call @dup_b(x)
+  s = iadd a, b
+  return s
+}
+"#;
+        for pre_late in [true, false] {
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            m.decls.whole_program = true;
+            let dup_a = m.decls.func_by_name("dup_a").unwrap();
+            let dup_b = m.decls.func_by_name("dup_b").unwrap();
+            {
+                let fa = m.bodies[dup_a.index()].as_mut().unwrap();
+                fa.pgo_entry_count = Some(600);
+                fa.pgo_block_counts = vec![600, 500, 100];
+                let fb = m.bodies[dup_b.index()].as_mut().unwrap();
+                fb.layout.swap(1, 2);
+                crate::compact::compact(fb);
+                fb.pgo_entry_count = Some(400);
+                fb.pgo_block_counts = vec![400, 350, 50]; // entry=400, else=350, then=50
+            }
+            for i in 0..10 {
+                let id = m.decls.func_by_name(&format!("uniq_{i}")).unwrap();
+                let f = m.bodies[id.index()].as_mut().unwrap();
+                f.layout.swap(1, 2);
+                crate::compact::compact(f);
+                f.pgo_entry_count = Some(10 + i as u64);
+                f.pgo_block_counts = vec![10 + i as u64, 5, 5 + i as u64];
+            }
+
+            CANON_CLONE_COUNT.with(|c| c.set(0));
+            if pre_late {
+                merge_direct_duplicates_pre_late(&mut m);
+            } else {
+                merge_direct_duplicates(&mut m);
+            }
+            let clones = CANON_CLONE_COUNT.with(|c| c.get());
+            forge_ir::verify::verify_module(&m).unwrap();
+
+            assert_eq!(
+                clones, 1,
+                "pre_late={pre_late}: only non-identity member of multi-member coarse bucket (dup_b) may clone"
+            );
+            assert!(m.body(dup_a).is_some());
+            assert!(m.body(dup_b).is_none());
+            let rep = m.body(dup_a).unwrap();
+            assert_eq!(rep.pgo_entry_count, Some(1000));
+            assert_eq!(rep.pgo_block_counts, vec![1000, 550, 450]);
+            for i in 0..10 {
+                let id = m.decls.func_by_name(&format!("uniq_{i}")).unwrap();
+                assert!(m.body(id).is_some(), "uniq_{i} must remain unmerged");
+            }
+        }
+    }
+
+    #[test]
+    fn pgo_merge_preserves_trap_cold_flags_and_fast_opt_size() {
+        // Subcase 1: a block marked cold in every member (such as a trap or
+        // landing-pad block) must stay cold even with a non-zero combined PGO
+        // count, while a block cold in only one member becomes warm.
+        let trap_src = r#"
+func @t0(i64) -> i64 local {
+block0(x: i64):
+  z = iconst.i64 0
+  c = icmp eq x, z
+  brif c, block1, block2
+block1:
+  trap 1
+block2:
+  r = iadd x, x
+  return r
+}
+func @t1(i64) -> i64 local {
+block0(x: i64):
+  z = iconst.i64 0
+  c = icmp eq x, z
+  brif c, block1, block2
+block1:
+  trap 1
+block2:
+  r = iadd x, x
+  return r
+}
+func @driver(i64) -> i64 export {
+block0(x: i64):
+  a = call @t0(x)
+  b = call @t1(a)
+  return b
+}
+"#;
+        {
+            let mut m = forge_ir::parse::parse_module(trap_src).unwrap();
+            m.decls.whole_program = true;
+            let t0 = m.decls.func_by_name("t0").unwrap();
+            let t1 = m.decls.func_by_name("t1").unwrap();
+            {
+                let f0 = m.bodies[t0.index()].as_mut().unwrap();
+                f0.blocks[1].cold = true;
+                f0.blocks[2].cold = true;
+                f0.pgo_entry_count = Some(1000);
+                f0.pgo_block_counts = vec![1000, 5, 995];
+                let f1 = m.bodies[t1.index()].as_mut().unwrap();
+                f1.blocks[1].cold = true;
+                f1.blocks[2].cold = false;
+                f1.pgo_entry_count = Some(200);
+                f1.pgo_block_counts = vec![200, 3, 197];
+            }
+            merge_direct_duplicates(&mut m);
+            forge_ir::verify::verify_module(&m).unwrap();
+            let rep = m.body(t0).unwrap();
+            assert!(m.body(t1).is_none());
+            assert_eq!(rep.pgo_block_counts, vec![1200, 8, 1192]);
+            assert!(
+                rep.blocks[1].cold,
+                "trap block marked cold in every member must stay cold even with count > 0"
+            );
+            assert!(
+                !rep.blocks[2].cold,
+                "block warm in a member with count > 0 should not stay cold"
+            );
+        }
+
+        // Subcase 2: a cold address-taken `-Oz` (`MinSize`) duplicate merging
+        // with a hot O2 (`OptSize::None`) peer before `pgo_split` must not
+        // leave the surviving representative as `MinSize` (which would block
+        // `pgo_split` and downgrade hot codegen).
+        let mut oz_src = String::from("decl @sink(i64) -> i64 import nounwind\n");
+        for name in ["f_cold_oz", "f_hot_o2"] {
+            oz_src += &format!(
+                r#"
+func @{name}(i64) -> i64 local {{
+block0(x: i64):
+  z = iconst.i64 0
+  cond = icmp eq x, z
+  brif cond, block1, block2
+block1:
+  c1 = iconst.i64 17
+  t0 = call @sink(x)
+  t1 = iadd t0, c1
+  t2 = imul t1, c1
+  t3 = call @sink(t2)
+  t4 = bxor t3, t1
+  t5 = iadd t4, c1
+  t6 = imul t5, t2
+  t7 = call @sink(t6)
+  t8 = iadd t7, t4
+  t9 = imul t8, c1
+  t10 = bxor t9, t6
+  t11 = iadd t10, t8
+  return t11
+block2:
+  c2 = iconst.i64 31
+  h0 = call @sink(x)
+  h1 = iadd h0, c2
+  h2 = imul h1, c2
+  h3 = call @sink(h2)
+  h4 = iadd h3, h1
+  h5 = bxor h4, h2
+  h6 = iadd h5, c2
+  h7 = imul h6, h1
+  h8 = call @sink(h7)
+  h9 = iadd h8, h5
+  return h9
+}}
+"#
+            );
+        }
+        oz_src += "data @vtable export rodata align 8 zero 8 reloc 0 @f_cold_oz\n";
+        oz_src += r#"
+func @driver(i64) -> i64 export {
+  sig0 = (i64) -> i64
+block0(x: i64):
+  vt = symbol_addr @vtable
+  fp = load.i64 vt
+  a = call_indirect sig0, fp(x)
+  b0 = call @f_hot_o2(x)
+  b1 = call @f_hot_o2(b0)
+  b2 = call @f_hot_o2(b1)
+  b3 = call @f_hot_o2(b2)
+  c0 = call @f_cold_oz(x)
+  c1 = call @f_cold_oz(c0)
+  c2 = call @f_cold_oz(c1)
+  c3 = call @f_cold_oz(c2)
+  s0 = iadd a, b3
+  s1 = iadd s0, c3
+  return s1
+}
+"#;
+        let mut m = forge_ir::parse::parse_module(&oz_src).unwrap();
+        m.decls.whole_program = true;
+        let f_cold_oz = m.decls.func_by_name("f_cold_oz").unwrap();
+        let f_hot_o2 = m.decls.func_by_name("f_hot_o2").unwrap();
+        {
+            let fc = m.bodies[f_cold_oz.index()].as_mut().unwrap();
+            fc.opt_size = OptSize::MinSize;
+            fc.pgo_entry_count = Some(0);
+            fc.pgo_block_counts = vec![0, 0, 0];
+            let fh = m.bodies[f_hot_o2.index()].as_mut().unwrap();
+            fh.opt_size = OptSize::None;
+            fh.pgo_entry_count = Some(1000);
+            fh.pgo_block_counts = vec![1000, 0, 1000];
+        }
+        crate::optimize_module(&mut m, crate::OptLevel::O2);
+        forge_ir::verify::verify_module(&m).unwrap();
+
+        assert!(m.body(f_cold_oz).is_some(), "address-taken f_cold_oz must be representative");
+        assert!(m.body(f_hot_o2).is_none(), "f_hot_o2 should fold into f_cold_oz before pgo_split:\n{m}");
+        let rep = m.body(f_cold_oz).unwrap();
+        assert_eq!(rep.opt_size, OptSize::None, "hot O2 peer must upgrade rep.opt_size from MinSize");
+        assert_eq!(rep.pgo_entry_count, Some(1000));
+        let cold_helpers = m
+            .defined_funcs()
+            .filter(|(id, _)| m.decls.func(*id).name.contains(".cold."))
+            .count();
+        assert_eq!(cold_helpers, 1, "upgraded representative should still split via pgo_split:\n{m}");
+        let c3 = crate::pgo::compute_c3_layout(&m);
+        assert!(!c3.is_cold[f_cold_oz.index()]);
+    }
+
+    /// A function added in front moves every ID. The helpers that merging
+    /// makes keep their names, which caches see.
+    #[test]
+    fn merged_helper_names_do_not_depend_on_function_ids() {
+        let mut ops = String::new();
+        for i in 0..42 {
+            let _ = std::fmt::Write::write_fmt(&mut ops, format_args!("  v{} = iadd v{i}, k\n", i + 1));
+        }
+        let helpers = |pad: bool| {
+            let mut ir = String::new();
+            if pad {
+                ir.push_str("func @pad() export {\nblock0:\n  return\n}\n");
+            }
+            ir += &format!(
+                r#"
+data @vtable_param local rodata align 8 zero 16 reloc 0 @p_a reloc 8 @p_b
+decl @leaf_a(i64) -> i64 import
+decl @leaf_b(i64) -> i64 import
+func @p_a(i64) -> i64 local {{
+  opt_size z
+block0(v0: i64):
+  k = iconst.i64 11
+{ops}  return v42
+}}
+func @p_b(i64) -> i64 local {{
+  opt_size z
+block0(v0: i64):
+  k = iconst.i64 13
+{ops}  return v42
+}}
+func @s_a(i64) -> i64 local {{
+  opt_size z
+block0(v0: i64):
+  k = iconst.i64 3
+{ops}  r = call @leaf_a(v42)
+  return r
+}}
+func @s_b(i64) -> i64 local {{
+  opt_size z
+block0(v0: i64):
+  k = iconst.i64 3
+{ops}  r = call @leaf_b(v42)
+  return r
+}}
+func @driver(i64) -> i64 export {{
+block0(x: i64):
+  a = call @s_a(x)
+  b = call @s_b(a)
+  return b
+}}
+func @use_param() -> ptr export {{
+block0:
+  p = symbol_addr @vtable_param
+  return p
+}}
+"#
+            );
+            let mut m = forge_ir::parse::parse_module(&ir).unwrap();
+            m.decls.whole_program = true;
+            run_sized(&mut m, 0);
+            forge_ir::verify::verify_module(&m).unwrap();
+            let mut names: Vec<(String, u32)> = m
+                .defined_funcs()
+                .map(|(id, _)| (m.decls.func(id).name.clone(), id.0))
+                .filter(|(name, _)| name.starts_with("forge."))
+                .collect();
+            names.sort();
+            names
+        };
+        let (before, after) = (helpers(false), helpers(true));
+        assert!(before.iter().any(|(n, _)| n.starts_with("forge.param.")), "{before:?}");
+        assert!(before.iter().any(|(n, _)| n.starts_with("forge.shared.")), "{before:?}");
+        let names = |h: &[(String, u32)]| h.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&before), names(&after));
+        assert_ne!(before, after, "the IDs move");
+    }
+
+    #[test]
+    fn merged_helpers_and_thunks_preserve_opt_size_and_opt_cap() {
+        // 1. Parameterized merge with escaping vtable entries under size_level = 0
+        //    (mixed-profile Default policy): both `forge.param.*` and member thunks
+        //    keep `opt_cap = 2` and `opt_size = MinSize`.
+        let mut param_ops = String::new();
+        for i in 0..20 {
+            let _ = std::fmt::Write::write_fmt(&mut param_ops, format_args!("  v{} = iadd v{i}, c\n", i + 1));
+        }
+        let mut m_param = forge_ir::parse::parse_module(&format!(
+            r#"
+data @vtable_param local rodata align 8 zero 16 reloc 0 @p_a reloc 8 @p_b
+func @p_a(i64) -> i64 local {{
+  opt_cap 2
+  opt_size z
+block0(v0: i64):
+  c = iconst.i64 11
+{param_ops}  return v20
+}}
+func @p_b(i64) -> i64 local {{
+  opt_cap 2
+  opt_size z
+block0(v0: i64):
+  c = iconst.i64 13
+{param_ops}  return v20
+}}
+func @use_param() -> ptr export {{
+block0:
+  p = symbol_addr @vtable_param
+  return p
+}}
+"#
+        ))
+        .unwrap();
+        m_param.decls.whole_program = true;
+        run_sized(&mut m_param, 0);
+        forge_ir::verify::verify_module(&m_param).unwrap();
+        let param_helper = m_param
+            .defined_funcs()
+            .find(|(id, _)| m_param.decls.func(*id).name.starts_with("forge.param."))
+            .map(|(_, f)| (f.opt_cap, f.opt_size))
+            .expect("expected parameterized merge helper");
+        assert_eq!(param_helper, (2, OptSize::MinSize));
+        for name in ["p_a", "p_b"] {
+            let f = m_param.body(m_param.decls.func_by_name(name).unwrap()).unwrap();
+            assert_eq!((f.opt_cap, f.opt_size), (2, OptSize::MinSize), "param thunk {name} lost opt_size/opt_cap");
+        }
+
+        // 2. Shared-callee merge under size_level = 0 (mixed-profile Default policy):
+        //    both `forge.shared.*` and member thunks keep `opt_cap = 2` and `opt_size = MinSize`.
+        let mut shared_ops = String::new();
+        for i in 0..42 {
+            let _ = std::fmt::Write::write_fmt(&mut shared_ops, format_args!("  v{} = iadd v{i}, k\n", i + 1));
+        }
+        let mut m_shared = forge_ir::parse::parse_module(&format!(
+            r#"
+decl @leaf_a(i64) -> i64 import
+decl @leaf_b(i64) -> i64 import
+func @s_a(i64) -> i64 local {{
+  opt_cap 2
+  opt_size z
+block0(v0: i64):
+  k = iconst.i64 3
+{shared_ops}  r = call @leaf_a(v42)
+  return r
+}}
+func @s_b(i64) -> i64 local {{
+  opt_cap 2
+  opt_size z
+block0(v0: i64):
+  k = iconst.i64 3
+{shared_ops}  r = call @leaf_b(v42)
+  return r
+}}
+func @driver(i64) -> i64 export {{
+block0(x: i64):
+  a = call @s_a(x)
+  b = call @s_b(a)
+  return b
+}}
+"#
+        ))
+        .unwrap();
+        m_shared.decls.whole_program = true;
+        run_sized(&mut m_shared, 0);
+        forge_ir::verify::verify_module(&m_shared).unwrap();
+        let shared_helper = m_shared
+            .defined_funcs()
+            .find(|(id, _)| m_shared.decls.func(*id).name.starts_with("forge.shared."))
+            .map(|(_, f)| (f.opt_cap, f.opt_size))
+            .expect("expected shared-callee merge helper");
+        assert_eq!(shared_helper, (2, OptSize::MinSize));
+        for name in ["s_a", "s_b"] {
+            let f = m_shared.body(m_shared.decls.func_by_name(name).unwrap()).unwrap();
+            assert_eq!((f.opt_cap, f.opt_size), (2, OptSize::MinSize), "shared thunk {name} lost opt_size/opt_cap");
+        }
     }
 }

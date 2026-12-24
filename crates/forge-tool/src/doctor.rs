@@ -66,28 +66,50 @@ pub fn install_hint(toolchain: &str) -> String {
     format!("rustup toolchain install {toolchain} --profile minimal")
 }
 
-/// Is `forge` the one `forge setup` installed (or this one)?
+/// Is the installed binary (`forge`, or the custom `--bin-name`) on PATH?
 pub fn forge_on_path() -> Option<Check> {
     const WHAT: &str = "PATH";
+<<<<<<< HEAD
     let bin = store::forge_home().join("bin");
     let installed = bin.join("forge");
+||||||| 81cc71ec
+    let bin = store::forge_home().join("bin");
+    let installed = bin.join(format!("forge{}", std::env::consts::EXE_SUFFIX));
+=======
+    let home = store::forge_home();
+    let bin_name = crate::self_update::installed_bin_name(&home);
+    let bin = home.join("bin");
+    let installed = bin.join(crate::self_update::bin_file_name(&bin_name));
+>>>>>>> upstream/main
     let installed_here = installed.is_file();
     let same = |a: &Path, b: &Path| a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b));
     let running = |found: &Path| std::env::current_exe().is_ok_and(|exe| same(found, &exe));
-    Some(match on_path("forge") {
+    let setup_cmd = format!("{bin_name} setup");
+    let is_default = bin_name == crate::self_update::DEFAULT_BIN_NAME;
+    Some(match on_path(&bin_name) {
         Some(found) if installed_here && same(&found, &installed) => Check::new(Level::Pass, WHAT, found.display().to_string()),
         // This forge, a tool manager's say: the copy need not come first.
         Some(found) if installed_here && running(&found) => {
-            Check::new(Level::Pass, WHAT, format!("{} (this forge; `forge setup` keeps a copy in {})", found.display(), bin.display()))
+            Check::new(Level::Pass, WHAT, format!("{} (this forge; `{setup_cmd}` keeps a copy in {})", found.display(), bin.display()))
         }
         // Foundry has a `forge` too.
         Some(found) if installed_here => {
-            Check::new(Level::Warn, WHAT, format!("`forge` is {}, not {}", found.display(), installed.display())).fix(path_hint(&bin))
+            let alias_note = if is_default {
+                let alias_installed = bin.join(crate::self_update::bin_file_name(crate::self_update::ALIAS_BIN_NAME));
+                on_path(crate::self_update::ALIAS_BIN_NAME)
+                    .filter(|r| same(r, &installed) || (alias_installed.is_file() && same(r, &alias_installed)))
+                    .map(|r| format!(" (`{}` resolves to {})", crate::self_update::ALIAS_BIN_NAME, r.display()))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            Check::new(Level::Warn, WHAT, format!("`{bin_name}` is {}, not {}{alias_note}", found.display(), installed.display()))
+                .fix(path_hint(&bin))
         }
         None if installed_here => Check::new(Level::Warn, WHAT, format!("{} is not on PATH", bin.display())).fix(path_hint(&bin)),
-        Some(found) if running(&found) => Check::new(Level::Pass, WHAT, format!("{} (not installed by `forge setup`)", found.display())),
-        Some(found) => Check::new(Level::Warn, WHAT, format!("`forge` is {}, another program", found.display())).fix("forge setup"),
-        None => Check::new(Level::Warn, WHAT, "no `forge` on PATH").fix("forge setup"),
+        Some(found) if running(&found) => Check::new(Level::Pass, WHAT, format!("{} (not installed by `{setup_cmd}`)", found.display())),
+        Some(found) => Check::new(Level::Warn, WHAT, format!("`{bin_name}` is {}, another program", found.display())).fix(setup_cmd),
+        None => Check::new(Level::Warn, WHAT, format!("no `{bin_name}` on PATH")).fix(setup_cmd),
     })
 }
 
@@ -241,12 +263,21 @@ fn missing_plugin_found(forge_home_set: bool) -> &'static str {
     }
 }
 
+fn missing_backend_check(path: &Path) -> Check {
+    let fix = if path.is_dir() {
+        format!("set FORGE_BACKEND to a {} file or backend directory, or unset it", front::PLUGIN)
+    } else {
+        BUILD_PLUGIN.to_string()
+    };
+    Check::new(Level::Fail, "plugin", front::forge_backend_error(path)).fix(fix)
+}
+
 fn plugin(tc: &Result<Toolchain, String>, plugin: Option<&Path>, marker: Option<&Marker>, others: &[PathBuf]) -> Check {
     const WHAT: &str = "plugin";
     let build = BUILD_PLUGIN;
     let Some(plugin) = plugin else {
         return match std::env::var_os("FORGE_BACKEND") {
-            Some(p) => Check::new(Level::Fail, WHAT, format!("FORGE_BACKEND: {} is not a file", Path::new(&p).display())).fix(build),
+            Some(p) => missing_backend_check(Path::new(&p)),
             None => Check::new(Level::Fail, WHAT, missing_plugin_found(std::env::var_os("FORGE_HOME").is_some_and(|v| !v.is_empty())))
                 .fix(BUILD_PLUGIN),
         };
@@ -344,12 +375,226 @@ fn host(host: &str, plugin: &str) -> Check {
 
 /// Linux hosts: rustc links with the system's C compiler driver (`cc`),
 /// which a slim container image may not have.
+#[cfg(test)]
 fn linux_linker(host: &str, cc: Option<&Path>) -> Option<Check> {
     const WHAT: &str = "linker";
     wrapper::is_linux_host(host).then(|| match cc {
         Some(cc) => Check::new(Level::Pass, WHAT, cc.display().to_string()),
         None => Check::new(Level::Fail, WHAT, "no `cc` on PATH: rustc cannot link executables, build scripts or proc-macros")
+<<<<<<< HEAD
             .fix("install a C toolchain (Debian/Ubuntu: apt install gcc libc6-dev; Fedora: dnf install gcc; Alpine: apk add gcc musl-dev)"),
+||||||| 81cc71ec
+            .fix("install a C toolchain (Debian/Ubuntu: apt install gcc libc6-dev; Fedora: dnf install gcc)"),
+    })
+}
+
+/// Windows x64 hosts: the backend is opt-in there.
+fn windows(host: &str, enabled: bool) -> Option<Check> {
+    const WHAT: &str = "windows";
+    wrapper::is_experimental_windows(host).then(|| {
+        if enabled {
+            return Check::new(Level::Pass, WHAT, "FORGE_EXPERIMENTAL_WINDOWS=1");
+        }
+        let found = format!("FORGE_EXPERIMENTAL_WINDOWS is not 1: everything for {host} is compiled with LLVM");
+        Check::new(Level::Fail, WHAT, found).fix(format!("{}: $env:FORGE_EXPERIMENTAL_WINDOWS = \"1\"", wrapper::WINDOWS_OPT_IN))
+    })
+}
+
+/// The wasm32 targets whose standard library the toolchain in `sysroot`
+/// has (`rustup target add`), by name.
+fn wasm_stds(sysroot: &Path) -> Vec<String> {
+    let rustlib = sysroot.join("lib/rustlib");
+    let mut found: Vec<String> = std::fs::read_dir(&rustlib)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|target| wrapper::is_wasm32(target) && rustlib.join(target).join("lib").is_dir())
+        .collect();
+    found.sort();
+    found
+}
+
+/// WASI 0.2 (`wasm32-wasip2`): its standard library is installed apart
+/// from the other wasm32 targets', and what it links is a component, which
+/// Node's WASI (the runner of `wasm32-wasip1` modules) refuses. `stds` are
+/// the wasm32 standard libraries of the toolchain rustup names `toolchain`.
+/// Not reported when nothing shows that WebAssembly is built here: no
+/// wasm32 standard library and no `wasmtime`.
+fn wasip2(toolchain: Option<&str>, stds: &[String], wasmtime: Option<&Path>) -> Option<Check> {
+    const WHAT: &str = "wasip2";
+    const TARGET: &str = "wasm32-wasip2";
+    let installed = stds.iter().any(|target| target == TARGET);
+    Some(match (installed, wasmtime) {
+        (true, Some(wasmtime)) => Check::new(Level::Pass, WHAT, format!("{TARGET} standard library installed; {} runs its components", wasmtime.display())),
+        (true, None) => Check::new(
+            Level::Warn,
+            WHAT,
+            format!("{TARGET} standard library installed, but no `wasmtime` on PATH: its components are built and cannot be run here (Node's WASI only runs wasm32-wasip1 modules)"),
+        )
+        .fix("install wasmtime (https://wasmtime.dev), or set `target.wasm32-wasip2.runner` in a cargo config"),
+        (false, None) if stds.is_empty() => return None,
+        (false, _) => {
+            let seen = match (stds.is_empty(), wasmtime) {
+                (false, _) => format!("the toolchain has {}", stds.join(", ")),
+                (true, Some(wasmtime)) => format!("`wasmtime` is {}", wasmtime.display()),
+                (true, None) => unreachable!("handled above"),
+            };
+            let toolchain = toolchain.map(|name| format!(" --toolchain {name}")).unwrap_or_default();
+            Check::new(Level::Pass, WHAT, format!("no {TARGET} standard library ({seen}): `--target {TARGET}` does not build until it is installed"))
+                .fix(format!("rustup target add{toolchain} {TARGET}"))
+        }
+=======
+            .fix("install a C toolchain (Debian/Ubuntu: apt install gcc libc6-dev; Fedora: dnf install gcc)"),
+    })
+}
+
+/// Active linker configuration (kind, version, path, and source) on supported hosts.
+fn active_linker(host: &str, cc: Option<&Path>, resolved: &front::ResolvedLinker) -> Option<Check> {
+    const WHAT: &str = "linker";
+    let source_suffix = match resolved.source {
+        front::LinkerSource::Default => String::new(),
+        other => format!(" ({})", other.label()),
+    };
+    if wrapper::is_linux_gnu_host(host) {
+        let Some(cc) = cc else {
+            return Some(
+                Check::new(Level::Fail, WHAT, "no `cc` on PATH: rustc cannot link executables, build scripts or proc-macros")
+                    .fix("install a C toolchain (Debian/Ubuntu: apt install gcc libc6-dev; Fedora: dnf install gcc)"),
+            );
+        };
+        let mut desc = resolved.active_kind.to_string();
+        if let Some(ver) = &resolved.version {
+            desc.push_str(&format!(" ({ver})"));
+        }
+        if let Some(path) = &resolved.path {
+            desc.push_str(&format!(" at {}", path.display()));
+        }
+        desc.push_str(&format!(" via {}{source_suffix}", cc.display()));
+        return Some(match &resolved.warning {
+            Some(warn) => Check::new(Level::Warn, WHAT, desc).fix(warn.clone()),
+            None => Check::new(Level::Pass, WHAT, desc),
+        });
+    }
+    if host.ends_with("-pc-windows-msvc") {
+        if resolved.active_kind == "lld" {
+            return Some(match &resolved.path {
+                Some(path) => Check::new(Level::Pass, WHAT, format!("lld at {}{source_suffix}", path.display())),
+                None => Check::new(
+                    Level::Warn,
+                    WHAT,
+                    format!("lld requested{source_suffix}, but bundled rust-lld was not found in sysroot; using link.exe"),
+                ),
+            });
+        }
+        let desc = format!("{}{source_suffix}", resolved.active_kind);
+        return Some(match &resolved.warning {
+            Some(warn) => Check::new(Level::Warn, WHAT, desc).fix(warn.clone()),
+            None => Check::new(Level::Pass, WHAT, desc),
+        });
+    }
+    if host.ends_with("-apple-darwin") {
+        let desc = format!("{}{source_suffix}", resolved.active_kind);
+        return Some(match &resolved.warning {
+            Some(warn) => Check::new(Level::Warn, WHAT, desc).fix(warn.clone()),
+            None => Check::new(Level::Pass, WHAT, desc),
+        });
+    }
+    None
+}
+
+/// Active `FORGE_TURBO` mode and its effective speed flags (including explicit overrides).
+fn turbo_check(status: &front::TurboStatus, linker: &front::ResolvedLinker) -> Option<Check> {
+    const WHAT: &str = "turbo";
+    if let Some(warn) = &status.warning {
+        return Some(Check::new(Level::Warn, WHAT, "off").fix(warn.clone()));
+    }
+    if !status.enabled {
+        return None;
+    }
+    let noop_label = match status.fast_noop {
+        crate::noop_seal::Mode::Enforce => "1",
+        crate::noop_seal::Mode::Shadow => "shadow",
+        crate::noop_seal::Mode::Off => "0",
+    };
+    let noop_part = if status.fast_noop_explicit {
+        format!("FORGE_FAST_NOOP={noop_label} [override]")
+    } else {
+        format!("FORGE_FAST_NOOP={noop_label}")
+    };
+    let cgu_part = if status.cgu_cache_explicit {
+        format!("FORGE_CGU_CACHE={} [override]", status.cgu_cache.as_str())
+    } else {
+        format!("FORGE_CGU_CACHE={}", status.cgu_cache.as_str())
+    };
+    let linker_part = match linker.source {
+        front::LinkerSource::Turbo => "FORGE_LINKER=auto".to_string(),
+        other => format!("FORGE_LINKER={} [{}]", linker.active_kind, other.label()),
+    };
+    Some(Check::new(
+        Level::Pass,
+        WHAT,
+        format!("on ({noop_part}, {cgu_part}, {linker_part})"),
+    ))
+}
+
+/// Windows x64 hosts: the backend is opt-in there.
+fn windows(host: &str, enabled: bool) -> Option<Check> {
+    const WHAT: &str = "windows";
+    wrapper::is_experimental_windows(host).then(|| {
+        if enabled {
+            return Check::new(Level::Pass, WHAT, "FORGE_EXPERIMENTAL_WINDOWS=1");
+        }
+        let found = format!("FORGE_EXPERIMENTAL_WINDOWS is not 1: everything for {host} is compiled with LLVM");
+        Check::new(Level::Fail, WHAT, found).fix(format!("{}: $env:FORGE_EXPERIMENTAL_WINDOWS = \"1\"", wrapper::WINDOWS_OPT_IN))
+    })
+}
+
+/// The wasm32 targets whose standard library the toolchain in `sysroot`
+/// has (`rustup target add`), by name.
+fn wasm_stds(sysroot: &Path) -> Vec<String> {
+    let rustlib = sysroot.join("lib/rustlib");
+    let mut found: Vec<String> = std::fs::read_dir(&rustlib)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|target| wrapper::is_wasm32(target) && rustlib.join(target).join("lib").is_dir())
+        .collect();
+    found.sort();
+    found
+}
+
+/// WASI 0.2 (`wasm32-wasip2`): its standard library is installed apart
+/// from the other wasm32 targets', and what it links is a component, which
+/// Node's WASI (the runner of `wasm32-wasip1` modules) refuses. `stds` are
+/// the wasm32 standard libraries of the toolchain rustup names `toolchain`.
+/// Not reported when nothing shows that WebAssembly is built here: no
+/// wasm32 standard library and no `wasmtime`.
+fn wasip2(toolchain: Option<&str>, stds: &[String], wasmtime: Option<&Path>) -> Option<Check> {
+    const WHAT: &str = "wasip2";
+    const TARGET: &str = "wasm32-wasip2";
+    let installed = stds.iter().any(|target| target == TARGET);
+    Some(match (installed, wasmtime) {
+        (true, Some(wasmtime)) => Check::new(Level::Pass, WHAT, format!("{TARGET} standard library installed; {} runs its components", wasmtime.display())),
+        (true, None) => Check::new(
+            Level::Warn,
+            WHAT,
+            format!("{TARGET} standard library installed, but no `wasmtime` on PATH: its components are built and cannot be run here (Node's WASI only runs wasm32-wasip1 modules)"),
+        )
+        .fix("install wasmtime (https://wasmtime.dev), or set `target.wasm32-wasip2.runner` in a cargo config"),
+        (false, None) if stds.is_empty() => return None,
+        (false, _) => {
+            let seen = match (stds.is_empty(), wasmtime) {
+                (false, _) => format!("the toolchain has {}", stds.join(", ")),
+                (true, Some(wasmtime)) => format!("`wasmtime` is {}", wasmtime.display()),
+                (true, None) => unreachable!("handled above"),
+            };
+            let toolchain = toolchain.map(|name| format!(" --toolchain {name}")).unwrap_or_default();
+            Check::new(Level::Pass, WHAT, format!("no {TARGET} standard library ({seen}): `--target {TARGET}` does not build until it is installed"))
+                .fix(format!("rustup target add{toolchain} {TARGET}"))
+        }
+>>>>>>> upstream/main
     })
 }
 
@@ -391,7 +636,28 @@ pub fn run_with_toolchain(explicit: Option<&str>, args: &[String]) -> i32 {
         checks.extend(cargo(tc.cargo(), &front::proxy("cargo"), &front::proxy("rustup")));
     }
     checks.push(plugin(&tc, found.as_deref(), marker.as_ref(), &others));
+<<<<<<< HEAD
     checks.extend(linux_linker(HOST_TARGET, on_path("cc").as_deref()));
+||||||| 81cc71ec
+    checks.extend(windows(HOST_TARGET, wrapper::supported_target(HOST_TARGET)));
+    checks.extend(linux_linker(HOST_TARGET, on_path("cc").as_deref()));
+    if let Ok(tc) = &tc {
+        checks.extend(wasip2(tc.name().as_deref(), &wasm_stds(tc.sysroot()), on_path("wasmtime").as_deref()));
+    }
+=======
+    checks.extend(windows(HOST_TARGET, wrapper::supported_target(HOST_TARGET)));
+    let (rustc_ver, sysroot) = match &tc {
+        Ok(tc) => (tc.version.as_str(), (!tc.sysroot().as_os_str().is_empty()).then(|| tc.sysroot())),
+        Err(_) => ("", None),
+    };
+    let resolved_linker = front::describe_active_linker(HOST_TARGET, rustc_ver, sysroot);
+    checks.extend(active_linker(HOST_TARGET, on_path("cc").as_deref(), &resolved_linker));
+    let turbo_status = front::describe_turbo_status();
+    checks.extend(turbo_check(&turbo_status, &resolved_linker));
+    if let Ok(tc) = &tc {
+        checks.extend(wasip2(tc.name().as_deref(), &wasm_stds(tc.sysroot()), on_path("wasmtime").as_deref()));
+    }
+>>>>>>> upstream/main
     checks.extend(ccache());
     let cwd = std::env::current_dir().unwrap_or_default();
     let resolved = Store::resolve_root(&cwd);
@@ -555,5 +821,148 @@ mod tests {
         assert_eq!(foreign_remove_cmd(&sibling_plugin), format!("rm {} {}", sibling_plugin.display(), sibling_marker.display()));
 
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_backend_check_explains_directory_and_missing_paths() {
+        let dir = store::test_dir("doctor-backend-dir");
+        let empty = dir.join("empty-backend");
+        fs::create_dir_all(&empty).unwrap();
+
+        let dir_check = missing_backend_check(&empty);
+        assert_eq!(dir_check.level, Level::Fail);
+        let dir_text = dir_check.to_string();
+        assert!(dir_text.contains(front::PLUGIN) && dir_text.contains(&format!("<toolchain>/{}", front::PLUGIN)), "{dir_text}");
+        assert!(dir_text.contains(&empty.display().to_string()) && dir_text.contains("unset it"), "{dir_text}");
+
+        let missing = dir.join("no-such-backend");
+        let missing_check = missing_backend_check(&missing);
+        assert_eq!(missing_check.level, Level::Fail);
+        let missing_text = missing_check.to_string();
+        assert!(missing_text.contains("is not a file or backend directory"), "{missing_text}");
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn active_linker_reports_kind_version_path_and_warnings() {
+        let wild = front::ResolvedLinker {
+            env_linker: Some("wild\t/shim\tWild version 0.4.0".into()),
+            env_no_lld: None,
+            warning: None,
+            active_kind: "wild",
+            version: Some("Wild version 0.4.0".into()),
+            path: Some(PathBuf::from("/usr/local/bin/wild")),
+            source: front::LinkerSource::EnvForgeLinker,
+        };
+        let check = active_linker("x86_64-unknown-linux-gnu", Some(Path::new("/usr/bin/cc")), &wild).unwrap();
+        assert_eq!(check.level, Level::Pass);
+        let text = check.to_string();
+        assert!(
+            text.contains("wild")
+                && text.contains("Wild version 0.4.0")
+                && text.contains("/usr/local/bin/wild")
+                && text.contains("/usr/bin/cc")
+                && text.contains("FORGE_LINKER"),
+            "{text}"
+        );
+
+        // Missing `cc` on Linux GNU still fails.
+        let no_cc = active_linker("x86_64-unknown-linux-gnu", None, &wild).unwrap();
+        assert_eq!(no_cc.level, Level::Fail);
+
+        // Missing explicit linker warning surfaces as Warn with fix line.
+        let warn_lld = front::ResolvedLinker {
+            env_linker: None,
+            env_no_lld: None,
+            warning: Some("FORGE_LINKER=wild requested, but `wild` was not found on PATH".into()),
+            active_kind: "lld",
+            version: None,
+            path: Some(PathBuf::from("/sysroot/gcc-ld/ld.lld")),
+            source: front::LinkerSource::EnvForgeLinker,
+        };
+        let warn_check = active_linker("x86_64-unknown-linux-gnu", Some(Path::new("/usr/bin/cc")), &warn_lld).unwrap();
+        assert_eq!(warn_check.level, Level::Warn);
+        assert!(warn_check.to_string().contains("not found on PATH"), "{warn_check}");
+
+        // Windows MSVC opt-in `lld` vs default `link.exe`.
+        let win_lld = front::ResolvedLinker {
+            env_linker: Some("lld".into()),
+            env_no_lld: None,
+            warning: None,
+            active_kind: "lld",
+            version: None,
+            path: Some(PathBuf::from("C:/rustup/bin/rust-lld.exe")),
+            source: front::LinkerSource::EnvForgeLinker,
+        };
+        let win_check = active_linker("x86_64-pc-windows-msvc", None, &win_lld).unwrap();
+        assert_eq!(win_check.level, Level::Pass);
+        assert!(win_check.to_string().contains("lld at C:/rustup/bin/rust-lld.exe"), "{win_check}");
+
+        let win_missing = front::ResolvedLinker { path: None, ..win_lld };
+        assert_eq!(active_linker("x86_64-pc-windows-msvc", None, &win_missing).unwrap().level, Level::Warn);
+
+        let mac_default = front::ResolvedLinker {
+            env_linker: None,
+            env_no_lld: None,
+            warning: None,
+            active_kind: "ld-prime",
+            version: None,
+            path: None,
+            source: front::LinkerSource::Default,
+        };
+        let mac_check = active_linker("aarch64-apple-darwin", None, &mac_default).unwrap();
+        assert_eq!(mac_check.level, Level::Pass);
+        assert!(mac_check.to_string().contains("ld-prime"), "{mac_check}");
+    }
+
+    #[test]
+    fn turbo_check_reports_active_mode_overrides_and_invalid_values() {
+        use std::ffi::OsStr;
+
+        let turbo_linker = front::ResolvedLinker {
+            env_linker: None,
+            env_no_lld: None,
+            warning: None,
+            active_kind: "lld",
+            version: None,
+            path: None,
+            source: front::LinkerSource::Turbo,
+        };
+        // Off cleanly: omitted.
+        let off = front::resolve_turbo_status(None, None, None);
+        assert!(turbo_check(&off, &turbo_linker).is_none());
+
+        // On with no overrides.
+        let on = front::resolve_turbo_status(Some(OsStr::new("true")), None, None);
+        let check = turbo_check(&on, &turbo_linker).unwrap();
+        assert_eq!(check.level, Level::Pass);
+        assert_eq!(
+            check.to_string(),
+            "turbo      on (FORGE_FAST_NOOP=1, FORGE_CGU_CACHE=1, FORGE_LINKER=auto)"
+        );
+
+        // On with explicit overrides for each underlying flag.
+        let explicit_linker = front::ResolvedLinker {
+            source: front::LinkerSource::EnvForgeLinker,
+            ..turbo_linker.clone()
+        };
+        let overridden = front::resolve_turbo_status(
+            Some(OsStr::new("1")),
+            Some(OsStr::new("0")),
+            Some(OsStr::new("verify")),
+        );
+        let check = turbo_check(&overridden, &explicit_linker).unwrap();
+        assert_eq!(check.level, Level::Pass);
+        assert_eq!(
+            check.to_string(),
+            "turbo      on (FORGE_FAST_NOOP=0 [override], FORGE_CGU_CACHE=verify [override], FORGE_LINKER=lld [FORGE_LINKER])"
+        );
+
+        // Invalid value warns.
+        let bad = front::resolve_turbo_status(Some(OsStr::new("bogus")), None, None);
+        let check = turbo_check(&bad, &turbo_linker).unwrap();
+        assert_eq!(check.level, Level::Warn);
+        assert!(check.to_string().contains("bogus") && check.to_string().contains("FORGE_TURBO"), "{check}");
     }
 }

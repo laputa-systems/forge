@@ -18,10 +18,35 @@
 //! * [`lower`]: instruction selection (`lea` address arithmetic, immediate
 //!   and memory operands, compare/test + `jcc`/`setcc`/`cmov` fusion, SSE
 //!   scalar floats, SSE vectors with a lane-wise fallback).
+<<<<<<< HEAD
 //! * [`emit`]: frame layout (rbp frames, described by DWARF CFI that the
 //!   ELF writer puts into `.eh_frame`), allocator edits,
 //!   encoding ([`encode`]), RIP-relative literal pool, call sites of
 //!   invoking calls for the LSDA (`panic=unwind` on ELF).
+||||||| 81cc71ec
+//! * [`emit`]: frame layout (rbp frames, described by a compact unwind
+//!   encoding that the ELF writer turns into `.eh_frame`), allocator edits,
+//!   encoding ([`encode`]), RIP-relative literal pool, call sites of
+//!   invoking calls for the LSDA (`panic=unwind` on Mach-O, ELF and Windows GNU COFF).
+//!
+//! Darwin and Linux differ in two places: on ELF the address of an exported
+//! symbol is loaded from the GOT (it can be preempted in a shared object),
+//! and a thread-local is reached with the ELF model [`TlsOptions`] picks
+//! (local exec, initial exec, or the general-dynamic `lea rdi, sym@TLSGD` /
+//! `call __tls_get_addr`) instead of a Mach-O TLV descriptor.
+=======
+//! * [`emit`]: frame layout (rbp frames, described by a compact unwind
+//!   encoding that the ELF writer turns into `.eh_frame`), allocator edits,
+//!   encoding ([`encode`]), RIP-relative constants (placed in read-only data
+//!   by the object writer), call sites of
+//!   invoking calls for the LSDA (`panic=unwind` on Mach-O, ELF and Windows GNU COFF).
+//!
+//! Darwin and Linux differ in two places: on ELF the address of an exported
+//! symbol is loaded from the GOT (it can be preempted in a shared object),
+//! and a thread-local is reached with the ELF model [`TlsOptions`] picks
+//! (local exec, initial exec, or the general-dynamic `lea rdi, sym@TLSGD` /
+//! `call __tls_get_addr`) instead of a Mach-O TLV descriptor.
+>>>>>>> upstream/main
 //!
 //! Baseline: x86-64-v2 (SSSE3, SSE4.1/4.2, POPCNT) for the code the backend
 //! itself selects. Tests: `tests/encoding.rs` (bytes against the system
@@ -59,6 +84,7 @@ pub mod regs;
 mod upper;
 
 use forge_codegen::{CodegenContext, CodegenError, CompiledFunction, FramePointers, RegEnv, TargetIsa, TlsOptions, Triple};
+use forge_codegen::regalloc::RaOptions;
 use forge_ir::{Function, ModuleDecls};
 
 /// The x86-64 ISA.
@@ -72,6 +98,9 @@ pub struct X64Isa {
     upper_envs: [RegEnv; 3],
     tls: TlsOptions,
     frame_pointers: FramePointers,
+    /// See [`X64Isa::with_rbp_gpr`].
+    rbp_gpr: bool,
+    ra_options: RaOptions,
 }
 
 #[derive(Default)]
@@ -89,10 +118,20 @@ struct Scratch {
 /// implies `avx512f`).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct X86Features {
+    /// BMI1 scalar bit manipulation (ANDN, BLSI, BLSR, TZCNT).
+    pub bmi1: bool,
+    /// BMI2 scalar shifts and zero-high-bits.
+    pub bmi2: bool,
+    /// Leading-zero count.
+    pub lzcnt: bool,
+    /// Population count (also part of Forge's x86-64-v2 baseline).
+    pub popcnt: bool,
     /// AVX, or a feature that implies it.
     pub avx: bool,
     /// AVX2, or a feature that implies it.
     pub avx2: bool,
+    /// VEX-encoded AVX-VNNI dot products (distinct from AVX512-VNNI).
+    pub avxvnni: bool,
     /// FMA3.
     pub fma: bool,
     /// F16C.
@@ -111,6 +150,12 @@ pub struct X86Features {
     pub avx512ifma: bool,
     /// AVX-512 byte permutes (`vpermb`, `vpermi2b`) and `vpmultishiftqb`.
     pub avx512vbmi: bool,
+    /// AVX-512 packed dword and qword population count.
+    pub avx512vpopcntdq: bool,
+    /// AVX-512 BF16 dot products and conversions.
+    pub avx512bf16: bool,
+    /// AVX-512 conflict detection and packed leading-zero count.
+    pub avx512cd: bool,
 }
 
 impl X86Features {
@@ -119,8 +164,13 @@ impl X86Features {
         let mut f = X86Features::default();
         for name in names {
             match name {
+                "bmi1" => f.bmi1 = true,
+                "bmi2" => f.bmi2 = true,
+                "lzcnt" => f.lzcnt = true,
+                "popcnt" => f.popcnt = true,
                 "avx" => f.avx = true,
                 "avx2" => f.avx2 = true,
+                "avxvnni" => f.avxvnni = true,
                 "fma" => f.fma = true,
                 "f16c" => f.f16c = true,
                 "vpclmulqdq" => f.vpclmulqdq = true,
@@ -131,6 +181,9 @@ impl X86Features {
                 "avx512bw" => f.avx512bw = true,
                 "avx512dq" => f.avx512dq = true,
                 "avx512ifma" => f.avx512ifma = true,
+                "avx512vpopcntdq" => f.avx512vpopcntdq = true,
+                "avx512bf16" => f.avx512bf16 = true,
+                "avx512cd" => f.avx512cd = true,
                 // AVX512VBMI implies AVX512BW.
                 "avx512vbmi" => {
                     f.avx512vbmi = true;
@@ -139,8 +192,8 @@ impl X86Features {
                 _ => {}
             }
         }
-        f.avx512f |= f.avx512vl | f.avx512bw | f.avx512dq | f.avx512ifma | f.avx512vbmi;
-        f.avx2 |= f.avx512f;
+        f.avx512f |= f.avx512vl | f.avx512bw | f.avx512dq | f.avx512ifma | f.avx512vbmi | f.avx512vpopcntdq | f.avx512bf16 | f.avx512cd;
+        f.avx2 |= f.avx512f | f.avxvnni;
         f.fma |= f.avx512f;
         f.f16c |= f.avx512f;
         f.avx |= f.avx2 | f.fma | f.f16c | f.vpclmulqdq;
@@ -204,6 +257,8 @@ impl X64Isa {
             upper_envs,
             tls: TlsOptions::default(),
             frame_pointers: FramePointers::default(),
+            rbp_gpr: false,
+            ra_options: RaOptions::default(),
         }
     }
 
@@ -232,6 +287,21 @@ impl X64Isa {
         self
     }
 
+    /// Where frame pointers may be omitted, every function that calls gets
+    /// rbp as a sixth callee-saved register (as LLVM does), not only those
+    /// with a call in a loop and few stack accesses. Off by default:
+    /// `[rsp + disp32]` encodings make the code larger.
+    pub fn with_rbp_gpr(mut self, on: bool) -> Self {
+        self.rbp_gpr = on;
+        self
+    }
+
+    /// The register allocator's opt-in choices.
+    pub fn with_ra_options(mut self, options: RaOptions) -> Self {
+        self.ra_options = options;
+        self
+    }
+
     fn elf(&self) -> bool {
         self.triple.format == forge_codegen::BinaryFormat::Elf
     }
@@ -246,7 +316,8 @@ impl TargetIsa for X64Isa {
     }
     fn cache_features(&self) -> Option<u64> {
         // SIMD features are encoded in the input IR. The triple selects the ABI.
-        Some(if self.elf() { self.tls.cache_bits() | self.frame_pointers.cache_bits() << 16 } else { 0 })
+        let ra = self.ra_options.cache_bits() << 24;
+        Some(if self.elf() { self.tls.cache_bits() | self.frame_pointers.cache_bits() << 16 | u64::from(self.rbp_gpr) << 18 | ra } else { ra })
     }
     fn compile_function(
         &self,
@@ -270,6 +341,22 @@ impl TargetIsa for X64Isa {
         }
         let features = if bare_metal { X86Features::default() } else { X86Features::of(decls, func) };
         let vregs = VecRegs::of(func, features)?;
+        // Cold functions skip optional fetch padding only where their cold
+        // text is link-isolated from hot text, so shrinking it cannot shift
+        // hot functions across fetch-block boundaries: Mach-O `__text_cold`
+        // and COFF `.text$z` are separate from the hot sections, while ELF
+        // linkers (rust-lld) interleave `.text.unlikely.*` with hot `.text`
+        // in input order. COFF weak definitions use per-symbol `.text$<name>`
+        // COMDAT subsections that merge with hot `.text` in name order rather
+        // than `.text$z`, so they keep padding too.
+        let isolated = match self.triple.format {
+            forge_codegen::BinaryFormat::MachO => true,
+            forge_codegen::BinaryFormat::Coff => decls
+                .func_by_name(&func.name)
+                .is_none_or(|id| decls.func(id).linkage != forge_ir::Linkage::Weak),
+            _ => false,
+        };
+        let cold_padding = (ctx.function_cold.unwrap_or_else(|| lower::inferred_padding_cold(decls, func))) && isolated;
         // Unwind edges in the form the lowering expects (already the case
         // for modules compiled through `forge::compile_module`).
         let split = forge_ir::unwind::needs_unwind_split(func).then(|| {
@@ -278,6 +365,30 @@ impl TargetIsa for X64Isa {
             f
         });
         let func = split.as_ref().unwrap_or(func);
+<<<<<<< HEAD
+||||||| 81cc71ec
+        // MSVC C++ EH: the parent and its funclets. They are outlined before
+        // `i128` is legalized (its calls no longer match `decls`), and each
+        // piece is legalized on its own: the pieces keep the slots of `func`.
+        if self.triple.is_msvc() && func.has_invoke() {
+            let o = forge_codegen::wineh::outline(func, decls)
+                .map_err(|e| CodegenError::Unsupported(format!("{}: MSVC C++ EH: {e}", func.name)))?;
+            if let Some(o) = o {
+                return self.compile_funclets(decls, func, &o, ctx);
+            }
+        }
+=======
+        // MSVC C++ EH: the parent and its funclets. They are outlined before
+        // `i128` is legalized (its calls no longer match `decls`), and each
+        // piece is legalized on its own: the pieces keep the slots of `func`.
+        if self.triple.is_msvc() && func.has_invoke() {
+            let o = forge_codegen::wineh::outline(func, decls)
+                .map_err(|e| CodegenError::Unsupported(format!("{}: MSVC C++ EH: {e}", func.name)))?;
+            if let Some(o) = o {
+                return self.compile_funclets(decls, func, &o, ctx, cold_padding);
+            }
+        }
+>>>>>>> upstream/main
         let legal = forge_codegen::legalize::legalize_i128(func, decls, &mut ctx.legalize)?;
         let func = legal.as_ref().unwrap_or(func);
         // Stack protector: the canary checks are ordinary IR from here on;
@@ -288,6 +399,7 @@ impl TargetIsa for X64Isa {
         let rebased = (!ctx.fast).then(|| rebase::rebase(func)).flatten();
         let func = rebased.as_ref().unwrap_or(func);
         let mut s = ctx.take_isa_scratch::<Scratch>();
+        s.emit.regalloc.set_options(self.ra_options);
         let r = (|| {
             s.lower.bare_metal = bare_metal;
             s.lower.set_features(features, vregs.ymm, vregs.zmm);
@@ -295,10 +407,123 @@ impl TargetIsa for X64Isa {
             s.lower.tls = if self.elf() { Some(self.tls) } else { None };
             s.lower.frame_pointers = self.frame_pointers;
             s.lower.fast = ctx.fast;
+<<<<<<< HEAD
             let mut l = lower::Lower { f: func, decls, c: &mut s.lower, cur_block: 0, cur_pos: 0 };
+||||||| 81cc71ec
+            let mut l = lower::Lower { f: func, decls, c: &mut s.lower, darwin: self.darwin, cur_block: 0, cur_pos: 0 };
+=======
+            s.lower.cold_padding = Some(cold_padding);
+            s.emit.relocatable_jump_tables = self.elf() && ctx.relocatable_jump_tables;
+            let mut l = lower::Lower { f: func, decls, c: &mut s.lower, darwin: self.darwin, cur_block: 0, cur_pos: 0 };
+>>>>>>> upstream/main
             l.run()?;
+<<<<<<< HEAD
             let env = self.select_env(vregs, upper::enabled(&features));
             emit::finish(&mut s.lower, &mut s.emit, env, func, decls)
+||||||| 81cc71ec
+            let env = self.select_env(abi::uses_win64(&func.sig, s.lower.win64), vregs, upper::enabled(&features));
+            emit::finish(&mut s.lower, &mut s.emit, env, func, decls, self.darwin)
+=======
+            let win64 = abi::uses_win64(&func.sig, s.lower.win64);
+            let max_stack_align = func
+                .slots
+                .iter()
+                .map(|sl| sl.align)
+                .chain(s.lower.extra_slots.iter().map(|&(_, align)| align))
+                .fold(s.lower.outgoing_align, u32::max);
+            // Sound upper bound on `Frame::locals` for the frameless-`rbp`
+            // path (SysV ELF, no canary, no EH, `max_stack_align <= 16`):
+            // - outgoing args rounded up to 16 bytes;
+            // - each IR/extra slot adds at most `size + (align - 1)` even
+            //   after lifetime coloring merges groups or reorders items;
+            // - each scalar vreg takes at most one 8 B unit (+ 7 B align <=
+            //   16 B), each vector vreg takes `vec_bytes` (+ align <= 2 *
+            //   vec_bytes, which also covers untied 8 B units), plus at most
+            //   one scalar alignment-hole unit and one vector scratch slot;
+            // - final 16-byte frame alignment adds at most 15 B (<= 16 B).
+            let vec_spill_bound: u64 = if vregs.zmm {
+                128
+            } else if vregs.ymm {
+                64
+            } else {
+                32
+            };
+            let spill_bound = s.lower.vreg_class.iter().fold(16u64 + vec_spill_bound, |acc, &c| {
+                let per_vreg = match c {
+                    forge_codegen::RegClass::Vector => vec_spill_bound,
+                    forge_codegen::RegClass::Int | forge_codegen::RegClass::Float => 16,
+                };
+                acc.saturating_add(per_vreg)
+            });
+            let slot_bound = func
+                .slots
+                .iter()
+                .map(|sl| u64::from(sl.size).saturating_add(u64::from(sl.align.max(1) - 1)))
+                .chain(
+                    s.lower
+                        .extra_slots
+                        .iter()
+                        .map(|&(size, align)| u64::from(size).saturating_add(u64::from(align.max(1) - 1))),
+                )
+                .fold(0u64, u64::saturating_add);
+            let outgoing_bound = u64::from(s.lower.outgoing_size).next_multiple_of(16);
+            let stack_bound = outgoing_bound
+                .saturating_add(slot_bound)
+                .saturating_add(spill_bound)
+                .saturating_add(16);
+            // A frameless SysV function with a call inside a non-cold loop can
+            // allocate rbp as a sixth callee-saved GPR. One whose loops make no
+            // call only does if they spill without it (`rbp_on_loop_spill`):
+            // the caller-saved GPRs usually cover them. Only where any function
+            // may go without a record: under `NonLeaf` a leaf has none either,
+            // but rbp must still hold its caller's frame, as in LLVM, for stack
+            // walkers that follow frame pointers. Skip size-optimized
+            // builds (which rely on the `[rbp - disp8]` window and `fp_bias`)
+            // and stack-heavy functions where losing `[rbp - disp8]` turns many
+            // stack accesses into `[rsp + disp32]` / SIB encodings. Over-aligned
+            // frames, stack protectors, inline asm that uses the stack and
+            // frames that could reach 64 KiB (where Linux < 4.20 refuses to
+            // expand the stack on a negative-offset probe below rsp) also keep
+            // the frame record.
+            let rbp_ok = self.elf()
+                && !self.darwin
+                && !win64
+                && !s.lower.opt_size
+                && self.frame_pointers == FramePointers::MayOmit
+                && (self.rbp_gpr || !s.lower.loop_parent.is_empty())
+                && s.lower.canary_slot.is_none()
+                && !s.lower.asm_stack
+                && s.emit.eh.is_none()
+                && max_stack_align <= 16
+                && stack_bound <= emit::FRAMELESS_RBP_STACK_MAX
+                && {
+                    let slot_accesses = s.lower.insts.iter().filter(|mi| emit::slot_of(mi).is_some()).count();
+                    let max_accesses = if outgoing_bound.saturating_add(slot_bound) <= 128 { 16 } else { 8 };
+                    self.rbp_gpr || slot_accesses <= max_accesses
+                };
+            let allow_rbp = rbp_ok
+                && s.lower.has_calls
+                && (self.rbp_gpr || s.lower.mblocks.iter().any(|mb| {
+                    !mb.cold
+                        && mb.ir_block != u32::MAX
+                        && s.lower.loop_of.get(mb.ir_block as usize).copied().unwrap_or(u32::MAX) != u32::MAX
+                        && (mb.start..mb.end).any(|i| {
+                            matches!(
+                                s.lower.insts[i as usize],
+                                inst::MInst::Call { .. }
+                                    | inst::MInst::RawCall { .. }
+                                    | inst::MInst::CallInd { .. }
+                                    | inst::MInst::Invoke { .. }
+                            )
+                        })
+                }));
+            s.lower.rbp_on_loop_spill = rbp_ok && !allow_rbp;
+            s.lower.allow_rbp = allow_rbp;
+            let base_env = self.select_env(win64, vregs, upper::enabled(&features));
+            let env_owned = allow_rbp.then(|| regs::with_rbp(base_env));
+            let env = env_owned.as_ref().unwrap_or(base_env);
+            emit::finish(&mut s.lower, &mut s.emit, env, func, decls, self.darwin)
+>>>>>>> upstream/main
         })();
         ctx.put_isa_scratch(s);
         r.map_err(|e| match e {
@@ -310,6 +535,224 @@ impl TargetIsa for X64Isa {
     }
 }
 
+<<<<<<< HEAD
+||||||| 81cc71ec
+impl X64Isa {
+    /// Compiles the outlined form of `func` ([`funclets`]).
+    fn compile_funclets(
+        &self,
+        decls: &ModuleDecls,
+        func: &Function,
+        o: &forge_codegen::wineh::Outlined,
+        ctx: &mut CodegenContext,
+    ) -> Result<CompiledFunction, CodegenError> {
+        let named = |m: String| CodegenError::Unsupported(format!("{}: MSVC C++ EH: {m}", func.name));
+        let id = decls.func_by_name(&func.name).ok_or_else(|| named("the function is not declared".into()))?;
+        let typeinfo = match o.tries.iter().any(|t| t.rust) {
+            true => Some(decls.data_by_name(forge_codegen::wineh::CATCH_TYPEINFO).ok_or_else(|| {
+                named(format!("catching a Rust panic needs the `{}` data object", forge_codegen::wineh::CATCH_TYPEINFO))
+            })?),
+            false => None,
+        };
+        let parent = &o.funclets[0].func;
+        let legal = forge_codegen::legalize::legalize_i128(parent, decls, &mut ctx.legalize)?;
+        let parent = legal.as_ref().unwrap_or(parent);
+        let protected = forge_codegen::stack_protect::protect(parent, forge_codegen::stack_protect::FailHandler::SecurityCheckCookie);
+        let canary = protected.as_ref().map(|(_, slot)| slot.0);
+        let parent = protected.as_ref().map_or(parent, |(f, _)| f);
+        let features = X86Features::of(decls, func);
+        let vregs = VecRegs::of(func, features)?;
+        let mut orig_size = Vec::with_capacity(func.slots.len());
+        let mut orig_align = Vec::with_capacity(func.slots.len());
+        for s in &func.slots {
+            let mut size = s.size;
+            let mut align = s.align.max(1);
+            if align > 16 {
+                size = size.checked_add(align - 16).ok_or_else(|| CodegenError::Abi("stack slot too large".into()))?;
+                align = 16;
+            }
+            orig_size.push(size);
+            orig_align.push(align);
+        }
+        let slot_coloring = forge_codegen::stack_slots::color_stack_slots(func, decls, None, &orig_size, &orig_align);
+        let mut pieces = Vec::with_capacity(o.funclets.len());
+        pieces.push(self.compile_piece(decls, parent, canary, emit::EhFrame::Parent { slot_coloring }, None, (features, vregs), ctx)?);
+        let parent_slot_off = pieces[0].1.slot_off.clone();
+        for fl in &o.funclets[1..] {
+            let landing = matches!(fl.kind, forge_codegen::wineh::FuncletKind::Catch { .. }).then_some(id);
+            let eh = emit::EhFrame::Funclet { parent_slot_off: parent_slot_off[..o.funclets[0].func.slots.len()].to_vec() };
+            let legal = forge_codegen::legalize::legalize_i128(&fl.func, decls, &mut ctx.legalize)?;
+            let fl_func = legal.as_ref().unwrap_or(&fl.func);
+            let fl_vregs = VecRegs::of(fl_func, features)?;
+            pieces.push(self.compile_piece(decls, fl_func, None, eh, landing, (features, fl_vregs), ctx)?);
+        }
+        funclets::assemble(o, pieces, id, typeinfo).map_err(|e| match e {
+            CodegenError::Invalid(m) => CodegenError::Invalid(format!("{}: {m}", func.name)),
+            e => e,
+        })
+    }
+
+    /// Lowers and emits one piece of a function with funclets.
+    #[allow(clippy::too_many_arguments)]
+    fn compile_piece(
+        &self,
+        decls: &ModuleDecls,
+        f: &Function,
+        canary_slot: Option<u32>,
+        eh: emit::EhFrame,
+        landing_of: Option<forge_ir::FuncId>,
+        (features, vregs): (X86Features, VecRegs),
+        ctx: &mut CodegenContext,
+    ) -> Result<(CompiledFunction, emit::EhOut), CodegenError> {
+        let mut s = ctx.take_isa_scratch::<Scratch>();
+        let funclet = matches!(eh, emit::EhFrame::Funclet { .. });
+        let r = (|| {
+            s.lower.win64 = true;
+            s.lower.msvc = true;
+            s.lower.set_features(features, vregs.ymm, vregs.zmm);
+            s.lower.canary_slot = canary_slot;
+            s.lower.tls = None;
+            s.lower.frame_pointers = FramePointers::Always;
+            s.lower.fast = ctx.fast;
+            s.lower.funclet = funclet;
+            s.lower.landing_of = landing_of;
+            s.emit.eh = Some(eh);
+            let mut l = lower::Lower { f, decls, c: &mut s.lower, darwin: self.darwin, cur_block: 0, cur_pos: 0 };
+            l.run()?;
+            // A funclet shares its parent's frame: both keep to `xmm0..xmm15`.
+            let env = self.select_env(abi::uses_win64(&f.sig, true), vregs, false);
+            let cf = emit::finish(&mut s.lower, &mut s.emit, env, f, decls, self.darwin)?;
+            Ok((cf, std::mem::take(&mut s.emit.eh_out)))
+        })();
+        s.lower.fast = false;
+        s.lower.funclet = false;
+        s.lower.landing_of = None;
+        s.emit.eh = None;
+        ctx.put_isa_scratch(s);
+        r.map_err(|e| match e {
+            CodegenError::Invalid(m) => CodegenError::Invalid(format!("{}: {m}", f.name)),
+            CodegenError::Unsupported(m) => CodegenError::Unsupported(format!("{}: {m}", f.name)),
+            CodegenError::RegAlloc(m) => CodegenError::RegAlloc(format!("{}: {m}", f.name)),
+            CodegenError::Abi(m) => CodegenError::Abi(format!("{}: {m}", f.name)),
+        })
+    }
+}
+
+=======
+impl X64Isa {
+    /// Compiles the outlined form of `func` ([`funclets`]).
+    fn compile_funclets(
+        &self,
+        decls: &ModuleDecls,
+        func: &Function,
+        o: &forge_codegen::wineh::Outlined,
+        ctx: &mut CodegenContext,
+        cold_padding: bool,
+    ) -> Result<CompiledFunction, CodegenError> {
+        let named = |m: String| CodegenError::Unsupported(format!("{}: MSVC C++ EH: {m}", func.name));
+        let id = decls.func_by_name(&func.name).ok_or_else(|| named("the function is not declared".into()))?;
+        let typeinfo = match o.tries.iter().any(|t| t.rust) {
+            true => Some(decls.data_by_name(forge_codegen::wineh::CATCH_TYPEINFO).ok_or_else(|| {
+                named(format!("catching a Rust panic needs the `{}` data object", forge_codegen::wineh::CATCH_TYPEINFO))
+            })?),
+            false => None,
+        };
+        let parent = &o.funclets[0].func;
+        let legal = forge_codegen::legalize::legalize_i128(parent, decls, &mut ctx.legalize)?;
+        let parent = legal.as_ref().unwrap_or(parent);
+        let protected = forge_codegen::stack_protect::protect(parent, forge_codegen::stack_protect::FailHandler::SecurityCheckCookie);
+        let canary = protected.as_ref().map(|(_, slot)| slot.0);
+        let parent = protected.as_ref().map_or(parent, |(f, _)| f);
+        let features = X86Features::of(decls, func);
+        let vregs = VecRegs::of(func, features)?;
+        let mut orig_size = Vec::with_capacity(func.slots.len());
+        let mut orig_align = Vec::with_capacity(func.slots.len());
+        for s in &func.slots {
+            let mut size = s.size;
+            let mut align = s.align.max(1);
+            if align > 16 {
+                size = size.checked_add(align - 16).ok_or_else(|| CodegenError::Abi("stack slot too large".into()))?;
+                align = 16;
+            }
+            orig_size.push(size);
+            orig_align.push(align);
+        }
+        let slot_coloring = forge_codegen::stack_slots::color_stack_slots(func, decls, None, &orig_size, &orig_align);
+        let mut landings = vec![smallvec::SmallVec::<[forge_ir::Block; 1]>::new(); o.funclets.len()];
+        for (to, block) in o.funclets.iter().filter_map(|fl| fl.returns_to) {
+            landings[to].push(block);
+        }
+        let mut pieces = Vec::with_capacity(o.funclets.len());
+        let eh = emit::EhFrame::Parent { slot_coloring };
+        pieces.push(self.compile_piece(decls, parent, canary, eh, None, &landings[0], (features, vregs), ctx, cold_padding)?);
+        let parent_slot_off = pieces[0].1.slot_off.clone();
+        for (k, fl) in o.funclets.iter().enumerate().skip(1) {
+            let landing = matches!(fl.kind, forge_codegen::wineh::FuncletKind::Catch { .. }).then_some(id);
+            let eh = emit::EhFrame::Funclet { parent_slot_off: parent_slot_off[..o.funclets[0].func.slots.len()].to_vec() };
+            let legal = forge_codegen::legalize::legalize_i128(&fl.func, decls, &mut ctx.legalize)?;
+            let fl_func = legal.as_ref().unwrap_or(&fl.func);
+            let fl_vregs = VecRegs::of(fl_func, features)?;
+            pieces.push(self.compile_piece(decls, fl_func, None, eh, landing, &landings[k], (features, fl_vregs), ctx, cold_padding)?);
+        }
+        funclets::assemble(o, pieces, id, typeinfo).map_err(|e| match e {
+            CodegenError::Invalid(m) => CodegenError::Invalid(format!("{}: {m}", func.name)),
+            e => e,
+        })
+    }
+
+    /// Lowers and emits one piece of a function with funclets.
+    #[allow(clippy::too_many_arguments)]
+    fn compile_piece(
+        &self,
+        decls: &ModuleDecls,
+        f: &Function,
+        canary_slot: Option<u32>,
+        eh: emit::EhFrame,
+        landing_of: Option<forge_ir::FuncId>,
+        landings: &[forge_ir::Block],
+        (features, vregs): (X86Features, VecRegs),
+        ctx: &mut CodegenContext,
+        cold_padding: bool,
+    ) -> Result<(CompiledFunction, emit::EhOut), CodegenError> {
+        let mut s = ctx.take_isa_scratch::<Scratch>();
+        s.emit.regalloc.set_options(self.ra_options);
+        let funclet = matches!(eh, emit::EhFrame::Funclet { .. });
+        let r = (|| {
+            s.lower.win64 = true;
+            s.lower.msvc = true;
+            s.lower.set_features(features, vregs.ymm, vregs.zmm);
+            s.lower.canary_slot = canary_slot;
+            s.lower.tls = None;
+            s.lower.frame_pointers = FramePointers::Always;
+            s.lower.allow_rbp = false;
+            s.lower.rbp_on_loop_spill = false;
+            s.lower.fast = ctx.fast;
+            s.lower.cold_padding = Some(cold_padding);
+            s.lower.funclet = funclet;
+            s.lower.landing_of = landing_of;
+            s.emit.eh = Some(eh);
+            let mut l = lower::Lower { f, decls, c: &mut s.lower, darwin: self.darwin, cur_block: 0, cur_pos: 0 };
+            l.run_with_landings(landings)?;
+            // A funclet shares its parent's frame: both keep to `xmm0..xmm15`.
+            let env = self.select_env(abi::uses_win64(&f.sig, true), vregs, false);
+            let cf = emit::finish(&mut s.lower, &mut s.emit, env, f, decls, self.darwin)?;
+            Ok((cf, std::mem::take(&mut s.emit.eh_out)))
+        })();
+        s.lower.fast = false;
+        s.lower.funclet = false;
+        s.lower.landing_of = None;
+        s.emit.eh = None;
+        ctx.put_isa_scratch(s);
+        r.map_err(|e| match e {
+            CodegenError::Invalid(m) => CodegenError::Invalid(format!("{}: {m}", f.name)),
+            CodegenError::Unsupported(m) => CodegenError::Unsupported(format!("{}: {m}", f.name)),
+            CodegenError::RegAlloc(m) => CodegenError::RegAlloc(format!("{}: {m}", f.name)),
+            CodegenError::Abi(m) => CodegenError::Abi(format!("{}: {m}", f.name)),
+        })
+    }
+}
+
+>>>>>>> upstream/main
 /// Creates the x86-64 ISA for `triple`.
 pub fn isa(triple: Triple) -> Box<dyn TargetIsa> {
     Box::new(X64Isa::new(triple))
@@ -428,6 +871,20 @@ mod wide_vector_tests {
         assert!(!features(&["avx512bw", "avx512vl"]).avx512vbmi);
     }
 
+    #[test]
+    fn scalar_bit_features_are_independent() {
+        for (name, want) in [
+            ("bmi1", X86Features { bmi1: true, ..Default::default() }),
+            ("bmi2", X86Features { bmi2: true, ..Default::default() }),
+            ("lzcnt", X86Features { lzcnt: true, ..Default::default() }),
+            ("popcnt", X86Features { popcnt: true, ..Default::default() }),
+        ] {
+            assert_eq!(features(&[name]), want, "{name}");
+        }
+        let f = features(&["avx2"]);
+        assert!(!f.bmi1 && !f.bmi2 && !f.lzcnt && !f.popcnt);
+    }
+
     /// The flags that select code before AVX-512 (`avx`, `avx2`, `fma`,
     /// `vpclmulqdq`) read the feature names they read before the struct
     /// existed, so no function without an AVX-512 feature compiles
@@ -444,7 +901,7 @@ mod wide_vector_tests {
             ("vpclmulqdq", true, false, false, false, true),
             ("sse4.2", false, false, false, false, false),
             ("pclmulqdq", false, false, false, false, false),
-            ("bmi2", false, false, false, false, false),
+
         ];
         for (name, avx, avx2, fma, f16c, vpclmulqdq) in table {
             let want = X86Features { avx, avx2, fma, f16c, vpclmulqdq, ..X86Features::default() };

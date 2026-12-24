@@ -5,13 +5,54 @@
 //! one leads its own process group, so one signal reaches cargo, rustc and
 //! whatever a test spawned. That takes the children out of the terminal's
 //! foreground group: Ctrl-C no longer reaches them, and [`catch_interrupts`]
-//! lets the caller stop them itself.
+//! lets the caller stop them itself. On Windows a job object holds each
+//! tree from before its leader starts until the group is stopped.
 
 use std::io;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
 use std::time::Instant;
+
+/// Maximum attempts for spawning a process when Linux returns transient
+/// `ETXTBSY` (`ErrorKind::ExecutableFileBusy`). With 1, 2, 4, 5... ms sleeps,
+/// 10 attempts sleep at most 37 ms in total and add zero overhead on success.
+const ETXTBSY_MAX_ATTEMPTS: usize = 10;
+
+/// Retries `op` on transient `ETXTBSY` (`io::ErrorKind::ExecutableFileBusy`).
+///
+/// On Linux, if another thread forks a child while a newly written script or
+/// shim is briefly open for writing, the child inherits that writable fd until
+/// `execve` closes `O_CLOEXEC` descriptors, causing a concurrent `execve` of
+/// the script to fail with `ETXTBSY`.
+fn retry_busy<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut delay = Duration::from_millis(1);
+    for _ in 1..ETXTBSY_MAX_ATTEMPTS {
+        match op() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
+    op()
+}
+
+/// Spawns `cmd`, retrying transient `ETXTBSY` (`ExecutableFileBusy`) errors.
+pub(crate) fn spawn(cmd: &mut Command) -> io::Result<Child> {
+    retry_busy(|| cmd.spawn())
+}
+
+/// Runs `cmd` and collects its output, retrying transient `ETXTBSY` errors.
+pub(crate) fn output(cmd: &mut Command) -> io::Result<Output> {
+    retry_busy(|| cmd.output())
+}
+
+/// Runs `cmd` and returns its exit status, retrying transient `ETXTBSY` errors.
+pub(crate) fn status(cmd: &mut Command) -> io::Result<ExitStatus> {
+    retry_busy(|| cmd.status())
+}
 
 static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -20,10 +61,9 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// `forge test --fast` job), kept for a second interrupt to end.
 const RUNNING_GROUPS: usize = 128;
 
-/// How long to wait for SIGKILL to finish ending a process group before giving
-/// up (for example, a task stuck in uninterruptible sleep).
-#[cfg(unix)]
-const KILL_WAIT: Duration = Duration::from_secs(1);
+/// How long to wait for SIGKILL or Windows job termination to finish.
+#[cfg(any(unix, windows))]
+pub(crate) const KILL_WAIT: Duration = Duration::from_secs(1);
 
 /// The process groups running now, by leader id (0: free). A slot is taken
 /// when a group starts and freed just before its leader is reaped, while
@@ -157,16 +197,18 @@ fn group_runs(group: i32) -> Option<bool> {
     Some(false)
 }
 
-/// A child that leads its own process group (Unix), and the group with it.
+/// A child and its process group (Unix) or job object (Windows).
 ///
-/// A group is signalled by the id of its leader, and that id is only the
+/// On Unix a group is signalled by the id of its leader, which is only the
 /// group's for as long as the leader was not reaped: afterwards the system
 /// may give it to a process that has nothing to do with this one. So the
 /// leader is watched without being reaped ([`Group::leader_exited`]), and
 /// [`Group::stop`] reaps it once the last signal was sent.
 pub struct Group {
     child: Child,
-    /// The leader's status, once it was reaped: nothing is signalled anymore.
+    #[cfg(windows)]
+    job: Option<crate::child_job::GroupJob>,
+    /// The leader's status, once it was reaped.
     status: Option<ExitStatus>,
 }
 
@@ -174,14 +216,30 @@ impl Group {
     /// Starts `cmd` as the leader of a new process group.
     pub fn spawn(cmd: &mut Command) -> io::Result<Group> {
         own_group(cmd);
+<<<<<<< HEAD
         let child = cmd.spawn()?;
+||||||| 81cc71ec
+        let child = cmd.spawn()?;
+        #[cfg(unix)]
+=======
+        #[cfg(windows)]
+        let (child, job) = crate::child_job::GroupJob::spawn(cmd)?;
+        #[cfg(not(windows))]
+        let child = spawn(cmd)?;
+        #[cfg(unix)]
+>>>>>>> upstream/main
         if let Ok(pid) = i32::try_from(child.id()) {
             keep_group(pid);
         }
-        Ok(Group { child, status: None })
+        Ok(Group {
+            child,
+            #[cfg(windows)]
+            job,
+            status: None,
+        })
     }
 
-    /// Whether the leader ended. It stays a zombie until [`Group::stop`],
+    /// Whether the leader ended. On Unix it stays a zombie until [`Group::stop`],
     /// which keeps the group's id.
     pub fn leader_exited(&mut self) -> bool {
         if self.status.is_some() {
@@ -217,10 +275,40 @@ impl Group {
         }
     }
 
+    /// Finish a watch step whose leader exited on its own. On Windows, let
+    /// shared linker servers survive, as the build scheduler does. Test
+    /// binaries use `stop` instead to clean up leaked children.
+    pub fn finish_step(&mut self, grace: Duration) -> io::Result<ExitStatus> {
+        #[cfg(windows)]
+        if let Some(status) = self.status {
+            if let Some(job) = self.job.take() {
+                job.finish()?;
+            }
+            return Ok(status);
+        }
+        self.stop(grace)
+    }
+
     /// Stops what still runs in the group (SIGTERM, then SIGKILL for what
     /// is still there after `grace`; nothing for a group that is gone),
     /// then reaps the leader. Returns the leader's status.
     pub fn stop(&mut self, grace: Duration) -> io::Result<ExitStatus> {
+        // On Windows try_wait may already have reaped the leader. Its
+        // descendants still belong to the job, so stop them first.
+        #[cfg(windows)]
+        if let Some(job) = self.job.take() {
+            let stopped = job.terminate();
+            // Descendant cleanup cannot invalidate a reaped leader's status.
+            if let Some(status) = self.status {
+                return Ok(status);
+            }
+            stopped?;
+            // The leader was among the processes waited on. Never start a
+            // second, unbounded wait after the job's deadline.
+            let status = self.child.try_wait()?.ok_or(io::ErrorKind::TimedOut)?;
+            self.status = Some(status);
+            return Ok(status);
+        }
         if let Some(status) = self.status {
             return Ok(status);
         }
@@ -281,8 +369,14 @@ impl Group {
 }
 
 impl Drop for Group {
-    /// Nothing of the group outlives its handle.
     fn drop(&mut self) {
+        // Closing an unfinished job kills its tree. Avoid an unbounded
+        // child.wait() here if explicit termination hit its deadline.
+        #[cfg(windows)]
+        if self.job.is_none() && self.status.is_none() {
+            let _ = self.child.kill();
+        }
+        #[cfg(not(windows))]
         let _ = self.stop(Duration::ZERO);
     }
 }
@@ -473,5 +567,54 @@ mod tests {
         let grandchild = pid_in(&pid_file);
         drop(group);
         assert!(goes_away(grandchild));
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn retry_busy_retries_executable_file_busy_until_success() {
+        let mut attempts = 0usize;
+        let result = retry_busy(|| {
+            attempts += 1;
+            if attempts < 4 {
+                Err(io::Error::from(io::ErrorKind::ExecutableFileBusy))
+            } else {
+                Ok(42)
+            }
+        });
+        assert_eq!(result.unwrap(), 42);
+        assert_eq!(attempts, 4);
+    }
+
+    #[test]
+    fn retry_busy_gives_up_after_bounded_attempts() {
+        let mut attempts = 0usize;
+        let err = retry_busy::<()>(|| {
+            attempts += 1;
+            Err(io::Error::from(io::ErrorKind::ExecutableFileBusy))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::ExecutableFileBusy);
+        assert_eq!(attempts, ETXTBSY_MAX_ATTEMPTS);
+    }
+
+    #[test]
+    fn retry_busy_does_not_retry_other_errors() {
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
+            let mut attempts = 0usize;
+            let start = Instant::now();
+            let err = retry_busy::<()>(|| {
+                attempts += 1;
+                Err(io::Error::from(kind))
+            })
+            .unwrap_err();
+            assert_eq!(err.kind(), kind);
+            assert_eq!(attempts, 1);
+            assert!(start.elapsed() < Duration::from_millis(50), "non-ETXTBSY error slept: {:?}", start.elapsed());
+        }
     }
 }

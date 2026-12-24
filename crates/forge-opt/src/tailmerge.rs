@@ -281,7 +281,7 @@ fn same_operand_types(f: &Function, x: Inst, y: Inst) -> bool {
 
 /// Matched non-constant instructions of `a` and `b` from the end (index 0:
 /// the terminators), compared by shape only (invokes by [`invoke_end`]).
-fn walk(f: &Function, decls: &ModuleDecls, a: Block, b: Block, ext: &[bool], out: &mut SmallVec<[(Inst, Inst); 16]>) {
+fn walk(f: &Function, decls: &ModuleDecls, a: Block, b: Block, ext: &[bool], preserve_extracts: bool, out: &mut SmallVec<[(Inst, Inst); 16]>) {
     out.clear();
     let (ia, ib) = (f.block_insts(a), f.block_insts(b));
     let (mut pa, mut pb) = (ia.len(), ib.len());
@@ -310,6 +310,31 @@ fn walk(f: &Function, decls: &ModuleDecls, a: Block, b: Block, ext: &[bool], out
             }
         };
         if !same {
+            return;
+        }
+        // Different byte-aligned immediate shifts selecting a narrow
+        // integer field should stay in their own arms. Factoring them
+        // into a parameterized shift creates a count register, a
+        // variable shift and often an extra move on every dispatch.
+        // Keep merging the already matched common suffix.
+        if preserve_extracts
+            && !(f.blocks[a.index()].cold && f.blocks[b.index()].cold)
+            && !(f.pgo_block_counts.get(a.index()) == Some(&0) && f.pgo_block_counts.get(b.index()) == Some(&0))
+            && let (InstData::Binary { op: BinaryOp::Ushr, args: [_, ax] },
+                    InstData::Binary { op: BinaryOp::Ushr, args: [_, ay] }) = (*dx, *dy)
+            && let (Some((_, cx)), Some((_, cy))) = (crate::util::iconst_of(f, ax), crate::util::iconst_of(f, ay))
+            && cx != cy && cx > 0 && cy > 0 && cx < 64 && cy < 64
+            && cx % 8 == 0 && cy % 8 == 0
+            && f.value_type(f.first_result(x)) == Type::I64
+            && f.value_type(f.first_result(y)) == Type::I64
+            && out.last().is_some_and(|&(tx, ty)| {
+                let field = |trunc, shift, amount| {
+                    matches!(*f.inst(trunc), InstData::Unary { op: UnaryOp::Trunc, ty: t @ (Type::I8 | Type::I16 | Type::I32), arg }
+                        if f.resolve(arg) == f.first_result(shift) && amount + u128::from(t.bits()) <= 64)
+                };
+                field(tx, x, cx) && field(ty, y, cy)
+            })
+        {
             return;
         }
         if f.inst_results(x).any(|v| ext[v.index()]) || f.inst_results(y).any(|v| ext[v.index()]) {
@@ -436,7 +461,7 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
     }
     for _ in 0..ROUNDS {
         let mut step = false;
-        if round(f, cx.decls) {
+        if round(f, cx.decls, cx.decls.x86_64 && cx.level == crate::OptLevel::O3 && f.opt_size.level() == 0) {
             step = true;
             if forward(f) {
                 step = true;
@@ -1093,7 +1118,7 @@ fn in_bounds_slot(f: &Function, key: &StoreKey) -> Option<StackSlotData> {
 fn nonfaulting(f: &Function, key: &StoreKey) -> bool {
     let size = key.ty.bytes();
     key.flags.contains(MemFlags::NOTRAP) || in_bounds_slot(f, key).is_some_and(|slot| {
-        !key.flags.contains(MemFlags::ALIGNED) || (slot.align >= size && i64::from(key.offset) % i64::from(size) == 0)
+        (!key.flags.contains(MemFlags::ALIGNED) || (slot.align >= size && i64::from(key.offset) % i64::from(size) == 0)) && (!key.flags.contains(MemFlags::ALIGN16) || (slot.align >= 16 && i64::from(key.offset) % 16 == 0))
     })
 }
 
@@ -1620,7 +1645,7 @@ thread_local! {
 }
 
 /// One round of merges.
-fn round(f: &mut Function, decls: &ModuleDecls) -> bool {
+fn round(f: &mut Function, decls: &ModuleDecls, preserve_extracts: bool) -> bool {
     // A tail includes at least one non-constant instruction before its
     // terminator. Use both shapes to keep unrelated arms from filling the
     // comparison window in large groups with the same exit.
@@ -1810,7 +1835,7 @@ fn round(f: &mut Function, decls: &ModuleDecls) -> bool {
             let mut lens: Vec<(usize, Block, Vec<Inst>)> = Vec::new();
             let mut lead_tail: Vec<Inst> = Vec::new();
             for &b in avail.iter().take(MAX_CANDS) {
-                walk(f, decls, leader, b, ext, &mut pair);
+                walk(f, decls, leader, b, ext, preserve_extracts, &mut pair);
                 if pair.len() >= 2 {
                     if pair.len() > lead_tail.len() {
                         lead_tail = pair.iter().map(|p| p.0).collect();
@@ -2114,7 +2139,79 @@ mod tests {
     }
 
     #[test]
+<<<<<<< HEAD
     fn store_canonicalization_folds_the_address_add() {
+||||||| 81cc71ec
+    fn ptr32_store_canonicalization_folds_the_wrapping_address_add() {
+=======
+    fn tailmerge_keeps_distinct_immediate_packed_field_shifts() {
+        let src = r#"
+func @f(i64, i64, i64) -> i64 export {
+block0(x: i64, y: i64, tag: i64):
+  brif tag, block1, block2
+block1:
+  c1 = iconst.i64 32
+  s1 = ushr x, c1
+  f1 = trunc.i16 s1
+  a1 = uext.i64 f1
+  b1 = iadd a1, y
+  r1 = imul b1, y
+  return r1
+block2:
+  c2 = iconst.i64 16
+  s2 = ushr x, c2
+  f2 = trunc.i16 s2
+  a2 = uext.i64 f2
+  b2 = iadd a2, y
+  r2 = imul b2, y
+  return r2
+}
+"#;
+        for (x86, level, size, cold, second, expected) in [
+            (true, OptLevel::O3, OptSize::None, false, 16, 2),
+            (true, OptLevel::O3, OptSize::None, false, 32, 1),
+            (true, OptLevel::O3, OptSize::None, false, 17, 1),
+            (false, OptLevel::O3, OptSize::None, false, 16, 1),
+            (true, OptLevel::O2, OptSize::None, false, 16, 1),
+            (true, OptLevel::O3, OptSize::Size, false, 16, 1),
+            (true, OptLevel::O3, OptSize::None, true, 16, 1),
+        ] {
+            let src = src.replace("c2 = iconst.i64 16", &format!("c2 = iconst.i64 {second}"));
+            let orig = parse_module(&src).unwrap();
+            let mut opt = orig.clone();
+            opt.decls.x86_64 = x86;
+            let id = opt.decls.func_by_name("f").unwrap();
+            let f = opt.bodies[id.index()].as_mut().unwrap();
+            f.opt_size = size;
+            if cold {
+                for &b in &f.layout[1..] {
+                    f.blocks[b.index()].cold = true;
+                }
+            }
+            let cx = PassCtx { decls: &opt.decls, level, attrs: None };
+            assert!(crate::run_pass("merge_tails", f, &cx));
+            let shifts: Vec<_> = f.layout_insts().filter_map(|(_, i)| match *f.inst(i) {
+                InstData::Binary { op: BinaryOp::Ushr, args: [_, count] } => Some(count),
+                _ => None,
+            }).collect();
+            assert_eq!(shifts.len(), expected, "{f}");
+            if expected == 2 {
+                assert!(shifts.iter().all(|&v| crate::util::iconst_of(f, v).is_some()), "{f}");
+            }
+            // The tail after the shifts must still be factored.
+            assert_eq!(f.layout_insts().filter(|&(_, i)| matches!(f.inst(i), InstData::Binary { op: BinaryOp::Imul, .. })).count(), 1, "{f}");
+            verify_module(&opt).unwrap();
+            for x in [0, u64::MAX, 0x12ab_3456_789a_0bcdu64] {
+                for tag in [0, 1] {
+                    check_run(&orig, &opt, id, &[x, 3, tag]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ptr32_store_canonicalization_folds_the_wrapping_address_add() {
+>>>>>>> upstream/main
         let m = parse_module(r#"
 func @f(i64, i32) export {
 block0(p: i64, x: i32):

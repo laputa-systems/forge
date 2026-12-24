@@ -14,14 +14,31 @@
 //! * `FORGE_PRINT_AFTER=pass|inline|all`: print the function after the pass
 //!   (`FORGE_PRINT_FUNC=substr` limits it to matching function names).
 //! * `FORGE_OPT_TIME=1`: print per-pass timings at the end of `optimize_module`.
-//! * `FORGE_VECTORIZE=0`: keep `loop_vectorize`, `slp` and `slp_pairs` out of the pipelines.
+//! * `FORGE_VECTORIZE=0`: keep `byte_pred`, `loop_vectorize`, `slp`, `slp_pairs` and `carry_lanes` out of the pipelines.
 //! * `FORGE_NO_FNATTR=1`: no inferred function attributes ([`fnattr`]): every
 //!   call is opaque again. `FORGE_PRINT_FNATTR=1` prints the summaries.
 //! * `FORGE_NO_BOOLMASK=1`: keep every mask of a `bool` lane ([`boolmask`]).
+<<<<<<< HEAD
+||||||| 81cc71ec
+//! * `FORGE_NO_SRET_PROMOTE=1`: keep wasm32 `sret` results in memory
+//!   ([`sret_promote`]); `FORGE_SRET_RULE=all` promotes only callees all
+//!   of whose calls gain; `FORGE_PRINT_SRET=1` prints its decisions.
+=======
+//! * `FORGE_NO_ADDR_SINK=1`: keep shared address computations where they are
+//!   on x86-64 ([`addr_sink`]).
+//! * `FORGE_NO_SRET_PROMOTE=1`: keep wasm32 `sret` results in memory
+//!   ([`sret_promote`]); `FORGE_SRET_RULE=all` promotes only callees all
+//!   of whose calls gain; `FORGE_PRINT_SRET=1` prints its decisions.
+//! * `FORGE_LATE_SINK=1`: sink pure instructions to the common dominator of
+//!   their uses in whole-program bodies ([`late_sink`]); `=all` in every
+//!   module.
+>>>>>>> upstream/main
 
+pub mod addr_sink;
 pub mod alias;
 pub mod argfacts;
 pub mod boolmask;
+mod bytepred;
 pub mod cfg_simplify;
 pub mod carry;
 pub mod coiv;
@@ -35,6 +52,7 @@ mod fastpath;
 mod append_copy;
 mod loop_loads;
 pub mod dce;
+mod dead_args;
 pub mod deadloop;
 mod devirt;
 pub mod dse;
@@ -44,11 +62,15 @@ pub mod hoist;
 pub mod eqprop;
 pub mod fnattr;
 pub mod fold;
+mod flag_pairs;
+mod packed_flags;
 pub mod ifconv;
 pub mod inline;
 pub mod ipcp;
 pub mod instcombine;
+pub mod late_sink;
 pub mod layout;
+mod length_thread;
 pub mod licm;
 pub mod magic;
 mod merge_funcs;
@@ -58,8 +80,10 @@ pub mod polyiv;
 pub mod pgo;
 pub mod pgo_split;
 mod prefix_lut;
+pub mod countdown;
 mod guarded_args;
 mod merge_steps;
+pub mod muldiv;
 pub mod rewalk;
 pub mod promote;
 pub mod reassoc;
@@ -75,6 +99,7 @@ pub mod smallcopy;
 mod switch_lut;
 pub mod vecload;
 pub mod fsched;
+pub mod regpress;
 pub mod idiom;
 pub mod loop_fill;
 pub mod sroa;
@@ -91,11 +116,18 @@ pub mod vectorize;
 
 pub use inline::InlinePolicy;
 
+/// Returns whether `name` is a standalone outlined cold helper created by
+/// `cold_args` (`forge_cold_args_*`) or `cold_outline` (`forge_cold_return_*`).
+#[inline]
+pub(crate) fn is_forge_cold_helper(name: &str) -> bool {
+    name.starts_with("forge_cold_args_") || name.starts_with("forge_cold_return_")
+}
+
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use forge_ir::{Function, InstData, Module, ModuleDecls};
+use forge_ir::{BinaryOp, Function, InstData, Module, ModuleDecls, UnaryOp, Value};
 
 /// Optimization level, mapped from rustc's `-Copt-level`.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Hash)]
@@ -151,6 +183,7 @@ pub struct Pass {
 pub const PASSES: &[Pass] = &[
     Pass { name: "cfg_simplify", run: cfg_simplify::run },
     Pass { name: "sroa", run: sroa::run },
+    Pass { name: "muldiv", run: muldiv::run },
     Pass { name: "instcombine", run: instcombine::run },
     Pass { name: "cse", run: cse::run },
     Pass { name: "dce", run: dce::run },
@@ -170,6 +203,7 @@ pub const PASSES: &[Pass] = &[
     Pass { name: "licm", run: licm::run },
     Pass { name: "coiv", run: coiv::run },
     Pass { name: "modiv", run: coiv::run_urem },
+    Pass { name: "byte_pred", run: bytepred::run },
     Pass { name: "ifconv", run: ifconv::run },
     Pass { name: "jump_thread", run: thread::run },
     Pass { name: "eqprop", run: eqprop::run },
@@ -181,11 +215,13 @@ pub const PASSES: &[Pass] = &[
     Pass { name: "loop_unswitch", run: unswitch::run },
     Pass { name: "slp", run: slp::run },
     Pass { name: "slp_pairs", run: slp::run_pairs },
+    Pass { name: "carry_lanes", run: slp::run_carry_lanes },
     Pass { name: "loop_idiom", run: idiom::run },
     Pass { name: "loop_fill", run: loop_fill::run },
     Pass { name: "pgo_switch_peel", run: pgo::peel_hot_switches },
     Pass { name: "switch_branches", run: idiom::switch_to_branches },
     Pass { name: "rotate", run: rotate::run },
+    Pass { name: "countdown", run: countdown::run },
     Pass { name: "promote", run: promote::run },
     Pass { name: "loop_loads", run: loop_loads::run },
     Pass { name: "carry_store", run: carry::run },
@@ -196,6 +232,8 @@ pub const PASSES: &[Pass] = &[
     Pass { name: "append_copy", run: append_copy::run },
     Pass { name: "field_cursor", run: bump::field::run },
     Pass { name: "sink", run: sink::run },
+    Pass { name: "late_sink", run: late_sink::run },
+    Pass { name: "return_const_sink", run: late_sink::return_constants },
     Pass { name: "fsched", run: fsched::run },
     Pass { name: "reassoc", run: reassoc::run },
     Pass { name: "tre", run: tre::run },
@@ -203,8 +241,15 @@ pub const PASSES: &[Pass] = &[
     Pass { name: "merge_ends", run: cfg_simplify::merge_ends },
     Pass { name: "merge_tails", run: tailmerge::run },
     Pass { name: "tail_dup", run: taildup::run },
+    Pass { name: "addr_sink", run: addr_sink::run },
     Pass { name: "layout", run: layout::run },
     Pass { name: "compact", run: compact::run },
+    Pass { name: "bit_const_diamond", run: ifconv::bit_const_diamond },
+    Pass { name: "late_path_tests", run: thread::late_path_tests },
+    Pass { name: "flag_pairs", run: flag_pairs::run },
+    Pass { name: "hot_mask_pairs", run: thread::hot_mask_pairs },
+    Pass { name: "packed_flags", run: packed_flags::run },
+    Pass { name: "length_thread", run: length_thread::run },
 ];
 
 thread_local! {
@@ -213,15 +258,14 @@ thread_local! {
     pub static VECTORIZE_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Passes that create vector instructions (skipped by the pipelines unless
-/// enabled, see [`Options::vectorize`]).
-const VECTORIZERS: &[&str] = &["loop_vectorize", "slp", "slp_pairs"];
+/// Passes that create vector instructions, or that only prepare a loop for
+/// them (skipped by the pipelines unless enabled, see [`Options::vectorize`]).
+const VECTORIZERS: &[&str] = &["byte_pred", "loop_vectorize", "slp", "slp_pairs", "carry_lanes"];
 
 #[derive(Clone, Copy)]
 enum Requirement {
     None,
     StackSlot,
-    StackSlotLoop,
     SlotMerge,
     MultipleBlocks,
     ThreeBlocks,
@@ -234,9 +278,11 @@ enum Requirement {
     HasMemcmp,
     HasRoArgs,
     HasUnwind,
-    HasLoopOrStore,
+    /// Loop, load, store, or float multi-value / packed-i128 return seed for `slp`.
+    HasSlpSeed,
     HasLoopAndStore,
     HasFpHeavy,
+    HasDiv64,
     BlockLayout,
 }
 
@@ -257,6 +303,12 @@ impl FuncFlags {
     const DEALLOC: u16 = 1 << 8;
     const CALL_INDIRECT: u16 = 1 << 9;
     const MEMCOPY: u16 = 1 << 10;
+    const MULTI_RET: u16 = 1 << 11;
+    const FLOAT: u16 = 1 << 12;
+    /// A 64-bit `udiv` or `sdiv`: `instcombine` (also run inside `unroll`)
+    /// turns the `sdiv` of a nonnegative value by a positive constant into
+    /// a `udiv` with no rescan of these flags before `muldiv`.
+    const DIV64: u16 = 1 << 13;
 
     fn compute(f: &Function, cx: &PassCtx) -> Self {
         let mut bits = 0u16;
@@ -264,12 +316,14 @@ impl FuncFlags {
             bits |= Self::LOOP;
         }
         let check_unwind = cx.decls.unwind;
-        let check_load = !f.ro_args.is_empty();
         const CALL_FLAGS: u16 = FuncFlags::ALLOC | FuncFlags::DEALLOC | FuncFlags::MEMCMP;
         for &b in &f.layout {
             for &i in f.block_insts(b) {
+                if bits & Self::FLOAT == 0 && f.num_results(i) == 1 && f.value_type(f.first_result(i)).is_float() {
+                    bits |= Self::FLOAT;
+                }
                 match *f.inst(i) {
-                    InstData::Load { .. } | InstData::AtomicLoad { .. } if check_load => bits |= Self::LOAD,
+                    InstData::Load { .. } | InstData::AtomicLoad { .. } => bits |= Self::LOAD,
                     InstData::Store { .. } | InstData::AtomicStore { .. } => bits |= Self::STORE,
                     InstData::MemOp { kind, .. } => {
                         bits |= Self::MEMOP | Self::STORE;
@@ -280,7 +334,26 @@ impl FuncFlags {
                     InstData::Invoke { .. } | InstData::LandingPad if check_unwind => bits |= Self::INVOKE,
                     InstData::Binary { op: forge_ir::BinaryOp::Fdiv, .. }
                     | InstData::Unary { op: forge_ir::UnaryOp::Sqrt, .. } => bits |= Self::FP_HEAVY,
+                    InstData::Binary { op: forge_ir::BinaryOp::Udiv | forge_ir::BinaryOp::Sdiv, .. }
+                        if bits & Self::DIV64 == 0 && f.value_type(f.first_result(i)) == forge_ir::Type::I64 =>
+                    {
+                        bits |= Self::DIV64;
+                    }
+                    InstData::Unary { op: forge_ir::UnaryOp::Bitcast, arg, .. }
+                        if bits & Self::FLOAT == 0 && f.value_type(arg).is_float() =>
+                    {
+                        bits |= Self::FLOAT;
+                    }
                     InstData::CallIndirect { .. } => bits |= Self::CALL_INDIRECT,
+                    InstData::Return { args } => {
+                        let r = f.list(args);
+                        if r.len() >= 2 || r.first().is_some_and(|&v| f.value_type(v) == forge_ir::Type::I128) {
+                            bits |= Self::MULTI_RET;
+                        }
+                        if bits & Self::FLOAT == 0 && r.iter().any(|&v| f.value_type(v).is_float()) {
+                            bits |= Self::FLOAT;
+                        }
+                    }
                     InstData::Call { callee, .. } if bits & CALL_FLAGS != CALL_FLAGS => {
                         let d = cx.decls.func(callee);
                         let last = d.name.as_bytes().last().copied().unwrap_or(0);
@@ -316,21 +389,22 @@ impl Requirement {
     fn for_pass(name: &str) -> Self {
         match name {
             "sroa" => Self::StackSlot,
-            "append_copy" => Self::StackSlotLoop,
             "tagphi" => Self::SlotMerge,
             // The verifier forbids predecessors of the entry. A lone
             // block therefore has no branches or non-entry parameters.
-            "cfg_simplify" | "tagsplit" | "jump_thread" | "eqprop" | "branch_dup" | "pgo_switch_peel" | "switch_branches" =>
+            "cfg_simplify" | "tagsplit" | "jump_thread" | "eqprop" | "branch_dup" | "pgo_switch_peel" | "switch_branches" | "length_thread" | "addr_sink" | "return_const_sink" =>
                 Self::MultipleBlocks,
             // Distinct branch targets (hoist, sink) or a pair of non-entry
             // blocks to merge.
-            "hoist" | "sink" | "merge_ends" | "merge_tails" | "tail_dup" => Self::ThreeBlocks,
+            "hoist" | "sink" | "merge_ends" | "merge_tails" | "tail_dup" | "bit_const_diamond" | "late_path_tests"
+            | "flag_pairs" | "hot_mask_pairs" => Self::ThreeBlocks,
+            "packed_flags" => Self::MultipleBlocks,
             // coiv also simplifies block parameters on acyclic paths.
             "coiv" => Self::ParamPair,
             // Loop-only passes: skipped immediately on acyclic functions.
             "deadloop" | "peel" | "licm" | "loop_loads" | "range_version" | "unroll" | "runroll" | "loop_vectorize" | "loop_unswitch"
-            | "loop_idiom" | "loop_fill" | "rotate" | "promote" | "field_cursor" | "rewalk" | "guarded_args" | "modiv" | "poly_iv" => Self::Loop,
-            "carry_store" | "merge_steps" => Self::HasLoopAndStore,
+            | "loop_idiom" | "loop_fill" | "rotate" | "countdown" | "promote" | "field_cursor" | "rewalk" | "guarded_args" | "modiv" | "poly_iv" | "byte_pred" => Self::Loop,
+            "append_copy" | "carry_store" | "merge_steps" => Self::HasLoopAndStore,
             "heap2stack" => Self::HasAllocDealloc,
             "heapfwd" => Self::HasAllocMemOp,
             "memcpyopt" | "small_copy" => Self::HasMemOp,
@@ -338,8 +412,10 @@ impl Requirement {
             "slice_cmp" => Self::HasMemcmp,
             "ro_args" => Self::HasRoArgs,
             "chain_resumes" => Self::HasUnwind,
-            "slp" => Self::HasLoopOrStore,
+            "slp" => Self::HasSlpSeed,
+            "carry_lanes" => Self::Loop,
             "slp_pairs" => Self::HasFpHeavy,
+            "muldiv" => Self::HasDiv64,
             "layout" => Self::BlockLayout,
             _ => Self::None,
         }
@@ -348,10 +424,10 @@ impl Requirement {
     #[inline]
     fn quick_reject(self, f: &Function, cx: &PassCtx) -> bool {
         match self {
-            Self::StackSlotLoop => f.slots.is_empty() || f.layout.len() < 2,
             Self::Loop | Self::HasLoopAndStore => f.layout.len() < 2,
             Self::HasRoArgs => f.ro_args.is_empty(),
             Self::HasUnwind => !cx.decls.unwind,
+            Self::HasDiv64 => f.opt_size.level() != 0 || cx.decls.ptr_32 || !(cx.decls.x86_64 || cx.decls.aarch64),
             _ => false,
         }
     }
@@ -360,8 +436,7 @@ impl Requirement {
     fn needs_flags(self) -> bool {
         matches!(
             self,
-            Self::StackSlotLoop
-                | Self::Loop
+            Self::Loop
                 | Self::HasAllocDealloc
                 | Self::HasAllocMemOp
                 | Self::HasMemOp
@@ -369,9 +444,10 @@ impl Requirement {
                 | Self::HasMemcmp
                 | Self::HasRoArgs
                 | Self::HasUnwind
-                | Self::HasLoopOrStore
+                | Self::HasSlpSeed
                 | Self::HasLoopAndStore
                 | Self::HasFpHeavy
+                | Self::HasDiv64
         )
     }
 
@@ -380,7 +456,6 @@ impl Requirement {
         match self {
             Self::None => true,
             Self::StackSlot => !f.slots.is_empty(),
-            Self::StackSlotLoop => !f.slots.is_empty() && flags.unwrap().has(FuncFlags::LOOP),
             Self::SlotMerge => f.layout.len() >= 3 && !f.slots.is_empty(),
             Self::MultipleBlocks => f.layout.len() >= 2,
             Self::ThreeBlocks => f.layout.len() >= 3,
@@ -393,9 +468,19 @@ impl Requirement {
             Self::HasMemcmp => flags.unwrap().has(FuncFlags::MEMCMP),
             Self::HasRoArgs => !f.ro_args.is_empty() && flags.unwrap().has(FuncFlags::LOAD),
             Self::HasUnwind => cx.decls.unwind && flags.unwrap().has(FuncFlags::INVOKE),
-            Self::HasLoopOrStore => flags.unwrap().has(FuncFlags::LOOP | FuncFlags::STORE),
+            Self::HasSlpSeed => {
+                let fl = flags.unwrap();
+                fl.has(FuncFlags::LOOP | FuncFlags::STORE | FuncFlags::LOAD)
+                    || fl.has_all(FuncFlags::MULTI_RET | FuncFlags::FLOAT)
+            }
             Self::HasLoopAndStore => flags.unwrap().has_all(FuncFlags::LOOP | FuncFlags::STORE),
             Self::HasFpHeavy => flags.unwrap().has(FuncFlags::FP_HEAVY),
+            Self::HasDiv64 => {
+                f.opt_size.level() == 0
+                    && !cx.decls.ptr_32
+                    && (cx.decls.x86_64 || cx.decls.aarch64)
+                    && flags.unwrap().has(FuncFlags::DIV64)
+            }
             // Layout clears a previously set emission order even when the
             // entry is the only remaining block.
             Self::BlockLayout => f.layout.len() >= 2 || !f.emit_order.is_empty(),
@@ -419,6 +504,8 @@ struct PipelineStep {
     is_cse: bool,
     is_compact: bool,
     is_loop_xform: bool,
+    is_loop_vectorize: bool,
+    is_promote: bool,
     is_ifconv: bool,
     is_runroll: bool,
     is_slp: bool,
@@ -440,7 +527,10 @@ struct PipelineStep {
     stage_d_kind: u8, // 0: none, 1: sroa, 2: instcombine, 3: cse, 4: mem_clean (memcpyopt/dse/heapfwd)
 }
 
-const _: () = assert!(PASSES.len() <= 64);
+/// A set of [`PASSES`], by index.
+pub type PassMask = u128;
+
+const _: () = assert!(PASSES.len() <= PassMask::BITS as usize);
 
 pub fn pass_by_name(name: &str) -> Option<&'static Pass> {
     PASSES.iter().find(|p| p.name == name)
@@ -463,6 +553,7 @@ pub fn pipeline_early(level: OptLevel) -> &'static [&'static str] {
             "ro_args",
             "cfg_simplify",
             "sroa",
+            "muldiv",
             "instcombine",
             "cse",
             "memcpyopt",
@@ -474,7 +565,7 @@ pub fn pipeline_early(level: OptLevel) -> &'static [&'static str] {
             "compact",
         ],
         OptLevel::O2 | OptLevel::O3 => {
-            &["ro_args", "cfg_simplify", "loop_fill", "sroa", "instcombine", "cse", "memcpyopt", "dse", "heap2stack", "eqprop", "dce", "deadloop", "peel", "tagphi", "tagsplit", "heapfwd", "jump_thread", "cfg_simplify", "rewalk", "instcombine", "cse", "dce", "tre", "cfg_simplify", "compact"]
+            &["ro_args", "cfg_simplify", "loop_fill", "sroa", "muldiv", "instcombine", "cse", "memcpyopt", "dse", "heap2stack", "eqprop", "dce", "deadloop", "peel", "tagphi", "tagsplit", "heapfwd", "jump_thread", "cfg_simplify", "rewalk", "instcombine", "cse", "dce", "tre", "cfg_simplify", "compact"]
         }
     }
 }
@@ -487,6 +578,7 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
         OptLevel::O1 => &[
             "ro_args",
             "licm",
+            "muldiv",
             "instcombine",
             "loop_loads",
             "cse",
@@ -499,6 +591,7 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             "cfg_simplify",
             "loop_idiom",
             "rotate",
+            "countdown",
             "promote",
             "dce",
             "cfg_simplify",
@@ -515,6 +608,7 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             "licm",
             "coiv",
             "modiv",
+            "muldiv",
             "instcombine",
             "loop_loads",
             "cse",
@@ -527,6 +621,7 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             // shape that the vectorizer recognizes.
             "jump_thread",
             "loop_unswitch",
+            "byte_pred",
             "ifconv",
             "dce",
             "cfg_simplify",
@@ -538,9 +633,13 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             // register (after the loop passes, which see the loads).
             "carry_store",
             "dce",
+            // Lanes SLP leaves to `dce` no longer count as uses of the
+            // carried parameters.
+            "carry_lanes",
             "jump_thread",
             "branch_dup",
             "rotate",
+            "countdown",
             // Rotated loops run their body at least once: what they keep
             // storing to one location is stored once on exit.
             "promote",
@@ -568,7 +667,9 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             "merge_ends",
             "merge_tails",
             "tail_dup",
+            "addr_sink",
             "layout",
+            "late_sink",
             "compact",
         ],
         OptLevel::O3 => &[
@@ -579,6 +680,7 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             "unroll",
             "cfg_simplify",
             "sroa",
+            "muldiv",
             "instcombine",
             "cse",
             "memcpyopt",
@@ -590,8 +692,14 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             // shape that the vectorizer recognizes.
             "jump_thread",
             "loop_unswitch",
+            "byte_pred",
             "ifconv",
             "dce",
+            "cfg_simplify",
+            // Re-run unroll for loops whose body shrank after sroa/cse/ifconv
+            // (e.g. outer fixed-trip loops whose inner loop was unrolled above)
+            // or whose bounds became constant after jump_thread/loop_unswitch.
+            "unroll",
             "cfg_simplify",
             // Fills and SIMD get the loops they recognize as they are; scalar
             // unrolling takes those they decline.
@@ -617,10 +725,12 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             "heapfwd",
             "slp",
             "dce",
+            "carry_lanes",
             "slp_pairs",
             "jump_thread",
             "branch_dup",
             "rotate",
+            "countdown",
             // Rotated loops run their body at least once: what they keep
             // storing to one location is stored once on exit.
             "promote",
@@ -650,7 +760,19 @@ pub fn pipeline_late(level: OptLevel) -> &'static [&'static str] {
             "merge_ends",
             "merge_tails",
             "tail_dup",
+            "bit_const_diamond",
+            "late_path_tests",
+            "flag_pairs",
+            "packed_flags",
+            "length_thread",
+            "addr_sink",
             "layout",
+            // Fuse only after the original profiled CFG has chosen its
+            // branch orientation. The pass removes a block but preserves
+            // the existing order of all surviving blocks.
+            "hot_mask_pairs",
+            "late_sink",
+            "return_const_sink",
             "compact",
         ],
     }
@@ -747,7 +869,9 @@ pub(crate) fn options() -> &'static Options {
                 is_cse: name == "cse",
                 is_compact: name == "compact",
                 is_loop_xform: matches!(name, "unroll" | "loop_idiom" | "loop_vectorize" | "runroll"),
-                is_ifconv: name == "ifconv",
+                is_loop_vectorize: name == "loop_vectorize",
+                is_promote: name == "promote",
+                is_ifconv: matches!(name, "ifconv" | "byte_pred"),
                 is_runroll: name == "runroll",
                 is_slp: name == "slp",
                 is_cfg_simplify: name == "cfg_simplify",
@@ -761,27 +885,27 @@ pub(crate) fn options() -> &'static Options {
                     name,
                     "ro_args" | "dse" | "fsched" | "reassoc" | "poly_iv"
                         | "layout" | "compact" | "coiv" | "modiv" | "hoist" | "sink"
-                        | "bump" | "rotate" | "branch_dup" | "slp" | "slp_pairs"
+                        | "bump" | "rotate" | "countdown" | "branch_dup" | "slp" | "slp_pairs" | "carry_lanes"
                 ),
                 dirties_thread: !matches!(
                     name,
                     "ro_args" | "dce" | "dse" | "memcpyopt" | "heap2stack" | "heapfwd"
                         | "fsched" | "reassoc" | "layout" | "compact" | "hoist" | "sink"
-                        | "bump" | "rotate" | "branch_dup" | "slp" | "slp_pairs"
+                        | "bump" | "rotate" | "countdown" | "branch_dup" | "slp" | "slp_pairs" | "carry_lanes"
                         | "small_copy" | "slice_cmp"
                 ),
                 dirties_mem: !matches!(
                     name,
-                    "ro_args" | "coiv" | "modiv" | "poly_iv" | "hoist" | "sink" | "bump" | "rotate"
-                        | "branch_dup" | "slp" | "slp_pairs" | "fsched" | "reassoc" | "layout"
+                    "ro_args" | "coiv" | "modiv" | "poly_iv" | "hoist" | "sink" | "bump" | "rotate" | "countdown"
+                        | "branch_dup" | "slp" | "slp_pairs" | "carry_lanes" | "fsched" | "reassoc" | "layout"
                         | "compact" | "chain_resumes" | "pgo_switch_peel" | "switch_branches" | "merge_ends"
                         | "merge_tails" | "slice_cmp" | "append_copy"
                         | "field_cursor"
                 ),
                 dirties_heap: !matches!(
                     name,
-                    "ro_args" | "dse" | "coiv" | "modiv" | "poly_iv" | "hoist" | "sink" | "bump" | "rotate"
-                        | "branch_dup" | "slp" | "slp_pairs" | "fsched" | "reassoc" | "layout"
+                    "ro_args" | "dse" | "coiv" | "modiv" | "poly_iv" | "hoist" | "sink" | "bump" | "rotate" | "countdown"
+                        | "branch_dup" | "slp" | "slp_pairs" | "carry_lanes" | "fsched" | "reassoc" | "layout"
                         | "compact" | "chain_resumes" | "pgo_switch_peel" | "switch_branches" | "merge_ends"
                         | "merge_tails" | "slice_cmp" | "small_copy" | "append_copy"
                         | "field_cursor"
@@ -795,14 +919,14 @@ pub(crate) fn options() -> &'static Options {
                     name,
                     "ro_args" | "dce" | "dse" | "fsched" | "reassoc"
                         | "memcpyopt" | "heapfwd" | "eqprop" | "coiv" | "modiv" | "poly_iv"
-                        | "slp" | "slp_pairs" | "hoist" | "sink" | "tagphi"
-                        | "sroa" | "instcombine" | "cse" | "licm"
+                        | "slp" | "slp_pairs" | "carry_lanes" | "hoist" | "sink" | "tagphi"
+                        | "sroa" | "instcombine" | "cse" | "licm" | "countdown"
                 ),
                 cfg_read_first: matches!(
                     name,
                     "cse" | "licm" | "deadloop" | "unroll" | "runroll" | "rotate"
                         | "loop_loads" | "carry_store" | "bump" | "hoist" | "sink" | "heap2stack" | "heapfwd"
-                        | "memcpyopt" | "slp" | "tagsplit" | "peel" | "rewalk" | "layout"
+                        | "memcpyopt" | "slp" | "carry_lanes" | "tagsplit" | "peel" | "rewalk" | "layout"
                 ),
                 compact_preserving: matches!(name, "layout" | "ro_args"),
                 stage_d_kind: match name {
@@ -862,7 +986,7 @@ pub fn run_pass(name: &str, func: &mut Function, cx: &PassCtx) -> bool {
     let idx = pass_index(name);
     let step = opts.steps[idx];
     util::pipe_fast_before_pass(step.cfg_preserving, step.cfg_read_first);
-    let changed = run_pass_at(idx, func, cx, opts, true, cx.decls.unwind, cx.decls.unwind);
+    let changed = run_pass_at(idx, func, cx, opts, Some(PASSES[idx].run), cx.decls.unwind, cx.decls.unwind);
     util::pipe_fast_after_pass(func, changed, step.cfg_preserving, step.is_compact);
     changed
 }
@@ -890,8 +1014,18 @@ pub(crate) fn pipeline_indices(level: OptLevel) -> (&'static [usize], &'static [
 /// cases, a branch's tail, inline compares and copies): left out of both
 /// halves of the pipeline under `-Copt-level=s`/`z`
 /// ([`InlinePolicy::size_level`] above 0), where a smaller binary is the
+<<<<<<< HEAD
 /// point.
 pub const SIZE_SKIPPED: &[&str] = &["peel", "tagsplit", "branch_dup", "slice_cmp", "small_copy", "loop_unswitch", "tail_dup"];
+||||||| 81cc71ec
+/// point (wasm32 modules most of all, whose `memcmp`/`memory.copy` are a
+/// call or one instruction).
+pub const SIZE_SKIPPED: &[&str] = &["peel", "tagsplit", "branch_dup", "slice_cmp", "small_copy", "loop_unswitch", "tail_dup"];
+=======
+/// point (wasm32 modules most of all, whose `memcmp`/`memory.copy` are a
+/// call or one instruction).
+pub const SIZE_SKIPPED: &[&str] = &["peel", "tagsplit", "branch_dup", "slice_cmp", "small_copy", "loop_unswitch", "pgo_switch_peel", "tail_dup"];
+>>>>>>> upstream/main
 
 /// [`pipeline_early`] or [`pipeline_late`] for a size level: without
 /// [`SIZE_SKIPPED`] when it is above 0.
@@ -929,17 +1063,18 @@ fn run_pass_at(
     func: &mut Function,
     cx: &PassCtx,
     opts: &Options,
-    run_body: bool,
+    run: Option<PassFn>,
     force_invoke_check: bool,
     may_have_invoke: bool,
 ) -> bool {
     let name = PASSES[idx].name;
     let t0 = opts.time.then(Instant::now);
-    let mut changed = run_body && (PASSES[idx].run)(func, cx);
+    let mut changed = run.is_some_and(|run| run(func, cx));
     // Instructions a pass left after an invoking call run on the normal
     // edge only: give them their block, so that the next pass does not
-    // take their values for available on the unwind path.
-    if (force_invoke_check || (changed && may_have_invoke))
+    // take their values for available on the unwind path. `compact` only
+    // renumbers what is there: it moves no instruction past an invoke.
+    if (force_invoke_check || (changed && may_have_invoke && !opts.steps[idx].is_compact))
         && forge_ir::unwind::has_invoke_tail(func)
         && forge_ir::unwind::split_invoke_tails(func)
     {
@@ -979,49 +1114,87 @@ pub fn run_passes(names: &[&str], func: &mut Function, cx: &PassCtx) {
     run_pass_indices(names.iter().map(|name| pass_index(name)), func, cx);
 }
 
-pub(crate) fn attrs_pass_mask() -> u64 {
+pub(crate) fn attrs_pass_mask() -> PassMask {
     let opts = options();
-    let mut mask = 0u64;
+    let mut mask: PassMask = 0;
     for (idx, step) in opts.steps.iter().enumerate() {
         if step.reads_attrs {
-            mask |= 1u64 << idx;
+            mask |= 1 << idx;
         }
     }
     mask
 }
 
 /// Imported pre-optimized bodies do not carry the full clean mask.
-pub(crate) fn imported_clean_mask(level: OptLevel, has_invoke: bool) -> u64 {
+pub(crate) fn imported_clean_mask(level: OptLevel, has_invoke: bool) -> PassMask {
     if level >= OptLevel::O1 && !has_invoke {
-        1u64 << pass_index("cfg_simplify")
+        1 << pass_index("cfg_simplify")
     } else {
         0
     }
 }
 
-pub(crate) fn run_pass_indices(indices: impl IntoIterator<Item = usize>, func: &mut Function, cx: &PassCtx) {
+pub(crate) fn run_pass_indices(indices: impl IntoIterator<Item = usize, IntoIter: Clone>, func: &mut Function, cx: &PassCtx) {
     let opts = options();
     run_pipeline(indices, func, cx, opts, &opts.steps, 0);
 }
 
 pub(crate) fn run_pass_indices_with_clean(
-    indices: impl IntoIterator<Item = usize>,
+    indices: impl IntoIterator<Item = usize, IntoIter: Clone>,
     func: &mut Function,
     cx: &PassCtx,
-    initial_clean: u64,
-) -> u64 {
+    initial_clean: PassMask,
+) -> PassMask {
     let opts = options();
     run_pipeline(indices, func, cx, opts, &opts.steps, initial_clean)
 }
 
+/// Whether `v` is the address of a stack slot, or a step from one. A few
+/// steps only: the chains are short, and unreachable code may hold cycles.
+fn is_slot_addr(f: &Function, mut v: Value) -> bool {
+    for _ in 0..8 {
+        v = match f.value_inst_data(v) {
+            Some(InstData::StackAddr { .. }) => return true,
+            Some(&InstData::Unary { op: UnaryOp::NonNull | UnaryOp::Bitcast, arg, .. }) => arg,
+            Some(&InstData::Binary { op: BinaryOp::Iadd | BinaryOp::Isub, args: [x, y] }) => {
+                if f.iconst_value(x).is_some() { y } else { x }
+            }
+            _ => return false,
+        };
+    }
+    false
+}
+
+/// How many times `f` hands the address of a stack slot to a call, stores
+/// it or passes it to a block: the uses that make `sroa` keep a slot in
+/// memory. One walk over the instructions, without allocating.
+fn count_slot_escapes(f: &Function) -> usize {
+    let mut n = 0;
+    for &b in &f.layout {
+        for &i in f.block_insts(b) {
+            match *f.inst(i) {
+                InstData::Store { value, .. } | InstData::AtomicStore { value, .. } => n += usize::from(is_slot_addr(f, value)),
+                InstData::Call { .. }
+                | InstData::CallIndirect { .. }
+                | InstData::Jump { .. }
+                | InstData::Brif { .. }
+                | InstData::Switch { .. }
+                | InstData::Invoke { .. } => f.for_each_arg(i, |v| n += usize::from(is_slot_addr(f, v))),
+                _ => {}
+            }
+        }
+    }
+    n
+}
+
 fn run_pipeline(
-    indices: impl IntoIterator<Item = usize>,
+    indices: impl IntoIterator<Item = usize, IntoIter: Clone>,
     func: &mut Function,
     cx: &PassCtx,
     opts: &Options,
     steps: &[PipelineStep; PASSES.len()],
-    initial_clean: u64,
-) -> u64 {
+    initial_clean: PassMask,
+) -> PassMask {
     if opts.time {
         PIPELINE_INSTS.fetch_add(func.num_live_insts() as u64, Ordering::Relaxed);
     }
@@ -1097,7 +1270,17 @@ fn run_pipeline(
     // memory: the `sroa` and `instcombine` after the loop transforms are
     // where it is promoted (`Box::new` in a loop's preheader, then a load
     // and a store of the box on every iteration).
+    //
+    // Also set when a pass removes a use that let the address of a slot
+    // escape since the last `sroa` (`instcombine` folds the `memcmp` of a
+    // `str::split` iterator's needle once its length is a constant): the
+    // slot that `sroa` had to keep in memory may be promoted now.
     let mut new_slots = false;
+    // Whether an `sroa` after the loop transforms is still to come for the
+    // slots the last one left, and how many uses let them escape (counted
+    // before the first pass that could remove one).
+    let mut watch_escapes = false;
+    let mut slot_escapes: Option<usize> = None;
     // Alias facts are shared between steps of this pipeline only.
     struct Sharing;
     impl Drop for Sharing {
@@ -1110,10 +1293,16 @@ fn run_pipeline(
         util::resolve_aliases(func);
     }
     let _pipe_fast = util::pipe_fast_enter(func, true);
-    for idx in indices {
+    let mut loop_vectorize_ran = false;
+    let mut indices = indices.into_iter();
+    while let Some(idx) = indices.next() {
         let step = steps[idx];
         if step.is_slp {
             in_stage_d = false;
+        }
+        if adaptive && step.is_sroa {
+            watch_escapes = !func.slots.is_empty() && indices.clone().any(|i| steps[i].is_runroll);
+            slot_escapes = None;
         }
         let mark_stage_d = step.is_runroll;
         if !vectorize && step.vectorizer {
@@ -1126,7 +1315,7 @@ fn run_pipeline(
             if in_stage_d && !loop_xform_changed {
                 let skip = match step.stage_d_kind {
                     1 => !new_slots,
-                    2 => !ifconv_changed && !new_slots,
+                    2 => !ifconv_changed && !new_slots && !stage_d_changed,
                     3 => !ifconv_changed && !stage_d_changed,
                     4 => !stage_d_changed,
                     _ => false,
@@ -1190,6 +1379,9 @@ fn run_pipeline(
             }
             continue;
         }
+        if watch_escapes && !step.is_sroa && slot_escapes.is_none() {
+            slot_escapes = Some(count_slot_escapes(func));
+        }
         alias::share(step.shares_alias);
         let made = (func.values.len(), func.insts.len());
         let dce_cfg_sig = if adaptive && step.is_dce && cfg_clean_epoch == cfg_epoch {
@@ -1207,7 +1399,11 @@ fn run_pipeline(
         let may_have_invoke = cx.decls.unwind && cached_flags.is_none_or(|fl| fl.has(FuncFlags::INVOKE));
         check_incoming_invoke_tails = false;
         util::pipe_fast_before_pass(step.cfg_preserving, step.cfg_read_first);
-        let pass_changed = run_pass_at(idx, func, cx, opts, run_body, force_invoke, may_have_invoke);
+        // Only a pipeline that actually ran loop_vectorize may retry it.
+        // This also respects size pipelines, disabled passes and target features.
+        loop_vectorize_ran |= step.is_loop_vectorize && run_body;
+        let run = if step.is_promote && loop_vectorize_ran { promote::run_after_vectorize } else { PASSES[idx].run };
+        let pass_changed = run_pass_at(idx, func, cx, opts, run_body.then_some(run), force_invoke, may_have_invoke);
         util::pipe_fast_after_pass(func, pass_changed, step.cfg_preserving, step.is_compact);
         if pass_changed {
             if step.is_compact {
@@ -1272,6 +1468,18 @@ fn run_pipeline(
                     new_slots = true;
                 } else if step.is_sroa {
                     new_slots = false;
+                } else if watch_escapes
+                    && !new_slots
+                    && !loop_xform_changed
+                    && let Some(before) = slot_escapes.filter(|&n| n > 0)
+                {
+                    let left = count_slot_escapes(func);
+                    if left < before {
+                        new_slots = true;
+                        // Whatever the pass is said to leave alone.
+                        slot_epoch += 1;
+                    }
+                    slot_escapes = Some(left);
                 }
                 if in_stage_d {
                     stage_d_changed = true;
@@ -1327,7 +1535,7 @@ fn run_pipeline(
                 heapfwd_clean_epoch = heap_epoch;
             }
             // (Instructions made and left unused are no reported change.)
-            if made != (func.values.len(), func.insts.len()) {
+            if !step.is_compact && made != (func.values.len(), func.insts.len()) {
                 compact_epoch += 1;
                 alias::share(false);
             }
@@ -1336,7 +1544,7 @@ fn run_pipeline(
             in_stage_d = true;
         }
     }
-    let mut out_clean = 0u64;
+    let mut out_clean: PassMask = 0;
     if adaptive {
         for (idx, step) in steps.iter().enumerate() {
             if noop_at[idx] == epoch
@@ -1351,13 +1559,13 @@ fn run_pipeline(
                 || (step.is_heap2stack && heap2stack_clean_epoch == heap_epoch)
                 || (step.is_heapfwd && heapfwd_clean_epoch == heap_epoch)
             {
-                out_clean |= 1u64 << idx;
+                out_clean |= 1 << idx;
             }
         }
     } else {
         for (idx, _) in steps.iter().enumerate() {
             if noop_at[idx] == epoch {
-                out_clean |= 1u64 << idx;
+                out_clean |= 1 << idx;
             }
         }
     }
@@ -1433,6 +1641,13 @@ pub fn optimize_module_hooked(module: &mut Module, level: OptLevel, after_inline
 /// outlining a tail call.
 pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, after_inline: Option<&mut dyn FnMut(&Module)>, triple: &str, policy: InlinePolicy) {
     module.decls.x86_64 = triple.starts_with("x86_64-");
+<<<<<<< HEAD
+||||||| 81cc71ec
+    module.decls.msvc_eh = triple.ends_with("-windows-msvc");
+=======
+    module.decls.aarch64 = triple.starts_with("aarch64-") || triple.starts_with("arm64-");
+    module.decls.msvc_eh = triple.ends_with("-windows-msvc");
+>>>>>>> upstream/main
     if level == OptLevel::O0 {
         inline::inline_always(module);
         return;
@@ -1488,14 +1703,54 @@ pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, a
             fastpath::run(module, level);
             record("fastpath", t0);
         }
+<<<<<<< HEAD
         let t0 = timing.then(Instant::now);
         pgo_split::run(module);
         record("pgo_split", t0);
         if options().verify_each {
             forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("pgo hot/cold splitting: {e}"));
+||||||| 81cc71ec
+        if !module.decls.ptr_32 {
+            let t0 = timing.then(Instant::now);
+            pgo_split::run(module);
+            record("pgo_split", t0);
+            if options().verify_each {
+                forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("pgo hot/cold splitting: {e}"));
+            }
+=======
+        // Hot/cold splitting adds cold helper prologues, call stubs, alignment
+        // padding, and FDEs. When the root policy is not `-Copt-level=z`
+        // (`policy.size_level() < 2`), `pgo_split::run` enforces per-function
+        // `MinSize` gating so O2/O3 functions still split while `-Oz` deps do
+        // not; with an `-Oz` root (`policy.size_level() >= 2`), skip splitting
+        // for the whole module (matching `effective_size_level`).
+        let mut did_direct_merge = false;
+        let mut pgo_did_split = false;
+        if policy.size_level() < 2 && !module.decls.ptr_32 {
+            // Fold exact duplicates (summing PGO counts) before hot/cold
+            // splitting so identical monomorphizations merge into one body
+            // with combined profile counts instead of splitting asymmetrically.
+            let has_pgo = module.bodies.iter().any(|b| b.as_ref().is_some_and(pgo::has_hot_pgo));
+            if has_pgo && std::env::var_os("FORGE_NO_ICF").is_none() {
+                let t0 = timing.then(Instant::now);
+                merge_funcs::merge_direct_duplicates(module);
+                record("merge_direct(pre_split)", t0);
+                if options().verify_each {
+                    forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("pre-split direct merge: {e}"));
+                }
+                did_direct_merge = true;
+            }
+            let t0 = timing.then(Instant::now);
+            let split_stats = pgo_split::run(module);
+            pgo_did_split = split_stats.funcs_split > 0;
+            record("pgo_split", t0);
+            if options().verify_each {
+                forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("pgo hot/cold splitting: {e}"));
+            }
+>>>>>>> upstream/main
         }
         let t0 = timing.then(Instant::now);
-        merge_funcs::run_sized(module, policy.size_level());
+        merge_funcs::run_sized_inner(module, policy.size_level(), !did_direct_merge || pgo_did_split);
         record("merge_funcs", t0);
         if options().switch_lut && level == OptLevel::O3 && policy.size_level() == 0 && module.decls.whole_program {
             let t0 = timing.then(Instant::now);
@@ -1508,6 +1763,23 @@ pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, a
         let t0 = timing.then(Instant::now);
         cold_args::run(module);
         record("cold_args", t0);
+<<<<<<< HEAD
+||||||| 81cc71ec
+        let t0 = timing.then(Instant::now);
+        sret_promote_and_clean(module, level);
+        record("sret_promote", t0);
+=======
+        let t0 = timing.then(Instant::now);
+        sret_promote_and_clean(module, level);
+        record("sret_promote", t0);
+        // This pass uses the x86-64 System V integer register budget.
+        // Limit the default policy to the Linux ABI validated here.
+        if module.decls.x86_64 && !module.decls.ptr_32 && triple.contains("-linux-") {
+            let t0 = timing.then(Instant::now);
+            dead_args::run(module);
+            record("dead_args", t0);
+        }
+>>>>>>> upstream/main
         if options().verify_each {
             forge_ir::verify::verify_module(module).unwrap_or_else(|e| panic!("late module optimization: {e}"));
         }
@@ -1570,6 +1842,12 @@ mod tests_ir;
 
 #[cfg(test)]
 mod tests_vec;
+
+#[cfg(test)]
+mod tests_vec_inv;
+
+#[cfg(test)]
+mod tests_append;
 
 #[cfg(test)]
 mod tests_unwind;

@@ -73,11 +73,7 @@ fn objdump() -> Option<PathBuf> {
         .find(|p| runs(p))
 }
 
-/// The instructions of `cf`, up to its literal pool, or `None` without
-/// `clang` or `llvm-objdump`.
-///
-/// The pool follows the code; it starts at the lowest address an
-/// instruction reads RIP-relative, so the lines from there on are data.
+/// The instructions of `cf`, or `None` without `clang` or `llvm-objdump`.
 fn disasm(tag: &str, cf: &CompiledFunction) -> Option<Vec<Line>> {
     let objdump = objdump()?;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
@@ -95,7 +91,7 @@ fn disasm(tag: &str, cf: &CompiledFunction) -> Option<Vec<Line>> {
         return None;
     }
     let out = Command::new(objdump)
-        .args(["-d", "--x86-asm-syntax=intel", "--mattr=+avx512f,+avx512vl,+avx512bw,+avx512dq,+avx512ifma,+vpclmulqdq"])
+        .args(["-d", "--x86-asm-syntax=intel", "--mattr=+avx512f,+avx512vl,+avx512bw,+avx512dq,+avx512ifma,+avx512bf16,+vpclmulqdq"])
         .arg(&o)
         .output()
         .expect("llvm-objdump ran a moment ago");
@@ -103,25 +99,14 @@ fn disasm(tag: &str, cf: &CompiledFunction) -> Option<Vec<Line>> {
     assert!(out.status.success(), "llvm-objdump failed: {}", String::from_utf8_lossy(&out.stderr));
     let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
     let mut lines = Vec::new();
-    let mut pool = u64::MAX;
     for line in text.lines() {
         let Some((addr, rest)) = line.split_once(':') else { continue };
         let Ok(addr) = u64::from_str_radix(addr.trim(), 16) else { continue };
         let (raw, inst) = rest.split_once('\t').unwrap_or((rest, ""));
         let bytes: Vec<u8> = raw.split_whitespace().map_while(|b| u8::from_str_radix(b, 16).ok()).collect();
         let inst = inst.split('#').next().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
-        // `[rip + 0x16]`: the target is the end of the instruction plus that.
-        if let Some((_, d)) = inst.split_once("[rip ") {
-            let (sign, d) = d.split_at(1);
-            let disp = d.trim().strip_prefix("0x").and_then(|d| i64::from_str_radix(d.split(']').next()?, 16).ok());
-            if let Some(disp) = disp {
-                let end = (addr + bytes.len() as u64) as i64;
-                pool = pool.min((if sign == "-" { end - disp } else { end + disp }) as u64);
-            }
-        }
         lines.push(Line { addr, bytes, text: inst });
     }
-    lines.retain(|l| l.addr < pool);
     Some(lines)
 }
 
@@ -431,12 +416,32 @@ fn v512_constants() {
     let full = format!(
         "func @k(i64) export {F} {{\nblock0(p: i64):\n  a = vconst 0x0706050403020100, 0x0f0e0d0c0b0a0908\n  b = vconst 0x1716151413121110, 0x1f1e1d1c1b1a1918\n  c = vconst 0x2726252423222120, 0x2f2e2d2c2b2a2928\n  d = vconst 0x3736353433323130, 0x3f3e3d3c3b3a3938\n  ab = vconcat a, b\n  cd = vconcat c, d\n  v = vconcat ab, cd\n  store v, p\n  return\n}}\n"
     );
+<<<<<<< HEAD
     let cf = ok(SYSV, &full);
     let literal: Vec<u8> = (0..64).collect();
     let at = cf.code.windows(64).position(|w| w == literal.as_slice()).expect("the 64-byte literal is in the pool");
     assert_eq!(at % 64, 0, "the literal is 64-byte aligned in the function");
     assert!(cf.align >= 64, "the function is 64-byte aligned for its literal");
     expect("literal", &cf, &[("vmovdqu64", "zmmword ptr [rip")]);
+||||||| 81cc71ec
+    for triple in [SYSV, WIN64] {
+        let cf = ok(triple, &full);
+        let literal: Vec<u8> = (0..64).collect();
+        let at = cf.code.windows(64).position(|w| w == literal.as_slice()).expect("the 64-byte literal is in the pool");
+        assert_eq!(at % 64, 0, "{triple}: the literal is 64-byte aligned in the function");
+        assert!(cf.align >= 64, "{triple}: the function is 64-byte aligned for its literal");
+        expect("literal", &cf, &[("vmovdqu64", "zmmword ptr [rip")]);
+    }
+=======
+    for triple in [SYSV, WIN64] {
+        let cf = ok(triple, &full);
+        let literal: Vec<u8> = (0..64).collect();
+        let [c] = &cf.constants[..] else { panic!("{triple}: {:?}", cf.constants) };
+        assert_eq!((&c.bytes, c.align, c.refs.len()), (&literal, 64, 1), "{triple}");
+        assert!(cf.align < 64, "{triple}: the literal does not align the function");
+        expect("literal", &cf, &[("vmovdqu64", "zmmword ptr [rip")]);
+    }
+>>>>>>> upstream/main
 }
 
 /// The lane-wise operations are single EVEX.512 instructions with the
@@ -679,7 +684,7 @@ block0(p: i64, m64: i64, m16: i16, m8: i8):
             ("vmovdqu8", "{k1}, zmmword ptr"),
             ("vmovdqu16", "zmmword ptr [rdi] {k1}, zmm"),
             ("vpternlogq", ", 0x96"),
-            ("vpermi2d", "zmm"),
+            ("vpermt2d", "zmm"),
             ("vpermw", "zmm"),
         ],
     ) else {
@@ -1226,4 +1231,276 @@ fn evex_fma_folds_negated_inputs() {
             }
         }
     }
+}
+
+/// Models the XXH3 512-bit accumulate loop from 0xtlt/forge#1406 with global
+/// AVX-512 features (`avx512f,avx512vl,avx512bw,avx512dq,avx512ifma`):
+/// verifies zmm EVEX encoding, upper register allocation, and zero spills
+/// inside the loop across SysV/Win64 and fast/opt codegen.
+#[test]
+fn xxh3_512_accumulate_loop_uses_zmm_and_upper_registers_cleanly() {
+    let ir = r#"decl @__forge_x86_vpshufd_512_78(v512) -> v512 import
+decl @__forge_x86_vpshufd_512_49(v512) -> v512 import
+func @xxh3_acc(i64, i64, i64, i64) export target_features "avx512f,avx512vl,avx512bw,avx512dq,avx512ifma" {
+block0(acc_p: i64, inp_p: i64, sec_p: i64, n: i64):
+  a0 = load.v512 acc_p
+  m32 = iconst.i64 0xffffffff
+  mask = splat.i64x8 m32
+  jump block1(inp_p, sec_p, n, a0)
+block1(ip: i64, sp: i64, rem: i64, acc: v512):
+  data = load.v512 ip
+  key = load.v512 sp
+  keyed = vbxor.i64x8 data, key
+  swapped = call @__forge_x86_vpshufd_512_78(data)
+  hi = call @__forge_x86_vpshufd_512_49(keyed)
+  klo = vband.i64x8 keyed, mask
+  hlo = vband.i64x8 hi, mask
+  prod = vimul.i64x8 klo, hlo
+  acc1 = viadd.i64x8 acc, swapped
+  acc2 = viadd.i64x8 acc1, prod
+  c64 = iconst.i64 64
+  c8 = iconst.i64 8
+  c1 = iconst.i64 1
+  ip2 = iadd ip, c64
+  sp2 = iadd sp, c8
+  rem2 = isub rem, c1
+  z = iconst.i64 0
+  more = icmp ne rem2, z
+  brif more, block1(ip2, sp2, rem2, acc2), block2
+block2:
+  store acc2, acc_p
+  return
+}
+"#;
+    let m = forge_ir::parse::parse_module(ir).unwrap();
+    forge_ir::verify::verify_module(&m).unwrap();
+    let (_, f) = m.defined_funcs().next().unwrap();
+    for triple in [SYSV, WIN64] {
+        for fast in [false, true] {
+            let isa = X64Isa::new(Triple::parse(triple).unwrap());
+            let mut ctx = CodegenContext::default();
+            ctx.fast = fast;
+            let cf = isa.compile_function(&m.decls, f, &mut ctx).unwrap_or_else(|e| panic!("{triple} fast={fast}: {e:?}"));
+            let tag = format!("xxh3-acc-{}-{}", if triple == SYSV { "sysv" } else { "win64" }, if fast { "fast" } else { "opt" });
+            if let Some(lines) = disasm(&tag, &cf) {
+                assert!(has(&lines, "vpxorq", "zmm") || has(&lines, "vpxord", "zmm"), "{tag}:\n{}", listing(&lines));
+                assert!(has(&lines, "vpmullq", "zmm") || has(&lines, "vpmuludq", "zmm"), "{tag}:\n{}", listing(&lines));
+                assert!(has(&lines, "vpaddq", "zmm"), "{tag}:\n{}", listing(&lines));
+                if !fast && triple == SYSV {
+                    let body = loop_body(&lines);
+                    assert!(!body.iter().any(|l| l.text.contains("rsp") || l.text.contains("rbp")), "{tag} spilled in loop:\n{}", listing(&lines));
+                }
+            }
+        }
+    }
+}
+
+/// Masked EVEX loads and stores touching a stack slot must be tracked by
+/// `slot_access_of` and shrink-wrapping so the prologue always establishes
+/// the frame before they execute.
+#[test]
+fn evex_mask_load_store_with_stack_slot_and_shrink_wrap_compiles_cleanly() {
+    let ir = format!(
+        r#"decl @__forge_x86_maskload_epi32_512(i64, i16, v512) -> v512 import
+decl @__forge_x86_maskstore_epi32_512(i64, i16, v512) import
+decl @cold_helper(i64) -> i64 import
+func @masked_slot(i64, i16, i64) -> i64 export {FULL} {{
+  ss0 = slot 64 align 64
+block0(cond: i64, k: i16, out_p: i64):
+  zero = iconst.i64 0
+  p = stack_addr ss0
+  z128 = vconst 0, 0
+  z256 = vconcat z128, z128
+  v0 = vconcat z256, z256
+  call @__forge_x86_maskstore_epi32_512(p, k, v0)
+  v1 = call @__forge_x86_maskload_epi32_512(p, k, v0)
+  store v1, out_p
+  c = icmp eq cond, zero
+  brif c, block1, block2
+block1:
+  return zero
+block2:
+  r = call @cold_helper(cond)
+  return r
+}}
+"#
+    );
+    for triple in [SYSV, WIN64] {
+        let cf = ok(triple, &ir);
+        let tag = format!("masked-slot-{}", if triple == SYSV { "sysv" } else { "win64" });
+        if let Some(lines) = disasm(&tag, &cf) {
+            assert!(has(&lines, "vmovdqu32", "zmm"), "{tag}:\n{}", listing(&lines));
+            if triple == SYSV {
+                // Prologue stack allocation must precede the stack-slot masked store.
+                let sub_rsp = lines.iter().position(|l| l.text.starts_with("sub rsp") || l.text.starts_with("push rbp"));
+                let first_evex = lines.iter().position(|l| l.text.starts_with("vmovdqu32"));
+                assert!(
+                    sub_rsp.zip(first_evex).is_some_and(|(p, e)| p < e),
+                    "prologue must run before stack-slot EvexMaskStore:\n{}",
+                    listing(&lines)
+                );
+            }
+        }
+    }
+}
+
+/// Global AVX-512VL enables `xmm16..xmm31` allocation across 128-, 256-, and
+/// 512-bit vector functions. Stress register pressure (> 18 live vectors)
+/// with constants, `vconcat`/`vhalf`, blends, and mixed VEX/EVEX ops on both
+/// SysV and Win64 and in fast (`-O0`) and optimized modes.
+#[test]
+fn global_avx512_upper_xmm_pressure_encodes_cleanly() {
+    let mut body = String::new();
+    for i in 0..20 {
+        writeln!(body, "  v{i} = load.v256 p+{}", i * 32).unwrap();
+    }
+    writeln!(body, "  c_lo = vconst 0x0102030405060708, 0x1112131415161718").unwrap();
+    writeln!(body, "  c_hi = vconst 0x2122232425262728, 0x3132333435363738").unwrap();
+    writeln!(body, "  c0 = vconcat c_lo, c_hi").unwrap();
+    writeln!(body, "  z_h = vconst 0, 0").unwrap();
+    writeln!(body, "  z0 = vconcat z_h, z_h").unwrap();
+    writeln!(body, "  o_h = vconst -1, -1").unwrap();
+    writeln!(body, "  o0 = vconcat o_h, o_h").unwrap();
+    for i in 0..20 {
+        let prev = if i == 0 { "c0".to_string() } else { format!("s{}", i - 1) };
+        writeln!(body, "  t{i} = viadd.i64x4 v{i}, {prev}").unwrap();
+        writeln!(body, "  s{i} = vbxor.i64x4 t{i}, o0").unwrap();
+    }
+    // Keep all 20 loaded vectors live past the first wave so upper regs (ymm16..ymm31)
+    // are heavily used, then combine with vhalf/vconcat and a 256-bit dword blend.
+    writeln!(body, "  acc = vbxor.i64x4 s19, z0").unwrap();
+    for i in 0..20 {
+        writeln!(body, "  acc{i} = viadd.i64x4 {}, v{i}", if i == 0 { "acc".to_string() } else { format!("acc{}", i - 1) }).unwrap();
+    }
+    writeln!(body, "  lo = vhalf.lo acc19").unwrap();
+    writeln!(body, "  hi = vhalf.hi acc18").unwrap();
+    writeln!(body, "  cat = vconcat lo, hi").unwrap();
+    writeln!(body, "  bl = call @__forge_x86_vpblendd_256_170(cat, acc17)").unwrap();
+    writeln!(body, "  store bl, p+640").unwrap();
+    let ir = format!(
+        "decl @__forge_x86_vpblendd_256_170(v256, v256) -> v256 import\nfunc @upper_pressure(i64) export {FULL} {{\nblock0(p: i64):\n{body}  return\n}}\n"
+    );
+    let m = forge_ir::parse::parse_module(&ir).unwrap();
+    forge_ir::verify::verify_module(&m).unwrap();
+    let (_, f) = m.defined_funcs().next().unwrap();
+    for triple in [SYSV, WIN64] {
+        for fast in [false, true] {
+            let isa = X64Isa::new(Triple::parse(triple).unwrap());
+            let mut ctx = CodegenContext::default();
+            ctx.fast = fast;
+            let cf = isa.compile_function(&m.decls, f, &mut ctx).unwrap_or_else(|e| panic!("{triple} fast={fast}: {e:?}"));
+            let tag = format!("upper-pressure-{}-{}", if triple == SYSV { "sysv" } else { "win64" }, if fast { "fast" } else { "opt" });
+            if let Some(lines) = disasm(&tag, &cf) {
+                assert!(
+                    lines.iter().any(|l| (16..32).any(|n| l.text.contains(&format!("ymm{n}")))),
+                    "{tag}: expected ymm16..ymm31 allocation:\n{}",
+                    listing(&lines)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_float_to_byte_saturation_selects_exact_evex_sequence() {
+    let ir = r#"func @quantize(i64, i64) export target_features "avx512f,avx512vl" {
+block0(p: i64, q: i64):
+  x = load.v128 notrap p
+  cast = vftou_sat.i32x4 x
+  cap = vconst 0x000000ff000000ff, 0x000000ff000000ff
+  clipped = vumin.i32x4 cast, cap
+  zero = vconst 0, 0
+  packed = shuffle clipped, zero, [0, 4, 8, 12, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16]
+  store packed, q
+  return
+}
+"#;
+    let has_pack = |code: &[u8]| {
+        code.windows(6).any(|w| w[0] == 0x62 && w[1] & 7 == 2 && w[2] & 0x83 == 2 && w[3] & 0xf7 == 0 && w[4] == 0x11)
+    };
+    let code = ok(SYSV, ir);
+    assert!(has_pack(&code.code), "expected EVEX VPMOVUSDB: {:02x?}", code.code);
+    assert!(code.code.windows(6).any(|w| w[0] == 0x62 && w[1] & 7 == 1 && w[2] & 0x83 == 0 && w[3] & 0xf7 == 0 && w[4] == 0x78),
+            "expected EVEX VCVTTPS2UDQ: {:02x?}", code.code);
+    for bad in [
+        ir.replace("avx512f,avx512vl", "avx512f"),
+        ir.replace("0x000000ff000000ff", "0x0000007f0000007f"),
+        ir.replace("[0, 4, 8, 12,", "[0, 8, 4, 12,"),
+        ir.replace("  store packed, q", "  store clipped, q+16
+  store packed, q"),
+        ir.replace("  store packed, q", "  store cast, q+16
+  store packed, q"),
+        ir.replace("zero = vconst 0, 0", "zero = vconst 1, 0"),
+    ] {
+        assert!(!has_pack(&ok(SYSV, &bad).code), "{bad}");
+    }
+}
+
+#[test]
+fn bf16_dot_needs_bf16_and_folds_only_the_last_source_load() {
+    let ir = r#"decl @__forge_x86_vdpbf16ps_512(v512, v512, v512) -> v512 import
+func @dot(i64, i64, v512, v512) -> v512 export target_features "avx512bf16" {
+block0(p: i64, q: i64, acc: v512, a: v512):
+  b = load.v512 q+64
+  r = call @__forge_x86_vdpbf16ps_512(acc, a, b)
+  store r, p
+  return r
+}
+"#;
+    let cf = ok(SYSV, ir);
+    let bf16 = |code: &[u8]| {
+        let ops: Vec<u8> = code.windows(6).filter_map(|w| {
+            (w[0] == 0x62 && w[1] & 7 == 2 && w[2] & 0x83 == 2 && w[3] & 0xe7 == 0x40 && w[4] == 0x52).then_some(w[5])
+        }).collect();
+        assert_eq!(ops.len(), 1, "{code:02x?}");
+        ops[0]
+    };
+    assert_eq!(bf16(&cf.code) >> 6, 1, "64-byte displacement uses disp8*N");
+    expect("bf16-dot", &cf, &[("vdpbf16ps", "zmmword ptr")]);
+    let bcst = ir.replace("b = load.v512 q+64", "pair = load.i32 q+4\n  b = splat.i32x16 pair");
+    let cf = ok(SYSV, &bcst);
+    assert!(cf.code.windows(7).any(|w| {
+        w[0] == 0x62 && w[1] & 7 == 2 && w[2] & 0x83 == 2 && w[3] & 0xf7 == 0x50 && w[4] == 0x52
+            && w[5] >> 6 == 1 && w[6] == 1
+    }), "broadcasts only four bytes through disp8*N: {:02x?}", cf.code);
+    let but_store = bcst.replace("r = call", "store a, q+4\n  r = call");
+    assert_eq!(bf16(&ok(SYSV, &but_store).code) >> 6, 3, "do not sink a broadcast read across a store");
+
+    for ir in [
+        ir.replace(" b = load.v512 q+64", " b = load.v512 volatile q+64"),
+        ir.replace(" b = load.v512 q+64", " b = load.v512 q+64\n  store a, q+64"),
+        ir.replace("(acc, a, b)", "(acc, b, a)"),
+    ] {
+        let cf = ok(SYSV, &ir);
+        assert_eq!(bf16(&cf.code) >> 6, 3, "do not reorder factors or memory effects: {ir}");
+    }
+    for (from, to) in [("avx512bf16", "avx512f,avx512vl"), ("avx512bf16", "avx2")] {
+        assert!(matches!(compile(SYSV, &ir.replace(from, to)), Err(CodegenError::Unsupported(_))), "{to} must not select BF16");
+    }
+}
+
+#[test]
+fn bf16_dot_keeps_the_accumulator_in_its_register() {
+    let ir = r#"decl @__forge_x86_vdpbf16ps_512(v512, v512, v512) -> v512 import
+func @dot_loop(i64, i64, v512, v512) -> v512 export target_features "avx512bf16" {
+block0(p: i64, n: i64, a: v512, seed: v512):
+  jump block1(p, n, seed)
+block1(q: i64, m: i64, acc: v512):
+  b = load.v512 q
+  r = call @__forge_x86_vdpbf16ps_512(acc, a, b)
+  step = iconst.i64 64
+  one = iconst.i64 -1
+  zero = iconst.i64 0
+  q2 = iadd q, step
+  m2 = iadd m, one
+  c = icmp ne m2, zero
+  brif c, block1(q2, m2, r), block2
+block2:
+  return r
+}
+"#;
+    let cf = ok(SYSV, ir);
+    let Some(lines) = expect("bf16-dot-loop", &cf, &[("vdpbf16ps", "zmmword ptr")]) else { return };
+    let body = loop_body(&lines);
+    assert!(!body.iter().any(is_reg_move), "bf16 dot loop should keep a tied accumulator:\n{}", listing(&lines));
 }

@@ -4,7 +4,7 @@
 use std::any::Any;
 use std::fmt;
 
-use forge_ir::{DataId, FuncId, Function, ModuleDecls};
+use forge_ir::{DataId, FuncId, Function, ModuleDecls, Symbol};
 
 use crate::triple::Triple;
 
@@ -219,6 +219,17 @@ pub struct Literal {
     pub offset: u32,
 }
 
+impl Literal {
+    /// Bytes `0..64`; the literal is the first `size` of them.
+    pub fn to_bytes(&self) -> [u8; 64] {
+        let mut out = [0; 64];
+        for (chunk, word) in out.as_chunks_mut().0.iter_mut().zip([self.bits, self.hi, self.upper[0], self.upper[1]]) {
+            *chunk = word.to_le_bytes();
+        }
+        out
+    }
+}
+
 /// Append each literal at its natural alignment and record its code offset.
 pub fn append_literals(code: &mut Vec<u8>, pool: &mut [Literal], padding: u8) -> u32 {
     let align = pool.iter().map(|c| c.size).max().unwrap_or(4);
@@ -227,16 +238,7 @@ pub fn append_literals(code: &mut Vec<u8>, pool: &mut [Literal], padding: u8) ->
     for size in [64, 32, 16, 8, 4] {
         for c in pool.iter_mut().filter(|c| c.size == size) {
             c.offset = code.len() as u32;
-            if size >= 32 {
-                code.extend_from_slice(&c.bits.to_le_bytes());
-                code.extend_from_slice(&c.hi.to_le_bytes());
-                if size == 64 {
-                    code.extend_from_slice(&c.upper[0].to_le_bytes());
-                    code.extend_from_slice(&c.upper[1].to_le_bytes());
-                }
-            } else {
-                code.extend_from_slice(&c.bits.to_le_bytes()[..size as usize]);
-            }
+            code.extend_from_slice(&c.to_bytes()[..size as usize]);
         }
     }
     align
@@ -269,6 +271,42 @@ pub fn intern_literal512(pool: &mut Vec<Literal>, words: [u128; 4], size: u32) -
     index as u32
 }
 
+/// Base location that [`CompiledFunction::debug_slots`] offsets are relative to.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DebugFrameBase {
+    /// DWARF Canonical Frame Address (`DW_OP_call_frame_cfa`).
+    #[default]
+    Cfa,
+    /// Frame pointer register (`rbp` on x86-64, `x29` on AArch64).
+    FramePointer,
+    /// Stack pointer register (`rsp` on x86-64, `sp` on AArch64).
+    StackPointer,
+}
+
+/// A table of signed offsets from the table base, laid out by the ELF writer.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct JumpTable {
+    /// Function-relative offset of the RIP-relative LEA displacement.
+    pub lea: u32,
+    /// Function-relative byte offsets of the destinations after relaxation.
+    pub targets: Vec<u32>,
+}
+
+/// A constant that x86-64 code reads: a literal or a table of values. The
+/// object writer places it in read-only data, outside the function, so that
+/// the function's bytes are instructions only.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Constant {
+    #[serde(with = "serde_bytes")]
+    pub bytes: Vec<u8>,
+    /// Required alignment in bytes (legacy SSE memory operands fault on a
+    /// misaligned address).
+    pub align: u32,
+    /// Function-relative offsets of the RIP-relative displacements that name
+    /// the constant's first byte. Each one ends its instruction.
+    pub refs: Vec<u32>,
+}
+
 /// The output of compiling one function.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct CompiledFunction {
@@ -289,9 +327,59 @@ pub struct CompiledFunction {
     /// increasing offset; empty without debug info.
     pub lines: Vec<(u32, u64)>,
     /// Place this function in the cold text section (`__TEXT,__text_cold` on Mach-O,
+<<<<<<< HEAD
     /// `.text.unlikely` on ELF).
+||||||| 81cc71ec
+    /// `.text.unlikely` on ELF, `.text$cold` on COFF).
+=======
+    /// `.text.unlikely` on ELF, `.text$z` on COFF).
+>>>>>>> upstream/main
     #[serde(default)]
     pub cold: bool,
+    /// Base register or CFA that [`Self::debug_slots`] offsets are relative to.
+    #[serde(default)]
+    pub debug_frame_base: DebugFrameBase,
+    /// Frame offset of each IR stack slot, relative to [`Self::debug_frame_base`]:
+    /// `(slot, offset)` sorted by `slot`. Empty when the function has no debug variables.
+    #[serde(default)]
+    pub debug_slots: Vec<(u32, i64)>,
+    #[serde(default)]
+    pub jump_tables: Vec<JumpTable>,
+    /// Read-only data the code refers to, placed by the object writer.
+    #[serde(default)]
+    pub constants: Vec<Constant>,
+}
+
+/// The symbols compiled code names: the targets of its relocations and the
+/// types its MSVC C++ EH handlers catch. The function cache saves them by
+/// position in the function's key and maps them back on restore.
+impl forge_ir::body_cache::SymbolRefs for CompiledFunction {
+    fn map_symbols(&mut self, map: &mut dyn FnMut(Symbol) -> Option<Symbol>) -> bool {
+        for r in &mut self.relocs {
+            r.target = match r.target {
+                RelocTarget::Func(id) => match map(Symbol::Func(id)) {
+                    Some(Symbol::Func(g)) => RelocTarget::Func(g),
+                    _ => return false,
+                },
+                RelocTarget::Data(id) => match map(Symbol::Data(id)) {
+                    Some(Symbol::Data(d)) => RelocTarget::Data(d),
+                    _ => return false,
+                },
+                other => other,
+            };
+        }
+        if let UnwindInfo::WindowsX64 { cxx: Some(cxx), .. } = &mut self.unwind {
+            for handler in cxx.try_blocks.iter_mut().flat_map(|t| &mut t.handlers) {
+                if let Some(td) = &mut handler.type_descriptor {
+                    match map(Symbol::Data(*td)) {
+                        Some(Symbol::Data(d)) => *td = d,
+                        _ => return false,
+                    }
+                }
+            }
+        }
+        true
+    }
 }
 
 /// A call instruction with an unwind edge: byte offsets in the function's code.
@@ -436,6 +524,15 @@ pub struct CodegenContext {
     /// Fast `-O0` codegen mode: skip non-essential machine optimization passes
     /// while preserving ABI, unwind info, debug line tables, and frame safety.
     pub fast: bool,
+    /// Preserve x86-64 ELF jump-table references for post-link tools.
+    pub relocatable_jump_tables: bool,
+    /// Whether the function is cold enough to skip optional fetch padding:
+    /// placed in a cold section by the caller's layout, or (without one) a
+    /// `cold` declaration that a measured hot PGO entry count overrides.
+    /// `noreturn` alone never skips: diverging (`-> !`) functions commonly
+    /// host hot loops. `None` lets the target infer the same predicate.
+    /// Targets apply it only where cold text is link-isolated from hot text.
+    pub function_cold: Option<bool>,
 }
 
 impl CodegenContext {
@@ -476,6 +573,21 @@ pub trait TargetIsa: Send + Sync {
     fn cache_features(&self) -> Option<u64> {
         None
     }
+<<<<<<< HEAD
+||||||| 81cc71ec
+    fn pointer_bytes(&self) -> u32 {
+        8
+    }
+=======
+    /// Whether bytes summed into 32-bit lanes take one instruction (AArch64
+    /// `udot`). The optimizer reads it as `ModuleDecls::dot_product`.
+    fn dot_product(&self) -> bool {
+        false
+    }
+    fn pointer_bytes(&self) -> u32 {
+        8
+    }
+>>>>>>> upstream/main
     /// Compiles one function. `decls` describes every symbol the function
     /// may reference; it is shared read-only between threads.
     fn compile_function(

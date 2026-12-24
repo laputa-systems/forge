@@ -55,9 +55,10 @@ use crate::alias::{AliasInfo, Base, Loc, loc};
 use crate::util::*;
 
 pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
+    let x86_64 = cx.decls.x86_64;
     let mut changed = false;
     for (h, b) in crate::vectorize::two_block_loops(f) {
-        changed |= try_memset(f, h, b) || try_memset_countdown(f, h, b);
+        changed |= try_memset(f, h, b, x86_64) || try_memset_countdown(f, h, b, x86_64);
     }
     if changed {
         remove_unreachable_blocks(f);
@@ -446,7 +447,7 @@ impl FillByte {
         if ty == Type::I8 && invariant {
             return Some(Self::Invariant(value));
         }
-        let (_, bits) = iconst_of(f, value)?;
+        let (_, bits) = const_of(f, value)?;
         let byte = bits as u8;
         (1..ty.bytes()).all(|i| (bits >> (8 * i)) as u8 == byte).then_some(Self::Constant(byte))
     }
@@ -463,7 +464,81 @@ impl FillByte {
     }
 }
 
-fn try_memset(f: &mut Function, h: Block, b: Block) -> bool {
+/// The pointer form of [`try_memset`] (`for x in s.iter_mut() { *x = k }`).
+///
+/// Requires `MemFlags::NOTRAP` so that whenever `p != end` on entry, the loop
+/// stays within a single valid object (implying `p < end` and
+/// `(end - p) % sizeof(T) == 0`, with no address-space wraparound).
+#[allow(clippy::too_many_arguments)]
+fn memset_pointer_walk(f: &mut Function, h: Block, b: Block, p: Value, end: Value, store: Inst, exit: Block, exit_args: &[Value]) -> bool {
+    if exit == h || exit == b {
+        return false;
+    }
+    let InstData::Store { flags, value, offset, .. } = *f.inst(store) else { return false };
+    let vty = f.value_type(value);
+    if flags.contains(MemFlags::VOLATILE)
+        || !flags.contains(MemFlags::NOTRAP)
+        || !matches!(vty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::F32 | Type::F64)
+    {
+        return false;
+    }
+    let in_loop = |f: &Function, v: Value| match f.value_def(f.resolve(v)) {
+        ValueDef::Param(pb, _) => pb == h || pb == b,
+        ValueDef::Result(i, _) => f.block_insts(h).contains(&i) || f.block_insts(b).contains(&i),
+        ValueDef::Alias(_) => true,
+    };
+    if in_loop(f, end) || exit_args.iter().any(|&a| in_loop(f, a)) {
+        return false;
+    }
+    let invariant = !in_loop(f, value);
+    let Some(byte) = FillByte::from_store(f, value, invariant) else { return false };
+    for &blk in &f.layout {
+        if blk == h || blk == b {
+            continue;
+        }
+        for &i in f.block_insts(blk) {
+            let mut bad = false;
+            f.for_each_arg(i, |v| bad |= in_loop(f, f.resolve(v)));
+            if bad {
+                return false;
+            }
+        }
+    }
+    let pty = f.ptr_ty();
+    f.blocks[h.index()].insts.clear();
+    let m = f.create_block();
+    let (ci, cv) = make1(f, InstData::Icmp { cc: IntCC::Ne, args: [p, end] }, Type::I8);
+    f.append_inst(h, ci);
+    let mc = f.block_call(m, &[]);
+    let ec = f.block_call(exit, exit_args);
+    let br = f.make_inst(InstData::Brif { cond: cv, then_dest: mc, else_dest: ec }, &[]);
+    f.append_inst(h, br);
+    let at = f.layout.iter().position(|&x| x == h).unwrap();
+    f.layout.insert(at + 1, m);
+    let mut mi: Vec<Inst> = Vec::new();
+    let k = byte.materialize(f, &mut mi);
+    let (li, len) = make1(f, InstData::Binary { op: BinaryOp::Isub, args: [end, p] }, pty);
+    mi.push(li);
+    let mut dst = p;
+    if offset != 0 {
+        let (oi, oc) = make1(f, const_data(pty, offset as i64 as u64 as u128).unwrap(), pty);
+        let (ai, av) = make1(f, InstData::Binary { op: BinaryOp::Iadd, args: [p, oc] }, pty);
+        mi.extend([oi, ai]);
+        dst = av;
+    }
+    mi.push(f.make_inst(InstData::MemOp { kind: MemOpKind::Set, args: [dst, k, len] }, &[]));
+    let ec2 = f.block_call(exit, exit_args);
+    mi.push(f.make_inst(InstData::Jump { dest: ec2 }, &[]));
+    for i in mi {
+        f.append_inst(m, i);
+    }
+    true
+}
+
+fn try_memset(f: &mut Function, h: Block, b: Block, x86_64: bool) -> bool {
+    if f.name == "memset" {
+        return false;
+    }
     let hp = f.block_params(h);
     if hp.len() != 1 || f.entry_block() == Some(b) {
         return false;
@@ -487,7 +562,10 @@ fn try_memset(f: &mut Function, h: Block, b: Block) -> bool {
         (false, true) => (false, then_dest),
         _ => return false,
     };
-    if !hbody.iter().all(|&i| matches!(f.inst(i), InstData::Icmp { .. } | InstData::Iconst { .. })) {
+    if !hbody.iter().all(|&i| {
+        matches!(f.inst(i), InstData::Icmp { .. } | InstData::Iconst { .. })
+            || (x86_64 && matches!(f.inst(i), InstData::Fconst { .. }))
+    }) {
         return false;
     }
     let Some(&InstData::Icmp { cc, args: [x, y] }) = f.value_inst_data(f.resolve(cond)) else { return false };
@@ -504,7 +582,12 @@ fn try_memset(f: &mut Function, h: Block, b: Block) -> bool {
     }
     // Body (constants aside, in any order): [idx = p << s;] addr = base + (p | idx);
     // store k, addr + off; p' = p + 1; jump H(p').
-    let bi: Vec<Inst> = f.block_insts(b).iter().copied().filter(|&i| !matches!(f.inst(i), InstData::Iconst { .. })).collect();
+    let bi: Vec<Inst> = f
+        .block_insts(b)
+        .iter()
+        .copied()
+        .filter(|&i| !matches!(f.inst(i), InstData::Iconst { .. }) && !(x86_64 && matches!(f.inst(i), InstData::Fconst { .. })))
+        .collect();
     let Some((&bt, brest)) = bi.split_last() else { return false };
     let InstData::Jump { dest } = *f.inst(bt) else { return false };
     if dest.block != h || f.list(dest.args).len() != 1 {
@@ -529,6 +612,14 @@ fn try_memset(f: &mut Function, h: Block, b: Block) -> bool {
     let InstData::Binary { op: BinaryOp::Iadd, args: [i0, i1] } = *f.inst(ni) else { return false };
     let (i0, i1) = (f.resolve(i0), f.resolve(i1));
     let one = if i0 == p { i1 } else if i1 == p { i0 } else { return false };
+    // A slice iterator walks a pointer: store k at p + off, step p by the
+    // store size, until p == end. The bytes are end - p0 from p0 + off.
+    // Gated to x86-64: on AArch64 inline NEON vector fills outperform memset calls.
+    let vsize = u128::from(f.value_type(value).bytes());
+    if x86_64 && addr == p && ne_form && defs.len() == 1 && iconst_of(f, one).map(|x| x.1) == Some(vsize) {
+        let exit_args: Vec<Value> = f.list(exit.args).to_vec();
+        return memset_pointer_walk(f, h, b, p, n, store, exit.block, &exit_args);
+    }
     if iconst_of(f, one).map(|x| x.1) != Some(1) {
         return false;
     }
@@ -560,8 +651,18 @@ fn try_memset(f: &mut Function, h: Block, b: Block) -> bool {
     }
     // Every store writes the same byte, and the stores are adjacent.
     let vty = f.value_type(value);
+    let ok_ty = matches!(vty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
+        || (x86_64 && matches!(vty, Type::F32 | Type::F64));
     if flags.contains(MemFlags::VOLATILE)
+<<<<<<< HEAD
         || !matches!(vty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
+||||||| 81cc71ec
+        || (f.ptr_32 && !flags.contains(MemFlags::NOTRAP))
+        || !matches!(vty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
+=======
+        || (f.ptr_32 && !flags.contains(MemFlags::NOTRAP))
+        || !ok_ty
+>>>>>>> upstream/main
         || vty.bytes() != 1 << shift
     {
         return false;
@@ -643,7 +744,10 @@ fn try_memset(f: &mut Function, h: Block, b: Block) -> bool {
 
 /// The countdown form (see the module docs): `H(c, i)` stores and tests
 /// `c`, `B` decrements it.
-fn try_memset_countdown(f: &mut Function, h: Block, b: Block) -> bool {
+fn try_memset_countdown(f: &mut Function, h: Block, b: Block, x86_64: bool) -> bool {
+    if f.name == "memset" {
+        return false;
+    }
     let hp = f.block_params(h).to_vec();
     let pty = Type::I64;
     if hp.len() != 2 || hp.iter().any(|&p| f.value_type(p) != pty) || matches!(f.entry_block(), Some(e) if e == h || e == b) {
@@ -655,7 +759,11 @@ fn try_memset_countdown(f: &mut Function, h: Block, b: Block) -> bool {
         ValueDef::Alias(_) => true,
     };
     let no_consts = |f: &Function, blk: Block| -> Vec<Inst> {
-        f.block_insts(blk).iter().copied().filter(|&i| !matches!(f.inst(i), InstData::Iconst { .. })).collect()
+        f.block_insts(blk)
+            .iter()
+            .copied()
+            .filter(|&i| !matches!(f.inst(i), InstData::Iconst { .. }) && !(x86_64 && matches!(f.inst(i), InstData::Fconst { .. })))
+            .collect()
     };
     // B: c' = c - 1; jump H(c', i') (either parameter order).
     let [dec, bt] = no_consts(f, b)[..] else { return false };
@@ -757,9 +865,11 @@ fn try_memset_countdown(f: &mut Function, h: Block, b: Block) -> bool {
     // One byte repeated, adjacent stores that cannot trap (so the count
     // `c0 + 1` does not wrap).
     let vty = f.value_type(value);
+    let ok_ty = matches!(vty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
+        || (x86_64 && matches!(vty, Type::F32 | Type::F64));
     if flags.contains(MemFlags::VOLATILE)
         || !flags.contains(MemFlags::NOTRAP)
-        || !matches!(vty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
+        || !ok_ty
         || vty.bytes() != 1 << shift
     {
         return false;
@@ -858,7 +968,12 @@ block3:
 }";
 
     fn fill_pass(src: &str, expected: bool) -> Module {
+        fill_pass_target(src, false, expected)
+    }
+
+    fn fill_pass_target(src: &str, x86_64: bool, expected: bool) -> Module {
         let mut m = forge_ir::parse::parse_module(src).unwrap();
+        m.decls.x86_64 = x86_64;
         let f = m.bodies[0].as_mut().unwrap();
         assert_eq!(run(f, &PassCtx { decls: &m.decls, level: crate::OptLevel::O3, attrs: None }), expected);
         forge_ir::verify::verify_module(&m).unwrap();
@@ -935,6 +1050,255 @@ block3:
         assert_eq!(vm.call("fill", &[Val::ptr(base), Val::u64(7)]).unwrap()[0].as_u64(), 8);
         assert_eq!(vm.mem.slice(base, 9).unwrap(), &[0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0x82, 0]);
     }
+<<<<<<< HEAD
+||||||| 81cc71ec
+}
+
+#[cfg(test)]
+mod fill_tests_32 {
+    use super::*;
+
+    const FILL_32: &str = "ptr32
+func @fill(i32, i32, i32) export {
+block0(base: i32, start: i32, end: i32):
+  zero = iconst.i32 0
+  one = iconst.i32 1
+  k = iconst.i16 0x0707
+  jump block1(start)
+block1(i: i32):
+  more = icmp ult i, end
+  brif more, block2, block3
+block2:
+  two = iconst.i32 1
+  idx = ishl i, two
+  addr = iadd base, idx
+  store notrap k, addr-2
+  next = iadd i, one
+  jump block1(next)
+block3:
+  return
+}";
+
+    fn pass(src: &str) -> (bool, Module) {
+        let mut m = forge_ir::parse::parse_module(src).unwrap();
+        let f = m.bodies[0].as_mut().unwrap();
+        let changed = run(f, &PassCtx { decls: &m.decls, level: crate::OptLevel::O3, attrs: None });
+        forge_ir::verify::verify_module(&m).unwrap();
+        (changed, m)
+    }
+=======
+
+    #[test]
+    fn pointer_walk_and_float_zero_fills_are_x86_64_only_and_reject_unsound_cases() {
+        // Slice-iterator pointer walk storing +0.0f32 -> memset on x86-64, inline on AArch64.
+        let ptr_walk_f32 = "func @fill(ptr, ptr) export {
+block0(p0: ptr, end: ptr):
+  jump block1(p0)
+block1(p: ptr):
+  more = icmp ne p, end
+  brif more, block2, block3
+block2:
+  z = fconst.f32 0x0
+  store notrap z, p
+  step = iconst.i64 4
+  next = iadd p, step
+  jump block1(next)
+block3:
+  return
+}";
+        // Non-x86-64 (AArch64 / wasm32) keeps inline vector fill loops intact.
+        fill_pass_target(ptr_walk_f32, false, false);
+        let m = fill_pass_target(ptr_walk_f32, true, true);
+        let f = m.bodies[0].as_ref().unwrap();
+        let count = |op| f.layout_insts().filter(|&(_, i)| f.inst(i).opcode_name() == op).count();
+        assert_eq!((count("memset"), count("store")), (1, 0), "{f}");
+        let mut vm = Interpreter::new(&m);
+        let base = vm.mem.malloc(24).unwrap();
+        // Empty slice (p == end) must not touch memory.
+        vm.mem.slice_mut(base, 24).unwrap().fill(0x55);
+        vm.call("fill", &[Val::ptr(base), Val::ptr(base)]).unwrap();
+        assert!(vm.mem.slice(base, 24).unwrap().iter().all(|&b| b == 0x55));
+        // Non-empty slice fills exact byte range.
+        vm.call("fill", &[Val::ptr(base + 4), Val::ptr(base + 20)]).unwrap();
+        for (i, &v) in vm.mem.slice(base, 24).unwrap().iter().enumerate() {
+            assert_eq!(v, if (4..20).contains(&i) { 0 } else { 0x55 });
+        }
+
+        // Integer pointer walk is also x86-64 only.
+        let ptr_walk_i8 = "func @fill(ptr, ptr, i8) export {
+block0(p0: ptr, end: ptr, byte: i8):
+  jump block1(p0)
+block1(p: ptr):
+  more = icmp ne p, end
+  brif more, block2, block3
+block2:
+  store notrap byte, p
+  step = iconst.i64 1
+  next = iadd p, step
+  jump block1(next)
+block3:
+  return
+}";
+        fill_pass_target(ptr_walk_i8, false, false);
+        fill_pass_target(ptr_walk_i8, true, true);
+
+        // Pointer walk with non-zero store offset and +0.0f64.
+        let ptr_walk_f64_off = "func @fill(ptr, ptr) export {
+block0(p0: ptr, end: ptr):
+  jump block1(p0)
+block1(p: ptr):
+  more = icmp ne p, end
+  brif more, block2, block3
+block2:
+  z = fconst.f64 0x0
+  store notrap z, p+8
+  step = iconst.i64 8
+  next = iadd p, step
+  jump block1(next)
+block3:
+  return
+}";
+        fill_pass_target(ptr_walk_f64_off, false, false);
+        let m64 = fill_pass_target(ptr_walk_f64_off, true, true);
+        let mut vm64 = Interpreter::new(&m64);
+        let b64 = vm64.mem.malloc(32).unwrap();
+        vm64.mem.slice_mut(b64, 32).unwrap().fill(0xaa);
+        vm64.call("fill", &[Val::ptr(b64), Val::ptr(b64 + 16)]).unwrap();
+        for (i, &v) in vm64.mem.slice(b64, 32).unwrap().iter().enumerate() {
+            assert_eq!(v, if (8..24).contains(&i) { 0 } else { 0xaa });
+        }
+
+        // Negative zero (-0.0f32 = 0x8000_0000, -0.0f64 = 0x8000_0000_0000_0000) has
+        // non-identical bytes and must NOT become a memset.
+        fill_pass_target(&ptr_walk_f32.replace("fconst.f32 0x0", "fconst.f32 0x80000000"), true, false);
+        fill_pass_target(&ptr_walk_f64_off.replace("fconst.f64 0x0", "fconst.f64 0x8000000000000000"), true, false);
+
+        // Pointer walk without `notrap` must be rejected (guards wraparound / non-divisible length).
+        fill_pass_target(&ptr_walk_f32.replace("store notrap", "store"), true, false);
+
+        // Pointer walk passing loop phi `p` in `exit_args` must be rejected.
+        let ptr_walk_exit_p = "func @fill(ptr, ptr) -> ptr export {
+block0(p0: ptr, end: ptr):
+  jump block1(p0)
+block1(p: ptr):
+  more = icmp ne p, end
+  brif more, block2, block3(p)
+block2:
+  z = fconst.f32 0x0
+  store notrap z, p
+  step = iconst.i64 4
+  next = iadd p, step
+  jump block1(next)
+block3(res: ptr):
+  return res
+}";
+        fill_pass_target(ptr_walk_exit_p, true, false);
+
+        // Indexed f32 +0.0 fill becomes memset on x86-64, stays inline on AArch64; -0.0 is rejected.
+        let indexed_f32 = "func @fill(ptr, i64) export {
+block0(base: ptr, n: i64):
+  zero = iconst.i64 0
+  one = iconst.i64 1
+  two = iconst.i64 2
+  jump block1(zero)
+block1(i: i64):
+  more = icmp ult i, n
+  brif more, block2, block3
+block2:
+  off = ishl i, two
+  addr = iadd base, off
+  z = fconst.f32 0x0
+  store notrap z, addr
+  next = iadd i, one
+  jump block1(next)
+block3:
+  return
+}";
+        fill_pass_target(indexed_f32, false, false);
+        fill_pass_target(indexed_f32, true, true);
+        fill_pass_target(&indexed_f32.replace("fconst.f32 0x0", "fconst.f32 0x80000000"), true, false);
+    }
+
+    #[test]
+    fn memset_function_is_not_rewritten_into_self_recursion() {
+        let indexed_memset = BYTE_FILL.replace("func @fill(", "func @memset(");
+        let countdown_memset = "func @memset(ptr, i64) -> i64 export {
+block0(base: ptr, n: i64):
+  byte = load.i8 base+1
+  zero = iconst.i64 0
+  one = iconst.i64 1
+  jump block1(zero, n)
+block1(i: i64, remaining: i64):
+  addr = iadd base, i
+  store notrap byte, addr
+  next = iadd i, one
+  brif remaining, block2, block3
+block2:
+  less = isub remaining, one
+  jump block1(next, less)
+block3:
+  return next
+}";
+        let ptr_walk_memset = "func @memset(ptr, ptr, i8) export {
+block0(p0: ptr, end: ptr, byte: i8):
+  jump block1(p0)
+block1(p: ptr):
+  more = icmp ne p, end
+  brif more, block2, block3
+block2:
+  store notrap byte, p
+  step = iconst.i64 1
+  next = iadd p, step
+  jump block1(next)
+block3:
+  return
+}";
+        for x86_64 in [false, true] {
+            for src in [&indexed_memset, countdown_memset, ptr_walk_memset] {
+                let m = fill_pass_target(src, x86_64, false);
+                let f = m.bodies[0].as_ref().unwrap();
+                assert!(
+                    !f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::MemOp { kind: MemOpKind::Set, .. })),
+                    "memset must not rewrite to MemOp::Set (x86_64={x86_64}):\n{f}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fill_tests_32 {
+    use super::*;
+
+    const FILL_32: &str = "ptr32
+func @fill(i32, i32, i32) export {
+block0(base: i32, start: i32, end: i32):
+  zero = iconst.i32 0
+  one = iconst.i32 1
+  k = iconst.i16 0x0707
+  jump block1(start)
+block1(i: i32):
+  more = icmp ult i, end
+  brif more, block2, block3
+block2:
+  two = iconst.i32 1
+  idx = ishl i, two
+  addr = iadd base, idx
+  store notrap k, addr-2
+  next = iadd i, one
+  jump block1(next)
+block3:
+  return
+}";
+
+    fn pass(src: &str) -> (bool, Module) {
+        let mut m = forge_ir::parse::parse_module(src).unwrap();
+        let f = m.bodies[0].as_mut().unwrap();
+        let changed = run(f, &PassCtx { decls: &m.decls, level: crate::OptLevel::O3, attrs: None });
+        forge_ir::verify::verify_module(&m).unwrap();
+        (changed, m)
+    }
+>>>>>>> upstream/main
 
     #[test]
     fn countdown_fills_step_down_by_an_added_minus_one() {
@@ -959,6 +1323,27 @@ block3:
         let m = fill_pass(src, true);
         let f = m.bodies[0].as_ref().unwrap();
         assert!(f.layout_insts().any(|(_, i)| matches!(*f.inst(i), InstData::MemOp { kind: MemOpKind::Set, .. })), "{f}");
+    }
+
+    #[test]
+    fn ptr32_pointer_walk_is_declined_on_non_x86_64() {
+        let src = "ptr32
+func @fill(i32, i32) export {
+block0(p0: i32, end: i32):
+  jump block1(p0)
+block1(p: i32):
+  more = icmp ne p, end
+  brif more, block2, block3
+block2:
+  z = fconst.f32 0x0
+  store notrap z, p-4
+  step = iconst.i32 4
+  next = iadd p, step
+  jump block1(next)
+block3:
+  return
+}";
+        assert!(!pass(src).0);
     }
 }
 
@@ -1327,6 +1712,110 @@ fn bit_test(f: &mut Function, b: Block, t: Inst, x: Value, base: u64, top: u64, 
     f.layout.insert(at + 1, tb);
 }
 
+/// Replace a sparse three-way byte switch in a call-free natural loop with
+/// an upper-bound check and two bit tests. Treat distinct edge arguments
+/// as distinct destinations even when both edges target the same block.
+fn two_sparse_masks(
+    f: &mut Function, b: Block, t: Inst, arg: Value, cases: &[(u64, BlockCall)],
+    default: BlockCall, analysis: (&forge_ir::analysis::DomTree, &forge_ir::analysis::LoopInfo, &mut [usize]),
+) -> bool {
+    let (dt, loops, added_blocks) = analysis;
+    if !matches!(f.value_type(arg), Type::I8 | Type::I16 | Type::I32 | Type::I64) {
+        return false;
+    }
+    let same = |a: BlockCall, c: BlockCall| a.block == c.block && f.list(a.args) == f.list(c.args);
+    let mut groups: Vec<(BlockCall, u64)> = Vec::new();
+    let mut seen = 0u64;
+    for &(key, dest) in cases {
+        let bit = 1u64 << key;
+        // The first of duplicate case labels wins; leave unusual switches
+        // alone rather than changing their ordering.
+        if seen & bit != 0 {
+            return false;
+        }
+        seen |= bit;
+        if same(dest, default) {
+            continue;
+        }
+        if let Some((_, mask)) = groups.iter_mut().find(|(d, _)| same(*d, dest)) {
+            *mask |= bit;
+        } else {
+            groups.push((dest, bit));
+            if groups.len() > 2 {
+                return false;
+            }
+        }
+    }
+    if groups.len() != 2 || groups.iter().any(|(_, mask)| mask.count_ones() < 2) {
+        return false;
+    }
+    // Check both masks can pay for their extra register. Only the
+    // innermost call-free loop is eligible; don't hoist through a call.
+    let Some(li) = loops.block_loop[b.index()] else { return false };
+    let lp = &loops.loops[li as usize];
+    if lp.blocks.len() + added_blocks[li as usize] > 12 || lp.blocks.iter().any(|&bb| f.block_insts(bb).iter().any(|&i| f.inst(i).is_call())) {
+        return false;
+    }
+    let Some(pre) = dt.idom(lp.header) else { return false };
+    if lp.blocks.contains(&pre) || f.blocks[pre.index()].cold {
+        return false;
+    }
+
+    // Test the larger group first. For whitespace this is the common
+    // space/tab path, so line break and reject pay for the second mask.
+    groups.sort_by_key(|(_, mask)| std::cmp::Reverse(mask.count_ones()));
+    let top = u64::from(63 - (groups[0].1 | groups[1].1).leading_zeros());
+    let ty = f.value_type(arg);
+    let first = f.create_block();
+    let second = f.create_block();
+    for bb in [first, second] {
+        f.blocks[bb.index()].cold = f.blocks[b.index()].cold;
+    }
+    let (ki, kv) = make_const(f, ty, top.into()).unwrap();
+    let (ci, cv) = make1(f, InstData::Icmp { cc: IntCC::Ule, args: [arg, kv] }, Type::I8);
+    let first_call = f.block_call(first, &[]);
+    let guard = f.make_inst(InstData::Brif { cond: cv, then_dest: first_call, else_dest: default }, &[]);
+    let at = f.block_insts(b).iter().position(|&i| i == t).unwrap();
+    f.blocks[b.index()].insts.splice(at..at + 1, [ki, ci, guard]);
+
+    let mut masks = Vec::new();
+    for (_, bits) in &groups {
+        let (mi, mv) = make_const(f, Type::I64, u128::from(*bits)).unwrap();
+        let at = f.end_insert_pos(pre);
+        f.blocks[pre.index()].insts.insert(at, mi);
+        masks.push(mv);
+    }
+    let idx = if ty == Type::I64 {
+        arg
+    } else {
+        let (ci, cv) = make1(f, InstData::Unary { op: UnaryOp::Uext, ty: Type::I64, arg }, Type::I64);
+        f.append_inst(first, ci);
+        cv
+    };
+    let second_call = f.block_call(second, &[]);
+    for (k, bb) in [first, second].into_iter().enumerate() {
+        let (oi, ov) = make_const(f, Type::I64, 1).unwrap();
+        let (si, sv) = make1(f, InstData::Binary { op: BinaryOp::Ishl, args: [ov, idx] }, Type::I64);
+        let (bi, bv) = make1(f, InstData::Binary { op: BinaryOp::Band, args: [masks[k], sv] }, Type::I64);
+        for i in [oi, si, bi] {
+            f.append_inst(bb, i);
+        }
+        let miss = if k == 0 { second_call } else { default };
+        let branch = f.make_inst(InstData::Brif { cond: bv, then_dest: groups[k].0, else_dest: miss }, &[]);
+        f.append_inst(bb, branch);
+    }
+    let at = f.layout.iter().position(|&bb| bb == b).unwrap();
+    f.layout.splice(at + 1..at + 1, [first, second]);
+    // The split preserves reachability and dominance between original
+    // blocks. Account for its growth in this loop and its ancestors.
+    let mut current = Some(li);
+    while let Some(id) = current {
+        added_blocks[id as usize] += 2;
+        current = loops.loops[id as usize].parent;
+    }
+    true
+}
+
 /// The values `v` can have, when they are few: a constant, a three-way
 /// comparison (`instcombine::ord3`), or a block parameter that only
 /// receives such values (`depth` levels of parameters). False if unknown.
@@ -1452,6 +1941,7 @@ pub fn switch_to_branches(f: &mut Function, cx: &PassCtx) -> bool {
     let mut changed = false;
     let mut dropped = false;
     changed |= fold_ordering_tests(f);
+    let mut sparse = Vec::new();
     for b in f.layout.clone() {
         let Some(t) = f.terminator(b) else { continue };
         if let InstData::Brif { cond, then_dest, else_dest } = *f.inst(t)
@@ -1532,6 +2022,17 @@ pub fn switch_to_branches(f: &mut Function, cx: &PassCtx) -> bool {
                 continue;
             }
         }
+        // A sparse switch with two non-default destinations needs two
+        // membership masks, not a compare tree, on a hot call-free loop.
+        // Use a common upper-bound guard and keep the mask constants at
+        // the loop entry so the backend can retain them in registers.
+        if cx.decls.x86_64 && cx.level >= crate::OptLevel::O3
+            && f.opt_size == OptSize::None && f.pgo_entry_count.is_none()
+            && clusters.len() >= 4 && cases.last().unwrap().0 < 64
+        {
+            sparse.push((b, t, arg, cases, data.default));
+            continue;
+        }
         if clusters.len() > 3 {
             continue;
         }
@@ -1598,6 +2099,19 @@ pub fn switch_to_branches(f: &mut Function, cx: &PassCtx) -> bool {
         }
         changed = true;
     }
+    // Analyze once, after the other CFG-changing rewrites. A bitmap split
+    // only subdivides existing switch edges, so dominance and loop
+    // membership for the original blocks remain valid for later candidates.
+    if !sparse.is_empty() {
+        use forge_ir::analysis::{DomTree, LoopInfo};
+        let cfg = Cfg::compute(f);
+        let dt = DomTree::compute(f, &cfg);
+        let loops = LoopInfo::compute(f, &cfg, &dt);
+        let mut added_blocks = vec![0; loops.loops.len()];
+        for (b, t, arg, cases, default) in sparse {
+            changed |= two_sparse_masks(f, b, t, arg, &cases, default, (&dt, &loops, &mut added_blocks));
+        }
+    }
     if dropped {
         // The traps nothing branches to any more.
         crate::util::remove_unreachable_blocks(f);
@@ -1629,6 +2143,112 @@ block1(result: i8):
         let changed = switch_to_branches(f, &PassCtx { decls: &m.decls, level: crate::OptLevel::O3, attrs: None });
         forge_ir::verify::verify_module(&m).unwrap();
         (m, changed)
+    }
+
+    #[test]
+    fn sparse_two_destination_switch_in_loop_preserves_edges() {
+        let src = r#"
+func @class(i8, i32) -> i8 export {
+block0(x: i8, n: i32):
+  zero = iconst.i8 0
+  one = iconst.i8 1
+  two = iconst.i8 2
+  jump block1(n, zero)
+block1(left: i32, flag: i8):
+  done = iconst.i32 0
+  stop = icmp eq left, done
+  brif stop, block4(flag), block2
+block2:
+  switch x, block4(flag) [32: block3(two), 9: block3(two), 11: block3(two), 12: block3(two), 10: block3(one), 13: block3(one)]
+block3(next: i8):
+  dec = iconst.i32 1
+  left2 = isub left, dec
+  jump block1(left2, next)
+block4(result: i8):
+  return result
+}
+"#;
+        let mut orig = forge_ir::parse::parse_module(src).unwrap();
+        orig.decls.x86_64 = true;
+        let mut m = orig.clone();
+        let f = m.bodies[0].as_mut().unwrap();
+        assert!(switch_to_branches(f, &PassCtx { decls: &m.decls, level: crate::OptLevel::O3, attrs: None }));
+        assert!(!f.layout_insts().any(|(_, i)| matches!(f.inst(i), InstData::Switch { .. })));
+        forge_ir::verify::verify_module(&m).unwrap();
+        let mut orig_vm = Interpreter::new(&orig);
+        let mut opt_vm = Interpreter::new(&m);
+        for x in 0..=255u64 {
+            for n in [0, 1, 7] {
+                let args = [Val::new(Type::I8, x.into()), Val::i32(n)];
+                assert_eq!(orig_vm.call("class", &args).unwrap(), opt_vm.call("class", &args).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_masks_dominate_both_invoke_edges() {
+        let src = r#"
+unwind
+decl @__forge_test_throw(i64) import cold
+func @maybe_throw(i64) local {
+block0(throw: i64):
+  brif throw, block1, block2
+block1:
+  call @__forge_test_throw(throw)
+  trap 1
+block2:
+  return
+}
+func @class(i8, i32, i64) -> i8 export {
+block0(x: i8, n: i32, throw: i64):
+  zero = iconst.i8 0
+  one = iconst.i8 1
+  two = iconst.i8 2
+  call @maybe_throw(throw)
+  invoke block_normal, catch block_catch
+block_normal:
+  jump block1(n, zero)
+block_catch: cold
+  exception = landingpad
+  jump block1(n, zero)
+block1(left: i32, flag: i8):
+  done = iconst.i32 0
+  stop = icmp eq left, done
+  brif stop, block4(flag), block2
+block2:
+  switch x, block4(flag) [32: block3(two), 9: block3(two), 11: block3(two), 12: block3(two), 10: block3(one), 13: block3(one)]
+block3(next: i8):
+  dec = iconst.i32 1
+  left2 = isub left, dec
+  jump block1(left2, next)
+block4(result: i8):
+  return result
+}
+"#;
+        let mut orig = forge_ir::parse::parse_module(src).unwrap();
+        orig.decls.x86_64 = true;
+        forge_ir::verify::verify_module(&orig).unwrap();
+        let mut m = orig.clone();
+        let id = m.decls.func_by_name("class").unwrap();
+        let f = m.bodies[id.index()].as_mut().unwrap();
+        let cx = PassCtx { decls: &m.decls, level: crate::OptLevel::O3, attrs: None };
+        assert!(switch_to_branches(f, &cx));
+        assert!(!f.layout_insts().any(|(_, i)| matches!(f.inst(i), InstData::Switch { .. })));
+        let entry = f.entry_block().unwrap();
+        let insts = f.block_insts(entry);
+        assert!(matches!(f.inst(insts[insts.len() - 2]), InstData::Call { .. }), "{f}");
+        forge_ir::verify::verify_module(&m).unwrap();
+        for x in 0..=255u64 {
+            for n in [0, 1, 7] {
+                for throw in [0, 1] {
+                    let args = [Val::new(Type::I8, x.into()), Val::i32(n), Val::i64(throw)];
+                    let before = forge_interp::run_outcome(&orig, id, &args, 10_000);
+                    let after = forge_interp::run_outcome(&m, id, &args, 10_000);
+                    forge_interp::check_refines(&before, &after).unwrap();
+                    assert_eq!(before.result, after.result, "x={x}, n={n}, throw={throw}");
+                }
+            }
+        }
     }
 
     #[test]

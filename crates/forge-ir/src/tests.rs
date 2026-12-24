@@ -48,6 +48,51 @@ fn parse_print_roundtrip() {
     assert_eq!(s1, s2);
 }
 
+#[test]
+fn vbitrev_requires_i8x16_shape_and_matching_types() {
+    let good = "func @ok(v128) -> v128 export {\nblock0(v0: v128):\n  v1 = vbitrev.i8x16 v0\n  return v1\n}\n";
+    let m = parse_module(good).unwrap();
+    verify_module(&m).unwrap();
+    let text = module_to_string(&m);
+    assert!(text.contains("vbitrev.i8x16"), "{text}");
+    let reparsed = parse_module(&text).unwrap();
+    verify_module(&reparsed).unwrap();
+    assert_eq!(module_to_string(&reparsed), text);
+    let wire = crate::sidecar::encode_wire_module(&m).unwrap();
+    let decoded = crate::sidecar::decode_wire_module(&wire).unwrap();
+    verify_module(&decoded).unwrap();
+    assert_eq!(module_to_string(&decoded), text);
+
+    for shape in ["i16x8", "i32x4", "i64x2", "f32x4", "f64x2"] {
+        let src = format!(
+            "func @f(v128) -> v128 export {{\nblock0(v0: v128):\n  v1 = vbitrev.{shape} v0\n  return v1\n}}\n"
+        );
+        let m = parse_module(&src).unwrap();
+        let err = verify_module(&m).unwrap_err();
+        assert!(err.msg.contains("invalid"), "{shape}: {}", err.msg);
+    }
+    let wide = "func @f(v256) -> v256 export {\nblock0(v0: v256):\n  v1 = vbitrev.i8x32 v0\n  return v1\n}\n";
+    let err = verify_module(&parse_module(wide).unwrap()).unwrap_err();
+    assert!(err.msg.contains("invalid"), "{wide}: {}", err.msg);
+
+    // Operand and result must both be v128 for the i8x16 shape.
+    let bad_operand = "func @f(v256) -> v128 export {\nblock0(v0: v256):\n  v1 = vbitrev.i8x16 v0\n  return v1\n}\n";
+    let err = verify_module(&parse_module(bad_operand).unwrap()).unwrap_err();
+    assert!(err.msg.contains("operand/result must be v128"), "{}", err.msg);
+
+    let mut f = Function::new("bad", Signature::new(&[Type::V128], &[Type::V256]));
+    let b = f.append_block();
+    let p = f.append_block_param(b, Type::V128);
+    let v = f.make_inst(InstData::VUnary { op: UnaryOp::Bitrev, shape: VecShape::I8x16, arg: p }, &[Type::V256]);
+    f.append_inst(b, v);
+    let r = f.first_result(v);
+    let args = f.make_list(&[r]);
+    let ret = f.make_inst(InstData::Return { args }, &[]);
+    f.append_inst(b, ret);
+    let err = crate::verify::verify_function(&f, None).unwrap_err();
+    assert!(err.msg.contains("expected v128"), "{}", err.msg);
+}
+
 /// The example at the top of [`crate::print`] is the text format users
 /// copy: it must parse, verify, and be what the printer writes. Read from
 /// the source so it cannot go stale.
@@ -695,6 +740,35 @@ fn legacy_binary_sidecar_rejects_metadata_it_cannot_carry() {
     let mut m = parse_module(source).unwrap();
     m.decls.commute_float_nans = true;
     assert!(crate::sidecar::encode_binary_module(&m).unwrap_err().to_string().contains("commute_float_nans"));
+<<<<<<< HEAD
+||||||| 81cc71ec
+    let mut m = parse_module(source).unwrap();
+    m.decls.wasm_features.insert(crate::WasmFeatures::SIMD128);
+    assert!(crate::sidecar::encode_binary_module(&m).unwrap_err().to_string().contains("wasm_simd"));
+    for (feature, name, _) in crate::WasmFeatures::ALL {
+        let mut m = parse_module(source).unwrap();
+        m.decls.wasm_features.insert(feature);
+        assert!(crate::sidecar::encode_binary_module(&m).unwrap_err().to_string().contains("wasm_"), "{name}");
+    }
+    let mut m = parse_module("decl @host() import\nfunc @f() export {\nblock0:\n  return\n}\n").unwrap();
+    m.decls.funcs[0].wasm_import = Some(Box::new(crate::WasmImport { module: "env".into(), name: "host".into() }));
+    assert!(crate::sidecar::encode_binary_module(&m).unwrap_err().to_string().contains("wasm imports"));
+=======
+    let mut m = parse_module(source).unwrap();
+    m.decls.unordered_float_zeros = true;
+    assert!(crate::sidecar::encode_binary_module(&m).unwrap_err().to_string().contains("unordered_float_zeros"));
+    let mut m = parse_module(source).unwrap();
+    m.decls.wasm_features.insert(crate::WasmFeatures::SIMD128);
+    assert!(crate::sidecar::encode_binary_module(&m).unwrap_err().to_string().contains("wasm_simd"));
+    for (feature, name, _) in crate::WasmFeatures::ALL {
+        let mut m = parse_module(source).unwrap();
+        m.decls.wasm_features.insert(feature);
+        assert!(crate::sidecar::encode_binary_module(&m).unwrap_err().to_string().contains("wasm_"), "{name}");
+    }
+    let mut m = parse_module("decl @host() import\nfunc @f() export {\nblock0:\n  return\n}\n").unwrap();
+    m.decls.funcs[0].wasm_import = Some(Box::new(crate::WasmImport { module: "env".into(), name: "host".into() }));
+    assert!(crate::sidecar::encode_binary_module(&m).unwrap_err().to_string().contains("wasm imports"));
+>>>>>>> upstream/main
 
     // A module without them still round-trips through the legacy format.
     let m = parse_module(source).unwrap();
@@ -704,6 +778,259 @@ fn legacy_binary_sidecar_rejects_metadata_it_cannot_carry() {
 }
 
 #[test]
+<<<<<<< HEAD
+||||||| 81cc71ec
+fn wasm_simd_survives_text_wire_merge_and_cache_keys() {
+    let source = "ptr32\nwasm_simd\nfunc @f() export {\nblock0:\n  return\n}\n";
+    let m = parse_module(source).unwrap();
+    assert!(m.decls.wasm_simd());
+    assert_eq!(m.decls.wasm_features, crate::WasmFeatures::SIMD128);
+    assert!(module_to_string(&m).starts_with("ptr32\nwasm_simd\n"));
+    let payload = crate::sidecar::encode_wire_module(&m).unwrap();
+    assert!(crate::sidecar::decode_wire_module(&payload).unwrap().decls.wasm_simd());
+    let scalar = parse_module(&source.replace("wasm_simd\n", "")).unwrap();
+    assert!(scalar.decls.wasm_features.is_empty());
+    let payload = crate::sidecar::encode_wire_module(&scalar).unwrap();
+    assert!(!crate::sidecar::decode_wire_module(&payload).unwrap().decls.wasm_simd());
+    // A merged module (the link step) has the features of all its inputs.
+    assert!(crate::try_merge_modules(vec![m.clone(), scalar.clone()]).unwrap().decls.wasm_simd());
+    assert!(crate::try_merge_modules(vec![scalar.clone(), m.clone()]).unwrap().decls.wasm_simd());
+    assert!(!crate::try_merge_modules(vec![scalar.clone(), scalar.clone()]).unwrap().decls.wasm_simd());
+    // `+simd128` and `-simd128` modules never share cached results.
+    let digest = |m: &crate::Module| crate::body_cache::module_digest(m, "k").unwrap();
+    assert_ne!(digest(&m), digest(&scalar));
+}
+
+#[test]
+fn wasm_features_survive_text_wire_merge_and_cache_keys() {
+    use crate::WasmFeatures;
+    let body = "func @f() export {\nblock0:\n  return\n}\n";
+    let scalar = parse_module(&format!("ptr32\n{body}")).unwrap();
+    let digest = |m: &crate::Module| crate::body_cache::module_digest(m, "k").unwrap();
+    let decl_bytes = |m: &crate::Module| {
+        let mut bytes = Vec::new();
+        crate::wire::write_module_decls(&mut crate::wire::Writer::new(&mut bytes), &m.decls);
+        bytes
+    };
+    // Every subset of the features, alone and combined.
+    let mut digests = std::collections::HashSet::new();
+    for bits in 0..=0x1Fu8 {
+        let features = WasmFeatures::from_bits(bits).unwrap();
+        let keywords: String = features.keywords().map(|k| format!("{k}\n")).collect();
+        let source = format!("ptr32\n{keywords}{body}");
+        // Text.
+        let m = parse_module(&source).unwrap();
+        assert_eq!(m.decls.wasm_features, features, "{source}");
+        assert_eq!(m.decls.wasm_simd(), features.contains(WasmFeatures::SIMD128));
+        let text = module_to_string(&m);
+        assert!(text.starts_with(&format!("ptr32\n{keywords}\n")), "{text}");
+        assert_eq!(text.matches("wasm_").count(), features.keywords().count(), "{text}");
+        assert_eq!(parse_module(&text).unwrap().decls.wasm_features, features);
+        // Wire (`forge-lto 7`).
+        let payload = crate::sidecar::encode_wire_module(&m).unwrap();
+        assert_eq!(crate::sidecar::decode_wire_module(&payload).unwrap().decls.wasm_features, features);
+        // A merged module has the features of all its inputs, in whatever
+        // order they come: the link step must not drop `atomics` because
+        // the crate being compiled (first) does not use it.
+        for mods in [vec![m.clone(), scalar.clone()], vec![scalar.clone(), m.clone()], vec![scalar.clone(), m.clone(), scalar.clone()]] {
+            assert_eq!(crate::try_merge_modules(mods).unwrap().decls.wasm_features, features);
+        }
+        let other = WasmFeatures::from_bits(!bits & 0x1F).unwrap();
+        let mut rest = scalar.clone();
+        rest.decls.wasm_features = other;
+        assert_eq!(crate::try_merge_modules(vec![m.clone(), rest]).unwrap().decls.wasm_features, features | other);
+        // Modules of different feature sets never share cached results.
+        assert!(digests.insert(digest(&m)), "{features:?} shares a digest");
+
+        // The declarations of a module with `simd128` at most are the bytes
+        // they were before the other features existed: no third flag, no
+        // feature byte. Last byte is the `home` length, then `flags2`.
+        let bytes = decl_bytes(&m);
+        let ext = bits & !WasmFeatures::SIMD128.bits();
+        if ext == 0 {
+            assert_eq!(bytes.len(), decl_bytes(&scalar).len());
+            assert_eq!(bytes[bytes.len() - 2], 0, "flags2 of {features:?}");
+        } else {
+            assert_eq!(bytes.len(), decl_bytes(&scalar).len() + 1);
+            assert_eq!(bytes[bytes.len() - 3..], [0x04, ext, 0], "flags2, features and home of {features:?}");
+        }
+        // `simd128` stays bit 7 of the first flags byte.
+        let flags = bytes[bytes.len() - if ext == 0 { 3 } else { 4 }];
+        assert_eq!(flags & 0x80 != 0, features.contains(WasmFeatures::SIMD128));
+        assert_eq!(flags & 0x40, 0x40, "ptr32");
+    }
+    assert_eq!(digests.len(), 32);
+    assert!(parse_module(&format!("ptr32\nwasm_gc\n{body}")).is_err());
+}
+
+#[test]
+fn wire_module_decls_reject_malformed_wasm_features() {
+    use crate::WasmFeatures;
+    let mut m = parse_module("ptr32\nwasm_tail_call\nfunc @f() export {\nblock0:\n  return\n}\n").unwrap();
+    let read = |bytes: &[u8]| crate::wire::read_module_decls(&mut crate::wire::Reader::new(bytes)).map(|d| d.wasm_features);
+    let mut bytes = Vec::new();
+    crate::wire::write_module_decls(&mut crate::wire::Writer::new(&mut bytes), &m.decls);
+    assert_eq!(read(&bytes).unwrap(), WasmFeatures::TAIL_CALL);
+    // `[.., flags2 = 0x04, features, home length = 0]`.
+    let at = bytes.len() - 2;
+    assert_eq!(bytes[at - 1..], [0x04, WasmFeatures::TAIL_CALL.bits(), 0]);
+    let with = |features: u8| {
+        let mut bytes = bytes.clone();
+        bytes[at] = features;
+        bytes
+    };
+    assert_eq!(read(&with(0x1E)).unwrap().bits(), 0x1E);
+    // The byte is there only for a feature other than `simd128`...
+    assert!(read(&with(0)).is_err());
+    // ...`simd128` has its own flag...
+    assert!(read(&with(WasmFeatures::TAIL_CALL.bits() | WasmFeatures::SIMD128.bits())).is_err());
+    // ...and a bit no feature owns is not skipped.
+    assert!(read(&with(0x20)).is_err());
+    assert!(read(&with(0x80 | WasmFeatures::TAIL_CALL.bits())).is_err());
+    // Truncated before the byte.
+    assert!(read(&bytes[..at]).is_err());
+    // A reserved bit of `flags2` is still rejected.
+    let mut reserved = bytes.clone();
+    reserved[at - 1] |= 0x08;
+    assert!(read(&reserved).is_err());
+
+    // With `simd128` too: one bit in each place.
+    m.decls.wasm_features.insert(WasmFeatures::SIMD128);
+    let mut both = Vec::new();
+    crate::wire::write_module_decls(&mut crate::wire::Writer::new(&mut both), &m.decls);
+    assert_eq!(both[at], WasmFeatures::TAIL_CALL.bits());
+    assert_eq!(read(&both).unwrap(), WasmFeatures::SIMD128 | WasmFeatures::TAIL_CALL);
+}
+
+#[test]
+=======
+fn wasm_simd_survives_text_wire_merge_and_cache_keys() {
+    let source = "ptr32\nwasm_simd\nfunc @f() export {\nblock0:\n  return\n}\n";
+    let m = parse_module(source).unwrap();
+    assert!(m.decls.wasm_simd());
+    assert_eq!(m.decls.wasm_features, crate::WasmFeatures::SIMD128);
+    assert!(module_to_string(&m).starts_with("ptr32\nwasm_simd\n"));
+    let payload = crate::sidecar::encode_wire_module(&m).unwrap();
+    assert!(crate::sidecar::decode_wire_module(&payload).unwrap().decls.wasm_simd());
+    let scalar = parse_module(&source.replace("wasm_simd\n", "")).unwrap();
+    assert!(scalar.decls.wasm_features.is_empty());
+    let payload = crate::sidecar::encode_wire_module(&scalar).unwrap();
+    assert!(!crate::sidecar::decode_wire_module(&payload).unwrap().decls.wasm_simd());
+    // A merged module (the link step) has the features of all its inputs.
+    assert!(crate::try_merge_modules(vec![m.clone(), scalar.clone()]).unwrap().decls.wasm_simd());
+    assert!(crate::try_merge_modules(vec![scalar.clone(), m.clone()]).unwrap().decls.wasm_simd());
+    assert!(!crate::try_merge_modules(vec![scalar.clone(), scalar.clone()]).unwrap().decls.wasm_simd());
+    // `+simd128` and `-simd128` modules never share cached results.
+    let digest = |m: &crate::Module| crate::body_cache::module_digest(m, "k").unwrap();
+    assert_ne!(digest(&m), digest(&scalar));
+}
+
+#[test]
+fn wasm_features_survive_text_wire_merge_and_cache_keys() {
+    use crate::WasmFeatures;
+    let body = "func @f() export {\nblock0:\n  return\n}\n";
+    let scalar = parse_module(&format!("ptr32\n{body}")).unwrap();
+    let digest = |m: &crate::Module| crate::body_cache::module_digest(m, "k").unwrap();
+    let decl_bytes = |m: &crate::Module| {
+        let mut bytes = Vec::new();
+        crate::wire::write_module_decls(&mut crate::wire::Writer::new(&mut bytes), &m.decls);
+        bytes
+    };
+    // Every subset of the features, alone and combined.
+    let mut digests = std::collections::HashSet::new();
+    for bits in 0..=0x1Fu8 {
+        let features = WasmFeatures::from_bits(bits).unwrap();
+        let keywords: String = features.keywords().map(|k| format!("{k}\n")).collect();
+        let source = format!("ptr32\n{keywords}{body}");
+        // Text.
+        let m = parse_module(&source).unwrap();
+        assert_eq!(m.decls.wasm_features, features, "{source}");
+        assert_eq!(m.decls.wasm_simd(), features.contains(WasmFeatures::SIMD128));
+        let text = module_to_string(&m);
+        assert!(text.starts_with(&format!("ptr32\n{keywords}\n")), "{text}");
+        assert_eq!(text.matches("wasm_").count(), features.keywords().count(), "{text}");
+        assert_eq!(parse_module(&text).unwrap().decls.wasm_features, features);
+        // Wire (`forge-lto 7`).
+        let payload = crate::sidecar::encode_wire_module(&m).unwrap();
+        assert_eq!(crate::sidecar::decode_wire_module(&payload).unwrap().decls.wasm_features, features);
+        // A merged module has the features of all its inputs, in whatever
+        // order they come: the link step must not drop `atomics` because
+        // the crate being compiled (first) does not use it.
+        for mods in [vec![m.clone(), scalar.clone()], vec![scalar.clone(), m.clone()], vec![scalar.clone(), m.clone(), scalar.clone()]] {
+            assert_eq!(crate::try_merge_modules(mods).unwrap().decls.wasm_features, features);
+        }
+        let other = WasmFeatures::from_bits(!bits & 0x1F).unwrap();
+        let mut rest = scalar.clone();
+        rest.decls.wasm_features = other;
+        assert_eq!(crate::try_merge_modules(vec![m.clone(), rest]).unwrap().decls.wasm_features, features | other);
+        // Modules of different feature sets never share cached results.
+        assert!(digests.insert(digest(&m)), "{features:?} shares a digest");
+
+        // The declarations of a module with `simd128` at most are the bytes
+        // they were before the other features existed: no third flag, no
+        // feature byte. Last byte is the `home` length, then `flags2`.
+        let bytes = decl_bytes(&m);
+        let ext = bits & !WasmFeatures::SIMD128.bits();
+        if ext == 0 {
+            assert_eq!(bytes.len(), decl_bytes(&scalar).len());
+            assert_eq!(bytes[bytes.len() - 2], 0, "flags2 of {features:?}");
+        } else {
+            assert_eq!(bytes.len(), decl_bytes(&scalar).len() + 1);
+            assert_eq!(bytes[bytes.len() - 3..], [0x04, ext, 0], "flags2, features and home of {features:?}");
+        }
+        // `simd128` stays bit 7 of the first flags byte.
+        let flags = bytes[bytes.len() - if ext == 0 { 3 } else { 4 }];
+        assert_eq!(flags & 0x80 != 0, features.contains(WasmFeatures::SIMD128));
+        assert_eq!(flags & 0x40, 0x40, "ptr32");
+    }
+    assert_eq!(digests.len(), 32);
+    assert!(parse_module(&format!("ptr32\nwasm_gc\n{body}")).is_err());
+}
+
+#[test]
+fn wire_module_decls_reject_malformed_wasm_features() {
+    use crate::WasmFeatures;
+    let mut m = parse_module("ptr32\nwasm_tail_call\nfunc @f() export {\nblock0:\n  return\n}\n").unwrap();
+    let read = |bytes: &[u8]| crate::wire::read_module_decls(&mut crate::wire::Reader::new(bytes)).map(|d| d.wasm_features);
+    let mut bytes = Vec::new();
+    crate::wire::write_module_decls(&mut crate::wire::Writer::new(&mut bytes), &m.decls);
+    assert_eq!(read(&bytes).unwrap(), WasmFeatures::TAIL_CALL);
+    // `[.., flags2 = 0x04, features, home length = 0]`.
+    let at = bytes.len() - 2;
+    assert_eq!(bytes[at - 1..], [0x04, WasmFeatures::TAIL_CALL.bits(), 0]);
+    let with = |features: u8| {
+        let mut bytes = bytes.clone();
+        bytes[at] = features;
+        bytes
+    };
+    assert_eq!(read(&with(0x1E)).unwrap().bits(), 0x1E);
+    // The byte is there only for a feature other than `simd128`...
+    assert!(read(&with(0)).is_err());
+    // ...`simd128` has its own flag...
+    assert!(read(&with(WasmFeatures::TAIL_CALL.bits() | WasmFeatures::SIMD128.bits())).is_err());
+    // ...and a bit no feature owns is not skipped.
+    assert!(read(&with(0x20)).is_err());
+    assert!(read(&with(0x80 | WasmFeatures::TAIL_CALL.bits())).is_err());
+    // Truncated before the byte.
+    assert!(read(&bytes[..at]).is_err());
+    // Debug-vars bit (0x08) without debug section and reserved bit (0x10) are rejected.
+    let mut no_dbg = bytes.clone();
+    no_dbg[at - 1] |= 0x08;
+    assert!(read(&no_dbg).is_err());
+    let mut reserved = bytes.clone();
+    reserved[at - 1] |= 0x10;
+    assert!(read(&reserved).is_err());
+
+    // With `simd128` too: one bit in each place.
+    m.decls.wasm_features.insert(WasmFeatures::SIMD128);
+    let mut both = Vec::new();
+    crate::wire::write_module_decls(&mut crate::wire::Writer::new(&mut both), &m.decls);
+    assert_eq!(both[at], WasmFeatures::TAIL_CALL.bits());
+    assert_eq!(read(&both).unwrap(), WasmFeatures::SIMD128 | WasmFeatures::TAIL_CALL);
+}
+
+#[test]
+>>>>>>> upstream/main
 fn wire_function_decl_rejects_reserved_flag() {
     let m = parse_module("decl @f() import\n").unwrap();
     let mut bytes = Vec::new();
@@ -746,6 +1073,44 @@ fn stack_protector_mode_roundtrips_through_text_and_wire() {
 }
 
 #[test]
+<<<<<<< HEAD
+||||||| 81cc71ec
+fn win64_call_conv_round_trips_through_text_and_wire() {
+    let mut sig = Signature::new(&[Type::I64], &[Type::I32]);
+    sig.call_conv = CallConv::Win64;
+    assert!(crate::print::sig_to_string(&sig).contains("win64cc"));
+    let mut bytes = Vec::new();
+    crate::wire::write_signature(&mut crate::wire::Writer::new(&mut bytes), &sig);
+    let got = crate::wire::read_signature(&mut crate::wire::Reader::new(&bytes)).unwrap();
+    assert_eq!(got, sig);
+}
+
+#[test]
+=======
+fn block_hints_round_trip_through_text_and_wire() {
+    let src = "func @f() export {\nblock0:\n  jump block1\nblock1: cold\n  jump block2\nblock2: aside\n  jump block3\nblock3: cold aside\n  return\n}\n";
+    let hints = |m: &Module| m.bodies[0].as_ref().unwrap().blocks.iter().map(|b| (b.cold, b.aside)).collect::<Vec<_>>();
+    let want = [(false, false), (true, false), (false, true), (true, true)];
+    let m = parse_module(src).unwrap();
+    assert_eq!(hints(&m), want);
+    assert_eq!(hints(&parse_module(&crate::print::module_to_string(&m)).unwrap()), want);
+    let payload = crate::sidecar::encode_wire_module(&m).unwrap();
+    assert_eq!(hints(&crate::sidecar::decode_wire_module(&payload).unwrap()), want);
+}
+
+#[test]
+fn win64_call_conv_round_trips_through_text_and_wire() {
+    let mut sig = Signature::new(&[Type::I64], &[Type::I32]);
+    sig.call_conv = CallConv::Win64;
+    assert!(crate::print::sig_to_string(&sig).contains("win64cc"));
+    let mut bytes = Vec::new();
+    crate::wire::write_signature(&mut crate::wire::Writer::new(&mut bytes), &sig);
+    let got = crate::wire::read_signature(&mut crate::wire::Reader::new(&bytes)).unwrap();
+    assert_eq!(got, sig);
+}
+
+#[test]
+>>>>>>> upstream/main
 fn commute_float_nans_roundtrips_through_text_wire_merge_and_cache() {
     assert!(!crate::ModuleDecls::default().commute_float_nans);
     let src = "commute_float_nans\nfunc @f(f64, f64) -> f64 export {\nblock0(a: f64, b: f64):\n  c = fadd a, b\n  return c\n}\n";
@@ -784,6 +1149,32 @@ fn commute_float_nans_roundtrips_through_text_wire_merge_and_cache() {
     // Body cache digest distinguishes strict vs RFC 3514 NaN commutativity.
     let digest = |m: &crate::Module| crate::body_cache::module_digest(m, "k").unwrap();
     assert_ne!(digest(&m), digest(&strict));
+}
+
+#[test]
+fn unordered_float_zeros_roundtrips_through_text_wire_merge_and_cache() {
+    assert!(!crate::ModuleDecls::default().unordered_float_zeros);
+    let src = "unordered_float_zeros\nfunc @f(f32, f32) -> f32 export {\nblock0(a: f32, b: f32):\n  c = fmin a, b\n  return c\n}\n";
+    let relaxed = parse_module(src).unwrap();
+    let strict = parse_module(&src.replace("unordered_float_zeros\n", "")).unwrap();
+    for (m, want) in [(&relaxed, true), (&strict, false)] {
+        assert_eq!(m.decls.unordered_float_zeros, want);
+        assert!(!m.decls.commute_float_nans);
+        assert_eq!(parse_module(&module_to_string(m)).unwrap().decls.unordered_float_zeros, want);
+        let payload = crate::sidecar::encode_wire_module(m).unwrap();
+        let decoded = crate::sidecar::decode_wire_module(&payload).unwrap();
+        assert_eq!(decoded.decls.unordered_float_zeros, want);
+        assert!(!decoded.decls.commute_float_nans);
+    }
+
+    // A merge keeps the order unless every module gives it up.
+    let g = parse_module(&src.replace("@f", "@g")).unwrap();
+    assert!(crate::try_merge_modules(vec![relaxed.clone(), g.clone()]).unwrap().decls.unordered_float_zeros);
+    assert!(!crate::try_merge_modules(vec![strict.clone(), g.clone()]).unwrap().decls.unordered_float_zeros);
+    assert!(!crate::try_merge_modules(vec![g, strict.clone()]).unwrap().decls.unordered_float_zeros);
+
+    let digest = |m: &crate::Module| crate::body_cache::module_digest(m, "k").unwrap();
+    assert_ne!(digest(&relaxed), digest(&strict));
 }
 
 #[test]
@@ -881,10 +1272,11 @@ fn target_features_roundtrip_subset_wire_merge_and_cache() {
     assert!(!aes.is_subset_of(&neon));
     assert!(!neon.is_subset_of(&avx2_vaes));
 
-    // Text parse/print roundtrip (including canonical sorting and deduplication).
+    // Text parse/print roundtrip (including canonical sorting, deduplication,
+    // and explicit_target_features).
     let src = r#"
 decl @ext_aes(i64) -> i64 import target_features "vaes,aes,aes"
-func @helper(i64) -> i64 local alwaysinline target_features "avx2, aes" {
+func @helper(i64) -> i64 local alwaysinline target_features "avx2, aes" explicit_target_features {
 block0(v0: i64):
   return v0
 }
@@ -900,29 +1292,46 @@ block0(v0: i64):
     let helper = m.decls.func_by_name("helper").unwrap();
     let plain = m.decls.func_by_name("plain").unwrap();
     assert_eq!(m.decls.func(ext).target_features(), &["aes", "vaes"]);
+    assert!(!m.decls.func(ext).explicit_target_features);
     assert_eq!(m.decls.func(helper).target_features(), &["aes", "avx2"]);
+    assert!(m.decls.func(helper).explicit_target_features);
     assert!(m.decls.func(plain).target_features().is_empty());
+    assert!(!m.decls.func(plain).explicit_target_features);
     assert!(!m.decls.func(helper).target_features_compatible_with(m.decls.func(plain)));
     assert!(m.decls.func(plain).target_features_compatible_with(m.decls.func(helper)));
     assert!(m.decls.func(helper).target_features_compatible_with(m.decls.func(helper)));
 
     let text = module_to_string(&m);
     assert!(text.contains("target_features \"aes,vaes\""), "{text}");
-    assert!(text.contains("target_features \"aes,avx2\""), "{text}");
+    assert!(!text.contains("target_features \"aes,vaes\" explicit_target_features"), "{text}");
+    assert!(text.contains("target_features \"aes,avx2\" explicit_target_features"), "{text}");
     assert_eq!(module_to_string(&parse_module(&text).unwrap()), text);
 
-    // Reject empty or invalid feature lists in text IR.
+    // Reject empty, invalid, or dangling explicit_target_features in text IR and verifier.
     assert!(parse_module("decl @bad() import target_features \"\"\n").is_err());
     assert!(parse_module("decl @bad() import target_features \", ,\"\n").is_err());
     assert!(parse_module("decl @bad() import target_features \"bad feat\"\n").is_err());
+    assert!(parse_module("decl @bad() import explicit_target_features\n").is_err());
+    {
+        let mut bad_mod = parse_module("decl @bad() import\n").unwrap();
+        let bad_id = bad_mod.decls.func_by_name("bad").unwrap();
+        bad_mod.decls.funcs[bad_id.index()].explicit_target_features = true;
+        assert!(crate::verify::verify_module(&bad_mod).is_err());
+    }
 
     // Wire (`forge-lto 7`) roundtrip + pruning.
     let payload = crate::sidecar::encode_wire_module(&m).unwrap();
     let decoded = crate::sidecar::decode_wire_module(&payload).unwrap();
     assert_eq!(module_to_string(&decoded), text);
-    assert_eq!(decoded.decls.func(decoded.decls.func_by_name("helper").unwrap()).target_features(), &["aes", "avx2"]);
-    assert_eq!(decoded.decls.func(decoded.decls.func_by_name("ext_aes").unwrap()).target_features(), &["aes", "vaes"]);
-    assert!(decoded.decls.func(decoded.decls.func_by_name("plain").unwrap()).target_features().is_empty());
+    let dec_helper = decoded.decls.func(decoded.decls.func_by_name("helper").unwrap());
+    let dec_ext = decoded.decls.func(decoded.decls.func_by_name("ext_aes").unwrap());
+    let dec_plain = decoded.decls.func(decoded.decls.func_by_name("plain").unwrap());
+    assert_eq!(dec_helper.target_features(), &["aes", "avx2"]);
+    assert!(dec_helper.explicit_target_features);
+    assert_eq!(dec_ext.target_features(), &["aes", "vaes"]);
+    assert!(!dec_ext.explicit_target_features);
+    assert!(dec_plain.target_features().is_empty());
+    assert!(!dec_plain.explicit_target_features);
 
     // Legacy `forge-lto 3` rejects target_features rather than silently dropping them.
     assert!(crate::sidecar::encode_binary_module(&m).is_err());
@@ -931,6 +1340,14 @@ block0(v0: i64):
     let mut plain_bytes = Vec::new();
     crate::wire::write_func_decl(&mut crate::wire::Writer::new(&mut plain_bytes), m.decls.func(plain));
     assert_eq!(*plain_bytes.last().unwrap() & 0x40, 0);
+
+    // Wire decoder rejects `explicit_target_features` (linkage bit 6) when `target_features` is absent.
+    {
+        let mut dangling = plain_bytes.clone();
+        let linkage_pos = dangling.len() - 2;
+        dangling[linkage_pos] |= 0x40;
+        assert!(crate::wire::read_func_decl(&mut crate::wire::Reader::new(&dangling)).is_err());
+    }
 
     // Wire decoder rejects malformed `target_features` payloads (count 0, unsorted, duplicate, invalid name).
     let make_bad = |feats: &[&str]| {
@@ -953,7 +1370,8 @@ block0(v0: i64):
         assert!(crate::wire::read_func_decl(&mut crate::wire::Reader::new(&bad)).is_err());
     }
 
-    // `merge_modules` preserves definition target_features across Import + Export in either order.
+    // `merge_modules` preserves definition target_features and explicit_target_features
+    // across Import + Export in either order.
     let caller_mod = parse_module(r#"
 decl @aes_fn(i64) -> i64 import
 func @main(i64) -> i64 export {
@@ -963,7 +1381,7 @@ block0(v0: i64):
 }
 "#).unwrap();
     let callee_mod = parse_module(r#"
-func @aes_fn(i64) -> i64 export target_features "aes" {
+func @aes_fn(i64) -> i64 export target_features "aes" explicit_target_features {
 block0(v0: i64):
   return v0
 }
@@ -972,12 +1390,132 @@ block0(v0: i64):
         let merged = crate::try_merge_modules(pair).unwrap();
         let id = merged.decls.func_by_name("aes_fn").unwrap();
         assert_eq!(merged.decls.func(id).target_features(), &["aes"]);
+        assert!(merged.decls.func(id).explicit_target_features);
     }
 
-    // Body cache digest distinguishes target_features.
-    let no_tf = parse_module(&src.replace(" target_features \"vaes,aes,aes\"", "").replace(" target_features \"avx2, aes\"", "")).unwrap();
+    // Body cache digest distinguishes target_features and explicit_target_features.
+    let no_tf = parse_module(
+        &src.replace(" target_features \"vaes,aes,aes\"", "")
+            .replace(" target_features \"avx2, aes\" explicit_target_features", ""),
+    )
+    .unwrap();
+    let session_only = parse_module(&src.replace(" explicit_target_features", "")).unwrap();
     let digest = |m: &crate::Module| crate::body_cache::module_digest(m, "k").unwrap();
     assert_ne!(digest(&m), digest(&no_tf));
+    assert_ne!(digest(&m), digest(&session_only));
+}
+
+#[test]
+fn target_features_implications_and_soundness() {
+    use crate::{TargetArch, TargetFeatures};
+    let tf = |fs: &[&str]| TargetFeatures::new(fs.iter().map(|s| (*s).to_string()).collect()).unwrap();
+
+    // x86-64 positive implications (transitive chain).
+    let avx2 = tf(&["avx2"]);
+    let avx = tf(&["avx"]);
+    let sse42 = tf(&["sse4.2"]);
+    let sse41 = tf(&["sse4.1"]);
+    let ssse3 = tf(&["ssse3"]);
+    let sse3 = tf(&["sse3"]);
+    let sse2 = tf(&["sse2"]);
+    let fma = tf(&["fma"]);
+    let f16c = tf(&["f16c"]);
+    let avx512f = tf(&["avx512f"]);
+    let avx512bw = tf(&["avx512bw"]);
+    let avx512vbmi = tf(&["avx512vbmi"]);
+    let vaes = tf(&["vaes"]);
+    let aes = tf(&["aes"]);
+    let sm4 = tf(&["sm4"]);
+    let vpclmulqdq = tf(&["vpclmulqdq"]);
+    let pclmulqdq = tf(&["pclmulqdq"]);
+    let bmi2 = tf(&["bmi2"]);
+    let unknown = tf(&["custom_isa_v9"]);
+
+    for sub in [&avx, &sse42, &sse41, &ssse3, &sse3, &sse2] {
+        assert!(sub.is_subset_of(&avx2), "{sub:?} must be implied by avx2");
+    }
+    assert!(avx.is_subset_of(&fma));
+    assert!(sse41.is_subset_of(&fma));
+    assert!(avx2.is_subset_of(&avx512f));
+    assert!(fma.is_subset_of(&avx512f));
+    assert!(f16c.is_subset_of(&avx512f));
+    assert!(avx512f.is_subset_of(&avx512bw));
+    assert!(avx512bw.is_subset_of(&avx512vbmi));
+    assert!(avx2.is_subset_of(&avx512vbmi));
+    assert!(avx2.is_subset_of(&vaes));
+    assert!(aes.is_subset_of(&vaes));
+    assert!(avx.is_subset_of(&vpclmulqdq));
+    assert!(pclmulqdq.is_subset_of(&vpclmulqdq));
+    assert!(sse2.is_subset_of_arch(&aes, Some(TargetArch::X86_64)));
+    assert!(!sse2.is_subset_of_arch(&aes, Some(TargetArch::AArch64)));
+    assert!(!sse2.is_subset_of(&aes));
+    assert!(avx2.is_subset_of_arch(&sm4, Some(TargetArch::X86_64)));
+    assert!(sse2.is_subset_of_arch(&sm4, Some(TargetArch::X86_64)));
+    assert!(!avx2.is_subset_of_arch(&sm4, Some(TargetArch::AArch64)));
+    assert!(!avx2.is_subset_of(&sm4));
+
+    // x86-64 negative / soundness checks.
+    assert!(!avx2.is_subset_of(&avx));
+    assert!(!avx2.is_subset_of(&fma));
+    assert!(!fma.is_subset_of(&avx2));
+    assert!(!f16c.is_subset_of(&avx2));
+    assert!(!avx512f.is_subset_of(&avx2));
+    assert!(!avx512bw.is_subset_of(&avx512f));
+    assert!(!bmi2.is_subset_of(&avx2));
+    assert!(!aes.is_subset_of(&avx2));
+    assert!(!unknown.is_subset_of(&avx2));
+    assert!(!avx.is_subset_of(&unknown));
+
+    // Negative / disabled feature markers never imply and block disabled features.
+    let neg_avx = tf(&["-avx", "avx2"]);
+    assert!(!avx.is_subset_of(&neg_avx));
+    assert!(!sse41.is_subset_of(&neg_avx));
+    let neg_avx2 = tf(&["-avx2", "avx2"]);
+    assert!(!avx2.is_subset_of(&neg_avx2));
+
+    // aarch64 positive implications.
+    let neon = tf(&["neon"]);
+    let dotprod = tf(&["dotprod"]);
+    let sha2 = tf(&["sha2"]);
+    let sha3 = tf(&["sha3"]);
+    let crc = tf(&["crc"]);
+    let fp16 = tf(&["fp16"]);
+    let fhm = tf(&["fhm"]);
+    let sve = tf(&["sve"]);
+    let sve2 = tf(&["sve2"]);
+    let rcpc = tf(&["rcpc"]);
+    let rcpc2 = tf(&["rcpc2"]);
+    let bf16 = tf(&["bf16"]);
+    let i8mm = tf(&["i8mm"]);
+
+    for sup in [&dotprod, &sha2, &sha3, &fp16, &fhm, &sve, &sve2] {
+        assert!(neon.is_subset_of(sup), "neon must be implied by {sup:?}");
+    }
+    assert!(sha2.is_subset_of(&sha3));
+    assert!(fp16.is_subset_of(&fhm));
+    assert!(fp16.is_subset_of(&sve));
+    assert!(sve.is_subset_of(&sve2));
+    assert!(rcpc.is_subset_of(&rcpc2));
+    assert!(neon.is_subset_of_arch(&aes, Some(TargetArch::AArch64)));
+    assert!(!neon.is_subset_of_arch(&aes, Some(TargetArch::X86_64)));
+    assert!(!neon.is_subset_of(&aes));
+    assert!(neon.is_subset_of_arch(&sm4, Some(TargetArch::AArch64)));
+    assert!(!neon.is_subset_of_arch(&sm4, Some(TargetArch::X86_64)));
+    assert!(!neon.is_subset_of(&sm4));
+
+    // aarch64 negative / soundness checks (neither bf16 nor i8mm implies neon).
+    for arch in [None, Some(TargetArch::AArch64), Some(TargetArch::X86_64)] {
+        assert!(!neon.is_subset_of_arch(&bf16, arch), "bf16 must NOT imply neon ({arch:?})");
+        assert!(!neon.is_subset_of_arch(&i8mm, arch), "i8mm must NOT imply neon ({arch:?})");
+    }
+    assert!(!sha3.is_subset_of(&sha2));
+    assert!(!sha2.is_subset_of(&neon));
+    assert!(!dotprod.is_subset_of(&neon));
+    assert!(!aes.is_subset_of(&neon));
+    assert!(!sm4.is_subset_of(&neon));
+    assert!(!crc.is_subset_of(&neon));
+    assert!(!dotprod.is_subset_of(&aes));
+    assert!(!sve2.is_subset_of(&sve));
 }
 
 #[test]
@@ -1739,6 +2277,146 @@ fn merge_keeps_one_symbol_for_a_mangled_local_instance() {
     assert_eq!(m.decls.home[id.index()], crate::HOME_SHARED);
 }
 
+/// Merges declarations of `@f` (each a linkage and its attributes, with a
+/// body when the linkage ends in `body`) of modules where calls unwind, and
+/// returns whether calls of `@f` still may.
+fn merged_f_may_unwind(copies: &[&str]) -> bool {
+    use crate::parse::parse_module;
+    let mods = copies
+        .iter()
+        .map(|copy| {
+            let src = match copy.split_once(" body") {
+                Some((linkage, attrs)) => format!("unwind\nfunc @f() {linkage}{attrs} {{\nblock0:\n  return\n}}\n"),
+                None => format!("unwind\ndecl @f() {copy}\n"),
+            };
+            parse_module(&src).unwrap_or_else(|e| panic!("{src}: {e:?}"))
+        })
+        .collect();
+    let m = crate::try_merge_modules(mods).unwrap();
+    crate::verify::verify_module(&m).unwrap();
+    m.decls.may_unwind(m.decls.func_by_name("f").unwrap())
+}
+
+/// An `extern "C"` declaration (`nounwind`) in one crate promises nothing
+/// about the calls of a crate that declares the same symbol
+/// `extern "C-unwind"`: those may unwind, into landing pads that run
+/// destructors or catch the panic.
+#[test]
+fn merge_keeps_an_import_that_may_unwind() {
+    for (copies, may_unwind) in [
+        (&["import nounwind", "import"][..], true),
+        (&["import", "import nounwind"], true),
+        (&["import nounwind", "import nounwind"], false),
+        (&["import", "import"], true),
+        // A third crate does not bring the promise back.
+        (&["import nounwind", "import", "import nounwind"], true),
+        // A weak reference is a declaration like any other, whichever
+        // linkage the merged symbol takes.
+        (&["weak_import", "import nounwind"], true),
+        (&["import nounwind", "weak_import"], true),
+        (&["weak_import nounwind", "import nounwind"], false),
+    ] {
+        assert_eq!(merged_f_may_unwind(copies), may_unwind, "{copies:?}");
+    }
+}
+
+/// A strong definition knows its body: what it says stands, whatever the
+/// other modules declare and in either order. Without one, a weak definition
+/// included (the linker may prefer another), every copy has to agree.
+#[test]
+fn merge_takes_nounwind_from_a_strong_definition_only() {
+    let check = |a: &str, b: &str, may_unwind: bool| {
+        assert_eq!(merged_f_may_unwind(&[a, b]), may_unwind, "{a} then {b}");
+        assert_eq!(merged_f_may_unwind(&[b, a]), may_unwind, "{b} then {a}");
+    };
+    for strong in ["export body", "hidden body"] {
+        let quiet = format!("{strong} nounwind");
+        for other in ["import", "import nounwind", "weak_import", "weak body", "weak body nounwind"] {
+            check(strong, other, true);
+            check(&quiet, other, false);
+        }
+    }
+    for other in ["import", "weak", "weak body"] {
+        check("weak body nounwind", other, true);
+        check("weak body nounwind", &format!("{other} nounwind"), false);
+        check("weak body", &format!("{other} nounwind"), true);
+    }
+    // A strong declaration without a body leaves the weak one in place.
+    check("export nounwind", "weak body", true);
+    check("export", "weak body nounwind", true);
+    check("export nounwind", "weak body nounwind", false);
+    // The strong definition decides, also last of three.
+    assert!(!merged_f_may_unwind(&["import", "weak body", "export body nounwind"]));
+    assert!(merged_f_may_unwind(&["import nounwind", "weak body nounwind", "export body"]));
+}
+
+/// `noreturn` is merged the same way: a crate may declare `-> !` a function
+/// it only calls where that function exits, while the calls of another crate
+/// return and what they wrote is read.
+#[test]
+fn merge_keeps_a_declaration_that_may_return() {
+    use crate::parse::parse_module;
+    let body = "{\nblock0:\n  return\n}";
+    let check = |a: &str, b: &str, noreturn: bool| {
+        for (first, second) in [(a, b), (b, a)] {
+            let part = |copy: &str| {
+                let src = match copy.split_once(" body") {
+                    Some((linkage, attrs)) => format!("func @f() {linkage}{attrs} {body}\n"),
+                    None => format!("decl @f() {copy}\n"),
+                };
+                parse_module(&src).unwrap_or_else(|e| panic!("{src}: {e:?}"))
+            };
+            let m = crate::try_merge_modules(vec![part(first), part(second)]).unwrap();
+            let id = m.decls.func_by_name("f").unwrap();
+            assert_eq!(m.decls.func(id).noreturn, noreturn, "{first} then {second}");
+        }
+    };
+    check("import noreturn", "import", false);
+    check("import noreturn", "import noreturn", true);
+    check("import noreturn", "export body", false);
+    check("import", "export body noreturn", true);
+    check("import noreturn", "weak body", false);
+    check("import", "weak body noreturn", false);
+    check("weak body noreturn", "weak body", false);
+    check("weak body", "hidden body noreturn", true);
+}
+
+/// The body of a mangled local instance decides for its declarations.
+#[test]
+fn merge_takes_nounwind_from_the_body_of_a_local_instance() {
+    use crate::parse::parse_module;
+    let body = |attr: &str| parse_module(&format!("unwind\nfunc @_Rfoo() local{attr} {{\nblock0:\n  return\n}}\n")).unwrap();
+    let decl = |attr: &str| parse_module(&format!("unwind\ndecl @_Rfoo() local{attr}\n")).unwrap();
+    for (of_body, of_decl, nounwind) in [("", " nounwind", false), (" nounwind", "", true)] {
+        for mods in [vec![body(of_body), decl(of_decl)], vec![decl(of_decl), body(of_body)]] {
+            let m = crate::try_merge_modules(mods).unwrap();
+            let id = m.decls.func_by_name("_Rfoo").unwrap();
+            assert_eq!(m.decls.func(id).nounwind, nounwind, "body{of_body}, declaration{of_decl}");
+        }
+    }
+}
+
+/// Modules where calls do not unwind (`panic=abort`) leave `nounwind` unset
+/// on most declarations: that is no claim that calls may unwind, and must
+/// not take the attribute from a module that does set it.
+#[test]
+fn merge_ignores_unset_nounwind_where_calls_do_not_unwind() {
+    use crate::parse::parse_module;
+    let import = |header: &str, attr: &str| parse_module(&format!("{header}decl @logf(f32) -> f32 import{attr}\n")).unwrap();
+    for (first, second, nounwind) in [
+        (("", ""), ("", " nounwind"), true),
+        (("", " nounwind"), ("", ""), true),
+        (("", ""), ("unwind\n", " nounwind"), true),
+        (("unwind\n", " nounwind"), ("", ""), true),
+        (("unwind\n", ""), ("", " nounwind"), false),
+        (("", " nounwind"), ("unwind\n", ""), false),
+    ] {
+        let m = crate::try_merge_modules(vec![import(first.0, first.1), import(second.0, second.1)]).unwrap();
+        let id = m.decls.func_by_name("logf").unwrap();
+        assert_eq!(m.decls.func(id).nounwind, nounwind, "{first:?} then {second:?}");
+    }
+}
+
 #[test]
 fn lifetime_markers_roundtrip_through_text_and_binary() {
     let src = "\nfunc @scoped(i64) -> i64 export {\n  ss0 = slot 8 align 8\n  ss1 = slot 8 align 8\nblock0(v0: i64):\n  v1 = stack_addr ss0\n  lifetime_start ss0\n  store v0, v1\n  v2 = load.i64 v1\n  lifetime_end ss0\n  lifetime_start ss1\n  lifetime_end ss1\n  return v2\n}\n";
@@ -1753,4 +2431,325 @@ fn lifetime_markers_roundtrip_through_text_and_binary() {
     let bad = src.replace("lifetime_start ss1", "lifetime_start ss2");
     let m = parse_module(&bad);
     assert!(m.is_err() || verify_module(&m.unwrap()).is_err());
+}
+
+#[test]
+fn debug_vars_wire_compat_i64_offsets_and_bounds_checks() {
+    use crate::{DebugFunc, DebugInfo, DebugTypeKind, DebugVar, FuncId};
+
+    let mut m = parse_module("func @f() export {\nblock0:\n  return\n}\n").unwrap();
+    let f = m.decls.func_by_name("f").unwrap();
+    m.decls.debug = Some(Box::new(DebugInfo {
+        producer: "forge".into(),
+        name: "u".into(),
+        comp_dir: "/src".into(),
+        files: vec!["lib.rs".into()],
+        funcs: vec![DebugFunc { func: f, name: "u::f".into(), linkage_name: "f".into(), file: 0, line: 1 }],
+        vars: Vec::new(),
+        ..Default::default()
+    }));
+
+    // Empty vars keep flags2 bit 0x08 cleared so existing forge-lto 7 payloads
+    // stay byte-identical and backward-compatible.
+    let mut no_vars_bytes = Vec::new();
+    crate::wire::write_module_decls(&mut crate::wire::Writer::new(&mut no_vars_bytes), &m.decls);
+    let back = crate::wire::read_module_decls(&mut crate::wire::Reader::new(&no_vars_bytes)).unwrap();
+    assert!(back.debug.as_ref().unwrap().vars.is_empty());
+
+    // Round-trip full signed i64 offsets without i32 truncation.
+    let offsets = [0i64, -1, 16, 1i64 << 31, -(1i64 << 40), 1i64 << 33, i64::MIN, i64::MAX];
+    let kinds = [
+        DebugTypeKind::Signed,
+        DebugTypeKind::Unsigned,
+        DebugTypeKind::Float,
+        DebugTypeKind::Bool,
+        DebugTypeKind::Char,
+        DebugTypeKind::Pointer,
+        DebugTypeKind::Unit,
+        DebugTypeKind::Composite,
+    ];
+    let vars: Vec<DebugVar> = offsets
+        .iter()
+        .zip(kinds.iter())
+        .enumerate()
+        .map(|(i, (&offset, &type_kind))| DebugVar {
+            func: f,
+            name: format!("v{i}"),
+            type_name: format!("T{i}"),
+            type_size: (i as u32) * 4,
+            type_kind,
+            file: 0,
+            line: (i + 1) as u32,
+            arg: i % 2 == 0,
+            slot: if i == 6 { None } else { Some(i as u32) },
+            offset,
+        })
+        .collect();
+    m.decls.debug.as_mut().unwrap().vars = vars.clone();
+    verify_module(&m).unwrap();
+
+    let wire = crate::sidecar::encode_wire_module(&m).unwrap();
+    let decoded = crate::sidecar::decode_wire_module(&wire).unwrap();
+    assert_eq!(decoded.decls.debug.as_ref().unwrap().vars, vars);
+
+    // Out-of-range DebugVar function index (999): rejected cleanly in wire
+    // decode, verify_module, and try_merge_modules with zero panic.
+    let mut bad = m.clone();
+    bad.decls.debug.as_mut().unwrap().vars[0].func = FuncId(999);
+    assert!(verify_module(&bad).is_err());
+    let mut bad_bytes = Vec::new();
+    crate::wire::write_module_decls(&mut crate::wire::Writer::new(&mut bad_bytes), &bad.decls);
+    assert!(crate::wire::read_module_decls(&mut crate::wire::Reader::new(&bad_bytes)).is_err());
+    assert!(crate::try_merge_modules(vec![bad]).is_err());
+
+    // Merging two modules remaps DebugVar func and file indices cleanly.
+    let mut m2 = parse_module("func @g() export {\nblock0:\n  return\n}\n").unwrap();
+    let g = m2.decls.func_by_name("g").unwrap();
+    m2.decls.debug = Some(Box::new(DebugInfo {
+        producer: "forge".into(),
+        name: "u2".into(),
+        comp_dir: "/src".into(),
+        files: vec!["other.rs".into()],
+        funcs: vec![DebugFunc { func: g, name: "u2::g".into(), linkage_name: "g".into(), file: 0, line: 5 }],
+        vars: vec![DebugVar {
+            func: g,
+            name: "x".into(),
+            type_name: "i64".into(),
+            type_size: 8,
+            type_kind: DebugTypeKind::Signed,
+            file: 0,
+            line: 5,
+            arg: true,
+            slot: Some(0),
+            offset: 0,
+        }],
+        ..Default::default()
+    }));
+    let merged = crate::try_merge_modules(vec![m, m2]).unwrap();
+    verify_module(&merged).unwrap();
+    let mdbg = merged.decls.debug.as_ref().unwrap();
+    let mf = merged.decls.func_by_name("f").unwrap();
+    let mg = merged.decls.func_by_name("g").unwrap();
+    assert_eq!(mdbg.vars.len(), vars.len() + 1);
+    let gvar = mdbg.vars.iter().find(|v| v.func == mg).unwrap();
+    assert_eq!(gvar.name, "x");
+    assert_eq!(mdbg.files[gvar.file as usize], "other.rs");
+    assert!(mdbg.has_vars_for(mf));
+    assert!(mdbg.has_vars_for(mg));
+}
+
+#[test]
+fn debug_level_text_wire_and_merge_roundtrip() {
+    use crate::DebugLevel;
+
+    for (tag, want) in [
+        ("", DebugLevel::Full),
+        (" full", DebugLevel::Full),
+        (" limited", DebugLevel::Limited),
+        (" line_tables_only", DebugLevel::LineTablesOnly),
+    ] {
+        let src = format!(
+            "debug \"forge\" \"unit\" \"/src\"{tag}\ndfile \"a.rs\"\ndfunc @f \"u::f\" 0 1\n\
+             func @f() export {{\nblock0:\n  return\n}}\n"
+        );
+        let m = parse_module(&src).unwrap();
+        assert_eq!(m.decls.debug.as_ref().unwrap().level, want);
+        // Text round-trip preserves level.
+        let reparsed = parse_module(&m.to_string()).unwrap();
+        assert_eq!(reparsed.decls.debug.as_ref().unwrap().level, want);
+        // Wire (`forge-lto 7`) round-trip preserves level.
+        let wire = crate::sidecar::encode_wire_module(&m).unwrap();
+        let decoded = crate::sidecar::decode_wire_module(&wire).unwrap();
+        assert_eq!(decoded.decls.debug.as_ref().unwrap().level, want);
+    }
+
+    // Merging preserves LineTablesOnly when all inputs are LineTablesOnly,
+    // and widens to the richest level when mixed.
+    let make = |sym: &str, level: &str| {
+        parse_module(&format!(
+            "debug \"forge\" \"u\" \"/src\" {level}\ndfile \"a.rs\"\ndfunc @{sym} \"u::{sym}\" 0 1\n\
+             func @{sym}() export {{\nblock0:\n  return\n}}\n"
+        ))
+        .unwrap()
+    };
+    let merged_lt = crate::try_merge_modules(vec![make("a", "line_tables_only"), make("b", "line_tables_only")]).unwrap();
+    assert_eq!(merged_lt.decls.debug.as_ref().unwrap().level, DebugLevel::LineTablesOnly);
+    let merged_mixed = crate::try_merge_modules(vec![make("a", "line_tables_only"), make("b", "limited")]).unwrap();
+    assert_eq!(merged_mixed.decls.debug.as_ref().unwrap().level, DebugLevel::Limited);
+    let merged_full = crate::try_merge_modules(vec![make("a", "limited"), make("b", "full")]).unwrap();
+    assert_eq!(merged_full.decls.debug.as_ref().unwrap().level, DebugLevel::Full);
+}
+
+#[test]
+fn debug_vars_sorting_invariant_and_lookup_above_32() {
+    const N: usize = 40;
+    let mut src = String::new();
+    for i in 0..N {
+        src.push_str(&format!("func @f{i}() export {{\nblock0:\n  return\n}}\n"));
+    }
+    let mut m = parse_module(&src).unwrap();
+    let fids: Vec<FuncId> = (0..N).map(|i| m.decls.func_by_name(&format!("f{i}")).unwrap()).collect();
+    // Insert >32 DebugVar entries in reverse FuncId order (unsorted).
+    let unsorted_vars: Vec<DebugVar> = fids
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, &func)| DebugVar {
+            func,
+            name: format!("v{i}"),
+            type_name: "i64".into(),
+            type_size: 8,
+            type_kind: DebugTypeKind::Signed,
+            file: 0,
+            line: (i + 1) as u32,
+            arg: true,
+            slot: Some(0),
+            offset: 0,
+        })
+        .collect();
+    m.decls.debug = Some(Box::new(DebugInfo {
+        producer: "forge".into(),
+        name: "sort_test".into(),
+        comp_dir: "/src".into(),
+        files: vec!["a.rs".into()],
+        funcs: fids
+            .iter()
+            .enumerate()
+            .map(|(i, &func)| DebugFunc { func, name: format!("f{i}"), linkage_name: format!("f{i}"), file: 0, line: (i + 1) as u32 })
+            .collect(),
+        vars: unsorted_vars,
+        ..Default::default()
+    }));
+
+    // verify_module must reject unsorted DebugVar entries rather than letting
+    // binary-search lookups silently drop entries past the 32-item threshold.
+    assert!(verify_module(&m).is_err());
+
+    // Wire decode sorts vars so every entry is reachable via has_vars_for / for_each_var.
+    let wire = crate::sidecar::encode_wire_module(&m).unwrap();
+    let decoded = crate::sidecar::decode_wire_module(&wire).unwrap();
+    verify_module(&decoded).unwrap();
+    let ddbg = decoded.decls.debug.as_ref().unwrap();
+    assert!(ddbg.vars.is_sorted_by_key(|v| v.func));
+    for (i, &fid) in fids.iter().enumerate() {
+        assert!(ddbg.has_vars_for(fid), "wire decode dropped f{i}");
+        let mut names = Vec::new();
+        ddbg.for_each_var(fid, |v| names.push(v.name.clone()));
+        assert_eq!(names, [format!("v{i}")]);
+    }
+
+    // try_merge_modules also sorts vars across modules so none are dropped.
+    let merged = crate::try_merge_modules(vec![m]).unwrap();
+    verify_module(&merged).unwrap();
+    let mdbg = merged.decls.debug.as_ref().unwrap();
+    assert!(mdbg.vars.is_sorted_by_key(|v| v.func));
+    for i in 0..N {
+        let fid = merged.decls.func_by_name(&format!("f{i}")).unwrap();
+        assert!(mdbg.has_vars_for(fid), "merge dropped f{i}");
+        let mut names = Vec::new();
+        mdbg.for_each_var(fid, |v| names.push(v.name.clone()));
+        assert_eq!(names, [format!("v{i}")]);
+    }
+}
+
+#[test]
+fn merge_modules_indirects_clashing_extern_call_signatures() {
+    // Two CGUs declaring the same external symbol with different arities
+    // (as happens when multiple wasm_import_module blocks share a link_name
+    // on a native target). The second module's direct call must become
+    // `symbol_addr` + `call_indirect` with its own call-site signature,
+    // including across an `invoke` terminator.
+    let m1 = parse_module(
+        r#"
+unwind
+decl @lookup(i32, i32, i64, i64) -> i32 import
+func @call_four(i32, i32, i64, i64) -> i32 export {
+block0(v0: i32, v1: i32, v2: i64, v3: i64):
+  v4 = call @lookup(v0, v1, v2, v3)
+  invoke block1, unwind block2
+block1:
+  return v4
+block2: cold
+  v5 = landingpad
+  trap 1
+}
+"#,
+    )
+    .unwrap();
+    let m2 = parse_module(
+        r#"
+unwind
+decl @lookup(i64, i64, i32, i64, i64) -> i32 import
+func @call_five(i64, i64, i32, i64, i64) -> i32 export {
+block0(v0: i64, v1: i64, v2: i32, v3: i64, v4: i64):
+  v5 = call @lookup(v0, v1, v2, v3, v4)
+  invoke block1, unwind block2
+block1:
+  return v5
+block2: cold
+  v6 = landingpad
+  trap 1
+}
+"#,
+    )
+    .unwrap();
+
+    for (label, parts) in [("4-then-5", vec![m1.clone(), m2.clone()]), ("5-then-4", vec![m2, m1])] {
+        let merged = crate::try_merge_modules(parts).unwrap();
+        verify_module(&merged).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let four = merged.body(merged.decls.func_by_name("call_four").unwrap()).unwrap();
+        let five = merged.body(merged.decls.func_by_name("call_five").unwrap()).unwrap();
+        let has_indirect = |f: &Function| f.layout_insts().any(|(_, i)| matches!(f.inst(i), InstData::CallIndirect { .. }));
+        let has_direct = |f: &Function| f.layout_insts().any(|(_, i)| matches!(f.inst(i), InstData::Call { .. }));
+        if label == "4-then-5" {
+            assert!(has_direct(four) && !has_indirect(four));
+            assert!(has_indirect(five) && !has_direct(five));
+        } else {
+            assert!(has_direct(five) && !has_indirect(five));
+            assert!(has_indirect(four) && !has_direct(four));
+        }
+    }
+}
+
+#[test]
+fn merge_modules_indirects_previously_merged_calls_when_sig_is_superseded() {
+    // Module 0 imports `@shared` with 1 arg and calls it directly; Module 1
+    // defines `@shared` with 2 args, superseding the import's signature.
+    // Module 0's already-merged call must become `symbol_addr` + `call_indirect`
+    // with the 1-arg signature, while Module 1's own call stays direct.
+    let m0 = parse_module(
+        r#"
+decl @shared(i32) -> i32 import
+func @from_import(i32) -> i32 export {
+block0(v0: i32):
+  v1 = call @shared(v0)
+  return v1
+}
+"#,
+    )
+    .unwrap();
+    let m1 = parse_module(
+        r#"
+func @shared(i32, i32) -> i32 export {
+block0(v0: i32, v1: i32):
+  v2 = iadd v0, v1
+  return v2
+}
+func @from_def(i32, i32) -> i32 export {
+block0(v0: i32, v1: i32):
+  v2 = call @shared(v0, v1)
+  return v2
+}
+"#,
+    )
+    .unwrap();
+
+    let merged = crate::try_merge_modules(vec![m0, m1]).unwrap();
+    verify_module(&merged).unwrap();
+    let from_import = merged.body(merged.decls.func_by_name("from_import").unwrap()).unwrap();
+    let from_def = merged.body(merged.decls.func_by_name("from_def").unwrap()).unwrap();
+    assert!(from_import.layout_insts().any(|(_, i)| matches!(from_import.inst(i), InstData::CallIndirect { .. })));
+    assert!(!from_import.layout_insts().any(|(_, i)| matches!(from_import.inst(i), InstData::Call { .. })));
+    assert!(from_def.layout_insts().any(|(_, i)| matches!(from_def.inst(i), InstData::Call { .. })));
+    assert!(!from_def.layout_insts().any(|(_, i)| matches!(from_def.inst(i), InstData::CallIndirect { .. })));
 }
