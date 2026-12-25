@@ -151,7 +151,7 @@ jobs:
     concurrency:
       group: buildlib-release-darwin
       cancel-in-progress: false
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 120
     permissions:
       contents: read

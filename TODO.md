@@ -1,5 +1,5 @@
 Prefix: FRG
-Next: 9
+Next: 10
 
 ### FRG-3 · P2 · Releases cannot compile for x86_64-unknown-none, so the Asterinas guest kernel has no released backend
 
@@ -18,6 +18,16 @@ Next: 9
 - **Recommendation:** Start with store-to-load forwarding across joins and for a load covered by several earlier stores, then look at spills. Reproduce with `research/meta-isa/harness.sh build-crabc` and `run xsh-crabc 15` on branch `research/meta-isa`. Accept on that suite and `xsht check`, with the held-out suite and text size not worse.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### FRG-9 · P2 · An edit that moves lines costs Forge five times the extra CPU it costs LLVM
+
+- **Area:** incremental builds, `dev` profile
+- **Where:** what decides that a codegen unit changed, in `crates/rustc_codegen_forge`; start with positions in panic locations. The cause isn't established.
+- **Problem:** In XSH (`-p xsh -p xsht`, opt level 0, no debug information) a changed constant in `src/runtime/eval/lower.rs` costs 25.0 s of CPU with Forge 0.2.4 and 18.1 s with LLVM. Adding or deleting a line at the same place costs 64.5 to 65.5 s with Forge and 25.9 s with LLVM (medians of 4 interleaved runs, spread under 7%). Wall time is equal on an idle 32-thread host, but with four worktrees building at once Forge needs 43.9 s and LLVM 31.9 s. Most real edits move lines. 0.2.3 behaves the same, and `FORGE_STORE_INCREMENTAL=0` doesn't help. See [benchmarks](docs/benchmarks.md#edits-in-a-warm-checkout).
+- **Recommendation:** Compare the units rustc reuses with each backend for the two edits (`-Zincremental-info`), then where the time goes in the units that Forge compiles again. The function cache (`FORGE_CGU_CACHE`) works only from O1 up.
+- **Acceptance:** Adding a line costs at most 1.5 times LLVM's CPU on the same edit, with identical output from a clean build.
+- **Fix with:** make-it-fast
+- **Effort:** M
 
 ### FRG-6 · P3 · A damaged whole-program module stops the link instead of being rebuilt, and is unchecked on macOS and AArch64
 
