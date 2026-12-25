@@ -33,7 +33,10 @@ their manifests and `SHA256SUMS` within about a minute. Only the Darwin archive 
 after the Linux release, on one macOS runner at a time with only the newest waiting build kept. It adds
 the Darwin archive and manifest and refreshes `SHA256SUMS` on the same release; until it finishes, or if
 it is superseded or fails, the release has no Darwin asset and the Linux release stays. Rerun the failed
-jobs of that run to add the Darwin archive. Archive artifacts expire after 14 days; a release after that
+jobs of that run to add the Darwin archive. When no hosted macOS runner takes the job ("was not acquired
+by Runner"), run `scripts/release/buildlib.sh aarch64-apple-darwin DIR` on an Apple Silicon Mac in a clean
+checkout of the commit, then `scripts/release/publish-darwin.sh` on `DIR`: the workflow runs the same
+script with the same checks. Archive artifacts expire after 14 days; a release after that
 needs the CI run's `archive` jobs rerun first. `gh workflow run buildlib-release.yml` on `main` is the
 exception path for the head of `main` when its release did not start automatically; it needs the same
 passing `CI` run and every other run of that commit passing too. Do not tag releases by hand.

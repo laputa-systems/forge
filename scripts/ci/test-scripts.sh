@@ -3,7 +3,7 @@
 #
 #   check.sh, verify-receipts.sh, plugin-scripts.sh   the receipts that prove
 #       every CI check ran exactly once, including a missing, a duplicated and a failed check
-#   ci-run.sh, verify-archives.sh, sha256sums.sh, publish-linux.sh     the promotion of the
+#   ci-run.sh, verify-archives.sh, sha256sums.sh, publish-{linux,darwin}.sh  the promotion of the
 #       archives a green CI run built, including a wrong commit, a tampered archive and an
 #       existing tag
 #   archives-built.sh   a run the path filter left without archives, which releases nothing
@@ -178,7 +178,7 @@ sum_lines=$(wc -l <"$work/dist/SHA256SUMS")
 expect_ok "verify-archives ignores SHA256SUMS" verify_dist
 note "SHA256SUMS lists the archives and manifests"
 
-# A fake gh answers the API calls of ci-run.sh and publish-linux.sh from fixtures.
+# A fake gh answers the calls of ci-run.sh, publish-linux.sh and publish-darwin.sh from fixtures.
 bin=$work/bin
 mkdir -p "$bin"
 cat >"$bin/gh" <<'GH'
@@ -194,6 +194,8 @@ case "$1 $2" in
         ;;
     "api repos/o/r/git/refs") ;;
     "release create") ;;
+    "release download") while [ "$1" != --dir ]; do shift; done; cp "$GH_FIXTURES/release/"* "$2/" ;;
+    "release upload") for f in "$@"; do case "$f" in */*.*|*/SHA256SUMS) cp "$f" "$GH_FIXTURES/uploaded/" ;; *) ;; esac; done ;;
     *) echo "fake gh: unexpected call: $*" >&2; exit 1 ;;
 esac
 GH
@@ -269,5 +271,49 @@ note "publish-linux creates the tag and the pre-release"
 expect_fail "publish-linux refuses an existing tag" publish
 if grep -q 'release create' "$GH_LOG"; then die "nothing is created when the tag exists"; fi
 note "publish-linux creates nothing for an existing tag"
+
+mac=aarch64-apple-darwin
+linux_release() { # the Linux release as published: its SHA256SUMS and manifests
+    fresh
+    "$ROOT/scripts/release/sha256sums.sh" "$work/dist" >"$work/out"
+    rm -rf "$fixtures/release" "$fixtures/uploaded" "$work/darwin"
+    mkdir "$fixtures/release" "$fixtures/uploaded"
+    cp "$work/dist/SHA256SUMS" "$work/dist/"*.manifest.json "$fixtures/release/"
+}
+publish_darwin() { PATH="$bin:$PATH" "$ROOT/scripts/release/publish-darwin.sh" o/r "$rev" "release-$rev" "$work/darwin"; }
+uploads_nothing() {
+    uploaded=$(ls "$fixtures/uploaded")
+    [ -z "$uploaded" ] || die "$1 uploads nothing"
+}
+linux_release
+make_archive "$work/darwin" "$mac" "$rev"
+: >"$GH_LOG"
+expect_ok "publish-darwin completes the Linux release" publish_darwin
+sum_lines=$(wc -l <"$fixtures/uploaded/SHA256SUMS")
+[ "$((sum_lines))" = 6 ] || die "the completed SHA256SUMS lists six files"
+cp "$work/dist/"*-linux-musl.* "$fixtures/uploaded/"
+(cd "$fixtures/uploaded" && sha256sum -c SHA256SUMS >"$work/out") || die "the completed SHA256SUMS matches the three archives and manifests"
+last=$(tail -n 1 "$GH_LOG")
+case "$last" in *"/SHA256SUMS") ;; *) die "SHA256SUMS is uploaded last" ;; esac
+note "publish-darwin uploads the archive, then the SHA256SUMS of all three targets"
+rm "$fixtures/uploaded/"*
+cp "$work/dist/SHA256SUMS" "$fixtures/release/"
+expect_ok "publish-darwin runs again on the same release" publish_darwin
+linux_release
+make_archive "$work/darwin" "$mac" ffffffffffffffffffffffffffffffffffffffff
+expect_fail "publish-darwin rejects another commit" publish_darwin
+uploads_nothing "publish-darwin with another commit"
+linux_release
+make_archive "$work/darwin" "$mac" "$rev"
+jq '.rustc_commit = "other"' "$work/darwin/forge-$version-$mac.manifest.json" >"$work/m.json"
+cp "$work/m.json" "$work/darwin/forge-$version-$mac.manifest.json"
+expect_fail "publish-darwin rejects another rustc" publish_darwin
+expect_message "publish-darwin rejects another rustc" "different builds"
+uploads_nothing "publish-darwin with another rustc"
+linux_release
+make_archive "$work/darwin" "$mac" "$rev"
+rm "$fixtures/release/"*aarch64*.manifest.json
+expect_fail "publish-darwin rejects an incomplete Linux release" publish_darwin
+uploads_nothing "publish-darwin on an incomplete Linux release"
 
 printf 'test-scripts.sh: %s checks passed\n' "$passed"
