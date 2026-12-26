@@ -87,7 +87,7 @@ jobs:
         if: ${{ !cancelled() }}
 
   lint:
-    name: clippy and freestanding opt-in (${{ matrix.target }})
+    name: check and freestanding opt-in (${{ matrix.target }})
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ${{ matrix.os }}
@@ -110,8 +110,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-toolchain
-      - name: cargo clippy
-        run: scripts/ci/check.sh clippy -- cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo check
+        run: scripts/ci/check.sh check -- env CARGO_BUILD_WARNINGS=deny cargo check --workspace --all-targets --locked
 
       # The freestanding x86-64 target is opt-in: the unit job checks the refusal, this
       # one checks what the opt-in compiles.

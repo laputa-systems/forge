@@ -6,7 +6,7 @@
 # A "script:" check runs tests/<name> through scripts/ci/plugin-scripts.sh with
 # PLUGIN set, and TARGET too when ENV is TARGET.
 unit	all	-
-clippy	all	-
+check	all	-
 freestanding-opt-in	x86_64	-
 aarch64-label-compare	aarch64	-
 script:run_sse_convert.sh	x86_64	TARGET

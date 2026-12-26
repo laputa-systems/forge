@@ -10,7 +10,7 @@ inputs:
     default: ""
   components:
     description: Comma-separated rustup components
-    default: rustc-dev,llvm-tools,rust-src,clippy
+    default: rustc-dev,llvm-tools,rust-src
 runs:
   using: composite
   steps:
