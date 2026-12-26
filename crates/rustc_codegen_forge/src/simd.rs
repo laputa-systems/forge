@@ -4407,6 +4407,7 @@ pub(crate) fn codegen_llvm_intrinsic_call<'tcx>(
         || try_native_neon(fx, base, args, ret)
         || try_vector_llvm(fx, base, args, ret)
         || try_native_pairwise(fx, base, args, ret)
+        || try_native_across(fx, base, args, ret)
         || try_native_ldst(fx, base, args, ret)
     {
         return;
@@ -4480,7 +4481,8 @@ pub(crate) fn codegen_llvm_intrinsic_call<'tcx>(
             }
         }
         // Pairwise: result = [op(x0,x1), op(x2,x3), .., op(y0,y1), ..]
-        "umaxp" | "smaxp" | "uminp" | "sminp" | "addp" | "fmaxp" | "fminp" | "faddp" | "fmaxnmp" | "fminnmp" => {
+        // The float minima and maxima are in `try_native_pairwise`.
+        "umaxp" | "smaxp" | "uminp" | "sminp" | "addp" | "faddp" => {
             let (x, y) = (op(fx, 0), op(fx, 1));
             let l = lanes(fx, x.layout().ty);
             let (px, py) = (mem(fx, x), mem(fx, y));
@@ -4511,8 +4513,8 @@ pub(crate) fn codegen_llvm_intrinsic_call<'tcx>(
             ret.write_cvalue(fx, CValue::by_val(sums[0], ret.layout()));
         }
         // Across-lane reductions to a scalar (result may be wider, e.g. i32 for u8 lanes).
-        "umaxv" | "smaxv" | "uminv" | "sminv" | "uaddv" | "saddv" | "fmaxv" | "fminv" | "fmaxnmv" | "fminnmv"
-        | "uaddlv" | "saddlv" => {
+        // The float minima and maxima are in `try_native_across`.
+        "umaxv" | "smaxv" | "uminv" | "sminv" | "uaddv" | "saddv" | "uaddlv" | "saddlv" => {
             let x = op(fx, 0);
             let l = lanes(fx, x.layout().ty);
             let px = mem(fx, x);
@@ -5169,8 +5171,6 @@ fn try_vector_llvm<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, base: &str, args: &[
             ("smin", false) => BinaryOp::Smin,
             ("add", false) => BinaryOp::Iadd,
             ("fadd", true) => BinaryOp::Fadd,
-            ("fmaxnm", true) => BinaryOp::Fmax,
-            ("fminnm", true) => BinaryOp::Fmin,
             _ => return None,
         })
     };
@@ -5196,7 +5196,8 @@ fn try_vector_llvm<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, base: &str, args: &[
         }
         // Across-lane min/max (duplicated high half of 8-byte vectors is neutral)
         // and 16-byte add; the result may be a wider integer.
-        "umaxv" | "smaxv" | "uminv" | "sminv" | "fmaxnmv" | "fminnmv" | "uaddv" | "saddv" => {
+        // `fmaxv` and its relatives go to `try_native_across`.
+        "umaxv" | "smaxv" | "uminv" | "sminv" | "uaddv" | "saddv" => {
             let kind = match base {
                 "uaddv" | "saddv" => "add",
                 k => k.trim_end_matches('v'),
@@ -5376,23 +5377,86 @@ fn try_native_pairwise<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, base: &str, args
         return false;
     }
     let ty = |i: usize| fx.monomorphize(args[i].node.ty(fx.mir, fx.tcx));
-    let (Some(vt), Some(vt1), Some(rt)) = (vec_ty(fx, ty(0)), vec_ty(fx, ty(1)), vec_ty(fx, ret.layout().ty)) else {
+    let (Some((vt, float1)), Some(vt1), Some(rt)) = (neon_vec_ty(fx, ty(0)), neon_vec_ty(fx, ty(1)), neon_vec_ty(fx, ret.layout().ty)) else {
         return false;
     };
     let lane = vt.shape.lane_bits();
     // No pairwise form takes one lane (`.1d`).
-    if vt1 != vt || rt != vt || vt.shape.is_float() != float || lane > max_lane || vt.count < 2 {
+    if vt1 != (vt, float1) || rt != vt1 || float1 != float || lane > max_lane || vt.count < 2 {
         return false;
     }
+    let rt = rt.0;
     let q = u32::from(vt.bytes == 16);
-    let size = if float { u32::from(lane == 64) } else { lane.trailing_zeros() - 3 };
-    let word = word | (q << 30) | (size << 22);
+    let word = if float && lane == 16 {
+        // "Three same (FP16)": 0 Q U 01110 a 10 Rm 00 opcode 1 Rn Rd, with
+        // the low three bits of the other form's opcode.
+        (word & 0xBF80_0000) | 0x0040_0400 | (word & 0x3800)
+    } else {
+        let size = if float { u32::from(lane == 64) } else { lane.trailing_zeros() - 3 };
+        word | (size << 22)
+    };
+    let word = word | (q << 30);
     let (x, y) = (codegen_operand(fx, &args[0].node), codegen_operand(fx, &args[1].node));
     let (a, b) = (load_v(fx, x, vt), load_v(fx, y, vt));
     let name = format!("__forge_a64_raw_{word:08x}_Dnm_v128v128v128");
     let r = fx.lib_call(&name, &[Type::V128; 2], &[Type::V128], &[a, b])[0];
     store_v(fx, ret, r, rt);
     true
+}
+
+/// [`vec_ty`] and whether the lanes are floats, with half lanes, which have
+/// no [`VecShape`], as `i16`.
+fn neon_vec_ty<'tcx>(fx: &FunctionCx<'_, '_, 'tcx>, ty: Ty<'tcx>) -> Option<(VecTy, bool)> {
+    if let Some(vt) = vec_ty(fx, ty) {
+        return Some((vt, vt.shape.is_float()));
+    }
+    if !ty.is_simd() {
+        return None;
+    }
+    let (count, lane) = ty.simd_size_and_type(fx.tcx);
+    (matches!(lane.kind(), ty::Float(ty::FloatTy::F16)) && matches!(count, 4 | 8))
+        .then_some((VecTy { shape: VecShape::I16x8, count, bytes: count * 2, signed: false }, true))
+}
+
+/// The float minimum or maximum across the lanes of a vector (`vmaxvq_f32`,
+/// `vminnmv_f16`, `vpmaxqd_f64`): one `fmaxv`/`fminv`/`fmaxnmv`/`fminnmv`,
+/// or its scalar pairwise form on two lanes. `fmaxv` and `fminv` return a
+/// NaN when any lane is one; the other two skip quiet NaNs only. IR
+/// `Fmax`/`Fmin` does neither. Returns false (having emitted nothing)
+/// otherwise.
+fn try_native_across<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, base: &str, args: &[Spanned<Operand<'tcx>>], ret: CPlace<'tcx>) -> bool {
+    let (min, number) = match base {
+        "fmaxv" => (false, false),
+        "fminv" => (true, false),
+        "fmaxnmv" => (false, true),
+        "fminnmv" => (true, true),
+        _ => return false,
+    };
+    let [arg] = args else { return false };
+    let Some((vt, true)) = neon_vec_ty(fx, fx.monomorphize(arg.node.ty(fx.mir, fx.tcx))) else { return false };
+    let Some(word) = across_word(vt, min, number) else { return false };
+    let x = codegen_operand(fx, &arg.node);
+    let a = load_v(fx, x, vt);
+    let r = fx.lib_call(&format!("__forge_a64_raw_{word:08x}_Dn_v128v128"), &[Type::V128], &[Type::V128], &[a])[0];
+    let r = fx.bcx.extract_lane(vt.shape, r, 0);
+    let r = if vt.shape == VecShape::I16x8 { fx.bcx.unary(UnaryOp::Bitcast, Type::F16, r) } else { r };
+    ret.write_cvalue(fx, CValue::by_val(r, ret.layout()));
+    true
+}
+
+/// "Across lanes": 0 Q U 01110 a sz 11000 opcode 10 Rn Rd, U clear for half
+/// lanes. "Scalar pairwise" on two lanes: 01 1 11110 a sz 11000 opcode 10 Rn
+/// Rd. `a` picks min over max.
+fn across_word(vt: VecTy, min: bool, number: bool) -> Option<u32> {
+    let form = match (vt.shape.lane_bits(), vt.count) {
+        (16, 4) => 0x0E30_0800,
+        (16, 8) => 0x4E30_0800,
+        (32, 4) => 0x6E30_0800,
+        (32, 2) => 0x7E30_0800,
+        (64, 2) => 0x7E70_0800,
+        _ => return None,
+    };
+    Some(form | (u32::from(min) << 23) | if number { 0xC000 } else { 0xF000 })
 }
 
 /// The structured loads and stores of 2..4 vectors (`vld4q_u8`,
@@ -5583,8 +5647,6 @@ fn lane_binop(fx: &mut FunctionCx<'_, '_, '_>, kind: &str, ty: Type, a: Value, b
         ("smin", false) => BinaryOp::Smin,
         ("add" | "uadd" | "sadd", false) => BinaryOp::Iadd,
         ("add" | "fadd", true) => BinaryOp::Fadd,
-        ("fmax" | "fmaxnm", true) => BinaryOp::Fmax,
-        ("fmin" | "fminnm", true) => BinaryOp::Fmin,
         _ => fx.tcx.dcx().span_fatal(span, format!("unsupported lane operation `{kind}` on {ty}")),
     };
     fx.bcx.binary(op, a, b)

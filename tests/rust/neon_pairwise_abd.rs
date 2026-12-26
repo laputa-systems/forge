@@ -4,7 +4,11 @@
 // 16-byte vectors. The 8-bit forms see every pair of lane values; the wider
 // ones see their boundaries plus pseudo-random lanes. Each operation prints
 // a hash of all its results, so the LLVM and Forge outputs also compare
-// bit for bit (NaN payloads and signed zeros included).
+// bit for bit (NaN payloads and signed zeros included). Float reductions
+// across a vector (`vmaxv`, `vminv`, `vmaxnmv`, `vminnmv`, `vpmaxs`) do too,
+// and `vmaxv`/`vminv` are checked against Arm's rule for NaNs and zeros.
+#![feature(f16, stdarch_neon_f16)]
+
 #[cfg(target_arch = "aarch64")]
 mod neon {
     use std::arch::aarch64::*;
@@ -109,6 +113,22 @@ mod neon {
             let v = [r.next(), r.next()];
             out.push(unsafe { transmute::<[u64; 2], [u8; 16]>(v) });
         }
+        out
+    }
+
+    /// Eight halves per vector: every pair of special values beside ordinary
+    /// ones, then random lanes.
+    fn half_inputs() -> Vec<[u8; 16]> {
+        const EDGES: [u16; 12] = [0, 0x8000, 0x3c00, 0xbc00, 0x7c00, 0xfc00, 0x7e00, 0xfe45, 0x7d23, 0x0001, 0x8001, 0x7bff];
+        let mut r = Rng(0x2545_f491_4f6c_dd1d);
+        let mut out = Vec::new();
+        for i in 0..EDGES.len() * EDGES.len() * 8 {
+            let mut v = [0x3400u16, 0xb555, 0x0400, 0x4248, 0xc000, 0x3801, 0x1234, 0x9234];
+            v[i % 8] = EDGES[i / 8 % EDGES.len()];
+            v[(i + 1 + i / 8 % 7) % 8] = EDGES[i / 8 / EDGES.len()];
+            out.push(unsafe { transmute::<[u16; 8], [u8; 16]>(v) });
+        }
+        out.extend((0..5_000).map(|_| unsafe { transmute::<[u64; 2], [u8; 16]>([r.next(), r.next()]) }));
         out
     }
 
@@ -415,6 +435,75 @@ mod neon {
             let m: [u32; 2] = transmute(vpmin_f32(black_box(vget_low_f32(nan)), black_box(vget_high_f32(nan))));
             assert!(f32::from_bits(m[0]).is_nan(), "{m:x?}");
             println!("NaN propagation {m:x?}");
+            // `$name($get(v))` on every float input. With `$pick`, any NaN
+            // lane must give a NaN, and -0.0 is below 0.0.
+            macro_rules! across {
+                ($($name:ident: $q:ty, $get:expr, $lane:ty, $n:literal $(, $pick:ident)?;)+) => {$({
+                    let mut h = Hash(0xcbf2_9ce4_8422_2325);
+                    for w in float_inputs().into_iter().chain(half_inputs()) {
+                        let v: $q = transmute(black_box(w));
+                        let x: $lane = black_box(|v: $q| $name($get(v)))(v);
+                        h.bytes(&x.to_le_bytes());
+                        $(
+                            let lanes: [$lane; 16 / size_of::<$lane>()] = transmute(w);
+                            let lanes = &lanes[..$n];
+                            let want = lanes.iter().copied().$pick(|a, b| a.total_cmp(b)).unwrap();
+                            if lanes.iter().any(|l| l.is_nan()) {
+                                assert!(x.is_nan(), "{} {w:x?}: {:x}", stringify!($name), x.to_bits());
+                            } else {
+                                assert_eq!(x.to_bits(), want.to_bits(), "{} {w:x?}", stringify!($name));
+                            }
+                        )?
+                    }
+                    println!("{} {:016x}", stringify!($name), h.0);
+                })+};
+            }
+            across! {
+                vmaxv_f32: float32x4_t, |v| vget_low_f32(v), f32, 2, max_by;
+                vminv_f32: float32x4_t, |v| vget_low_f32(v), f32, 2, min_by;
+                vmaxvq_f32: float32x4_t, |v| v, f32, 4, max_by;
+                vminvq_f32: float32x4_t, |v| v, f32, 4, min_by;
+                vmaxvq_f64: float64x2_t, |v| v, f64, 2, max_by;
+                vminvq_f64: float64x2_t, |v| v, f64, 2, min_by;
+                vpmaxs_f32: float32x4_t, |v| vget_low_f32(v), f32, 2, max_by;
+                vpmins_f32: float32x4_t, |v| vget_low_f32(v), f32, 2, min_by;
+                vpmaxqd_f64: float64x2_t, |v| v, f64, 2, max_by;
+                vpminqd_f64: float64x2_t, |v| v, f64, 2, min_by;
+                vmaxnmv_f32: float32x4_t, |v| vget_low_f32(v), f32, 2;
+                vminnmv_f32: float32x4_t, |v| vget_low_f32(v), f32, 2;
+                vmaxnmvq_f32: float32x4_t, |v| v, f32, 4;
+                vminnmvq_f32: float32x4_t, |v| v, f32, 4;
+                vmaxnmvq_f64: float64x2_t, |v| v, f64, 2;
+                vminnmvq_f64: float64x2_t, |v| v, f64, 2;
+            }
+            #[inline(never)]
+            #[target_feature(enable = "neon,fp16")]
+            unsafe fn halves() {
+                unsafe {
+                    across! {
+                        vmaxv_f16: float16x8_t, |v| vget_low_f16(v), f16, 4, max_by;
+                        vminv_f16: float16x8_t, |v| vget_low_f16(v), f16, 4, min_by;
+                        vmaxvq_f16: float16x8_t, |v| v, f16, 8, max_by;
+                        vminvq_f16: float16x8_t, |v| v, f16, 8, min_by;
+                        vmaxnmv_f16: float16x8_t, |v| vget_low_f16(v), f16, 4;
+                        vminnmvq_f16: float16x8_t, |v| v, f16, 8;
+                    }
+                    macro_rules! half_pairwise {
+                        ($($name:ident)+) => {$({
+                            let mut h = Hash(0xcbf2_9ce4_8422_2325);
+                            for w in half_inputs().chunks_exact(2) {
+                                let (a, b): (float16x8_t, float16x8_t) = (transmute(black_box(w[0])), transmute(black_box(w[1])));
+                                h.bytes(&transmute::<float16x8_t, [u8; 16]>($name(a, b)));
+                            }
+                            println!("{} {:016x}", stringify!($name), h.0);
+                        })+};
+                    }
+                    half_pairwise!(vpaddq_f16 vpmaxq_f16 vpminq_f16 vpmaxnmq_f16 vpminnmq_f16);
+                }
+            }
+            if std::arch::is_aarch64_feature_detected!("fp16") {
+                halves();
+            }
         }
     }
 }

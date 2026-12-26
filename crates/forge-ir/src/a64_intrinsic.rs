@@ -138,7 +138,10 @@ fn is_pure_raw_word(word: u32) -> bool {
         return true;
     }
     word & 0x9F20_0400 == 0x0E20_0400 // AdvSIMD three same
+        || word & 0x9F60_C400 == 0x0E40_0400 // AdvSIMD three same (FP16)
         || word & 0x9F3E_0C00 == 0x0E20_0800 // AdvSIMD two-register miscellaneous
+        || word & 0x9F3E_0C00 == 0x0E30_0800 // AdvSIMD across lanes
+        || word & 0xDF3E_0C00 == 0x5E30_0800 // AdvSIMD scalar pairwise
         || word & 0x9F20_0C00 == 0x0E20_0000 // AdvSIMD three different (widening)
         || word & 0x9F80_0400 == 0x0F00_0400 // AdvSIMD vector shift/insert immediate
         || word & 0xDF80_0400 == 0x5F00_0400 // AdvSIMD scalar shift/insert immediate
@@ -206,6 +209,10 @@ mod tests {
             0x0EE0_E000, // pmull
             0x4EA0_BC00, // addp.4s
             0x6E20_C400, // fmaxnmp.4s
+            0x6E40_3400, // fmaxp.8h
+            0x6E30_F800, // fmaxv.4s
+            0x4EB0_C800, // fminnmv.8h
+            0x7E70_F800, // fmaxp d0, v0.2d
             0x2F08_5400, // sli.8b #0
             0x6F09_5400, // sli.16b #1
             0x0F0F_9400, // sqshrn.8b #1
