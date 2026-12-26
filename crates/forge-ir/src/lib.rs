@@ -22,6 +22,7 @@ mod entity;
 mod function;
 mod inst;
 mod module;
+pub mod module_record;
 pub mod parse;
 pub mod pgo;
 pub mod print;
