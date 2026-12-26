@@ -58,6 +58,7 @@ pub mod ifconv;
 pub mod inline;
 pub mod ipcp;
 pub mod instcombine;
+pub mod kept_loads;
 pub mod late_sink;
 pub mod layout;
 mod length_thread;
@@ -1757,6 +1758,7 @@ pub fn optimize_module_hooked_for_target(module: &mut Module, level: OptLevel, a
         fnattr::mark_local_nounwind(module);
         record("mark_local_nounwind", t0);
     }
+    kept_loads::report(module, level);
     if timing {
         eprintln!("forge-opt module phases (wall ms):");
         for (name, ms) in mod_phases {

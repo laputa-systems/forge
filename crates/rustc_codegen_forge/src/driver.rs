@@ -3318,7 +3318,9 @@ fn emit_module(
     // the output: it compiles the module, with the function cache and
     // without any, and compares both with what was stored.
     let verify = cgu_cache_mode() == CguCacheMode::Verify;
-    if !verify && let Some((object, hint)) = &cache {
+    // Nor does a report of what is compiled (`FORGE_KEPT_LOADS`).
+    let reporting = forge_ir::time::kept_loads_file().is_some();
+    if !verify && !reporting && let Some((object, hint)) = &cache {
         let tmp_file = output_filenames.temp_path_for_cgu(OutputType::Object, &name);
         let drop_path = is_dylib.then(|| crate::lto::linked_drop_path(&tmp_file));
         let cache_drop = is_dylib.then(|| crate::lto::cache_linked_drop_path(object));
@@ -3364,6 +3366,10 @@ fn emit_module(
         }
     }
     whole_program(&mut module, &name, &mut cache)?;
+    if let Some(file) = forge_ir::time::kept_loads_file() {
+        let whole = module.module.decls.whole_program;
+        forge_ir::time::append_report(file, &format!("{{\"unit\":{},\"whole_program\":{whole}}}\n", forge_ir::time::json_str(&name)));
+    }
     module.opts.inline_policy = inline_policy(&module);
     let t0 = Instant::now();
     if module.dump_ir {
@@ -3409,7 +3415,7 @@ fn emit_module(
     };
     let tmp_file = output_filenames.temp_path_for_cgu(OutputType::Object, &name);
     let mut obj_written = false;
-    let (bytes, bytes_len) = if let Some((bytes, reuse)) = library.as_ref().and_then(|(entry, path)| entry.restore(path)) {
+    let (bytes, bytes_len) = if let Some((bytes, reuse)) = library.as_ref().filter(|_| !reporting).and_then(|(entry, path)| entry.restore(path)) {
         library = None;
         if forge_ir::time::enabled() {
             forge_ir::time::print(format_args!("{name}: reused optimized library IR ({} record)", reuse.name()));

@@ -512,6 +512,7 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
     ec.regalloc.set_branching_loop_heuristics(true);
     ec.regalloc.set_fast(fast);
     ec.regalloc.run(&ec.ra, env, &mut ec.ra_out).map_err(CodegenError::RegAlloc)?;
+    ec.regalloc.report_spills(&f.name, &ec.ra_out);
     // Rewrite virtual registers.
     {
         let allocs = &ec.ra_out.allocs;
