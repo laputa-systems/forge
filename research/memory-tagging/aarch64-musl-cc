@@ -1,0 +1,20 @@
+#!/bin/sh
+# clang driver wrapper for static Linux/AArch64 binaries against a minimal musl
+# sysroot built by run-system.sh from the pinned musl release tarball. The host
+# musl clang has no AArch64 sysroot or compiler-rt for this target, so crt files
+# and libc.a are named explicitly with -nostdlib. Not a general toolchain.
+set -eu
+: "${AARCH64_SYSROOT:?set AARCH64_SYSROOT to the installed AArch64 musl sysroot}"
+cc=${CLANG:-clang}
+for a in "$@"; do
+    case $a in
+        -c|-E|-S|-M|-MM|-shared|-r)
+            exec "$cc" --target=aarch64-linux-musl --sysroot="$AARCH64_SYSROOT" "$@"
+            ;;
+    esac
+done
+exec "$cc" --target=aarch64-linux-musl --sysroot="$AARCH64_SYSROOT" \
+    -nostdlib -static -fuse-ld=lld "$@" \
+    "$AARCH64_SYSROOT/usr/lib/crt1.o" "$AARCH64_SYSROOT/usr/lib/crti.o" \
+    -lc "$AARCH64_SYSROOT/usr/lib/libclang_rt.builtins.a" \
+    "$AARCH64_SYSROOT/usr/lib/crtn.o"
