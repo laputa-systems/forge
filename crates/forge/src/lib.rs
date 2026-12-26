@@ -588,11 +588,7 @@ pub fn deferred_symbol(rlib: &std::path::Path, crate_marker: Option<&str>) -> Op
     })
 }
 
-/// Prefix of the symbol that records the whole-program module (`.forge-lto`
-/// sidecar) a library was compiled with: `<prefix><length in hex>_<digest>`
-/// (see [`lto_module_symbol`]). A deferred library records its module in
-/// [`DEFERRED_SYMBOL_PREFIX`] instead.
-pub const LTO_MODULE_PREFIX: &str = "__forge_lto_module_";
+pub use ir::module_record::LTO_MODULE_PREFIX;
 
 /// The symbol of the rlib's own record of its whole-program module, when it
 /// has one: it tells a library whose module must be there (and is damaged
@@ -601,6 +597,22 @@ pub const LTO_MODULE_PREFIX: &str = "__forge_lto_module_";
 /// when the module is missing.
 pub fn lto_module_symbol(rlib: &std::path::Path) -> Option<String> {
     archive_symbol(rlib, |name| name.starts_with(LTO_MODULE_PREFIX).then(|| name.to_owned()))
+}
+
+/// Checks the whole-program module at `module` against what `rlib` records
+/// of it, in either form (see [`ir::module_record`]). `Ok(false)`: the rlib
+/// records none.
+pub fn check_library_module(rlib: &std::path::Path, module: &std::path::Path) -> Result<bool, ir::module_record::ModuleDamage> {
+    let recorded = |name: &str| name.starts_with(LTO_MODULE_PREFIX) || name.starts_with(DEFERRED_SYMBOL_PREFIX);
+    let Some(symbol) = archive_symbol(rlib, |name| recorded(name).then(|| name.to_owned())) else {
+        return Ok(false);
+    };
+    if symbol.starts_with(LTO_MODULE_PREFIX) {
+        ir::module_record::check_module(module, &symbol)?;
+    } else {
+        ir::module_record::check_deferred_module(module, &symbol)?;
+    }
+    Ok(true)
 }
 
 /// The object (to be a member of an rlib) that defines `symbol`, and nothing else.

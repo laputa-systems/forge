@@ -60,7 +60,9 @@ use rustc_hir::def_id::LOCAL_CRATE;
 use rustc_middle::ty::TyCtxt;
 use crate::CrateType;
 
-use crate::backend::{ir, LTO_MODULE_PREFIX};
+use crate::backend::ir;
+use forge_ir::module_record::{check_module, module_identity_bin, wire_identity, ModuleDamage};
+pub(crate) use forge_ir::module_record::ModuleRecord;
 
 const MAGIC: &str = "forge-lto 2";
 const MAGIC_BIN: &str = "forge-lto 3";
@@ -1055,89 +1057,11 @@ fn sidecar(rlib: &Path) -> PathBuf {
 // mode off. A deferred library (see below) records its module in its stub's
 // symbol instead.
 
-/// What an rlib records of its module: the length and the digest of the file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ModuleRecord {
-    len: u64,
-    digest: [u8; 16],
-}
-
-/// How a module differs from what its library recorded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ModuleDamage {
-    /// The file is gone.
-    Missing,
-    /// The file cannot be read.
-    Unreadable(std::io::ErrorKind),
-    /// The record is not one this plugin writes.
-    Unrecognized,
-    /// The file has another length (cut short, or longer).
-    Length { found: u64 },
-    /// The file has the recorded length and other bytes.
-    Digest,
-}
-
-impl ModuleRecord {
-    pub(crate) fn of(bytes: &[u8]) -> ModuleRecord {
-        let mut digest = [0; 16];
-        digest.copy_from_slice(&blake3::hash(bytes).as_bytes()[..16]);
-        ModuleRecord { len: bytes.len() as u64, digest }
-    }
-
-    pub(crate) fn symbol(&self) -> String {
-        use std::fmt::Write as _;
-        let mut s = format!("{LTO_MODULE_PREFIX}{:x}_", self.len);
-        for b in self.digest {
-            write!(s, "{b:02x}").unwrap();
-        }
-        s
-    }
-
-    fn parse(symbol: &str) -> Option<ModuleRecord> {
-        let (len, digest) = symbol.strip_prefix(LTO_MODULE_PREFIX)?.split_once('_')?;
-        if digest.len() != 32 || len.is_empty() || !len.bytes().chain(digest.bytes()).all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return None;
-        }
-        let mut out = [0; 16];
-        for (byte, pair) in out.iter_mut().zip(digest.as_bytes().chunks(2)) {
-            *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-        }
-        Some(ModuleRecord { len: u64::from_str_radix(len, 16).ok()?, digest: out })
-    }
-
-    /// Does `bytes`, the module file's, match the record?
-    fn check(&self, bytes: &[u8]) -> Result<(), ModuleDamage> {
-        match ModuleRecord::of(bytes) {
-            found if found == *self => Ok(()),
-            found if found.len != self.len => Err(ModuleDamage::Length { found: found.len }),
-            _ => Err(ModuleDamage::Digest),
-        }
-    }
-}
-
-/// Checks the module at `path` against `symbol`, the record in its rlib
-/// ([`crate::backend::lto_module_symbol`]).
-fn check_module(path: &Path, symbol: &str) -> Result<(), ModuleDamage> {
-    let record = ModuleRecord::parse(symbol).ok_or(ModuleDamage::Unrecognized)?;
-    match std::fs::read(path) {
-        Ok(bytes) => record.check(&bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ModuleDamage::Missing),
-        Err(e) => Err(ModuleDamage::Unreadable(e.kind())),
-    }
-}
-
 /// The error of an executable (or dylib) that would link without the module
 /// of a library whose rlib says it has one.
 fn damaged_module_message(krate: &str, rlib: &Path, module: &Path, damage: ModuleDamage) -> String {
-    let what = match damage {
-        ModuleDamage::Missing => "missing".to_string(),
-        ModuleDamage::Unreadable(kind) => format!("unreadable ({kind})"),
-        ModuleDamage::Unrecognized => "recorded by its library in a form this plugin does not understand".to_string(),
-        ModuleDamage::Length { found } => format!("{found} bytes, not the length its library recorded (cut short or changed)"),
-        ModuleDamage::Digest => "not the one its library recorded (changed)".to_string(),
-    };
     format!(
-        "FORGE_LTO: the whole-program module of crate `{krate}` is {what}: {} (library {}). \
+        "FORGE_LTO: the whole-program module of crate `{krate}` is {damage}: {} (library {}). \
          Linking without it would silently give up the whole-program step. \
          Rebuild the crate (delete its rlib, or `cargo clean -p <package>`), or build with FORGE_LTO=0",
         module.display(),
@@ -1637,32 +1561,6 @@ fn module_identity(header: &str, target: &str, private: &[String], asm_syms: &[S
     key.hex()
 }
 
-fn module_identity_bin<'a>(
-    header: &str,
-    target: &str,
-    names: impl Iterator<Item = &'a [u8]>,
-    payload: &[u8],
-) -> String {
-    use std::fmt::Write as _;
-    let mut h = blake3::Hasher::new();
-    let mut feed = |data: &[u8]| {
-        h.update(&(data.len() as u64).to_le_bytes());
-        h.update(data);
-    };
-    feed(header.as_bytes());
-    feed(target.as_bytes());
-    for name in names {
-        feed(name);
-    }
-    feed(payload);
-    let digest = h.finalize();
-    let mut hex = String::with_capacity(32);
-    for b in &digest.as_bytes()[..16] {
-        write!(hex, "{b:02x}").unwrap();
-    }
-    hex
-}
-
 /// Return the identity to include in the archive symbol. The header also
 /// records the producer's target for native fallback.
 pub(crate) fn write_as(
@@ -1994,23 +1892,7 @@ fn verify_wire_deferred(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let Some(id) = h.deferred.filter(|s| !s.is_empty()) else {
         return Ok(());
     };
-    let rest = &bytes[nl + 1..];
-    let count = name_count(h.private, h.asm, rest.len()).ok_or_else(bad)?;
-    let names_len = if count == 0 {
-        0
-    } else {
-        let mut pos = 0usize;
-        for _ in 0..count {
-            let nl = rest[pos..].iter().position(|&b| b == b'\n').ok_or_else(bad)?;
-            pos += nl + 1;
-        }
-        pos
-    };
-    let (names, payload) = rest.split_at(names_len);
-    let name_slices = names.split(|&b| b == b'\n').take(count);
-    let prefix = header_str.split_once(" 1 id=").ok_or_else(bad)?.0;
-    let target = h.target.ok_or_else(bad)?;
-    let expected = module_identity_bin(prefix, target, name_slices, payload);
+    let expected = wire_identity(bytes).ok_or_else(bad)?;
     if id != expected {
         return Err(format!("{}: deferred module contents do not match the header", path.display()));
     }
@@ -5975,6 +5857,8 @@ fn opaque_boundary_exports_protect_statics_and_distinguish_dylib() {
 /// exactly, and every way the module can differ from it is told apart.
 #[test]
 fn a_module_record_names_what_is_missing_cut_short_or_changed() {
+    use forge_ir::module_record::LTO_MODULE_PREFIX;
+
     let module = b"forge-lto 7 0 0 2\nthe bytes of a module".to_vec();
     let record = ModuleRecord::of(&module);
     let symbol = record.symbol();

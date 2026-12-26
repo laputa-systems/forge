@@ -6499,7 +6499,7 @@ fn profile_dir_name(profile: &str) -> Option<&str> {
     }
 }
 
-const FP_SCAN_CACHE_FILE: &str = ".forge-fp-scan";
+pub(crate) const FP_SCAN_CACHE_FILE: &str = ".forge-fp-scan";
 const FP_SCAN_CACHE_MAGIC: &[u8; 5] = b"FFPS\x03";
 
 fn encode_file_identity(id: &store::FileIdentity, out: &mut Vec<u8>) {
@@ -7138,7 +7138,7 @@ const FP_SCAN_PER_THREAD: usize = 32;
 /// scoped threads; the results come back in the order of the ranges. A
 /// small `len`, and a range whose thread cannot be started, run on this
 /// thread. A panic in `f` is this thread's.
-fn par_ranges<R: Send>(len: usize, f: impl Fn(std::ops::Range<usize>) -> R + Sync) -> Vec<R> {
+pub(crate) fn par_ranges<R: Send>(len: usize, f: impl Fn(std::ops::Range<usize>) -> R + Sync) -> Vec<R> {
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(FP_SCAN_THREADS)
@@ -7848,6 +7848,8 @@ fn run_cargo_traced(
     let mut chosen_backend_id: Option<String> = None;
     let mut broken = false;
     let mut refresh_after_build = Vec::new();
+    // The profile directories whose whole-program modules were checked.
+    let mut module_dirs = Vec::new();
     let mut backend_targets = None;
     let mut cached_ws_root: Option<Option<PathBuf>> = None;
     let mut cached_build_dir: Option<Result<PathBuf, BuildDirUnresolved>> = None;
@@ -8007,6 +8009,24 @@ fn run_cargo_traced(
                     resolve_build_dir_exact(parsed, &cwd, &project_dir, ws_hint.as_deref(), Some(&tc))
                 });
                 refresh_after_build = invalidate_plain_cargo_fingerprints(parsed, &cwd, &dir, &tc, &targets, Some(resolved));
+                // What the plugin's `lto::enabled` asks.
+                let whole_program = lto_mode.as_ref().is_some_and(|v| !matches!(v.to_str(), Some("" | "0" | "local")));
+                if whole_program
+                    && let Ok(build_dir) = &*resolved
+                    && let Ok(dirs) = target_profile_dirs_with(parsed, &cwd, &dir, ws_hint.as_deref(), Some(&tc), Some(&targets), Some(resolved))
+                {
+                    for rebuild in crate::lto_modules::rebuild_damaged(&dirs, build_dir) {
+                        if !parsed.quiet {
+                            eprintln!(
+                                "forge: note: the whole-program module of crate `{}` is {}: {}: the crate will be compiled again",
+                                rebuild.krate,
+                                rebuild.damage,
+                                rebuild.module.display()
+                            );
+                        }
+                    }
+                    module_dirs = dirs;
+                }
                 trace.enter(FrontSpan::ManifestAndProfile);
             }
             if let Some(doc_flags) = doc_flags {
@@ -8584,6 +8604,9 @@ fn run_cargo_traced(
             }
             noted.push(line.to_string());
         }
+    }
+    if !status.as_ref().is_ok_and(|s| s.success()) {
+        crate::lto_modules::forget_checked(&module_dirs);
     }
     if status.as_ref().is_ok_and(|s| s.success()) {
         for (profile_dir, outcome) in refresh_after_build {

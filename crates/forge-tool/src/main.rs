@@ -52,6 +52,7 @@ mod front;
 mod fuzz;
 mod hash;
 mod install;
+mod lto_modules;
 mod macro_scan;
 mod native_cache;
 mod native_objects;

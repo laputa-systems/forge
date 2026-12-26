@@ -964,7 +964,7 @@ fn verify_extra_env(checks: &[(String, Option<Vec<u8>>)]) -> bool {
     true
 }
 
-struct LockGuard(Vec<File>);
+pub(crate) struct LockGuard(Vec<File>);
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
@@ -974,9 +974,27 @@ impl Drop for LockGuard {
     }
 }
 
+/// Cargo's lock files for `profile_dirs` under `build_dir` that exist now.
+pub(crate) fn cargo_lock_paths(profile_dirs: &[PathBuf], build_dir: &Path) -> Vec<PathBuf> {
+    let mut lock_paths: Vec<PathBuf> = Vec::new();
+    for pdir in profile_dirs {
+        for name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
+            let p = pdir.join(name);
+            if p.is_file() && !lock_paths.contains(&p) {
+                lock_paths.push(p);
+            }
+        }
+    }
+    let root_lock = build_dir.join(".cargo-lock");
+    if root_lock.is_file() && !lock_paths.contains(&root_lock) {
+        lock_paths.push(root_lock);
+    }
+    lock_paths
+}
+
 /// Non-blocking exclusive `try_lock` on Cargo's recorded build-dir lock files.
 /// Returns `None` if any lock is held or cannot be locked.
-fn try_lock_cargo_locks(paths: &[PathBuf]) -> Option<LockGuard> {
+pub(crate) fn try_lock_cargo_locks(paths: &[PathBuf]) -> Option<LockGuard> {
     let mut held: Vec<File> = Vec::with_capacity(paths.len());
     for path in paths {
         let file = match File::options().read(true).write(true).open(path) {
@@ -1944,20 +1962,7 @@ fn build_seal(ctx: &SealContext<'_>) -> Result<NoopSeal, String> {
         return Err(err);
     }
 
-    // Collect Cargo build-dir lock paths that currently exist.
-    let mut lock_paths: Vec<PathBuf> = Vec::new();
-    for pdir in &profile_dirs {
-        for name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
-            let p = pdir.join(name);
-            if p.is_file() && !lock_paths.contains(&p) {
-                lock_paths.push(p);
-            }
-        }
-    }
-    let root_lock = build_dir.join(".cargo-lock");
-    if root_lock.is_file() && !lock_paths.contains(&root_lock) {
-        lock_paths.push(root_lock);
-    }
+    let lock_paths = cargo_lock_paths(&profile_dirs, build_dir);
 
     let seal_path = primary_profile_dir
         .join(NOOP_DIR_NAME)
