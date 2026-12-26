@@ -29,11 +29,11 @@ Next: 10
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### FRG-6 · P3 · A damaged whole-program module stops the link instead of being rebuilt, and is unchecked on macOS and AArch64
+### FRG-6 · P3 · The repair of a damaged whole-program module is unchecked on macOS and AArch64
 
 - **Area:** whole-program LTO, incremental builds
-- **Where:** `crates/rustc_codegen_forge/src/lto.rs` (`ModuleRecord`, `role`); `crates/rustc_codegen_forge/src/driver.rs` (`module_record_object`); regression tests `tests/run_forge_lto_sidecar.sh` and the `lto::a_damaged_library_module_fails_the_link_end_to_end` test
-- **Problem:** The fix for the silent loss of whole-program LTO (a missing, cut-short or changed `.forge-lto` file of a library cargo considers fresh) refuses the link and names the crate and the file; it does not rebuild the library, so the user runs `cargo clean -p <package>`. Libraries built before the record existed carry none and stay unchecked until rebuilt. The tests ran on x86_64 Linux musl only; the Mach-O symbol spelling (leading underscore) and the deferred-library path on Darwin are pending the owner's macOS laptop.
-- **Recommendation:** Let `forge` verify each library's module record before it hands a fresh build to cargo, and rebuild only the damaged crate. Run `tests/run_forge_lto_sidecar.sh` on macOS and AArch64.
+- **Where:** `crates/forge-tool/src/lto_modules.rs`; `crates/forge-ir/src/module_record.rs`; `crates/rustc_codegen_forge/src/lto.rs` (`role`); `crates/rustc_codegen_forge/src/driver.rs` (`module_record_object`); regression tests `tests/run_forge_lto_sidecar.sh` and the `lto::a_damaged_library_module_fails_the_link_end_to_end` test
+- **Problem:** `forge` finds a missing, cut-short or changed `.forge-lto` file before it starts cargo and has cargo compile that library and its dependents again, and the plugin still refuses the link when a module is damaged after that check. Libraries built before the record existed carry none and stay unchecked until rebuilt. The tests ran on x86_64 Linux only; the Mach-O symbol spelling (leading underscore) and the deferred-library path on Darwin are pending the owner's macOS laptop.
+- **Recommendation:** Run `tests/run_forge_lto_sidecar.sh` on macOS and AArch64.
 - **Fix with:** root-cause
-- **Effort:** M
+- **Effort:** S
