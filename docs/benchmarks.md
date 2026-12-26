@@ -352,9 +352,24 @@ One run each. All 240 units come from the store, 1.21 GB:
 | `lower.rs`, a constant changes and no line moves | 10.9 s | 11.0 s | 18.1 s | 25.0 s |
 | `lower.rs`, a line is added | 19.0 s | 18.2 s | 25.9 s | 64.5 s |
 
-Moving the lines below an edit costs Forge about 40 s of CPU and LLVM about 8 (FRG-9). Turning off the session cache (`FORGE_STORE_INCREMENTAL=0`) changes nothing here.
+Moving the lines below an edit costs Forge about 40 s of CPU and LLVM about 8. Turning off the session cache (`FORGE_STORE_INCREMENTAL=0`) changes nothing here. The cause is fixed since, see the next section; these rows are from before the fix.
 
 0.2.3 and 0.2.4 are equal within the noise in every row that measured both.
+
+### Units rebuilt after an edit, before and after the FRG-9 fix
+
+At opt level 0, Forge read the optimized MIR of every function that a unit calls in another unit, to learn whether it only returns through cold code. The unit then depended on that MIR, which holds the absolute position of each `?`, so moving a function compiled its callers again. The fast `-O0` path has no use for the answer and no longer asks.
+
+Measured on **2026-12-26** on a cloud container (x86-64, 4 CPUs, 15 GB, load 1.4 to 2.3, not a qualified benchmark host). XSH at `778939ea`, the same packages, profile, target and nightly as above, Cargo with the plugin and `-Zthreads=4`. 4 interleaved rounds with a rotating order. CPU is user and system time of the whole build, as medians with the range. "Again" is a second copy of the backend before the fix, for noise:
+
+| Edit in `lower.rs` | | LLVM | Before | Again | After |
+|---|---|---:|---:|---:|---:|
+| A line is added at the top | units rebuilt, of 256 | 4 | 22 | 22 | 4 |
+| | CPU | 30.7 s (30.0 to 38.3) | 42.1 s (38.3 to 48.9) | 40.9 s (38.6 to 46.0) | 32.4 s (31.7 to 33.1) |
+| A constant changes | units rebuilt, of 256 | 1 | 4 | 4 | 1 |
+| | CPU | 28.5 s (28.3 to 29.0) | 29.2 s (28.4 to 30.2) | 29.6 s (28.5 to 31.4) | 30.8 s (28.5 to 33.1) |
+
+After the fix Forge rebuilds as many units as LLVM. An added line costs 1.05 times LLVM's CPU (median of the rounds' ratios), where it cost 1.27 times before. The changed constant shows no difference beyond the noise. The table above has a larger ratio, 2.5, from a host with 32 threads; the fix has not been measured there.
 
 ## Reproduce
 

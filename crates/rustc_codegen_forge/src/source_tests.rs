@@ -4149,6 +4149,134 @@ fn incremental_cgu_reuse_survives_item_adding_edit() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An edit that moves the lines of a function compiles that function's unit
+/// again and not the units that only call it (FRG-9). At `-O0` every caller
+/// used to read the MIR of its callees, and MIR holds the absolute position of
+/// a `?`. What the edit moved must still be right everywhere: in a panic
+/// message, in `Location::caller()` and in the debug information.
+///
+/// The control: a changed constant, and a changed function that rustc copies
+/// into its callers' units, are never served from an earlier build.
+#[test]
+fn incremental_moved_line_reuses_callers_and_updates_locations() {
+    let Some(plugin) = plugin() else { return };
+    // (name, source file, before the edit, after it, units compiled again)
+    let edits = [
+        ("moved line", "a.rs", "pub const STEP", "// One.\n// Two.\n// Three.\npub const STEP", &["a"][..]),
+        ("changed constant", "a.rs", "STEP: u32 = 10", "STEP: u32 = 20", &["a"]),
+        ("changed inlined callee", "copied.rs", "x + 100", "x + 200", &["c"]),
+    ];
+    for debuginfo in ["0", "2"] {
+        let dir = scratch(&format!("incr-moved-line-{debuginfo}"));
+        let mut a = String::from(
+            r#"pub const STEP: u32 = 10;
+pub fn step(x: Option<u32>) -> Option<u32> {
+    let y = x?;
+    Some(y + STEP)
+}
+#[track_caller]
+fn line_of_caller() -> u32 { std::panic::Location::caller().line() }
+pub fn caller_line() -> u32 {
+    line_of_caller() // CALLER
+}
+pub fn fail(x: Option<u32>) {
+    let y = x.unwrap_or(1);
+    assert!(y != 1, "failed"); // PANIC
+}
+pub fn trace() -> String {
+    std::backtrace::Backtrace::force_capture().to_string() // TRACE
+}
+"#,
+        );
+        let mut copied = String::from("#[inline(always)]\npub fn add(x: u32) -> u32 { x + 100 }\n");
+        std::fs::write(dir.join("b.rs"), "pub fn run(x: u32) -> u32 { crate::a::step(Some(x)).unwrap() }\n").unwrap();
+        std::fs::write(dir.join("c.rs"), "pub fn run(x: u32) -> u32 { crate::copied::add(x) }\n").unwrap();
+        std::fs::write(
+            dir.join("main.rs"),
+            r#"mod a;
+mod b;
+mod c;
+mod copied;
+fn main() {
+    std::panic::set_hook(Box::new(|info| println!("panic {}", info.location().unwrap().line())));
+    assert!(std::panic::catch_unwind(|| a::fail(None)).is_err());
+    println!("caller {}\nstep {}\nadd {}", a::caller_line(), b::run(1), c::run(1));
+    print!("{}", a::trace());
+}
+"#,
+        )
+        .unwrap();
+
+        // Builds and runs the program, checks everything it prints against
+        // the sources, and returns the modules whose units were lowered.
+        let build = |what: &str, a: &str, copied: &str| -> Vec<String> {
+            std::fs::write(dir.join("a.rs"), a).unwrap();
+            std::fs::write(dir.join("copied.rs"), copied).unwrap();
+            let exe = dir.join("moved");
+            let out = rustc()
+                .arg(format!("-Zcodegen-backend={}", plugin.display()))
+                .args(["--edition=2024", "--crate-name=moved", "-Copt-level=0", "-Zhuman-readable-cgu-names"])
+                .arg(format!("-Cdebuginfo={debuginfo}"))
+                .arg(format!("-Cincremental={}", dir.join("incr").display()))
+                .arg(dir.join("main.rs"))
+                .arg("-o")
+                .arg(&exe)
+                .env("FORGE_NO_LLVM_FALLBACK", "1")
+                .env("FORGE_TIME", "1")
+                .env_remove("__FORGE_TIME_LOG")
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{what}, debuginfo {debuginfo}: {stderr}");
+            let run = Command::new(&exe).output().unwrap();
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success(), "{what}, debuginfo {debuginfo}: {stdout}{}", String::from_utf8_lossy(&run.stderr));
+            let line = |mark: &str| a.lines().position(|l| l.ends_with(mark)).unwrap() + 1;
+            let number = |text: &str, after: &str| -> usize {
+                let digits = text.split(after).nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap();
+                digits.parse().unwrap()
+            };
+            let expected = format!(
+                "panic {}\ncaller {}\nstep {}\nadd {}\n",
+                line("// PANIC"),
+                line("// CALLER"),
+                1 + number(a, "STEP: u32 = "),
+                1 + number(copied, "x + "),
+            );
+            assert!(stdout.starts_with(&expected), "{what}, debuginfo {debuginfo}: expected\n{expected}got\n{stdout}");
+            // (On macOS the lines are in the objects, which a debug map names.)
+            if debuginfo != "0" && cfg!(target_os = "linux") {
+                let place = format!("a.rs:{}:", line("// TRACE"));
+                assert!(stdout.contains(&place), "{what}: no {place} in\n{stdout}");
+            }
+            stderr
+                .lines()
+                .filter_map(|l| l.split_once("cgu ")?.1.split_once(": MIR->IR"))
+                .map(|(cgu, _)| cgu.rsplit('-').next().unwrap().to_owned())
+                .collect()
+        };
+
+        let cold = build("cold", &a, &copied);
+        for module in ["a", "b", "c"] {
+            assert!(cold.iter().any(|m| m == module), "cold build, debuginfo {debuginfo}: no unit for {module} in {cold:?}");
+        }
+        for (what, file, from, to, again) in edits {
+            let source = if file == "a.rs" { &mut a } else { &mut copied };
+            assert!(source.contains(from), "{what}: {from}");
+            *source = source.replacen(from, to, 1);
+            let lowered = build(what, &a, &copied);
+            for module in ["a", "b", "c"] {
+                assert_eq!(
+                    lowered.iter().any(|m| m == module),
+                    again.contains(&module),
+                    "{what}, debuginfo {debuginfo}: unit {module}, compiled again: {lowered:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// Per-CGU codegen joins `forge_ir::threads` (`threads: 0`) so straggler CGUs
 /// can fan out across free jobserver tokens (#1459). Compiling an incremental
 /// multi-function 2-CGU crate with `FORGE_CODEGEN_THREADS=1` vs `=8` must
