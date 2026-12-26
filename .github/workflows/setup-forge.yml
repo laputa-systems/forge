@@ -11,6 +11,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.head_ref || (github.event_name == 'push' && github.ref) || github.run_id }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
 jobs:
   smoke:
     name: Fleet Forge setup on ${{ matrix.runner }}
@@ -21,7 +29,7 @@ jobs:
       matrix:
         runner: [ubuntu-26.04, ubuntu-26.04-arm]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Provide the native musl runtime on the hosted runner
@@ -51,7 +59,7 @@ jobs:
             echo "::error::Forge setup accepted an incompatible lock"; exit 1
           fi
           grep -F 'locked Forge version must use' "$wrong.log"
-      - uses: ./setup
+      - uses: $/setup
         id: forge
       - name: Check downstream step sees the selected toolchain
         env:
