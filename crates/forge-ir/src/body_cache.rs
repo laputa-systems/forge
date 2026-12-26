@@ -187,6 +187,8 @@ pub fn with_body_cache_opts<R>(
         }
     }
     let counters = Arc::new(ScopeCounters::default());
+    // A restored body has no loads or spills to report.
+    let path = path.filter(|_| crate::time::kept_loads_file().is_none());
     let next = path.map(|p| Scope::new(p, opts, Arc::clone(&counters)));
     let restore = Restore(SCOPE.replace(next));
     let out = f();

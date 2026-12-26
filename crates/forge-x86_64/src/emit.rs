@@ -535,6 +535,7 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
         }
     }
     ec.ra_out.edits.retain(|e| e.from != e.to);
+    ec.regalloc.report_spills(&f.name, &ec.ra_out);
     apply_allocations(lc, &ec.ra_out);
     if !fast {
         elide_dead_remat_defs(lc, &mut ec.remat_def, &ec.ra_out.dead_remat_defs);
