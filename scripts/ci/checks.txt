@@ -38,6 +38,7 @@ script:run_x86_avx512_rndscale.sh	x86_64	TARGET
 script:run_x86_sse2_packed.sh	x86_64	TARGET
 script:run_x86_avx512_fma.sh	x86_64	TARGET
 script:run_neon_pairwise_abd.sh	aarch64	TARGET
+script:run_neon_f16_fma.sh	aarch64	TARGET
 script:run_neon_structured.sh	aarch64	TARGET
 script:run_c_variadic.sh	x86_64	TARGET
 script:run_stack_lifetimes.sh	all	-

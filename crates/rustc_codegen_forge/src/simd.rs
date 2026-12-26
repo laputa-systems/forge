@@ -3803,12 +3803,13 @@ pub(crate) fn codegen_simd_intrinsic_call<'tcx>(
             let l = lanes(fx, x.layout().ty);
             let (px, py, pz) = (mem(fx, x), mem(fx, y), mem(fx, z));
             let d = dest(fx, ret);
-            let name = if l.ty == Type::F32 { "fmaf" } else { "fma" };
             for i in 0..l.count {
-                let a = read_lane(fx, px, &l, i);
-                let b = read_lane(fx, py, &l, i);
-                let c = read_lane(fx, pz, &l, i);
-                let v = fx.lib_call(name, &[l.ty; 3], &[l.ty], &[a, b, c])[0];
+                let vals = [px, py, pz].map(|p| read_lane(fx, p, &l, i));
+                let v = match l.ty {
+                    Type::F16 => crate::intrinsics::fused_multiply_add_f16(fx, vals),
+                    Type::F32 => fx.lib_call("fmaf", &[l.ty; 3], &[l.ty], &vals)[0],
+                    _ => fx.lib_call("fma", &[l.ty; 3], &[l.ty], &vals)[0],
+                };
                 write_lane(fx, d.ptr, &l, i, v);
             }
             finish_dest(fx, d);

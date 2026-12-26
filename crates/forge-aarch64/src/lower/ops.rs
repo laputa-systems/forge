@@ -3121,11 +3121,17 @@ impl<'a> Lower<'a> {
             let rd = self.vreg(self.f.first_result(inst));
             let mut regs = [rd, self.reg(args[0]), self.reg(args[1]), self.reg(args[2])];
             if !self.fp16 {
+                // In binary64 the sum rounds to the same half as the exact
+                // one; in binary32 it would round twice.
                 regs[0] = self.new_vreg(RegClass::Float);
-                for r in &mut regs[1..] { *r = self.promote_half(*r); }
+                for r in &mut regs[1..] {
+                    let rd = self.new_vreg(RegClass::Float);
+                    self.emit(MInst::FpuRR { op: FpuOp1::CvtTo(FSize::D), sz: FSize::H, rd, rn: *r });
+                    *r = rd;
+                }
             }
-            self.emit(MInst::Raw { enc: if self.fp16 { 0x1fc00000 } else { 0x1f000000 }, regs, shifts: [0,5,16,10], n: 4, ndef: 1, tied: 0 });
-            if !self.fp16 { self.emit(MInst::FpuRR { op: FpuOp1::CvtTo(FSize::H), sz: FSize::S, rd, rn: regs[0] }); }
+            self.emit(MInst::Raw { enc: if self.fp16 { 0x1fc00000 } else { 0x1f400000 }, regs, shifts: [0,5,16,10], n: 4, ndef: 1, tied: 0 });
+            if !self.fp16 { self.emit(MInst::FpuRR { op: FpuOp1::CvtTo(FSize::H), sz: FSize::D, rd, rn: regs[0] }); }
             return Ok(());
         }
         if let Some(spec) = name.strip_prefix("raw_").or_else(|| name.strip_prefix("asm_")) {
