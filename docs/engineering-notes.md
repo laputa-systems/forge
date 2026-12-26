@@ -22,6 +22,8 @@ while cargo builds; `forge` decides per unit, see "Panics" below). Debug knobs: 
 `FORGE_VERIFY=1`, `FORGE_OPT=0..3`, `FORGE_TIME=1`, `FORGE_PRINT_AFTER=<pass>`,
 `FORGE_RA_EDIT_STATS=1` (one `raedits` line per function: the register
 allocator's copies and moves by kind and place, with their loop weight),
+`FORGE_KEPT_LOADS=<dir>` (why each load that is left was not forwarded, and
+the spills and reloads of each function, see "Why a load stays"),
 `FORGE_VECTORIZE=0`, `FORGE_NO_VECTOR_SIMD=1`, `FORGE_PRINT_FUNC=<substr>`
 (limits `FORGE_PRINT_AFTER`), `FORGE_NO_CRATE_OPT=1` (optimize each CGU
 alone), `FORGE_NO_TAIL_CALLS=1`, `FORGE_INLINE_THRESHOLD=<n>`,
@@ -129,6 +131,73 @@ values after a range check: `known_width` and `find_range_facts` in
 (`merge_zero_stores`), and a branch on a one-bit `and` that has other
 uses tests the `and`'s result with `cbz` / `cbnz` again instead of the
 bit of its source with `tbz` / `tbnz`).
+
+### Why a load stays
+
+`FORGE_KEPT_LOADS=<dir>` makes every compiler process append JSON lines to
+its own `<dir>/<pid>.jsonl`. Give an absolute path that no earlier build
+used, and a new target directory: what cargo, rustc or `forge`'s store
+reuses is not compiled again and reports nothing. (The path is part of the
+store's keys, and the function and whole-program caches are off with it.)
+The objects are the same with it and without it. No load is reported at
+`-O0`, which forwards none.
+
+A `{"unit":"<name>","whole_program":false}` line says what a process
+compiled. A library compiled to native code is in its own file and again in
+the one of the whole-program link that takes it: count the loads of a
+program in the file whose unit says `true`.
+
+One line per load of the final code, after every pass:
+
+```json
+{"load":"f","block":"block4","value":"v20","type":"i64","size":8,"base":"v3 = param","offset":8,"depth":0,"pass":"cse","reason":"alias","also":["call"],"by":"store.i64 [v9 = load +0]","at":"src/lib.rs:12"}
+```
+
+`block` and `value` are the ones of the function as the last pass left it,
+`base` says what computes the address, `depth` counts the loops around the
+load, `also` lists what else is in the way, `by` is the nearest instruction
+the reason is about (or, if it is about none, one of `also`), and `at` is
+there with debug info. The reasons:
+
+| reason | why the load stays |
+| --- | --- |
+| `volatile`, `atomic` | it is such an access |
+| `unknown_address` | the address chain is too long to analyze |
+| `first_access` | no path has an access that gives the value, since the address was computed; `also` says what may have written it, often a call that was given the place to fill |
+| `own_loop` | the only earlier access is this load, one turn of a loop ago |
+| `one_path` | some paths have the value, others do not |
+| `alias` | a store or copy in between may write it |
+| `call` | a call in between may write it |
+| `barrier` | an atomic access, a fence or a volatile store is in between |
+| `part_overwritten` | it came with a wider access, and a store into another part of that one makes `cse` forget all of it |
+| `copied` | a `memcpy`, `memmove` or `memset` of a known length wrote it |
+| `part_known` | only some of its bytes are known |
+| `several_stores` | several accesses cover it together, and `cse` does not put these together there |
+| `type` | one access has it, in a type or width that `cse` does not convert there |
+| `same_value_above` | every path has the same value, but paths meet above the block of the load and one of them writes memory elsewhere |
+| `meets_above` | every path has a value, and the block above the load where they meet would need a parameter |
+| `opaque` | the load is where paths meet, and the search from there does not look past the instruction in `by`, which does not write the place |
+| `limit` | nothing is in the way, but `cse` stops at one of its limits (what it remembers and searches; where paths meet also statics and `readonly` loads) |
+| `late` | `cse` removes it when it runs once more: a later pass made it redundant |
+| `late_moved` | the same, but `cse` then makes another load of the place in another block |
+| `unknown` | none of these, or the report's own search was cut short |
+
+`call`, `alias`, `barrier` and `part_overwritten` are the reason only when a
+value is known behind them. That value need not be the one the load reads: a
+call that fills a stack slot used before for something else is a `call` too.
+And the reasons hold for the loads as they are: where one load goes away,
+another one may become `late`. A pointer that moves in a loop is followed for
+four turns, and an address that cannot be followed ends its path without a
+value. The report runs `cse` on a copy of each final body to see what it
+keeps there, so a load of an earlier stage is never counted twice
+(`crates/forge-opt/src/kept_loads.rs`).
+
+One line per function, from the allocation the emitter uses: moves to and
+from stack slots, and the sums of the loop weights of their blocks.
+
+```json
+{"function":"f","spills":3,"spill_weight":3,"reloads":5,"reload_weight":40,"slots":3}
+```
 
 ## `forge`: cargo, faster, with a shared build store
 

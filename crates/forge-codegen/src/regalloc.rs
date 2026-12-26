@@ -2728,6 +2728,40 @@ impl RegAllocator {
             .sum()
     }
 
+    /// The line of function `name` in the report of `FORGE_KEPT_LOADS`: the
+    /// moves to and from the stack that the last [`RegAllocator::run`] left
+    /// in `out`. (The emitter may still move or merge some of them.) The
+    /// weights are the sums of the loop weights of the blocks the moves run
+    /// in.
+    pub fn report_spills(&self, name: &str, out: &RaOutput) {
+        if let Some(file) = forge_ir::time::kept_loads_file() {
+            forge_ir::time::append_report(file, &self.spill_line(name, out));
+        }
+    }
+
+    fn spill_line(&self, name: &str, out: &RaOutput) -> String {
+        let mut spills = (0u32, 0u64);
+        let mut reloads = (0u32, 0u64);
+        for e in out.edits.iter().filter(|e| e.from != e.to) {
+            let weight = u64::from(self.block_weight[self.inst_block[e.gap as usize] as usize]);
+            // (A move between two slots is a reload and a spill.)
+            for (at, count) in [(e.to, &mut spills), (e.from, &mut reloads)] {
+                if matches!(at, Loc::Stack(_)) {
+                    *count = (count.0 + 1, count.1 + weight);
+                }
+            }
+        }
+        format!(
+            "{{\"function\":{},\"spills\":{},\"spill_weight\":{},\"reloads\":{},\"reload_weight\":{},\"slots\":{}}}\n",
+            forge_ir::time::json_str(name),
+            spills.0,
+            spills.1,
+            reloads.0,
+            reloads.1,
+            out.num_spill_slots
+        )
+    }
+
     // ------------------------------------------------------------ prepare
 
     fn find_loops(&mut self, f: &RaFunc, env: &RegEnv) {
@@ -9248,6 +9282,31 @@ mod hotness_eviction_tests {
             out.edits.iter().filter(|e| (bl.inst_start..bl.inst_end).contains(&e.gap)).filter(slot).count()
         };
         (count(true), count(false))
+    }
+
+    #[test]
+    fn the_spill_line_counts_the_moves_to_and_from_the_stack() {
+        let (r0, r1) = (Loc::Reg(PReg(0)), Loc::Reg(PReg(1)));
+        let edit = |gap, from, to| Edit { gap, from, to, class: RegClass::Int };
+        // Block 0 runs once, block 1 eight times.
+        let allocator = RegAllocator { inst_block: vec![0, 0, 1, 1], block_weight: vec![1, 8], ..Default::default() };
+        let out = RaOutput {
+            edits: vec![
+                edit(0, r0, Loc::Stack(0)),
+                edit(1, r0, r1),
+                edit(1, Loc::Stack(3), Loc::Stack(3)),
+                edit(2, Loc::Stack(0), r0),
+                edit(3, Loc::Stack(0), r1),
+                edit(3, Loc::Stack(0), Loc::Stack(1)),
+                edit(3, Loc::Remat(7), r1),
+            ],
+            num_spill_slots: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            allocator.spill_line("f", &out),
+            "{\"function\":\"f\",\"spills\":2,\"spill_weight\":9,\"reloads\":3,\"reload_weight\":24,\"slots\":2}\n"
+        );
     }
 
     /// A loop of three loop-carried values and two invariants, which fill
