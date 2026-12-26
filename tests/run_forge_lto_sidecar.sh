@@ -30,6 +30,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/forge-lto-sidecar.XXXXXX")
 T=$(cd "$T" && pwd -P)
 export FORGE_HOME=$T/home
 export CARGO_INCREMENTAL=0
+export CARGO_TERM_COLOR=never # The output is read by its text; CI asks cargo for color.
 unset RUSTFLAGS CARGO_TARGET_DIR RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER FORGE_LTO FORGE_LAZY_LIBS FORGE_STORE FORGE_HOST_MACROS
 trap 'rm -rf "$T"' EXIT
 
