@@ -480,6 +480,11 @@ fn fast_o0_for(opt: crate::backend::OptLevel, is_proc_macro: bool) -> bool {
     matches!(opt, crate::backend::OptLevel::O0) && !is_proc_macro
 }
 
+/// Whether this crate takes the fast `-O0` path of code generation.
+pub(crate) fn fast_o0(tcx: TyCtxt<'_>) -> bool {
+    fast_o0_for(opt_level(tcx), is_proc_macro_crate(tcx))
+}
+
 fn compile_options(tcx: TyCtxt<'_>) -> crate::backend::CompileOptions {
     let opt = opt_level(tcx);
     crate::backend::CompileOptions {
@@ -503,7 +508,7 @@ fn compile_options(tcx: TyCtxt<'_>) -> crate::backend::CompileOptions {
         fold_identical: merge_functions_enabled(tcx),
         pgo: pgo_mode(tcx),
         compiler_builtins: tcx.is_compiler_builtins(rustc_hir::def_id::LOCAL_CRATE),
-        fast_o0: fast_o0_for(opt, is_proc_macro_crate(tcx)),
+        fast_o0: fast_o0(tcx),
         // Post-link optimizers need relocations for both the dispatch and
         // the table. Otherwise keep compact function-local tables.
         relocatable_jump_tables: tcx.sess.opts.cg.link_args.iter().any(|arg| {

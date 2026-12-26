@@ -101,6 +101,15 @@ pub(crate) struct ModuleCx<'tcx> {
     target_feature_defs: FxHashMap<rustc_hir::def_id::DefId, Option<Box<forge_ir::TargetFeatures>>>,
     /// Cached MIR cold-return analysis for imported functions, keyed by `DefId`.
     cold_return_defs: FxHashMap<rustc_hir::def_id::DefId, bool>,
+    /// Whether [`Self::declare_instance_with_attrs`] looks for cold returns in
+    /// the MIR of functions other units define. Reading that MIR makes this unit
+    /// depend on it: in an incremental build every edit of a callee then compiles
+    /// its callers again, and so does every edit that moves it, because MIR
+    /// holds the absolute positions of `?` and `line!()` (FRG-9). The fast
+    /// `-O0` path has no use for the answer: on x86-64 it only chose how to
+    /// encode a call of an unmangled function. From `-O1` up the optimizer
+    /// uses it.
+    find_cold_returns: bool,
     /// Session-wide x86 features used by instruction selection, so the backend
     /// sees them even on functions without `#[target_feature]`.
     sess_x86_codegen_feats: Option<Box<forge_ir::TargetFeatures>>,
@@ -231,6 +240,7 @@ impl<'tcx> ModuleCx<'tcx> {
             fp16_defs: FxHashMap::default(),
             target_feature_defs: FxHashMap::default(),
             cold_return_defs: FxHashMap::default(),
+            find_cold_returns: !crate::driver::fast_o0(tcx),
             sess_x86_codegen_feats,
             x86_detect_kept_mask: None,
             layouts: RefCell::new(FxHashMap::default()),
@@ -317,6 +327,7 @@ impl<'tcx> ModuleCx<'tcx> {
         };
         let mut is_cold = attrs.flags.contains(CodegenFnAttrFlags::COLD);
         if !is_cold
+            && self.find_cold_returns
             && linkage == Linkage::Import
             && let ty::InstanceKind::Item(def_id) = instance.def
         {
