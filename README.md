@@ -52,6 +52,24 @@ forge watch                    # re-runs `forge check` whenever a source file ch
 
 Every other Cargo command works too (`forge run`, `forge clippy`, `forge doc`, `forge install`, ...). See the [CLI reference](docs/cli.md).
 
+Profile-guided optimization is built in: build with `FORGE_PGO_GEN=<dir>`, run the program, then build again with `FORGE_PGO_USE=<dir>`. See [Profile-guided optimization](docs/cli.md#profile-guided-optimization-pgo).
+
+### Turbo mode (`FORGE_TURBO=true`)
+
+Set `FORGE_TURBO=true` (or `1`) to opt into Forge's preview speedups with one switch. These features are being hardened to become default-on in a future release, and any individual variable can still override `FORGE_TURBO` (for example, `FORGE_TURBO=true FORGE_FAST_NOOP=0`).
+
+```sh
+FORGE_TURBO=true forge build --release
+```
+
+| Flag | Values | What it enables |
+|---|---|---|
+| `FORGE_FAST_NOOP` | `1` \| `shadow` \| `0` | Direct no-op build seal: skips spawning Cargo when a build/check is provably clean (`shadow` runs Cargo and logs any disagreement) |
+| `FORGE_CGU_CACHE` | `1` \| `verify` \| `0` | Per-CGU function opt/codegen cache at `O1+`: reuses unchanged function bodies on incremental edits (`verify` checks byte-for-byte parity) |
+| `FORGE_LINKER` | `auto` \| `wild` \| `mold` \| `lld` \| `system` | Fast linker selection with automatic fallback (`auto` tries `wild`, then `mold`, then `rust-lld` on Linux GNU; explicit `FORGE_LINKER`, `FORGE_NO_LLD=1`, and `[build] linker` in `config.toml` take precedence over `FORGE_TURBO`) |
+
+See [CLI reference -> Environment variables](docs/cli.md#environment-variables) for full precedence and troubleshooting details (`forge doctor` shows the active `turbo` state).
+
 ## Why Forge?
 
 - **Native Rust backend, no libLLVM.** Forge lowers rustc's MIR to its own SSA IR, optimizes it, and emits AArch64 and x86-64 machine code directly. The plugin links 0 MB of `libLLVM`.
@@ -75,6 +93,7 @@ These ship inside the one `forge` binary, so there is nothing else to install or
 | [`forge audit`](docs/cli.md#forge-audit) | Checks against RustSec advisories, checks licenses, writes a CycloneDX / SPDX SBOM | `cargo-audit`, `cargo-deny` |
 | [`forge unused`](docs/cli.md#forge-unused) / [`outdated`](docs/cli.md#forge-outdated) | Finds unused dependencies and newer releases on crates.io | `cargo-machete`, `cargo-outdated` |
 | [`forge store`](docs/cli.md#forge-store) `verify` / `gc` | Rehashes and quarantines damaged store entries and prunes old ones | `sccache` |
+| [`forge cache doctor`](docs/cli.md#forge-cache-doctor) | Reports workspace incremental storage and previews optional local budgets on Linux and macOS | — |
 | [`forge du`](docs/cli.md#forge-du) | Shows how much disk space a `target/` really uses, counting shared clones once | — |
 | [`forge doctor`](docs/cli.md#forge-doctor) | Checks the installation and says how to fix each problem | — |
 

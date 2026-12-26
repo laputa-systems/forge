@@ -389,27 +389,29 @@ fn zero_stores_do_not_move_before_a_load_of_other_bytes() {
 }
 
 #[test]
-fn zero_stores_do_not_move_past_raw_code() {
-    // `ldrb w0, [x0]` from inline assembly between two zeroed words: the
+fn zero_stores_do_not_move_past_raw_or_asm_code() {
+    // `ldrb w0, [x0]` from a raw/asm instruction between two zeroed words: the
     // first word must be zero when it reads, and the second word not yet
     // stored, so the two stores do not pair across it.
-    let w = compile(
-        "decl @__forge_a64_raw_39400000_Dn(i64) -> i32 import
-func @f(i64, i64) -> i64 export {
+    for prefix in ["raw", "asm"] {
+        let w = compile(&format!(
+            "decl @__forge_a64_{prefix}_39400000_Dn(i64) -> i32 import
+func @f(i64, i64) -> i64 export {{
 block0(v0: i64, v9: i64):
   v1 = iconst.i32 0
   store v1, v0+0
-  v2 = call @__forge_a64_raw_39400000_Dn(v0)
+  v2 = call @__forge_a64_{prefix}_39400000_Dn(v0)
   store v1, v0+4
   v3 = uext.i64 v2
   return v3
-}",
-    );
-    let raw_at = w.iter().position(|&w| w & 0xffc0_0000 == 0x3940_0000).expect("the raw load");
-    let first_store = w.iter().position(|&w| zero_store_bytes(w).is_some()).unwrap();
-    assert!(first_store < raw_at, "{w:08x?}");
-    if let Some((r, buf)) = on_buffer(&w, 0) {
-        assert_eq!((r, buf), (0, zeroed(0..8)));
+}}",
+        ));
+        let raw_at = w.iter().position(|&w| w & 0xffc0_0000 == 0x3940_0000).expect("the raw load");
+        let first_store = w.iter().position(|&w| zero_store_bytes(w).is_some()).unwrap();
+        assert!(first_store < raw_at, "{prefix}: {w:08x?}");
+        if let Some((r, buf)) = on_buffer(&w, 0) {
+            assert_eq!((r, buf), (0, zeroed(0..8)), "{prefix}");
+        }
     }
 }
 
@@ -700,4 +702,74 @@ block0(v0: i64, v1: i64, v2: i64, v3: i64):
         let w = compile(&src);
         run(&w, [([11, 22, 33, 0], 66), ([100, (-50i64) as u64, 7, 0], 57)]);
     }
+}
+
+#[test]
+fn narrow_unsigned_icmp_of_known_zext_uses_plain_cmp() {
+    // Extended-register SUBS WZR, Wn, Wm, <ext> has bits 31..21 = 0b0110_1011_001 (0x6b20_0000).
+    let is_subs_w_ext = |x: u32| x & 0xffe0_001f == 0x6b20_001f;
+    // Shifted-register SUBS WZR, Wn, Wm has bits 31..21 = 0b0110_1011_000 (0x6b00_0000).
+    let is_subs_w_reg = |x: u32| x & 0xff20_001f == 0x6b00_001f;
+
+    // Two zero-extended narrow loads (`ldrb`): plain `cmp w, w`, no `uxtb`.
+    let w_loads = compile(
+        "func @f(i64, i64) -> i64 export {
+block0(v0: i64, v1: i64):
+  a = load.i8 v0
+  b = load.i8 v1
+  c = icmp eq a, b
+  r = uext.i64 c
+  return r
+}",
+    );
+    assert_eq!(count(&w_loads, is_subs_w_ext), 0, "{w_loads:08x?}");
+    assert_eq!(count(&w_loads, is_subs_w_reg), 1, "{w_loads:08x?}");
+
+    // Two masked i8 values: plain `cmp w, w`, no `uxtb`, and exact runtime results.
+    let w_masked = compile(
+        "func @f(i64, i64) -> i64 export {
+block0(v0: i64, v1: i64):
+  m = iconst.i64 255
+  a0 = band v0, m
+  b0 = band v1, m
+  a = trunc.i8 a0
+  b = trunc.i8 b0
+  c = icmp ult a, b
+  r = uext.i64 c
+  return r
+}",
+    );
+    assert_eq!(count(&w_masked, is_subs_w_ext), 0, "{w_masked:08x?}");
+    assert_eq!(count(&w_masked, is_subs_w_reg), 1, "{w_masked:08x?}");
+    run(
+        &w_masked,
+        [
+            ([0x1005, 0x2005, 0, 0], 0),
+            ([0x1004, 0x2005, 0, 0], 1),
+            ([0x00ff, 0x1000, 0, 0], 0),
+            ([0x1000, 0x00ff, 0, 0], 1),
+        ],
+    );
+
+    // Unmasked second operand still keeps extended-register `uxtb` and ignores upper bits.
+    let w_unmasked = compile(
+        "func @f(i64, i64) -> i64 export {
+block0(v0: i64, v1: i64):
+  m = iconst.i64 255
+  a0 = band v0, m
+  a = trunc.i8 a0
+  b = trunc.i8 v1
+  c = icmp eq a, b
+  r = uext.i64 c
+  return r
+}",
+    );
+    assert_eq!(count(&w_unmasked, is_subs_w_ext), 1, "{w_unmasked:08x?}");
+    run(
+        &w_unmasked,
+        [
+            ([0x1042, 0x9942, 0, 0], 1),
+            ([0x1042, 0x0043, 0, 0], 0),
+        ],
+    );
 }

@@ -76,7 +76,7 @@ fn cold_callee(fid: FuncId, f: &Function, b: Block, decls: &ModuleDecls, error_f
                 let d = decls.func(callee);
                 if d.name == "_Unwind_Resume"
                     || d.name.starts_with("__forge_cold_")
-                    || d.name.starts_with("forge.cold.return.")
+                    || d.name.starts_with("forge_cold_return_")
                     || crate::util::is_inline_asm_call(decls, callee)
                 {
                     return None;
@@ -185,7 +185,8 @@ fn candidate(fid: FuncId, f: &Function, b: Block, call_pos: usize, callee: FuncI
     let mut helper = Function::new("", Signature::default());
     helper.aarch64_fp16 = f.aarch64_fp16;
     helper.stack_protector = f.stack_protector;
-    helper.stack_protector = f.stack_protector;
+    helper.opt_cap = f.opt_cap;
+    helper.opt_size = f.opt_size;
     let mut slot_map: SmallVec<[(StackSlot, StackSlot); 2]> = SmallVec::new();
     for &slot in &private_slots {
         let sd = f.slots[slot.index()];
@@ -461,7 +462,7 @@ pub fn run(m: &mut Module) -> bool {
             let f = m.bodies[s.func.index()].as_ref().unwrap();
             matches!(f.inst(f.terminator(s.block).unwrap()), InstData::Return { .. })
         });
-        let prefix = if has_return { "forge.cold.return." } else { "__forge_cold_" };
+        let prefix = if has_return { "forge_cold_return_" } else { "__forge_cold_" };
         let mut n = m.decls.funcs.len();
         let name = loop {
             let name = format!("{prefix}{n}");
@@ -479,6 +480,9 @@ pub fn run(m: &mut Module) -> bool {
         decl.nounwind = nounwind;
         decl.noreturn = noreturn;
         decl.target_features = g.target_features;
+        let (opt_cap, opt_size) = crate::util::combine_opt_meta(g.sites.iter().filter_map(|s| m.body(s.func)));
+        g.body.opt_cap = opt_cap;
+        g.body.opt_size = opt_size;
         g.body.name = name;
         m.define_func(id, g.body);
         for site in g.sites {
@@ -802,6 +806,12 @@ block2: cold
             let old_size: usize = m.defined_funcs().map(|(_, f)| f.num_live_insts()).sum();
             assert!(run(&mut m));
             forge_ir::verify::verify_module(&m).unwrap();
+            let expected_prefix = if end == "return v10" { "forge_cold_return_" } else { "__forge_cold_" };
+            let helper = m
+                .defined_funcs()
+                .find(|(id, _)| m.decls.func(*id).name.starts_with(expected_prefix))
+                .expect("outlined helper created");
+            assert!(!m.decls.func(helper.0).name.contains(".cold"));
             assert!(m.defined_funcs().map(|(_, f)| f.num_live_insts()).sum::<usize>() < old_size);
             assert_eq!(run_paths(&m), before);
             assert!(!run(&mut m));
@@ -1063,5 +1073,51 @@ block3:
         assert!(!run(&mut m));
         assert_eq!(m.defined_funcs().count(), before_funcs);
         forge_ir::verify::verify_module(&m).unwrap();
+    }
+
+    #[test]
+    fn outlined_helper_propagates_opt_size_and_opt_cap() {
+        let make = |second_attr: &str| {
+            let mut src = String::from("decl @panic_code(i64) import cold noreturn\n");
+            for (n, attr) in [
+                (0, "  opt_cap 2\n  opt_size z\n"),
+                (1, second_attr),
+                (2, "  opt_cap 2\n  opt_size z\n"),
+                (3, "  opt_cap 2\n  opt_size z\n"),
+            ] {
+                src += &format!(
+                    r#"
+func @f{n}(i64, i8) -> i64 export {{
+{attr}block0(x: i64, err: i8):
+  brif err, block2, block1
+block1:
+  return x
+block2: cold
+  k7 = iconst.i64 7
+  a = iadd x, k7
+  b = imul a, k7
+  c = bxor b, k7
+  d = iadd c, k7
+  e = imul d, k7
+  f = bxor e, k7
+  call @panic_code(f)
+  trap 1
+}}
+"#
+                );
+            }
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            assert!(run(&mut m));
+            forge_ir::verify::verify_module(&m).unwrap();
+            m.defined_funcs()
+                .find(|(id, _)| m.decls.func(*id).name.starts_with("__forge_cold_"))
+                .map(|(_, f)| (f.opt_cap, f.opt_size))
+                .expect("expected outlined cold helper")
+        };
+
+        // All -Oz sites keep MinSize + opt_cap 2 on the outlined helper.
+        assert_eq!(make("  opt_cap 2\n  opt_size z\n"), (2, OptSize::MinSize));
+        // Mixed -Oz + uncapped -O3 sites avoid degrading the shared helper.
+        assert_eq!(make(""), (0, OptSize::None));
     }
 }

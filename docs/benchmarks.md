@@ -310,6 +310,67 @@ This harness was written for these measurements and is self-contained. It is not
 
 The same harness gave a geometric mean of 1.06× on 2026-12-10 (`1b063eb`), 1.16× with #1122 (`10b3363`) and 2.00× before it (`efadc75`). Forge v0.1.10 measures **4.31×** here: it masks AVX2, FMA and VPCLMULQDQ at run time and predates the vectorizer work of December 2026.
 
+## Our fork on XSH (AMD Ryzen 9 9950X, Zen 5, 32 threads)
+
+Measured on **2026-12-25** with this fork's `release-a6481734` (0.2.4), its predecessor `94103cd` (0.2.3) and plain Cargo.
+
+- **Workload:** `build -p xsh -p xsht` of XSH at `94356c26`, `dev` profile (opt level 0, no debug information), 240 units, `nightly-2026-11-09`, `x86_64-unknown-linux-musl`, no LLVM fallback.
+- **Machine:** a shared production host on Alpine Linux with `ext4`, so files are hard-linked and not reflinked. Compare CPU time first: wall time varied with other work.
+- **Runs:** interleaved with a rotating order. Medians.
+
+### Parallel worktrees
+
+Four worktrees share one Forge store. Each of the last three starts with an edit of its own (3 rounds):
+
+| Step | LLVM wall | Forge wall | LLVM CPU | Forge CPU |
+|---|---:|---:|---:|---:|
+| First worktree | 80.0 s | 52.3 s | 344 s | 423 s |
+| Three more, built at the same time | 111.1 s | 47.2 s | 1,283 s | 309 s |
+| One more edit in all four at the same time | 31.9 s | 43.9 s | 69 s | 293 s |
+| Disk for the four targets and the store | 10.1 GB | 10.2 GB | | |
+
+### An unchanged checkout elsewhere
+
+One run each. All 240 units come from the store, 1.21 GB:
+
+| Build | Wall |
+|---|---:|
+| First, empty store | 57.5 s |
+| Another path | 3.6 s |
+| Another path and a copied store | 1.4 s |
+| Another path and a copied Rust toolchain | 1.8 s |
+
+### Edits in a warm checkout
+
+7 rounds for the first three rows and 4 for the others. The first three each add a line, after an earlier edit elsewhere:
+
+| Edit | LLVM wall | Forge wall | LLVM CPU | Forge CPU |
+|---|---:|---:|---:|---:|
+| `src/runtime/process.rs` | 15.4 s | 16.1 s | 28.4 s | 69.7 s |
+| `src/runtime/eval/lower.rs` | 12.9 s | 15.3 s | 20.4 s | 52.8 s |
+| `crates/xsht/src/lint.rs` | 2.6 s | 2.7 s | 5.0 s | 8.5 s |
+| `lower.rs`, a constant changes and no line moves | 10.9 s | 11.0 s | 18.1 s | 25.0 s |
+| `lower.rs`, a line is added | 19.0 s | 18.2 s | 25.9 s | 64.5 s |
+
+Moving the lines below an edit costs Forge about 40 s of CPU and LLVM about 8. Turning off the session cache (`FORGE_STORE_INCREMENTAL=0`) changes nothing here. The cause is fixed since, see the next section; these rows are from before the fix.
+
+0.2.3 and 0.2.4 are equal within the noise in every row that measured both.
+
+### Units rebuilt after an edit, before and after the FRG-9 fix
+
+At opt level 0, Forge read the optimized MIR of every function that a unit calls in another unit, to learn whether it only returns through cold code. The unit then depended on that MIR, which holds the absolute position of each `?`, so moving a function compiled its callers again. The fast `-O0` path has no use for the answer and no longer asks.
+
+Measured on **2026-12-26** on a cloud container (x86-64, 4 CPUs, 15 GB, load 1.4 to 2.3, not a qualified benchmark host). XSH at `778939ea`, the same packages, profile, target and nightly as above, Cargo with the plugin and `-Zthreads=4`. 4 interleaved rounds with a rotating order. CPU is user and system time of the whole build, as medians with the range. "Again" is a second copy of the backend before the fix, for noise:
+
+| Edit in `lower.rs` | | LLVM | Before | Again | After |
+|---|---|---:|---:|---:|---:|
+| A line is added at the top | units rebuilt, of 256 | 4 | 22 | 22 | 4 |
+| | CPU | 30.7 s (30.0 to 38.3) | 42.1 s (38.3 to 48.9) | 40.9 s (38.6 to 46.0) | 32.4 s (31.7 to 33.1) |
+| A constant changes | units rebuilt, of 256 | 1 | 4 | 4 | 1 |
+| | CPU | 28.5 s (28.3 to 29.0) | 29.2 s (28.4 to 30.2) | 29.6 s (28.5 to 31.4) | 30.8 s (28.5 to 33.1) |
+
+After the fix Forge rebuilds as many units as LLVM. An added line costs 1.05 times LLVM's CPU (median of the rounds' ratios), where it cost 1.27 times before. The changed constant shows no difference beyond the noise. The table above has a larger ratio, 2.5, from a host with 32 threads; the fix has not been measured there.
+
 ## Reproduce
 
 `scripts/xsh/run` runs a script with the XSH runtime pinned in `scripts/xsh/xsh-runtime.lock`, which it downloads and verifies on first use. The lock covers macOS arm64 and Linux x86-64 and arm64.

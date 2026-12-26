@@ -241,12 +241,21 @@ fn missing_plugin_found(forge_home_set: bool) -> &'static str {
     }
 }
 
+fn missing_backend_check(path: &Path) -> Check {
+    let fix = if path.is_dir() {
+        format!("set FORGE_BACKEND to a {} file or backend directory, or unset it", front::PLUGIN)
+    } else {
+        BUILD_PLUGIN.to_string()
+    };
+    Check::new(Level::Fail, "plugin", front::forge_backend_error(path)).fix(fix)
+}
+
 fn plugin(tc: &Result<Toolchain, String>, plugin: Option<&Path>, marker: Option<&Marker>, others: &[PathBuf]) -> Check {
     const WHAT: &str = "plugin";
     let build = BUILD_PLUGIN;
     let Some(plugin) = plugin else {
         return match std::env::var_os("FORGE_BACKEND") {
-            Some(p) => Check::new(Level::Fail, WHAT, format!("FORGE_BACKEND: {} is not a file", Path::new(&p).display())).fix(build),
+            Some(p) => missing_backend_check(Path::new(&p)),
             None => Check::new(Level::Fail, WHAT, missing_plugin_found(std::env::var_os("FORGE_HOME").is_some_and(|v| !v.is_empty())))
                 .fix(BUILD_PLUGIN),
         };
@@ -353,6 +362,78 @@ fn linux_linker(host: &str, cc: Option<&Path>) -> Option<Check> {
     })
 }
 
+/// Active linker configuration (kind, version, path, and source) on supported hosts.
+fn active_linker(host: &str, cc: Option<&Path>, resolved: &front::ResolvedLinker) -> Option<Check> {
+    const WHAT: &str = "linker";
+    let source_suffix = match resolved.source {
+        front::LinkerSource::Default => String::new(),
+        other => format!(" ({})", other.label()),
+    };
+    if wrapper::is_linux_gnu_host(host) {
+        let Some(cc) = cc else {
+            return Some(
+                Check::new(Level::Fail, WHAT, "no `cc` on PATH: rustc cannot link executables, build scripts or proc-macros")
+                    .fix("install a C toolchain (Debian/Ubuntu: apt install gcc libc6-dev; Fedora: dnf install gcc)"),
+            );
+        };
+        let mut desc = resolved.active_kind.to_string();
+        if let Some(ver) = &resolved.version {
+            desc.push_str(&format!(" ({ver})"));
+        }
+        if let Some(path) = &resolved.path {
+            desc.push_str(&format!(" at {}", path.display()));
+        }
+        desc.push_str(&format!(" via {}{source_suffix}", cc.display()));
+        return Some(match &resolved.warning {
+            Some(warn) => Check::new(Level::Warn, WHAT, desc).fix(warn.clone()),
+            None => Check::new(Level::Pass, WHAT, desc),
+        });
+    }
+    if host.ends_with("-apple-darwin") {
+        let desc = format!("{}{source_suffix}", resolved.active_kind);
+        return Some(match &resolved.warning {
+            Some(warn) => Check::new(Level::Warn, WHAT, desc).fix(warn.clone()),
+            None => Check::new(Level::Pass, WHAT, desc),
+        });
+    }
+    None
+}
+
+/// Active `FORGE_TURBO` mode and its effective speed flags (including explicit overrides).
+fn turbo_check(status: &front::TurboStatus, linker: &front::ResolvedLinker) -> Option<Check> {
+    const WHAT: &str = "turbo";
+    if let Some(warn) = &status.warning {
+        return Some(Check::new(Level::Warn, WHAT, "off").fix(warn.clone()));
+    }
+    if !status.enabled {
+        return None;
+    }
+    let noop_label = match status.fast_noop {
+        crate::noop_seal::Mode::Enforce => "1",
+        crate::noop_seal::Mode::Shadow => "shadow",
+        crate::noop_seal::Mode::Off => "0",
+    };
+    let noop_part = if status.fast_noop_explicit {
+        format!("FORGE_FAST_NOOP={noop_label} [override]")
+    } else {
+        format!("FORGE_FAST_NOOP={noop_label}")
+    };
+    let cgu_part = if status.cgu_cache_explicit {
+        format!("FORGE_CGU_CACHE={} [override]", status.cgu_cache.as_str())
+    } else {
+        format!("FORGE_CGU_CACHE={}", status.cgu_cache.as_str())
+    };
+    let linker_part = match linker.source {
+        front::LinkerSource::Turbo => "FORGE_LINKER=auto".to_string(),
+        other => format!("FORGE_LINKER={} [{}]", linker.active_kind, other.label()),
+    };
+    Some(Check::new(
+        Level::Pass,
+        WHAT,
+        format!("on ({noop_part}, {cgu_part}, {linker_part})"),
+    ))
+}
+
 /// `forge doctor`. Exits with 1 if the installation is broken.
 #[cfg(test)]
 pub fn run(args: &[String]) -> i32 {
@@ -391,7 +472,15 @@ pub fn run_with_toolchain(explicit: Option<&str>, args: &[String]) -> i32 {
         checks.extend(cargo(tc.cargo(), &front::proxy("cargo"), &front::proxy("rustup")));
     }
     checks.push(plugin(&tc, found.as_deref(), marker.as_ref(), &others));
-    checks.extend(linux_linker(HOST_TARGET, on_path("cc").as_deref()));
+    let (rustc_ver, sysroot) = match &tc {
+        Ok(tc) => (tc.version.as_str(), (!tc.sysroot().as_os_str().is_empty()).then(|| tc.sysroot())),
+        Err(_) => ("", None),
+    };
+    let resolved_linker = front::describe_active_linker(HOST_TARGET, rustc_ver, sysroot);
+    let cc = on_path("cc");
+    checks.extend(active_linker(HOST_TARGET, cc.as_deref(), &resolved_linker).or_else(|| linux_linker(HOST_TARGET, cc.as_deref())));
+    let turbo_status = front::describe_turbo_status();
+    checks.extend(turbo_check(&turbo_status, &resolved_linker));
     checks.extend(ccache());
     let cwd = std::env::current_dir().unwrap_or_default();
     let resolved = Store::resolve_root(&cwd);
@@ -555,5 +644,131 @@ mod tests {
         assert_eq!(foreign_remove_cmd(&sibling_plugin), format!("rm {} {}", sibling_plugin.display(), sibling_marker.display()));
 
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_backend_check_explains_directory_and_missing_paths() {
+        let dir = store::test_dir("doctor-backend-dir");
+        let empty = dir.join("empty-backend");
+        fs::create_dir_all(&empty).unwrap();
+
+        let dir_check = missing_backend_check(&empty);
+        assert_eq!(dir_check.level, Level::Fail);
+        let dir_text = dir_check.to_string();
+        assert!(dir_text.contains(front::PLUGIN) && dir_text.contains(&format!("<toolchain>/{}", front::PLUGIN)), "{dir_text}");
+        assert!(dir_text.contains(&empty.display().to_string()) && dir_text.contains("unset it"), "{dir_text}");
+
+        let missing = dir.join("no-such-backend");
+        let missing_check = missing_backend_check(&missing);
+        assert_eq!(missing_check.level, Level::Fail);
+        let missing_text = missing_check.to_string();
+        assert!(missing_text.contains("is not a file or backend directory"), "{missing_text}");
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn active_linker_reports_kind_version_path_and_warnings() {
+        let wild = front::ResolvedLinker {
+            env_linker: Some("wild\t/shim\tWild version 0.4.0".into()),
+            env_no_lld: None,
+            warning: None,
+            active_kind: "wild",
+            version: Some("Wild version 0.4.0".into()),
+            path: Some(PathBuf::from("/usr/local/bin/wild")),
+            source: front::LinkerSource::EnvForgeLinker,
+        };
+        let check = active_linker("x86_64-unknown-linux-gnu", Some(Path::new("/usr/bin/cc")), &wild).unwrap();
+        assert_eq!(check.level, Level::Pass);
+        let text = check.to_string();
+        assert!(
+            text.contains("wild")
+                && text.contains("Wild version 0.4.0")
+                && text.contains("/usr/local/bin/wild")
+                && text.contains("/usr/bin/cc")
+                && text.contains("FORGE_LINKER"),
+            "{text}"
+        );
+
+        // Missing `cc` on Linux GNU still fails.
+        let no_cc = active_linker("x86_64-unknown-linux-gnu", None, &wild).unwrap();
+        assert_eq!(no_cc.level, Level::Fail);
+
+        // Missing explicit linker warning surfaces as Warn with fix line.
+        let warn_lld = front::ResolvedLinker {
+            env_linker: None,
+            env_no_lld: None,
+            warning: Some("FORGE_LINKER=wild requested, but `wild` was not found on PATH".into()),
+            active_kind: "lld",
+            version: None,
+            path: Some(PathBuf::from("/sysroot/gcc-ld/ld.lld")),
+            source: front::LinkerSource::EnvForgeLinker,
+        };
+        let warn_check = active_linker("x86_64-unknown-linux-gnu", Some(Path::new("/usr/bin/cc")), &warn_lld).unwrap();
+        assert_eq!(warn_check.level, Level::Warn);
+        assert!(warn_check.to_string().contains("not found on PATH"), "{warn_check}");
+
+        let mac_default = front::ResolvedLinker {
+            env_linker: None,
+            env_no_lld: None,
+            warning: None,
+            active_kind: "ld-prime",
+            version: None,
+            path: None,
+            source: front::LinkerSource::Default,
+        };
+        let mac_check = active_linker("aarch64-apple-darwin", None, &mac_default).unwrap();
+        assert_eq!(mac_check.level, Level::Pass);
+        assert!(mac_check.to_string().contains("ld-prime"), "{mac_check}");
+    }
+
+    #[test]
+    fn turbo_check_reports_active_mode_overrides_and_invalid_values() {
+        use std::ffi::OsStr;
+
+        let turbo_linker = front::ResolvedLinker {
+            env_linker: None,
+            env_no_lld: None,
+            warning: None,
+            active_kind: "lld",
+            version: None,
+            path: None,
+            source: front::LinkerSource::Turbo,
+        };
+        // Off cleanly: omitted.
+        let off = front::resolve_turbo_status(None, None, None);
+        assert!(turbo_check(&off, &turbo_linker).is_none());
+
+        // On with no overrides.
+        let on = front::resolve_turbo_status(Some(OsStr::new("true")), None, None);
+        let check = turbo_check(&on, &turbo_linker).unwrap();
+        assert_eq!(check.level, Level::Pass);
+        assert_eq!(
+            check.to_string(),
+            "turbo      on (FORGE_FAST_NOOP=1, FORGE_CGU_CACHE=1, FORGE_LINKER=auto)"
+        );
+
+        // On with explicit overrides for each underlying flag.
+        let explicit_linker = front::ResolvedLinker {
+            source: front::LinkerSource::EnvForgeLinker,
+            ..turbo_linker.clone()
+        };
+        let overridden = front::resolve_turbo_status(
+            Some(OsStr::new("1")),
+            Some(OsStr::new("0")),
+            Some(OsStr::new("verify")),
+        );
+        let check = turbo_check(&overridden, &explicit_linker).unwrap();
+        assert_eq!(check.level, Level::Pass);
+        assert_eq!(
+            check.to_string(),
+            "turbo      on (FORGE_FAST_NOOP=0 [override], FORGE_CGU_CACHE=verify [override], FORGE_LINKER=lld [FORGE_LINKER])"
+        );
+
+        // Invalid value warns.
+        let bad = front::resolve_turbo_status(Some(OsStr::new("bogus")), None, None);
+        let check = turbo_check(&bad, &turbo_linker).unwrap();
+        assert_eq!(check.level, Level::Warn);
+        assert!(check.to_string().contains("bogus") && check.to_string().contains("FORGE_TURBO"), "{check}");
     }
 }

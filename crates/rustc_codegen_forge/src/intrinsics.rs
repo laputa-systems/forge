@@ -4,7 +4,7 @@
 use forge_ir::{
     AtomicOrdering, AtomicRmwOp, BinaryOp, Block, IntCC, MemFlags, MemOpKind, Type, UnaryOp, Value, VecShape,
 };
-use rustc_abi::{BackendRepr, Size};
+use rustc_abi::{BackendRepr, FieldsShape, Float, Primitive, Size, Variants};
 use rustc_middle::mir::{self, BinOp, Operand};
 use rustc_middle::ty::layout::ValidityRequirement;
 use rustc_middle::ty::print::{with_no_trimmed_paths, with_no_visible_paths};
@@ -160,6 +160,18 @@ pub(crate) fn codegen_intrinsic_call<'tcx>(
         sym::cold_path => {
             let b = fx.bcx.current_block().unwrap();
             fx.bcx.set_cold(b);
+        }
+        sym::prefetch_read_data
+        | sym::prefetch_write_data
+        | sym::prefetch_read_instruction
+        | sym::prefetch_write_instruction => {
+            let (write, cache) = match intrinsic {
+                sym::prefetch_read_data => (0, 1),
+                sym::prefetch_write_data => (1, 1),
+                sym::prefetch_read_instruction => (0, 0),
+                _ => (1, 0),
+            };
+            codegen_prefetch(fx, generic_args, args, write, cache);
         }
         sym::copy => {
             args!(fx, args => (src, dst, count));
@@ -730,11 +742,82 @@ pub(crate) fn codegen_intrinsic_call<'tcx>(
                 let zero = fx.bcx.iconst(Type::I8, 0);
                 fx.bcx.store(MemFlags::VOLATILE, zero, slot, 0);
                 ret.write_cvalue(fx, a);
+            } else if matches!(layout.backend_repr, BackendRepr::Memory { .. })
+                && layout.size.bytes() > volatile::INLINE_BYTES
+            {
+                // Make the result itself the barrier slot. A distinct input
+                // slot can be built in place by memcpyopt if it dies here.
+                // A projected or indirect input could overlap the result.
+                let (src, _) = a.force_stack(fx);
+                let src = src.get_addr(fx);
+                let dst = ret.to_ptr().get_addr(fx);
+                let len = fx.bcx.iconst(Type::I64, layout.size.bytes() as i64);
+                fx.bcx.memop(MemOpKind::Move, dst, src, len);
+                // Reload through an opaque pointer so no value can be
+                // forwarded across the barrier. At run time it names dst
+                // itself, so this must be memmove, never memcpy.
+                let opaque = opaque_pointer(fx, dst);
+                fx.bcx.memop(MemOpKind::Move, dst, opaque, len);
             } else {
-                let tmp = CPlace::new_stack_slot(fx, layout);
-                tmp.write_cvalue(fx, a);
-                let v = escape_and_reload(fx, tmp, layout);
-                ret.write_cvalue(fx, v);
+                let use_v128 = matches!(layout.backend_repr, BackendRepr::Memory { .. })
+                    && layout.size.bytes() > 0
+                    && layout.size.bytes() <= volatile::INLINE_BYTES
+                    && layout.size.bytes().is_multiple_of(16)
+                    && ret.try_to_ptr().is_some()
+                    && crate::place::simd_vector_copy_ok(fx, 16)
+                    && is_float_or_v128_aggregate(fx, layout);
+                let tmp = if use_v128 {
+                    let align = (layout.align.bytes() as u32).max(16);
+                    CPlace::for_ptr(fx.create_stack_slot(layout.size.bytes() as u32, align), layout)
+                } else {
+                    CPlace::new_stack_slot(fx, layout)
+                };
+                if use_v128
+                    && let Some((from_ptr, None)) = a.try_to_ptr()
+                    && matches!(from_ptr.base, crate::place::PointerBase::Addr(_))
+                {
+                    // Copy external by-ref float/SIMD aggregates straight into
+                    // the volatile barrier slot via v128 so LICM keeps
+                    // loop-invariant inputs in vector registers instead of
+                    // hoisting i64 GPR loads and repacking each iteration.
+                    let src = from_ptr.get_addr(fx);
+                    let dst = tmp.to_ptr().get_addr(fx);
+                    volatile::inline_copy_v128(
+                        &mut fx.bcx,
+                        dst,
+                        src,
+                        layout.size.bytes(),
+                        MemFlags::NOTRAP,
+                        MemFlags::NOTRAP.with(MemFlags::STACK),
+                    );
+                } else {
+                    tmp.write_cvalue(fx, a);
+                }
+                if use_v128 && let Some(dst) = ret.try_to_ptr() {
+                    let src = tmp.to_ptr().get_addr(fx);
+                    let dst = dst.get_addr(fx);
+                    volatile::inline_copy_v128(
+                        &mut fx.bcx,
+                        dst,
+                        src,
+                        layout.size.bytes(),
+                        MemFlags::VOLATILE,
+                        MemFlags::default(),
+                    );
+                } else if matches!(layout.backend_repr, BackendRepr::Memory { .. })
+                    && layout.size.bytes() <= volatile::INLINE_BYTES
+                    && let Some(dst) = ret.try_to_ptr()
+                {
+                    // As for scalar pairs, make the value itself opaque, not
+                    // the address. Read every piece from the private copy even
+                    // if the result is unused. Avoid a loop for large values.
+                    let src = tmp.to_ptr().get_addr(fx);
+                    let dst = dst.get_addr(fx);
+                    volatile::inline_copy(&mut fx.bcx, dst, src, layout.size.bytes(), MemFlags::VOLATILE, MemFlags::default());
+                } else {
+                    let v = escape_and_reload(fx, tmp, layout);
+                    ret.write_cvalue(fx, v);
+                }
             }
         }
         sym::catch_unwind => {
@@ -859,6 +942,79 @@ fn vector_eq(bcx: &mut forge_ir::builder::FunctionBuilder<'_>, neon: bool, l: Va
     bcx.icmp_imm(IntCC::Eq, all, ones)
 }
 
+/// Whether a layout consists solely of naturally aligned `f32`/`f64` scalars
+/// and/or 16-byte SIMD vectors (no integer/pointer fields or enum tag), so
+/// reloading it in `v128` chunks keeps float/SIMD values in vector registers
+/// without GPR round-trips.
+fn is_float_or_v128_aggregate<'tcx>(
+    fx: &FunctionCx<'_, '_, 'tcx>,
+    layout: rustc_middle::ty::layout::TyAndLayout<'tcx>,
+) -> bool {
+    is_float_or_v128_at(fx, layout, 0)
+}
+
+fn is_float_or_v128_at<'tcx>(
+    fx: &FunctionCx<'_, '_, 'tcx>,
+    layout: rustc_middle::ty::layout::TyAndLayout<'tcx>,
+    base_off: u64,
+) -> bool {
+    match layout.backend_repr {
+        BackendRepr::Scalar(s) => {
+            matches!(s.primitive(), Primitive::Float(Float::F32 | Float::F64))
+                && base_off.is_multiple_of(layout.size.bytes())
+        }
+        BackendRepr::SimdVector { .. } => layout.size.bytes() == 16 && base_off.is_multiple_of(16),
+        BackendRepr::ScalarPair { .. } | BackendRepr::Memory { sized: true } => {
+            if !matches!(layout.variants, Variants::Single { .. }) {
+                return false;
+            }
+            match layout.fields {
+                FieldsShape::Primitive => false,
+                FieldsShape::Array { stride, count } => {
+                    if count == 0 {
+                        return false;
+                    }
+                    let elem = layout.field(fx, 0);
+                    let stride_b = stride.bytes();
+                    stride_b == elem.size.bytes()
+                        && stride_b.checked_mul(count) == Some(layout.size.bytes())
+                        && (0..count.min(4)).all(|k| is_float_or_v128_at(fx, elem, base_off + k * stride_b))
+                }
+                FieldsShape::Union(_) => {
+                    let mut saw_data = false;
+                    for i in 0..layout.fields.count() {
+                        let field = layout.field(fx, i);
+                        if field.is_1zst() {
+                            continue;
+                        }
+                        if !is_float_or_v128_at(fx, field, base_off) {
+                            return false;
+                        }
+                        saw_data = true;
+                    }
+                    saw_data
+                }
+                FieldsShape::Arbitrary { .. } => {
+                    let mut saw_data = false;
+                    for i in layout.fields.index_by_increasing_offset() {
+                        let field = layout.field(fx, i);
+                        if field.is_1zst() {
+                            continue;
+                        }
+                        let off = base_off + layout.fields.offset(i).bytes();
+                        if !is_float_or_v128_at(fx, field, off) {
+                            return false;
+                        }
+                        saw_data = true;
+                    }
+                    saw_data
+                }
+            }
+        }
+        _ => false,
+    }
+}
+
 /// Reads `tmp` back through a volatile load so its contents are opaque.
 fn escape_and_reload<'tcx>(
     fx: &mut FunctionCx<'_, '_, 'tcx>,
@@ -880,16 +1036,25 @@ fn escape_and_reload<'tcx>(
             let vb = fx.bcx.load(tb, MemFlags::VOLATILE, p, b_offset.bytes() as i32);
             CValue::by_val_pair(va, vb, layout)
         }
+        BackendRepr::SimdVector { .. } if crate::place::simd_vector_copy_ok(fx, layout.size.bytes()) => {
+            let ty = crate::simd::simd_copy_type(fx.tcx, layout);
+            let a = ptr.get_addr(fx);
+            let v = fx.bcx.load(ty, MemFlags::VOLATILE, a, 0);
+            CValue::by_val(v, layout)
+        }
         _ => {
             // Through a pointer that is itself opaque: it may name `tmp` or
             // any other memory.
             let a = ptr.get_addr(fx);
-            let slot = fx.create_stack_slot(8, 8).get_addr(fx);
-            fx.bcx.store(MemFlags::VOLATILE, a, slot, 0);
-            let p = fx.bcx.load(Type::I64, MemFlags::VOLATILE, slot, 0);
-            CValue::by_ref(Pointer::new(p), layout)
+            CValue::by_ref(Pointer::new(opaque_pointer(fx, a)), layout)
         }
     }
+}
+
+fn opaque_pointer(fx: &mut FunctionCx<'_, '_, '_>, addr: Value) -> Value {
+    let slot = fx.create_stack_slot(8, 8).get_addr(fx);
+    fx.bcx.store(MemFlags::VOLATILE, addr, slot, 0);
+    fx.bcx.load(Type::I64, MemFlags::VOLATILE, slot, 0)
 }
 
 fn atomic_ty<'tcx>(
@@ -1222,7 +1387,22 @@ fn codegen_float_intrinsic<'tcx>(
             let a = codegen_operand(fx, &args[0].node).load_scalar(fx);
             let b = codegen_operand(fx, &args[1].node).load_scalar(fx);
             let op = if base == "minimum" { BinaryOp::Fmin } else { BinaryOp::Fmax };
-            let m = fx.bcx.binary(op, a, b);
+            let mut m = fx.bcx.binary(op, a, b);
+            if fx.mcx.module.decls.unordered_float_zeros {
+                // These order the zeros: the bits of two equal operands
+                // differ in the sign of a zero alone.
+                let int = match ty {
+                    Type::F16 => Type::I16,
+                    Type::F32 => Type::I32,
+                    _ => Type::I64,
+                };
+                let x = fx.bcx.unary(UnaryOp::Bitcast, int, a);
+                let y = fx.bcx.unary(UnaryOp::Bitcast, int, b);
+                let both = fx.bcx.binary(if base == "minimum" { BinaryOp::Bor } else { BinaryOp::Band }, x, y);
+                let both = fx.bcx.unary(UnaryOp::Bitcast, ty, both);
+                let equal = fx.bcx.fcmp(forge_ir::FloatCC::Eq, a, b);
+                m = fx.bcx.select(equal, both, m);
+            }
             let uno = fx.bcx.fcmp(forge_ir::FloatCC::Uno, a, b);
             let nan = fx.bcx.binary(BinaryOp::Fadd, a, b);
             fx.bcx.select(uno, nan, m)
@@ -1291,6 +1471,61 @@ fn codegen_float_intrinsic<'tcx>(
 
 pub(crate) type GenericArgs<'tcx> = ty::GenericArgs<'tcx>;
 
+/// Extracts the `const LOCALITY: i32` generic argument of a `prefetch_*`
+/// intrinsic, returning `None` if it is not a concrete scalar `i32` value.
+fn prefetch_const_locality<'tcx>(args: GenericArgs<'tcx>) -> Option<i32> {
+    let c = args.get(1)?.as_const()?;
+    let leaf = c.try_to_value()?.try_to_leaf()?;
+    (leaf.size() == Size::from_bytes(4)).then(|| leaf.to_i32())
+}
+
+/// Lowers `core::intrinsics::prefetch_{read,write}_{data,instruction}`.
+/// Always evaluates runtime arguments for side effects; lowers valid locality
+/// hints (`0..=3`) to `__forge_x86_prefetch` on x86-64 and safely ignores
+/// invalid, out-of-range, or non-constant locality hints as a no-op.
+fn codegen_prefetch<'tcx>(
+    fx: &mut FunctionCx<'_, '_, 'tcx>,
+    generic_args: GenericArgs<'tcx>,
+    args: &[Spanned<Operand<'tcx>>],
+    write: i32,
+    cache: i32,
+) {
+    let values: Vec<_> = args.iter().map(|a| codegen_operand(fx, &a.node)).collect();
+    let Some(ptr_arg) = values.first() else {
+        return;
+    };
+    let ptr = match ptr_arg.layout().backend_repr {
+        BackendRepr::Scalar(_) => ptr_arg.load_scalar(fx),
+        BackendRepr::ScalarPair { .. } => ptr_arg.load_scalar_pair(fx).0,
+        _ => return,
+    };
+    let runtime_locality = values
+        .get(1)
+        .filter(|v| matches!(v.layout().backend_repr, BackendRepr::Scalar(_)))
+        .map(|v| v.load_scalar(fx));
+    let locality = if generic_args.get(1).and_then(|a| a.as_const()).is_some() {
+        prefetch_const_locality(generic_args)
+    } else {
+        runtime_locality
+            .and_then(|v| fx.bcx.func.iconst_value(v))
+            .and_then(|k| i32::try_from(k).ok())
+    };
+    let Some(locality) = locality.filter(|&k| (0..=3).contains(&k)) else {
+        return;
+    };
+    if fx.tcx.sess.target.arch == rustc_target::spec::Arch::X86_64 {
+        let write = fx.bcx.iconst(Type::I32, i64::from(write));
+        let locality = fx.bcx.iconst(Type::I32, i64::from(locality));
+        let cache = fx.bcx.iconst(Type::I32, i64::from(cache));
+        fx.lib_call(
+            "__forge_x86_prefetch",
+            &[Type::PTR, Type::I32, Type::I32, Type::I32],
+            &[],
+            &[ptr, write, locality, cache],
+        );
+    }
+}
+
 /// The ordering an atomic intrinsic is instantiated with: its const generic
 /// argument `idx`, a `core::intrinsics::AtomicOrdering`.
 fn atomic_order<'tcx>(args: GenericArgs<'tcx>, idx: usize) -> AtomicOrdering {
@@ -1329,7 +1564,7 @@ mod volatile {
 
     const WORD: u64 = 8;
     /// The largest constant extent accessed without a loop.
-    const INLINE_BYTES: u64 = 64;
+    pub(super) const INLINE_BYTES: u64 = 64;
 
     fn int_of(bytes: u64) -> Type {
         Type::int(bytes as u32 * 8).unwrap()
@@ -1422,6 +1657,38 @@ mod volatile {
         left
     }
 
+    /// Read everything before writing anything, including for overlapping copies.
+    pub(super) fn inline_copy(
+        bcx: &mut FunctionBuilder<'_>,
+        dst: Value,
+        src: Value,
+        n: u64,
+        load_flags: MemFlags,
+        store_flags: MemFlags,
+    ) {
+        debug_assert!(n <= INLINE_BYTES);
+        let vals: Vec<_> = pieces(n).map(|(off, ty)| (off, bcx.load(ty, load_flags, src, off))).collect();
+        for (off, v) in vals {
+            bcx.store(store_flags, v, dst, off);
+        }
+    }
+
+    /// Read all 16-byte `v128` chunks before writing any of them.
+    pub(super) fn inline_copy_v128(
+        bcx: &mut FunctionBuilder<'_>,
+        dst: Value,
+        src: Value,
+        n: u64,
+        load_flags: MemFlags,
+        store_flags: MemFlags,
+    ) {
+        debug_assert!(n <= INLINE_BYTES && n.is_multiple_of(16));
+        let vals: Vec<_> = (0..n).step_by(16).map(|off| (off as i32, bcx.load(Type::V128, load_flags, src, off as i32))).collect();
+        for (off, v) in vals {
+            bcx.store(store_flags, v, dst, off);
+        }
+    }
+
     /// Copies `count` elements of `elem` bytes; with `overlap`, like `memmove`.
     pub(super) fn copy(bcx: &mut FunctionBuilder<'_>, overlap: bool, dst: Value, src: Value, count: Value, elem: u64, align: u64) {
         copy_with(bcx, overlap, dst, src, count, elem, align, MemFlags::VOLATILE, MemFlags::VOLATILE);
@@ -1439,12 +1706,7 @@ mod volatile {
         store_flags: MemFlags,
     ) {
         if let Some(n) = const_extent(bcx, count, elem) {
-            // Everything is read before anything is written.
-            let vals: Vec<_> = pieces(n).map(|(off, ty)| (off, bcx.load(ty, load_flags, src, off))).collect();
-            for (off, v) in vals {
-                bcx.store(store_flags, v, dst, off);
-            }
-            return;
+            return inline_copy(bcx, dst, src, n, load_flags, store_flags);
         }
         let bytes = bcx.imul_imm(count, elem as i64);
         let known = bcx.func.iconst_value(count);

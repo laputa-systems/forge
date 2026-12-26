@@ -22,8 +22,10 @@
 //!   possible (move hints first, caller-saved before callee-saved);
 //!   otherwise the interval is split where the register stops being free.
 //!   When no register is free, the interval whose next use is farthest away
-//!   (around a loop: on its next turn) is split and spilled. Every use gets a register; spilled pieces are
-//!   reloaded by moves before their next use.
+//!   (around a loop: on its next turn) is split and spilled, or inside a
+//!   loop first the one whose spill costs the fewest loads and stores per
+//!   turn (see [`RegAllocator::set_loop_spill_costs`]). Every use gets a
+//!   register; spilled pieces are reloaded by moves before their next use.
 //!   A piece whose next use is in a loop that begins after the place where
 //!   it lost its register starts at the header of the outermost such loop,
 //!   so that edge resolution reloads it on the edges entering the loop and
@@ -107,6 +109,10 @@ pub const INST_REUSE_HINT: u8 = 2;
 /// operand 0 may as well take the register of operand 2 (the ISA then
 /// swaps the two inputs instead of copying).
 pub const INST_REUSE_COMMUTES: u8 = 8;
+/// Instruction flag, with [`INST_REUSE_HINT`]: the operation has a form that
+/// writes another register at the same cost (x86 `lea` for an add), so a copy
+/// elsewhere matters more.
+pub const INST_REUSE_FREE: u8 = 16;
 /// Instruction flag, on the terminator of a block whose last call may
 /// unwind: the successors after the first are entered from that call, not
 /// from the end of the block.
@@ -165,6 +171,11 @@ pub struct RaFunc {
     /// stack. The value has a register up to the call, and is recreated
     /// where it is next used after it.
     pub cheap_remat: bool,
+    /// Optional per-vreg override for [`RaFunc::cheap_remat`]: vregs marked
+    /// `true` (e.g. a loop-invariant symbol address hoisted out of a loop with
+    /// a call-free fast cycle) remain rematerializable under register pressure
+    /// but are allowed to keep a callee-saved register across calls.
+    pub remat_keep_across_call: Vec<bool>,
     /// Per-block coldness flags (e.g., panic/error/unlikely slow paths).
     /// Indexed by block; missing entries or an empty vec mean `false`.
     pub block_cold: Vec<bool>,
@@ -200,6 +211,7 @@ impl RaFunc {
         self.remat.clear();
         self.remat_base.clear();
         self.cheap_remat = false;
+        self.remat_keep_across_call.clear();
         self.block_cold.clear();
         self.block_pgo.clear();
         self.upper = PRegSet::EMPTY;
@@ -313,11 +325,18 @@ const NO_REG: u8 = u8::MAX;
 const VREG_LOOP_CARRIED: u8 = 1;
 /// `vreg_hot_flags` bit: vreg has at least one register use in a loop header.
 const VREG_USED_IN_HEADER: u8 = 2;
+/// `vreg_hot_flags` bit: non-rematerializable vreg has no register `Use`
+/// operands (only optionally its own `Def` and block-argument copies).
+const VREG_BLOCK_ARG_ONLY: u8 = 4;
 /// Marks a fixed register (in the low byte) among copy affinities.
 const PREG_TAG: u32 = 1 << 31;
 /// How many affinities of a vreg (and of each neighbour, for the second
 /// step) [`RegAllocator::affinity_hints`] looks at: keeps it linear.
 const MAX_HINT_NEIGHBORS: usize = 24;
+
+/// A loop with a block of more successors than this dispatches: a turn runs
+/// few of its blocks, so block weights say little about the cost of a spill.
+const MAX_TURN_ARMS: usize = 4;
 /// How much more a copy to or from a fixed register weighs, among the
 /// copies [`RegAllocator::affinity_hints`] tries to save, than one between
 /// two vregs.
@@ -347,6 +366,43 @@ pub fn scale_pgo_weight(cnt: u64, max_cnt: u64) -> u32 {
 fn forward_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("FORGE_NO_RELOAD_FORWARD").is_none())
+}
+
+/// How a register is freed when every one is taken
+/// ([`RegAllocator::set_evict_policy`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EvictPolicy {
+    /// By how hot the occupants are, then (in loops) the cost of their
+    /// spill, then the distance to their next use.
+    #[default]
+    NextUse,
+    /// By the stores and reloads each choice costs, at the weights of the
+    /// blocks they happen in: those of the occupants, or those of the new
+    /// interval waiting in its slot until its first use.
+    Cost,
+}
+
+/// Opt-in allocator choices that a backend takes from its configuration
+/// ([`RegAllocator::set_options`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RaOptions {
+    /// See [`RegAllocator::set_reforward`].
+    pub reforward: bool,
+    /// See [`RegAllocator::set_evict_policy`].
+    pub evict: EvictPolicy,
+}
+
+impl RaOptions {
+    /// `FORGE_RA_REFORWARD=1` sets `reforward`, `FORGE_RA_EVICT=cost`
+    /// selects [`EvictPolicy::Cost`].
+    pub fn from_env() -> Self {
+        let evict = if std::env::var("FORGE_RA_EVICT").is_ok_and(|v| v == "cost") { EvictPolicy::Cost } else { EvictPolicy::NextUse };
+        RaOptions { reforward: std::env::var_os("FORGE_RA_REFORWARD").is_some(), evict }
+    }
+
+    pub fn cache_bits(self) -> u64 {
+        u64::from(self.reforward) | u64::from(self.evict == EvictPolicy::Cost) << 1
+    }
 }
 
 /// `FORGE_NO_EXT_REMAT=1` disables extended rematerialization (`AddImm`/`Lea`).
@@ -1372,30 +1428,177 @@ fn sink_spill_stores_with(f: &RaFunc, env: &RegEnv, block_weight: &[u32], has_pa
                             None
                         };
 
+                        let colder_boundary_targets = |r: PReg| -> Option<SmallVec<[u32; 8]>> {
+                            const MAX_PASS: usize = 64;
+                            const MAX_TARGETS: usize = 8;
+                            if has_invoke[b] || block_weight.is_empty() || bw == 0 {
+                                return None;
+                            }
+                            let overlaps_s = |st: u32, sc: RegClass| {
+                                let lo = st;
+                                let hi = st + env.slot_units(sc);
+                                let slo = s;
+                                let shi = s + env.slot_units(e.class);
+                                lo < shi && slo < hi
+                            };
+                            let slot_written_by_sunk = |ui: usize| {
+                                let has_w = |eds: &[Edit]| {
+                                    eds.iter().any(|ed| matches!(ed.to, Loc::Stack(st) if overlaps_s(st, ed.class)))
+                                };
+                                fronts.get(ui).is_some_and(|fr| has_w(fr)) || (ui < b && has_w(&next_edits[ui]))
+                            };
+                            let target_restores_r = |t: u32| -> bool {
+                                let ti = t as usize;
+                                if has_invoke[ti]
+                                    || units(s, e.class).any(|x| get(&defs[ti * w..], x))
+                                    || slot_written_by_sunk(ti)
+                                {
+                                    return false;
+                                }
+                                let tb = &f.blocks[ti];
+                                let eds = &block_edits_vec[ti];
+                                let mut ei = 0usize;
+                                let mut holds = true;
+                                for inst_idx in tb.inst_start..tb.inst_end {
+                                    while ei < eds.len() && eds[ei].gap <= inst_idx {
+                                        let ed = eds[ei];
+                                        ei += 1;
+                                        if matches!(ed.to, Loc::Reg(q) if q == r) {
+                                            holds = ed.from == Loc::Stack(s) && ed.class == e.class;
+                                        }
+                                    }
+                                    let inst = &f.insts[inst_idx as usize];
+                                    for o in inst.op_start as usize..inst.op_start as usize + inst.op_len as usize {
+                                        if f.operands[o].kind != OperandKind::Use && out.allocs[o] == r {
+                                            holds = false;
+                                        }
+                                    }
+                                    if inst.clobber != NO_CLOBBER
+                                        && (f.clobbers[inst.clobber as usize].contains(r)
+                                            || (e.class == RegClass::Vector && env.partially_saved.contains(r)))
+                                    {
+                                        holds = false;
+                                    }
+                                }
+                                while ei < eds.len() {
+                                    let ed = eds[ei];
+                                    ei += 1;
+                                    if matches!(ed.to, Loc::Reg(q) if q == r) {
+                                        holds = ed.from == Loc::Stack(s) && ed.class == e.class;
+                                    }
+                                }
+                                holds
+                            };
+                            let mut pass: SmallVec<[u32; 16]> = SmallVec::new();
+                            let mut targets: SmallVec<[u32; 8]> = SmallVec::new();
+                            let mut work: SmallVec<[u32; 16]> = SmallVec::new();
+                            for &v in succs {
+                                if reads(v) {
+                                    work.push(v);
+                                }
+                            }
+                            while let Some(u) = work.pop() {
+                                if pass.contains(&u) || targets.contains(&u) {
+                                    continue;
+                                }
+                                if u == 0 || u as usize == b {
+                                    return None;
+                                }
+                                let ui = u as usize;
+                                let uw = block_weight.get(ui).copied().unwrap_or(1);
+                                if uw < bw {
+                                    if !own_code(u) || targets.len() >= MAX_TARGETS {
+                                        return None;
+                                    }
+                                    targets.push(u);
+                                } else {
+                                    if uw > bw
+                                        || pass.len() >= MAX_PASS
+                                        || !block_preserves(u, r)
+                                        || slot_written_by_sunk(ui)
+                                    {
+                                        return None;
+                                    }
+                                    pass.push(u);
+                                    for &v in f.block_succs(ui) {
+                                        if reads(v) {
+                                            work.push(v);
+                                        }
+                                    }
+                                }
+                            }
+                            if targets.is_empty() {
+                                return None;
+                            }
+                            let mut target_ok: SmallVec<[Option<bool>; 8]> = SmallVec::from_elem(None, targets.len());
+                            let mut pred_ok = |p: u32| -> bool {
+                                if p as usize == b || pass.contains(&p) {
+                                    return true;
+                                }
+                                if let Some(idx) = targets.iter().position(|&t| t == p) {
+                                    if let Some(cached) = target_ok[idx] {
+                                        return cached;
+                                    }
+                                    let ok = target_restores_r(p);
+                                    target_ok[idx] = Some(ok);
+                                    return ok;
+                                }
+                                false
+                            };
+                            for &u in &pass {
+                                if !preds[u as usize].iter().all(|&p| pred_ok(p)) {
+                                    return None;
+                                }
+                            }
+                            for &t in &targets {
+                                if !preds[t as usize].iter().all(|&p| pred_ok(p)) {
+                                    return None;
+                                }
+                            }
+                            Some(targets)
+                        };
+
                         if let Loc::Reg(r) = e.from
                             && !written.contains(r)
                             && !(e.class == RegClass::Vector && partly.contains(r))
                             && !units(s, e.class).any(|x| get(&touched, x))
-                            && !(k > 0 && pairs(&list[k - 1]))
-                            && !(k + 1 < list.len() && keep[k + 1] && pairs(&list[k + 1]))
                         {
-                            // Normal single-pred sink (skip branch, single-succ chain, or
-                            // hot-loop header where one arm is strictly colder and the
-                            // hot arm chains to a skip branch).
-                            let normal_sink = (succs.len() >= 2
-                                && succs.iter().any(|&t| !reads(t))
-                                && succs.iter().all(|&t| !reads(t) || (takes(t) && (t as usize > b || block_weight.get(t as usize).copied().unwrap_or(1) <= bw))))
-                                || (succs.len() == 1 && chain_reaches_skip(succs[0], r))
-                                || (!has_invoke[b]
-                                    && succs.len() >= 2
-                                    && succs.iter().all(|&t| reads(t) && takes(t))
-                                    && succs.iter().any(|&t| block_weight.get(t as usize).copied().unwrap_or(1) < bw)
-                                    && succs.iter().all(|&t| {
-                                        block_weight.get(t as usize).copied().unwrap_or(1) < bw || chain_reaches_skip(t, r)
-                                    }));
-                            if normal_sink {
-                                keep[k] = false;
-                                for &t in succs.iter().filter(|&&t| reads(t)) {
+                            let not_paired = !(k > 0 && pairs(&list[k - 1]))
+                                && !(k + 1 < list.len() && keep[k + 1] && pairs(&list[k + 1]));
+                            if not_paired {
+                                // Normal single-pred sink (skip branch, single-succ chain, or
+                                // hot-loop header where one arm is strictly colder and the
+                                // hot arm chains to a skip branch).
+                                let normal_sink = (succs.len() >= 2
+                                    && succs.iter().any(|&t| !reads(t))
+                                    && succs.iter().all(|&t| !reads(t) || (takes(t) && (t as usize > b || block_weight.get(t as usize).copied().unwrap_or(1) <= bw))))
+                                    || (succs.len() == 1 && chain_reaches_skip(succs[0], r))
+                                    || (!has_invoke[b]
+                                        && succs.len() >= 2
+                                        && succs.iter().all(|&t| reads(t) && takes(t))
+                                        && succs.iter().any(|&t| block_weight.get(t as usize).copied().unwrap_or(1) < bw)
+                                        && succs.iter().all(|&t| {
+                                            block_weight.get(t as usize).copied().unwrap_or(1) < bw || chain_reaches_skip(t, r)
+                                        }));
+                                if normal_sink {
+                                    keep[k] = false;
+                                    for &t in succs.iter().filter(|&&t| reads(t)) {
+                                        let ti = t as usize;
+                                        if ti < b {
+                                            next_edits[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
+                                            sunk_backward = true;
+                                        } else {
+                                            if fronts.len() < nb {
+                                                fronts.resize(nb, Vec::new());
+                                            }
+                                            // Before the moves of the edge, in the order the stores had.
+                                            fronts[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
+                                        }
+                                    }
+                                    continue;
+                                }
+                                if let Some(t) = diamond_target(r) {
+                                    keep[k] = false;
                                     let ti = t as usize;
                                     if ti < b {
                                         next_edits[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
@@ -1404,23 +1607,28 @@ fn sink_spill_stores_with(f: &RaFunc, env: &RegEnv, block_weight: &[u32], has_pa
                                         if fronts.len() < nb {
                                             fronts.resize(nb, Vec::new());
                                         }
-                                        // Before the moves of the edge, in the order the stores had.
+                                        fronts[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
+                                    }
+                                    continue;
+                                }
+                            }
+                            if let Some(targets) = colder_boundary_targets(r) {
+                                keep[k] = false;
+                                for t in targets {
+                                    let ti = t as usize;
+                                    if ti < b {
+                                        next_edits[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
+                                        sunk_backward = true;
+                                    } else {
+                                        if fronts.len() < nb {
+                                            fronts.resize(nb, Vec::new());
+                                        }
                                         fronts[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
                                     }
                                 }
-                                continue;
-                            }
-                            if let Some(t) = diamond_target(r) {
-                                keep[k] = false;
-                                let ti = t as usize;
-                                if ti < b {
-                                    next_edits[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
-                                    sunk_backward = true;
-                                } else {
-                                    if fronts.len() < nb {
-                                        fronts.resize(nb, Vec::new());
-                                    }
-                                    fronts[ti].insert(0, Edit { gap: f.blocks[ti].inst_start, ..e });
+                                for x in units(s, e.class) {
+                                    live[x / 64] &= !(1 << (x % 64));
+                                    touched[x / 64] |= 1 << (x % 64);
                                 }
                                 continue;
                             }
@@ -2120,6 +2328,30 @@ fn range_holders(occ: &[(Range, u32)], range: Range) -> impl Iterator<Item = u32
     occ[start..].iter().take_while(move |(r, _)| r.from < range.to).map(|&(_, id)| id)
 }
 
+/// For each block, the one that weighs more than all others leading to it, or
+/// `NONE`: also with only one block leading to it.
+fn heaviest_ways_in(f: &RaFunc, weight: &[u32]) -> Vec<u32> {
+    // The heaviest so far, its weight, and the most of the others.
+    let mut found = vec![(NONE, 0u32, None::<u32>); f.blocks.len()];
+    for (b, block) in f.blocks.iter().enumerate() {
+        for &t in &f.succs[block.succ_start as usize..(block.succ_start + block.succ_len) as usize] {
+            let (first, most, other) = &mut found[t as usize];
+            if *first == b as u32 {
+                continue;
+            }
+            if *first == NONE || weight[b] > *most {
+                if *first != NONE {
+                    *other = Some(*most);
+                }
+                (*first, *most) = (b as u32, weight[b]);
+            } else {
+                *other = (*other).max(Some(weight[b]));
+            }
+        }
+    }
+    found.into_iter().map(|(first, most, other)| if other.is_some_and(|o| o < most) { first } else { NONE }).collect()
+}
+
 /// The only other piece that holds this register across any of `ranges`,
 /// an empty register, or `Err` for multiple holders.
 fn copy_holder(occ: &[(Range, u32)], ranges: &[Range], skip: u32) -> Result<Option<u32>, ()> {
@@ -2208,6 +2440,17 @@ pub struct RegAllocator {
     /// or more distinct non-cold in-loop successors (e.g. a switch / parser /
     /// VM dispatch loop where individual arms run less often than the header).
     loop_branching: Vec<bool>,
+    /// Per loop header: whether a block of the loop, or of one around or
+    /// inside it, has more than [`MAX_TURN_ARMS`] successors.
+    loop_dispatch: Vec<bool>,
+    /// Per block: true for a loop header and the linear chain of single-pred
+    /// non-cold blocks directly reached from it before any in-loop branch
+    /// (e.g. a VM dispatch header spine that runs on every turn).
+    loop_spine: Vec<bool>,
+    /// Per loop header: true when the loop is branching and has more block
+    /// parameters than callee-saved integer registers, so spilling is inevitable
+    /// across calls inside the loop body.
+    loop_many_params: Vec<bool>,
     /// Per block in a loop: where the nearest jump back to the header of
     /// its innermost loop ends, at or after the block (or NONE).
     back_pos: Vec<u32>,
@@ -2217,6 +2460,12 @@ pub struct RegAllocator {
     /// that runs every turn of a loop counts for more than one that runs once
     /// on its way in.
     block_weight: Vec<u32>,
+    /// Per block: copy-coalescing weight. Equals `block_weight` when PGO counts
+    /// are supplied or in fast mode; otherwise refines `block_weight` with static
+    /// intra-loop branch-split frequencies so shallower paths outrank deeper
+    /// nested arms during copy affinity hinting and recoloring.
+    copy_weight: Vec<u32>,
+    has_pgo: bool,
     has_loops: bool,
     vreg_weights_ready: bool,
     /// Per vreg: sum of `block_weight[b]` over register uses (plus header
@@ -2225,7 +2474,8 @@ pub struct RegAllocator {
     vreg_use_weight: Vec<u32>,
     /// Per vreg: maximum `block_weight[b]` over register uses.
     vreg_max_weight: Vec<u32>,
-    /// Per vreg hotness flags (`VREG_LOOP_CARRIED`, `VREG_USED_IN_HEADER`).
+    /// Per vreg hotness flags (`VREG_LOOP_CARRIED`, `VREG_USED_IN_HEADER`,
+    /// `VREG_BLOCK_ARG_ONLY`).
     vreg_hot_flags: Vec<u8>,
 
     def_pos: Vec<u32>,
@@ -2269,6 +2519,7 @@ pub struct RegAllocator {
     /// registers the call clobbers: the callee-saved ones with
     /// [`RaFunc::cheap_remat`], none otherwise (see [`CallHits`]).
     remat_call_mask: PRegSet,
+    remat_keep_across_call: Vec<bool>,
     remat_base: Vec<u32>,
     remat_base_covers: Vec<bool>,
     has_remat_base: bool,
@@ -2315,6 +2566,14 @@ pub struct RegAllocator {
     callee_pairs: &'static [(PReg, PReg)],
     /// See [`RegAllocator::set_vector_scratch`].
     vector_scratch: bool,
+    /// See [`RegAllocator::set_branching_loop_heuristics`].
+    branching_loop_heuristics: bool,
+    /// See [`RegAllocator::set_loop_spill_costs`].
+    loop_spill_costs: bool,
+    /// See [`RegAllocator::set_reforward`].
+    reforward: bool,
+    /// See [`RegAllocator::set_evict_policy`].
+    evict_policy: EvictPolicy,
 
     unhandled: BinaryHeap<Reverse<u64>>,
     unhandled_init: Vec<u64>,
@@ -2386,11 +2645,13 @@ impl RegAllocator {
         let now = || if stats { Some(std::time::Instant::now()) } else { None };
         let t0 = now();
         self.prepare(f, env)?;
-        self.find_loops(f);
+        self.find_loops(f, env);
         if self.fast {
+            self.copy_weight.clear();
             self.copy_adj_start.clear();
             self.copy_adj.clear();
         } else {
+            self.compute_copy_weights(f);
             self.build_copy_adj(f.vreg_class.len());
         }
         let t1 = now();
@@ -2415,6 +2676,10 @@ impl RegAllocator {
         const FAST_SPILL_COLOR_THRESHOLD: u32 = 32;
         if out.num_spill_slots > if self.fast { FAST_SPILL_COLOR_THRESHOLD } else { 0 } {
             color_spill_slots(f, env, &self.block_weight, out);
+            if self.reforward && !self.fast && forward_enabled() && self.has_spills {
+                let predecessors = BlockPredecessors { blocks: &self.preds, offsets: &self.pred_start };
+                forward_reloads_with_preds(f, env, predecessors, Some(&self.def_pos), out);
+            }
         }
         debug_assert!(out.edits.is_sorted_by_key(|e| e.gap), "edits out of gap order");
         if edit_stats_enabled() {
@@ -2447,9 +2712,59 @@ impl RegAllocator {
         Ok(())
     }
 
+    /// Total weight of the loads and stores of integer spill slots that the
+    /// last [`RegAllocator::run`], which filled `out`, left inside loops.
+    pub fn int_loop_spill_weight(&self, out: &RaOutput) -> u64 {
+        if !self.has_loops || !self.has_spills {
+            return 0;
+        }
+        let slot = |l: Loc| matches!(l, Loc::Stack(_));
+        out.edits
+            .iter()
+            .filter(|e| e.class == RegClass::Int && e.from != e.to && (slot(e.from) || slot(e.to)))
+            .map(|e| self.inst_block[e.gap as usize] as usize)
+            .filter(|&b| self.loop_inner[b] != NONE)
+            .map(|b| u64::from(self.block_weight[b]))
+            .sum()
+    }
+
+    /// The line of function `name` in the report of `FORGE_KEPT_LOADS`: the
+    /// moves to and from the stack that the last [`RegAllocator::run`] left
+    /// in `out`. (The emitter may still move or merge some of them.) The
+    /// weights are the sums of the loop weights of the blocks the moves run
+    /// in.
+    pub fn report_spills(&self, name: &str, out: &RaOutput) {
+        if let Some(file) = forge_ir::time::kept_loads_file() {
+            forge_ir::time::append_report(file, &self.spill_line(name, out));
+        }
+    }
+
+    fn spill_line(&self, name: &str, out: &RaOutput) -> String {
+        let mut spills = (0u32, 0u64);
+        let mut reloads = (0u32, 0u64);
+        for e in out.edits.iter().filter(|e| e.from != e.to) {
+            let weight = u64::from(self.block_weight[self.inst_block[e.gap as usize] as usize]);
+            // (A move between two slots is a reload and a spill.)
+            for (at, count) in [(e.to, &mut spills), (e.from, &mut reloads)] {
+                if matches!(at, Loc::Stack(_)) {
+                    *count = (count.0 + 1, count.1 + weight);
+                }
+            }
+        }
+        format!(
+            "{{\"function\":{},\"spills\":{},\"spill_weight\":{},\"reloads\":{},\"reload_weight\":{},\"slots\":{}}}\n",
+            forge_ir::time::json_str(name),
+            spills.0,
+            spills.1,
+            reloads.0,
+            reloads.1,
+            out.num_spill_slots
+        )
+    }
+
     // ------------------------------------------------------------ prepare
 
-    fn find_loops(&mut self, f: &RaFunc) {
+    fn find_loops(&mut self, f: &RaFunc, env: &RegEnv) {
         let nb = f.blocks.len();
         self.has_loops = false;
         self.vreg_weights_ready = false;
@@ -2461,6 +2776,8 @@ impl RegAllocator {
         self.loop_parent.resize(nb, NONE);
         self.loop_branching.clear();
         self.loop_branching.resize(nb, false);
+        self.loop_dispatch.clear();
+        self.loop_dispatch.resize(nb, false);
         self.block_start.clear();
         self.block_start.extend(f.blocks.iter().map(|b| 2 * b.inst_start));
         self.block_weight.clear();
@@ -2475,6 +2792,7 @@ impl RegAllocator {
                 .max()
                 .unwrap_or(0)
         };
+        self.has_pgo = pgo_max > 0;
         if pgo_max > 0 {
             self.block_weight.extend((0..nb).map(|b| {
                 if f.is_block_cold(b) {
@@ -2536,6 +2854,13 @@ impl RegAllocator {
         }
         for b in 0..nb {
             let h = self.loop_inner[b];
+            if h != NONE && f.block_succs(b).len() > MAX_TURN_ARMS {
+                let mut q = h;
+                while q != NONE {
+                    self.loop_dispatch[q as usize] = true;
+                    q = self.loop_parent[q as usize];
+                }
+            }
             if h != NONE && !self.loop_branching[h as usize] {
                 let end = self.loop_end[h as usize];
                 let mut first_s = NONE;
@@ -2550,6 +2875,62 @@ impl RegAllocator {
                     }
                 }
             }
+        }
+        // The loops inside a dispatch loop run in some of its arms only.
+        for h in 0..nb {
+            let p = self.loop_parent[h];
+            if self.loop_end[h] != NONE && p != NONE && self.loop_dispatch[p as usize] {
+                self.loop_dispatch[h] = true;
+            }
+        }
+        if self.branching_loop_heuristics {
+            // Mark each loop's header spine: the header plus any single-predecessor
+            // non-cold blocks sequentially entered before the loop fans out.
+            self.loop_spine.clear();
+            self.loop_spine.resize(nb, false);
+            self.loop_many_params.clear();
+            self.loop_many_params.resize(nb, false);
+            let callee_int = env.allocatable[RegClass::Int.bank()]
+                .iter()
+                .filter(|&&r| env.callee_saved.contains(r))
+                .count();
+            for h in 0..nb {
+                let end = self.loop_end[h];
+                if end == NONE {
+                    continue;
+                }
+                if self.loop_branching[h] && f.block_params(h).len() > callee_int {
+                    self.loop_many_params[h] = true;
+                }
+                self.loop_spine[h] = true;
+                let mut cur = h as u32;
+                loop {
+                    let mut uniq = NONE;
+                    let mut multi = false;
+                    for &s in f.block_succs(cur as usize) {
+                        if s > cur && s <= end && !f.is_block_cold(s as usize) {
+                            if uniq == NONE {
+                                uniq = s;
+                            } else if s != uniq {
+                                multi = true;
+                                break;
+                            }
+                        }
+                    }
+                    if multi
+                        || uniq == NONE
+                        || self.pred_start[uniq as usize + 1] - self.pred_start[uniq as usize] != 1
+                        || self.loop_spine[uniq as usize]
+                    {
+                        break;
+                    }
+                    self.loop_spine[uniq as usize] = true;
+                    cur = uniq;
+                }
+            }
+        } else {
+            self.loop_spine.clear();
+            self.loop_many_params.clear();
         }
         // The nearest back edge after each block. Going backwards, the
         // back edge seen last is the nearest one (kept per header, in
@@ -2791,6 +3172,10 @@ impl RegAllocator {
         self.remat_flags.clear();
         self.remat_flags.extend_from_slice(&f.remat);
         self.remat_call_mask = if f.cheap_remat { env.callee_saved } else { PRegSet::EMPTY };
+        self.remat_keep_across_call.clear();
+        if !f.remat_keep_across_call.is_empty() {
+            self.remat_keep_across_call.extend_from_slice(&f.remat_keep_across_call);
+        }
         self.remat_base.clear();
         self.has_remat_base = false;
         if ext_remat_enabled() && !f.remat_base.is_empty() {
@@ -3389,7 +3774,150 @@ impl RegAllocator {
 
     // --------------------------------------------------------- allocation
 
-    /// Indexes `copy_edges` per vreg, weighted by block (loop depth).
+    /// Computes static CFG-refined block weights for copy coalescing and
+    /// recoloring. When PGO counts are available, uses `block_weight` verbatim.
+    /// Otherwise, splits each loop's base weight across non-cold non-exit
+    /// branches in topological order over intra-loop DAG edges so shallower
+    /// branches outrank deeper nested arms (for example in cascading if/else
+    /// chains like UTF-8 or varint decoding). An exit takes no share, see
+    /// [`Self::count_staying_succs`].
+    fn compute_copy_weights(&mut self, f: &RaFunc) {
+        let nb = f.blocks.len();
+        self.copy_weight.clear();
+        if self.has_pgo || nb <= 1 || !f.blocks.iter().any(|b| b.succ_len > 1) {
+            self.copy_weight.extend_from_slice(&self.block_weight);
+            return;
+        }
+        // `block_weight[b]` is `1 << (2 * depth)` for non-cold blocks (depth <= 4).
+        // `cap(b) = 16 * bw^2 = 16 << (4 * depth)` gives 4 bits of branch-split
+        // resolution inside each loop while preserving strict loop-depth hierarchy
+        // and staying far below `AVOID_LINK` (`1 << 31`).
+        let cap_of = |b: usize| -> u32 {
+            if f.is_block_cold(b) {
+                0
+            } else {
+                let bw = self.block_weight[b];
+                bw.saturating_mul(bw).saturating_mul(16)
+            }
+        };
+        let is_dag_edge = |b: usize, k: usize, s: usize| -> bool {
+            !f.is_block_cold(b)
+                && !f.is_block_cold(s)
+                && s != b
+                && !(self.has_loops && self.loop_edge[k])
+                && self.loop_end[s] == NONE
+                && self.loop_inner[s] == self.loop_inner[b]
+        };
+
+        let mut in_deg = vec![0u32; nb];
+        for (b, bl) in f.blocks.iter().enumerate() {
+            let start = bl.succ_start as usize;
+            let end = (bl.succ_start + bl.succ_len) as usize;
+            for (off, &succ) in f.succs[start..end].iter().enumerate() {
+                let s = succ as usize;
+                if is_dag_edge(b, start + off, s) {
+                    in_deg[s] += 1;
+                }
+            }
+        }
+
+        let n_stay = self.count_staying_succs(f);
+        self.copy_weight.resize(nb, 0);
+        let mut queue = std::mem::take(&mut self.tmp_blocks);
+        queue.clear();
+        for (b, deg) in in_deg.iter().enumerate() {
+            if !f.is_block_cold(b) && *deg == 0 {
+                self.copy_weight[b] = cap_of(b);
+                queue.push(b as u32);
+            }
+        }
+        let mut head = 0usize;
+        while head < queue.len() {
+            let b = queue[head] as usize;
+            head += 1;
+            let fb = self.copy_weight[b];
+            let bl = &f.blocks[b];
+            let start = bl.succ_start as usize;
+            let end = (bl.succ_start + bl.succ_len) as usize;
+            let share = fb.checked_div(n_stay[b]).map_or(0, |q| q.max(1));
+            for (off, &succ) in f.succs[start..end].iter().enumerate() {
+                let s = succ as usize;
+                if is_dag_edge(b, start + off, s) {
+                    self.copy_weight[s] = self.copy_weight[s].saturating_add(share).min(cap_of(s));
+                    in_deg[s] -= 1;
+                    if in_deg[s] == 0 {
+                        queue.push(s as u32);
+                    }
+                }
+            }
+        }
+        self.tmp_blocks = queue;
+        for (b, w) in self.copy_weight.iter_mut().enumerate() {
+            if !f.is_block_cold(b) && *w == 0 {
+                *w = cap_of(b);
+            }
+        }
+    }
+
+    /// Per block: how many of its edges share its frequency in
+    /// [`Self::compute_copy_weights`]. In a loop these are the edges that can
+    /// come back to its header. The place of a block does not tell: the edge
+    /// block of an exit, or a whole path that returns, is laid out among the
+    /// blocks of the loop it leaves.
+    ///
+    /// Goes through the blocks backwards, so that all but the edges to a
+    /// block above know which loops their target comes back to. Loops nest by
+    /// position: of two loops around a block, the inner one has the higher
+    /// header. Loops are kept as header + 1, and 0 is no loop.
+    fn count_staying_succs(&self, f: &RaFunc) -> Vec<u32> {
+        let nb = f.blocks.len();
+        let mut n_stay = vec![0u32; nb];
+        // Per block, the innermost loop it can come back to.
+        let mut inner = vec![0u32; nb];
+        // Per loop header, the next loop out that its blocks come back to.
+        let mut outer = vec![0u32; nb];
+        for b in (0..nb).rev() {
+            if f.is_block_cold(b) {
+                continue;
+            }
+            let bl = &f.blocks[b];
+            for k in bl.succ_start as usize..(bl.succ_start + bl.succ_len) as usize {
+                let s = f.succs[k] as usize;
+                if f.is_block_cold(s) {
+                    continue;
+                }
+                let mut t = if s > b {
+                    inner[s]
+                } else if self.has_loops && self.loop_edge[k] {
+                    s as u32 + 1
+                } else {
+                    self.loop_inner[s].wrapping_add(1)
+                };
+                // The edge enters the loops that start below it.
+                while t > b as u32 + 1 {
+                    t = outer[t as usize - 1];
+                }
+                let (mut hi, mut lo) = (inner[b].max(t), inner[b].min(t));
+                if t > inner[b] {
+                    inner[b] = t;
+                    n_stay[b] = 0;
+                }
+                if t == inner[b] && self.block_weight[s] >= self.block_weight[b] {
+                    n_stay[b] += 1;
+                }
+                // What comes back to both loops makes the outer one hold the
+                // inner one.
+                while lo != 0 && lo != hi {
+                    let o = &mut outer[hi as usize - 1];
+                    (hi, lo) = ((*o).max(lo), (*o).min(lo));
+                    *o = hi;
+                }
+            }
+        }
+        n_stay
+    }
+
+    /// Indexes `copy_edges` per vreg, weighted by block (loop depth and branch frequency).
     fn build_copy_adj(&mut self, nv: usize) {
         self.copy_adj_start.clear();
         self.copy_adj_start.resize(nv + 1, 0);
@@ -3411,7 +3939,7 @@ impl RegAllocator {
         fill.clear();
         fill.extend_from_slice(&self.copy_adj_start[..nv]);
         for &(a, b, blk) in &self.copy_edges {
-            let w = self.block_weight[blk as usize];
+            let w = self.copy_weight[blk as usize];
             self.copy_adj[fill[a as usize] as usize] = (b, w, blk);
             fill[a as usize] += 1;
             if b & PREG_TAG == 0 {
@@ -3488,7 +4016,7 @@ impl RegAllocator {
     fn cycle_regs(&self, vreg: u32) -> (PRegSet, bool) {
         let mut set = PRegSet::EMPTY;
         let mut hot = false;
-        for &(n, w, blk) in self.copy_adj_of(vreg).iter().take(MAX_HINT_NEIGHBORS) {
+        for &(n, _, blk) in self.copy_adj_of(vreg).iter().take(MAX_HINT_NEIGHBORS) {
             if n & PREG_TAG != 0 {
                 continue;
             }
@@ -3503,7 +4031,7 @@ impl RegAllocator {
                     let r = self.last_reg[q as usize];
                     if r != NO_REG && r != rn {
                         set.insert(PReg(r));
-                        hot |= w > 1;
+                        hot |= self.block_weight[blk as usize] > 1;
                     }
                 }
             }
@@ -3600,6 +4128,49 @@ impl RegAllocator {
     /// default: the scratch location is a 64-bit register.
     pub fn set_vector_scratch(&mut self, on: bool) {
         self.vector_scratch = on;
+    }
+
+    /// Enables branching-loop register allocation heuristics (header-spine
+    /// tracking, pre-spilling single-use non-spine header parameters that cross
+    /// calls when parameters exceed callee-saved GPRs, zero-use split-tail
+    /// trimming, and refined branching-loop eviction tiers).
+    ///
+    /// Intended for ISAs with wide register files (such as AArch64) where large
+    /// switch / VM-dispatch loops benefit from keeping header-spine state in
+    /// callee-saved registers. Off by default so narrower register files (such
+    /// as 16-GPR x86-64) avoid extra spills on vectorized loops with runtime
+    /// alias checks.
+    pub fn set_branching_loop_heuristics(&mut self, on: bool) {
+        self.branching_loop_heuristics = on;
+    }
+
+    /// Inside loops, whether to evict the value whose spill costs the fewest
+    /// memory accesses per turn, and only among equals the one used again
+    /// last. A value from outside the loop is stored once, before it, and
+    /// only reloaded on each turn, whereas a loop-carried one is stored on
+    /// each turn too. Not in a loop that dispatches to many arms, nor in the
+    /// loops around it or in its arms: the costs count every arm as run on
+    /// each turn, and would keep the values of rare arms over those of the
+    /// dispatch itself.
+    pub fn set_loop_spill_costs(&mut self, on: bool) {
+        self.loop_spill_costs = on;
+    }
+
+    /// Whether to forward reloads again after spill-slot coloring: a block
+    /// parameter and its arguments, or values whose lives do not overlap,
+    /// may now name one slot, and a register that holds the value of that
+    /// slot needs no reload under the other name. Off by default.
+    pub fn set_reforward(&mut self, on: bool) {
+        self.reforward = on;
+    }
+
+    pub fn set_evict_policy(&mut self, policy: EvictPolicy) {
+        self.evict_policy = policy;
+    }
+
+    pub fn set_options(&mut self, options: RaOptions) {
+        self.set_reforward(options.reforward);
+        self.set_evict_policy(options.evict);
     }
 
     pub fn set_callee_pairs(&mut self, pairs: &'static [(PReg, PReg)], env: &RegEnv) {
@@ -3848,6 +4419,100 @@ impl RegAllocator {
                 self.stat_inactive += self.inactive.len() as u64;
             }
             let vreg = self.intervals[id as usize].vreg;
+            // If `vreg` is already stored in its spill slot (or rematerializable)
+            // and this split child extends past its last register use (e.g. a
+            // spilled loop-carried switch value live-through subsequent arms),
+            // return the zero-use tail to its spill location immediately. This
+            // avoids holding a register with no remaining uses and prevents
+            // cascading dead reloads at the entry of later switch arms.
+            if self.branching_loop_heuristics
+                && !self.fast
+                && self.intervals[id as usize].start() > self.def_pos[vreg as usize]
+                && (self.spill_slot[vreg as usize] != NONE || self.is_remat(vreg))
+            {
+                let (istart, iend, last_use) = {
+                    let it = &self.intervals[id as usize];
+                    let lu = it.uses(&self.uses).iter().rev().filter(|&&u| u & 1 != 0).map(|&u| u >> 1).next();
+                    (it.start(), it.end(), lu)
+                };
+                match last_use {
+                    None => {
+                        self.intervals[id as usize].spilled = true;
+                        self.has_spills = true;
+                        continue;
+                    }
+                    Some(lu) => {
+                        let mut cut = (lu + 2) & !1;
+                        if cut < iend {
+                            if let Some(&b) = self.inst_block.get((cut / 2) as usize) {
+                                let mut h = self.loop_inner[b as usize];
+                                while h != NONE {
+                                    if !self.intervals[id as usize].covers(self.block_start[h as usize]) {
+                                        break;
+                                    }
+                                    let e = self.loop_end[h as usize] as usize + 1;
+                                    let loop_end_pos = self.block_start.get(e).copied().unwrap_or(u32::MAX);
+                                    if loop_end_pos > iend {
+                                        break;
+                                    }
+                                    cut = cut.max(loop_end_pos);
+                                    h = self.loop_parent[h as usize];
+                                }
+                            }
+                            if cut > istart && cut < iend {
+                                let tail = self.split(id, cut);
+                                if tail != NONE {
+                                    self.intervals[tail as usize].spilled = true;
+                                    self.has_spills = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // In a branching loop with more header parameters than callee-saved
+            // registers (e.g. a large VM dispatch switch), keep single-use
+            // non-spine parameters that cross calls in their spill slot at the
+            // loop header instead of letting `try_alloc_free` hand them scarce
+            // callee-saved registers that other arms then have to reload on
+            // every backedge.
+            if self.branching_loop_heuristics && !self.fast && bank == RegClass::Int.bank() && self.has_loops {
+                let (istart, iend) = {
+                    let it = &self.intervals[id as usize];
+                    (it.start(), it.end())
+                };
+                let cur_b = self.inst_block[(istart / 2) as usize] as usize;
+                if self.loop_many_params[cur_b] && istart == self.block_start[cur_b] {
+                    self.ensure_vreg_weights();
+                    let w_cur = self.block_weight[cur_b];
+                    let flags = self.vreg_hot_flags[vreg as usize];
+                    if flags & VREG_USED_IN_HEADER == 0
+                        && self.vreg_max_weight[vreg as usize] <= w_cur
+                        && self.vreg_use_weight[vreg as usize] <= w_cur.saturating_mul(2)
+                    {
+                        let (fu, class, crosses_call) = {
+                            let it = &self.intervals[id as usize];
+                            let fu = it.next_reg_use(&self.uses, istart);
+                            let cc = self.call_hits(&mut [], it, istart, iend).blocked() != PRegSet::EMPTY;
+                            (fu, it.class, cc)
+                        };
+                        if crosses_call && fu.is_none_or(|u| (u & !1) > istart) {
+                            self.slot_of(vreg, class);
+                            self.intervals[id as usize].spilled = true;
+                            self.has_spills = true;
+                            if let Some(u) = fu {
+                                let (sp, lazy) = self.reload_pos((istart & !1) + 2, u);
+                                let child = self.split(id, sp);
+                                if child != NONE {
+                                    self.intervals[child as usize].lazy_until = lazy;
+                                    self.push_unhandled(child);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
             let regs: &[PReg] = if !self.takes_upper(vreg) {
                 &lower
             } else if !upper_first.is_empty() && self.upper_first[vreg as usize] {
@@ -3891,7 +4556,11 @@ impl RegAllocator {
         let std_mask = self.std_mask_for(cur.class);
         let std_hit = if !std_mask.is_empty() { self.next_std_clobber(scan, cur, start, limit) } else { None };
         let mut hits = CallHits { std_mask, std_hit, remat_mask: PRegSet::EMPTY, remat_hit: None };
-        if std_hit.is_some() && !self.remat_call_mask.is_empty() && self.is_remat(cur.vreg) {
+        if std_hit.is_some()
+            && !self.remat_call_mask.is_empty()
+            && self.is_remat(cur.vreg)
+            && !self.remat_keep_across_call.get(cur.vreg as usize).copied().unwrap_or(false)
+        {
             hits.remat_mask = self.remat_call_mask;
             let mut hit = std_hit;
             while let Some(p) = hit
@@ -4199,13 +4868,25 @@ impl RegAllocator {
             }
         }
         // Partial: register free for the longest prefix. Break ties toward
-        // the register's copy/class hint to avoid an extra move at the split.
-        let hint = self.hint_for(cur.vreg).or_else(|| self.class_hint(cur.vreg));
+        // the register's copy/affinity hint to avoid an extra move at the split.
+        let fallback_hint = self.hint_for(cur.vreg).or_else(|| self.class_hint(cur.vreg));
+        let rank_reg = |r: PReg| {
+            let aff = hints
+                .iter()
+                .find(|&&(h, _)| PReg(h) == r && reuse_avoid_reg != Some(r))
+                .map_or(0, |&(_, w)| w.max(1));
+            let fhint = u8::from(Some(r) == fallback_hint && reuse_avoid_reg != Some(r));
+            let no_avoid = u8::from(!avoid.contains(r));
+            let no_new_save = u8::from(!env.callee_saved.contains(r) || self.used_callee.contains(r));
+            (free_until[r.index()], aff, fhint, no_avoid, no_new_save)
+        };
         let mut best = regs[0];
-        for &r in regs {
-            let (fu, bfu) = (free_until[r.index()], free_until[best.index()]);
-            if fu > bfu || (fu == bfu && Some(r) == hint) {
+        let mut best_rank = rank_reg(best);
+        for &r in &regs[1..] {
+            let rk = rank_reg(r);
+            if rk > best_rank {
                 best = r;
+                best_rank = rk;
             }
         }
         let eff = free_until[best.index()] & !1;
@@ -4214,8 +4895,25 @@ impl RegAllocator {
         }
         // A register for a prefix without any use only adds moves (and
         // reloads inside loops): let `alloc_blocked` spill or evict instead.
+        // Exception: a non-rematerializable interval with block-argument copy
+        // uses (`u & 1 == 0`) that has a hot copy use before a strictly colder
+        // split point (e.g. a cold call at the end of a loop) keeps the value
+        // in a register across the hot path and only spills on the cold edge.
         let cur = &self.intervals[id as usize];
-        if cur.next_reg_use(&self.uses, start).is_none_or(|u| u >= eff) {
+        let has_use_before_eff = if cur.next_reg_use(&self.uses, start).is_some_and(|u| u < eff) {
+            true
+        } else if eff < end && !self.fast && !self.is_remat(cur.vreg) {
+            let eff_w = self.block_weight[self.inst_block[(eff / 2) as usize] as usize];
+            cur.uses(&self.uses).iter().any(|&u| {
+                let p = u >> 1;
+                p >= start
+                    && p < eff
+                    && self.block_weight[self.inst_block[(p / 2) as usize] as usize] > eff_w
+            })
+        } else {
+            false
+        };
+        if !has_use_before_eff {
             return false;
         }
         // A split inside a loop that `cur` already lives at the entry of
@@ -4244,17 +4942,43 @@ impl RegAllocator {
     /// its end) by its distance from the header. Without this the value
     /// that a loop reads on every turn is the first one evicted in it, and
     /// every back edge reloads it.
-    fn next_use_around(&self, it: &Interval, start: u32) -> (u32, bool) {
-        let u = it.next_reg_use(&self.uses, start).unwrap_or(u32::MAX);
+    ///
+    /// Also whether the piece is used in the innermost loop around `start`,
+    /// and the weight of the block of that next use (0 without one).
+    fn next_use_around(&self, it: &Interval, start: u32) -> (u32, bool, u32) {
+        debug_assert!(self.vreg_weights_ready);
+        let mut u = it.next_reg_use(&self.uses, start).unwrap_or(u32::MAX);
         let b = self.inst_block[(start / 2) as usize] as usize;
         let cur_loop = self.loop_inner[b];
-        let mut used_in_cur_loop = false;
-        if cur_loop != NONE {
-            let cur_end = self.block_start.get(self.loop_end[cur_loop as usize] as usize + 1).copied().unwrap_or(u32::MAX);
-            if u < cur_end {
-                used_in_cur_loop = true;
+        let cur_end = if cur_loop != NONE {
+            self.block_start.get(self.loop_end[cur_loop as usize] as usize + 1).copied().unwrap_or(u32::MAX)
+        } else {
+            0
+        };
+        // For a non-rematerializable value with no register `Use` operands
+        // (only optionally its own `Def` and block-argument copies), fall back
+        // to its next in-loop block-argument copy at least as hot as `b` so
+        // hot loop-carried state is not treated as dead and evicted ahead of
+        // constants or outer-loop values. Restricting to in-loop copies with
+        // weight >= `block_weight[b]` prevents outer-loop, prologue, or cold
+        // exit copies from outranking real register uses in inner loops.
+        if u == u32::MAX && cur_loop != NONE && self.vreg_hot_flags[it.vreg as usize] & VREG_BLOCK_ARG_ONLY != 0 {
+            let w_cur = self.block_weight[b];
+            let us = it.uses(&self.uses);
+            let k = us.partition_point(|&x| (x >> 1) < start);
+            for &x in &us[k..] {
+                let p = x >> 1;
+                if p >= cur_end {
+                    break;
+                }
+                if self.block_weight[self.inst_block[(p / 2) as usize] as usize] >= w_cur {
+                    u = p;
+                    break;
+                }
             }
         }
+        let weight_at = |p: u32| if p == u32::MAX { 0 } else { self.block_weight[self.inst_block[(p / 2) as usize] as usize] };
+        let mut used_in_cur_loop = cur_loop != NONE && u < cur_end;
         let mut h = cur_loop;
         let mut back = if h != NONE { self.back_pos[b] } else { NONE };
         while h != NONE {
@@ -4273,12 +4997,29 @@ impl RegAllocator {
                     if h == cur_loop {
                         used_in_cur_loop = true;
                     }
-                    return (u.min(he.saturating_add((x >> 1) - hs)), used_in_cur_loop);
+                    let around = he.saturating_add((x >> 1) - hs);
+                    return if around < u { (around, used_in_cur_loop, weight_at(x >> 1)) } else { (u, used_in_cur_loop, weight_at(u)) };
                 }
             }
             h = self.loop_parent[h as usize];
         }
-        (u, used_in_cur_loop)
+        (u, used_in_cur_loop, weight_at(u))
+    }
+
+    /// Weight of the store that evicting `vreg` adds after its definition: 0
+    /// for a value that already has a slot. A value that does not outlive
+    /// the turn of a loop always counts it: all are stored at most once, and
+    /// in a long body (the rounds of a hash) sparing the others would evict
+    /// the few already stored over and over, however soon they are used.
+    fn spill_store_weight(&self, vreg: u32) -> u32 {
+        let v = vreg as usize;
+        if self.spill_slot[v] != NONE && self.vreg_hot_flags[v] & VREG_LOOP_CARRIED != 0 {
+            return 0;
+        }
+        match self.def_block[v] {
+            NONE => 0,
+            b => self.block_weight[b as usize],
+        }
     }
 
     /// Populates per-vreg hotness summaries lazily on the first spill eviction
@@ -4301,18 +5042,44 @@ impl RegAllocator {
             let e = self.use_start[v + 1] as usize;
             let mut sum = 0u32;
             let mut max_w = 0u32;
+            let mut arg_sum = 0u32;
+            let mut arg_max_w = 0u32;
+            let mut has_reg_read = false;
             let mut flags = 0u8;
             for &u in &self.uses[s..e] {
+                let b = self.inst_block[(u >> 2) as usize] as usize;
+                let w = self.block_weight[b];
                 if u & 1 != 0 {
-                    let b = self.inst_block[(u >> 2) as usize] as usize;
-                    let w = self.block_weight[b];
+                    // Instruction `Def`s sit at odd positions (`u & 3 == 3`);
+                    // `Use`s sit at even positions (`u & 3 == 1`).
+                    if u & 2 == 0 {
+                        has_reg_read = true;
+                    }
                     sum = sum.saturating_add(w);
                     if w > max_w {
                         max_w = w;
                     }
-                    if has_loops && self.loop_end[b] != NONE {
+                    if has_loops
+                        && if self.branching_loop_heuristics {
+                            self.loop_spine[b]
+                        } else {
+                            self.loop_end[b] != NONE
+                        }
+                    {
                         flags |= VREG_USED_IN_HEADER;
                     }
+                } else {
+                    arg_sum = arg_sum.saturating_add(w);
+                    if w > arg_max_w {
+                        arg_max_w = w;
+                    }
+                }
+            }
+            if !has_reg_read && arg_max_w > 0 && !self.is_remat(v as u32) {
+                flags |= VREG_BLOCK_ARG_ONLY;
+                if max_w == 0 {
+                    max_w = arg_max_w;
+                    sum = arg_sum;
                 }
             }
             if has_loops {
@@ -4339,11 +5106,14 @@ impl RegAllocator {
 
     /// Eviction cost tier of `v` relative to an interval starting in `cur_b`
     /// (with block weight `w_cur` and innermost loop `cur_loop`):
-    /// - `0`: rematerializable constant, or only used in strictly colder blocks
+    /// - `0`: rematerializable constant, live-through without uses in `cur_loop`,
+    ///   single-use non-spine branching-loop param, or only used in colder blocks
     /// - `1`: normal (same-depth value in a non-branching loop or loop header,
     ///   or non-hot local temporary)
-    /// - `2`: hotter than `cur_b`, or hot loop-carried value when `cur_b` is a
-    ///   non-header arm of a branching loop (avoid evicting)
+    /// - `2`: multi-arm loop-carried value in a non-header arm of a branching
+    ///   loop (or rematerializable loop value viewed from a cold block)
+    /// - `3`: loop-carried value used on a branching loop's header spine
+    /// - `4`: used in a strictly hotter block than `cur_b` (e.g. an inner loop)
     #[inline]
     fn hot_tier(&self, v: u32, w_cur: u32, cur_b: usize, cur_loop: u32, used_in_cur_loop: bool) -> u8 {
         let mw = self.vreg_max_weight[v as usize];
@@ -4363,7 +5133,7 @@ impl RegAllocator {
             return 0;
         }
         if mw > w_cur {
-            return 2;
+            return if self.branching_loop_heuristics { 4 } else { 2 };
         }
         // A value live-through `cur_loop` with no register uses anywhere inside
         // `cur_loop` (including wrapped around its backedge) costs zero reloads
@@ -4372,17 +5142,38 @@ impl RegAllocator {
         if cur_loop != NONE && !used_in_cur_loop {
             return 0;
         }
-        // Only protect same-depth loop-carried values over local temporaries
-        // when `cur_b` is a non-header block of a branching loop (e.g. a rare
-        // VM-dispatch or parser switch arm). Inside a loop header or a
-        // non-branching loop every instruction runs on every turn, so Belady's
-        // furthest-next-use rule must remain in effect to avoid spilling
-        // short-lived temporaries ahead of dormant loop-carried values.
-        if w_cur >= 4
+        if self.branching_loop_heuristics {
+            // In a branching loop (e.g. VM dispatch or parser switch), values used
+            // on the header spine run on every turn (tier 3), multi-arm loop-carried
+            // values are protected over single-arm temporaries (tier 2), and
+            // single-use loop-carried values never used on the header spine are
+            // deprioritized (tier 0) so they do not displace hot state at the header.
+            if w_cur >= 4 && cur_loop != NONE && self.loop_branching[cur_loop as usize] {
+                let flags = self.vreg_hot_flags[v as usize];
+                if flags & VREG_LOOP_CARRIED != 0 {
+                    let uw = self.vreg_use_weight[v as usize];
+                    if flags & VREG_USED_IN_HEADER != 0 {
+                        return 3;
+                    }
+                    if uw <= w_cur.saturating_mul(2) {
+                        return 0;
+                    }
+                    if cur_b != cur_loop as usize {
+                        return 2;
+                    }
+                }
+            }
+        } else if w_cur >= 4
             && cur_loop != NONE
             && cur_b != cur_loop as usize
             && self.loop_branching[cur_loop as usize]
         {
+            // Only protect same-depth loop-carried values over local temporaries
+            // when `cur_b` is a non-header block of a branching loop (e.g. a rare
+            // VM-dispatch or parser switch arm). Inside a loop header or a
+            // non-branching loop every instruction runs on every turn, so Belady's
+            // furthest-next-use rule must remain in effect to avoid spilling
+            // short-lived temporaries ahead of dormant loop-carried values.
             let flags = self.vreg_hot_flags[v as usize];
             if flags & VREG_LOOP_CARRIED != 0 {
                 let uw = self.vreg_use_weight[v as usize];
@@ -4402,6 +5193,14 @@ impl RegAllocator {
         let mut reg_has_vreg = [false; PREG_LIMIT as usize];
         let mut reg_max_weight = [0u32; PREG_LIMIT as usize];
         let mut reg_use_weight = [0u32; PREG_LIMIT as usize];
+        // Weight of the store and the reload that evicting the occupant of
+        // the register costs (see `set_loop_spill_costs`).
+        let mut reg_spill_cost = [0u32; PREG_LIMIT as usize];
+        // What evicting the occupants of the register costs under
+        // `EvictPolicy::Cost`: the stores they still need and their
+        // reloads, at the weights of the blocks they happen in.
+        let mut reg_evict_cost = [0u32; PREG_LIMIT as usize];
+        let by_cost = self.evict_policy == EvictPolicy::Cost;
         let (start, end, first_use, vreg, class) = {
             let cur = &self.intervals[id as usize];
             (cur.start(), cur.end(), cur.next_reg_use(&self.uses, cur.start()), cur.vreg, cur.class)
@@ -4409,6 +5208,8 @@ impl RegAllocator {
         let cur_b = self.inst_block[(start / 2) as usize] as usize;
         let w_cur = self.block_weight[cur_b];
         let cur_loop = self.loop_inner[cur_b];
+        let spill_costs = self.loop_spill_costs && cur_loop != NONE && !self.loop_dispatch[cur_loop as usize];
+        let cur_cost = self.spill_store_weight(vreg).saturating_add(w_cur);
         // Check uses from `start & !1` so an active interval used at the same
         // instruction as an odd `Def` (`2i + 1`) is never evicted and forced
         // back to `2i` in a ping-pong loop.
@@ -4418,10 +5219,18 @@ impl RegAllocator {
             for a in self.active.iter().map(|e| e.id).chain(self.inactive.iter().map(|e| e.id)) {
                 let it = &self.intervals[a as usize];
                 if next_intersection_hinted(&it.ranges, it.scan, &cur.ranges, start, u32::MAX).is_some() {
-                    let (u, used_in_cur_loop) = self.next_use_around(it, use_from);
+                    let (u, used_in_cur_loop, reload_weight) = self.next_use_around(it, use_from);
                     let r = it.reg as usize;
                     use_pos[r] = use_pos[r].min(u);
                     reg_has_vreg[r] = true;
+                    if by_cost {
+                        let store = if self.is_remat(it.vreg) { 0 } else { self.spill_store_weight(it.vreg) };
+                        reg_evict_cost[r] = reg_evict_cost[r].saturating_add(store.saturating_add(reload_weight));
+                    }
+                    if spill_costs && !self.is_remat(it.vreg) {
+                        let cost = self.spill_store_weight(it.vreg).saturating_add(reload_weight);
+                        reg_spill_cost[r] = reg_spill_cost[r].max(cost);
+                    }
                     let tier = if u == u32::MAX {
                         0
                     } else {
@@ -4466,6 +5275,10 @@ impl RegAllocator {
             if (!reg_has_vreg[ri] || block_pos[ri] < end) && reg_tier[ri] < 1 {
                 reg_tier[ri] = 1;
             }
+            // Such a register also sends `cur` itself through the stack.
+            if spill_costs && block_pos[ri] < end {
+                reg_spill_cost[ri] = reg_spill_cost[ri].saturating_add(cur_cost);
+            }
         }
         let Some(fu) = first_use else {
             // No use needs a register: spill the whole interval.
@@ -4484,14 +5297,17 @@ impl RegAllocator {
             }
             let tier = reg_tier[ri];
             let (t2_mw, t2_uw) = if tier >= 2 { (reg_max_weight[ri], reg_use_weight[ri]) } else { (0, 0) };
-            let key = (tier, t2_mw, t2_uw, Reverse(up), Some(r) != hint);
+            // In tier 0 the loop either does not read the value or computes it
+            // again (a constant), which is cheap but not free: only distance.
+            let cost = if tier >= 1 { reg_spill_cost[ri] } else { 0 };
+            let key = (tier, t2_mw, t2_uw, cost, Reverse(up), Some(r) != hint);
             if best.is_none_or(|(_, bk)| key < bk) {
                 best = Some((r, key));
             }
         }
-        let spill_cur = match best {
+        let mut spill_cur = match best {
             None => true,
-            Some((reg, (best_tier, _, _, _, _))) if (fu & !1) > start => {
+            Some((reg, (best_tier, _, _, _, _, _))) if (fu & !1) > start => {
                 let ri = reg.index();
                 if w_cur == 0 && best_tier >= 2 {
                     // Cold block: never evict a hot/loop interval when `cur`
@@ -4507,17 +5323,50 @@ impl RegAllocator {
                     let cur_tier = self.hot_tier(vreg, w_cur, cur_b, cur_loop, true);
                     let cur_mw = self.vreg_max_weight[vreg as usize];
                     let cur_uw = self.vreg_use_weight[vreg as usize];
-                    cur_tier < 2
-                        || cur_mw < reg_max_weight[ri]
-                        || (cur_b != cur_loop as usize
-                            && cur_mw == reg_max_weight[ri]
-                            && cur_uw < reg_use_weight[ri])
+                    cur_tier < best_tier
+                        || (cur_tier == best_tier
+                            && (cur_mw < reg_max_weight[ri]
+                                || (cur_b != cur_loop as usize
+                                    && cur_mw == reg_max_weight[ri]
+                                    && cur_uw < reg_use_weight[ri])))
+                } else if self.branching_loop_heuristics
+                    && best_tier >= 1
+                    && self.hot_tier(vreg, w_cur, cur_b, cur_loop, true) == 0
+                {
+                    // Do not evict a hot/normal interval for a tier-0 interval
+                    // (e.g. a single-arm loop param in a branching switch loop)
+                    // that does not need a register at `start`.
+                    true
                 } else {
                     false
                 }
             }
             Some(_) => false,
         };
+        let mut best = best.map(|(r, _)| r);
+        if by_cost {
+            // The cheapest register to free, against `cur` waiting in its
+            // slot until its first use. A tie keeps the choice above.
+            let cur_wait = if (fu & !1) > start {
+                let fu_w = self.block_weight[self.inst_block[(fu / 2) as usize] as usize];
+                (if self.is_remat(vreg) { 0 } else { self.spill_store_weight(vreg) }).saturating_add(fu_w)
+            } else {
+                u32::MAX
+            };
+            let cheapest = regs
+                .iter()
+                .copied()
+                .filter(|r| use_pos[r.index()] > fu)
+                .min_by_key(|&r| (reg_evict_cost[r.index()], Reverse(use_pos[r.index()]), Some(r) != hint));
+            if let Some(r) = cheapest {
+                let c = reg_evict_cost[r.index()];
+                if c < cur_wait {
+                    (best, spill_cur) = (Some(r), false);
+                } else if c > cur_wait {
+                    spill_cur = true;
+                }
+            }
+        }
         if spill_cur {
             // Every register is needed before `cur` needs one, or every
             // candidate is hotter than `cur` and `cur` can wait in a spill
@@ -4538,7 +5387,7 @@ impl RegAllocator {
             }
             return Ok(());
         }
-        let reg = best.unwrap().0;
+        let reg = best.unwrap();
         self.assign(id, reg, env);
         if block_pos[reg.index()] < end {
             let child = self.split(id, block_pos[reg.index()] & !1);
@@ -4732,10 +5581,47 @@ impl RegAllocator {
                 continue;
             }
             let s = f.succs[pb.succ_start as usize];
+            let p_end = 2 * (pb.inst_end - 1);
+            let s_start = 2 * f.blocks[s as usize].inst_start;
+            let pw = self.block_weight[p];
+            let sw = self.block_weight[s as usize];
             for (&a, &par) in f.block_args(p).iter().zip(f.block_params(s as usize)) {
                 let (sa, sp) = (self.spill_slot[a.index()], self.spill_slot[par.index()]);
                 if sa == NONE || sp == NONE || sa == sp || f.vreg_class[a.index()].slot_units() != f.vreg_class[par.index()].slot_units() {
                     continue;
+                }
+                // When both sides of the edge are in registers and either value
+                // is only spilled in strictly colder blocks (e.g. cold calls),
+                // keep their slots distinct so `sink_spill_stores` can sink
+                // each store out of the hot region independently;
+                // `color_spill_slots` still merges disjoint slots afterward.
+                let a_in_reg = self.intervals[self.child_at(a.0, p_end) as usize].reg != NO_REG;
+                let par_in_reg = self.intervals[self.child_at(par.0, s_start) as usize].reg != NO_REG;
+                if a_in_reg && par_in_reg {
+                    let only_colder_spills = |v: usize, w: u32| {
+                        let (cs, ce) = (self.child_start[v] as usize, self.child_start[v + 1] as usize);
+                        let mut any = false;
+                        for &cid in &self.child_order[cs..ce] {
+                            let it = &self.intervals[cid as usize];
+                            if it.reg == NO_REG {
+                                any = true;
+                                for r in &it.ranges {
+                                    let mut pos = r.from;
+                                    while pos < r.to {
+                                        let b = self.inst_block[(pos / 2) as usize] as usize;
+                                        if self.block_weight[b] >= w {
+                                            return false;
+                                        }
+                                        pos = 2 * f.blocks[b].inst_end;
+                                    }
+                                }
+                            }
+                        }
+                        any
+                    };
+                    if only_colder_spills(a.index(), pw) || only_colder_spills(par.index(), sw) {
+                        continue;
+                    }
                 }
                 if members.is_empty() {
                     members.resize(self.num_slots as usize, SmallVec::new());
@@ -4803,7 +5689,8 @@ impl RegAllocator {
         let mut links = std::mem::take(&mut self.copy_links);
         links.clear();
         let mut has_moves = false;
-        let mut add = |from: u32, to: u32, gap: u32, edge: bool, avoid: bool| {
+        let mut ways_in: Vec<u32> = Vec::new();
+        let mut add = |from: u32, to: u32, gap: u32, edge: bool, avoid: bool, free: bool| {
             if from == to || (from < PREG_LIMIT && to < PREG_LIMIT) {
                 return;
             }
@@ -4819,14 +5706,24 @@ impl RegAllocator {
             has_moves |= if avoid { a == b } else { a != b };
             let b = self.inst_block[gap as usize] as usize;
             let block = &f.blocks[b];
-            let mut weight = self.block_weight[b];
-            // A remaining copy can keep an edge block and its jump alive.
+            let mut weight = self.copy_weight[b];
+            // A remaining copy can keep an edge block and its jump alive. The
+            // heaviest of several ways into a later block falls into it: no jump.
             if edge && b != 0 && block.succ_len == 1 && block.inst_end - block.inst_start == 1
                 && f.insts[gap as usize].op_len == 0 && f.insts[gap as usize].clobber == NO_CLOBBER
             {
-                weight = weight.saturating_mul(2);
+                if ways_in.is_empty() {
+                    ways_in = heaviest_ways_in(f, &self.copy_weight);
+                }
+                let to = f.succs[block.succ_start as usize] as usize;
+                if to <= b || ways_in[to] != b as u32 {
+                    weight = weight.saturating_mul(2);
+                }
             }
             debug_assert!(weight & AVOID_LINK == 0);
+            if free {
+                weight = weight.div_ceil(2);
+            }
             if avoid {
                 weight |= AVOID_LINK;
             }
@@ -4851,7 +5748,7 @@ impl RegAllocator {
             } else {
                 endpoint(ops[1].reg, 2 * i)
             };
-            add(src, dst, i, false, false);
+            add(src, dst, i, false, false, flags & INST_REUSE_FREE != 0);
             // A non-commuting two-address operation whose result takes the
             // register of `rm` incurs an extra scratch-bounce copy.
             if flags & INST_REUSE_HINT != 0
@@ -4861,13 +5758,13 @@ impl RegAllocator {
             {
                 let rm = endpoint(o2.reg, 2 * i);
                 if rm != src {
-                    add(rm, dst, i, false, true);
+                    add(rm, dst, i, false, true, false);
                 }
             }
         }
         for &t in &self.transfers {
             if t.from != NONE {
-                add(PREG_LIMIT + t.from, PREG_LIMIT + t.to, t.gap, t.phase != 2, false);
+                add(PREG_LIMIT + t.from, PREG_LIMIT + t.to, t.gap, t.phase != 2, false, false);
             }
         }
         self.copy_links = links;
@@ -5073,7 +5970,7 @@ impl RegAllocator {
     /// any one piece would split their copies. Try moving a small connected
     /// group together, preserving its internal copies.
     fn recolor_groups(&mut self, occ: &mut Vec<Vec<(Range, u32)>>, scores: &mut CopyScores, mut built: bool) {
-        const MAX_PIECES: usize = 6;
+        const MAX_PIECES: usize = 32;
         // Occupancy-list updates shift ranges. Keep the extra search
         // bounded and leave large functions on the existing path.
         let mut swaps_left = if self.inst_block.len() <= 4096 { 96 } else { 0 };
@@ -6720,6 +7617,69 @@ mod copy_optimization_tests {
         assert_eq!(occ[1].iter().map(|&(_, id)| id).collect::<Vec<_>>(), [0, 1]);
     }
 
+    /// The state of a loop over text: a dozen pieces and more that already share
+    /// a register, and copies at both ends of the chain.
+    #[test]
+    fn long_coalesced_group_moves_together() {
+        for (pieces, moves) in [(7u32, true), (32, true), (33, false)] {
+            let mut allocator = RegAllocator::new();
+            allocator.fixed.resize_with(PREG_LIMIT as usize, Vec::new);
+            allocator.fixed_copy.resize(4 * pieces as usize, None);
+            for id in 0..pieces {
+                allocator.intervals.push(Interval {
+                    vreg: id,
+                    class: RegClass::Int,
+                    ranges: smallvec::smallvec![Range { from: 4 * id, to: 4 * id + 4 }],
+                    use_range: 0..0,
+                    reg: 0,
+                    spilled: false,
+                    lazy_until: 0,
+                    scan: 0,
+                });
+            }
+            let mut links: Vec<_> = (1..pieces).map(|id| CopyLink { from: PREG_LIMIT + id - 1, to: PREG_LIMIT + id, weight: 1 }).collect();
+            links.push(CopyLink { from: PREG_LIMIT, to: 1, weight: 1 });
+            links.push(CopyLink { from: PREG_LIMIT + pieces - 1, to: 1, weight: 1 });
+            for id in 0..pieces {
+                allocator.affinity_start.push(allocator.affinities.len() as u32);
+                for l in &links {
+                    if l.from == PREG_LIMIT + id {
+                        allocator.affinities.push((l.to, l.weight));
+                    } else if l.to == PREG_LIMIT + id {
+                        allocator.affinities.push((l.from, l.weight));
+                    }
+                }
+            }
+            allocator.affinity_start.push(allocator.affinities.len() as u32);
+            allocator.copy_links = links;
+            allocator.recolor_groups(&mut Vec::new(), &mut CopyScores::new(), false);
+            assert!(allocator.intervals.iter().all(|it| it.reg == u8::from(moves)), "{pieces} pieces");
+        }
+    }
+
+    #[test]
+    fn heaviest_way_into_a_block_is_the_only_one_so_heavy() {
+        let ways = |succs: &[&[u32]], weight: &[u32]| {
+            let mut f = RaFunc::default();
+            for s in succs {
+                let succ_start = f.succs.len() as u32;
+                f.succs.extend_from_slice(s);
+                f.blocks.push(RaBlock { succ_start, succ_len: s.len() as _, ..Default::default() });
+            }
+            heaviest_ways_in(&f, weight)
+        };
+        // 0 -> 1, 2; 1 -> 3; 2 -> 3: both orders, then as heavy, then alone.
+        let diamond: &[&[u32]] = &[&[1, 2], &[3], &[3], &[]];
+        assert_eq!(ways(diamond, &[8, 5, 3, 8]), [NONE, NONE, NONE, 1]);
+        assert_eq!(ways(diamond, &[8, 3, 5, 8]), [NONE, NONE, NONE, 2]);
+        assert_eq!(ways(diamond, &[8, 4, 4, 8]), [NONE; 4]);
+        // Two ways from one block are one.
+        assert_eq!(ways(&[&[1, 1], &[]], &[8, 8]), [NONE; 2]);
+        // The second heaviest counts whichever comes first.
+        assert_eq!(ways(&[&[3], &[3], &[3], &[]], &[2, 7, 7, 1]), [NONE; 4]);
+        assert_eq!(ways(&[&[3], &[3], &[3], &[]], &[7, 2, 6, 1]), [NONE, NONE, NONE, 0]);
+    }
+
     #[test]
     fn copy_group_swap_respects_fixed_registers_and_hot_copies() {
         for fixed in [false, true] {
@@ -6993,6 +7953,7 @@ mod hotness_eviction_tests {
 
         let mut ra = RegAllocator::new();
         let mut out = RaOutput::default();
+        ra.set_evict_policy(EvictPolicy::NextUse);
         ra.run(&f, &int_env(4), &mut out).unwrap();
 
         assert_eq!(ra.spill_slot[ip.index()], NONE, "`ip` must stay in register:\n{}", ra.dump());
@@ -7003,6 +7964,22 @@ mod hotness_eviction_tests {
             let blk = ra.inst_block[e.gap as usize];
             assert_eq!(blk, 5, "unexpected spill/reload outside rare arm B5: {e:?} (block {blk})");
         }
+        let next_use_weight = ra.int_loop_spill_weight(&out);
+
+        // By cost, `t0` costs a store and a reload in B5, `ip` only the
+        // reload: it was stored once, before the loop.
+        ra.set_evict_policy(EvictPolicy::Cost);
+        ra.run(&f, &int_env(4), &mut out).unwrap();
+        assert_eq!(ra.spill_slot[t0.index()], NONE, "`t0` keeps its register:\n{}", ra.dump());
+        assert_ne!(ra.spill_slot[ip.index()], NONE, "`ip` waits in its slot:\n{}", ra.dump());
+        assert_eq!(ra.spill_slot[sp.index()], NONE, "{}", ra.dump());
+        assert_eq!(ra.spill_slot[vm.index()], NONE, "{}", ra.dump());
+        for e in &out.edits {
+            let blk = ra.inst_block[e.gap as usize] as usize;
+            let reload_in_b5 = blk == 5 && matches!(e.from, Loc::Stack(_));
+            assert!(reload_in_b5 || ra.loop_inner[blk] == NONE, "store or reload in the loop: {e:?} (block {blk})\n{:?}", out.edits);
+        }
+        assert!(ra.int_loop_spill_weight(&out) < next_use_weight, "{:?}", out.edits);
     }
 
     #[test]
@@ -7054,11 +8031,22 @@ mod hotness_eviction_tests {
 
         let mut ra = RegAllocator::new();
         let mut out = RaOutput::default();
+        ra.set_evict_policy(EvictPolicy::NextUse);
         ra.run(&f, &int_env(3), &mut out).unwrap();
 
         assert_eq!(ra.spill_slot[h0.index()], NONE, "hottest loop reg `h0` must not be evicted:\n{}", ra.dump());
         assert_eq!(ra.spill_slot[h1.index()], NONE, "medium-hot loop reg `h1` must not be evicted:\n{}", ra.dump());
         assert_ne!(ra.spill_slot[h2.index()], NONE, "lowest-weight tier-2 reg `h2` should be evicted:\n{}", ra.dump());
+        let next_use_weight = ra.int_loop_spill_weight(&out);
+
+        // By cost, `h1` and `h2` cost the same (stored before the loop,
+        // reloaded on the way out of B4): either may go, never `h0`.
+        ra.set_evict_policy(EvictPolicy::Cost);
+        ra.run(&f, &int_env(3), &mut out).unwrap();
+        assert_eq!(ra.spill_slot[h0.index()], NONE, "{}", ra.dump());
+        let spilled = [h1, h2].iter().filter(|v| ra.spill_slot[v.index()] != NONE).count();
+        assert_eq!(spilled, 1, "{}", ra.dump());
+        assert_eq!(ra.int_loop_spill_weight(&out), next_use_weight, "{:?}", out.edits);
     }
 
     #[test]
@@ -7450,6 +8438,1196 @@ mod hotness_eviction_tests {
         ra.run(&small, &env, &mut out).unwrap();
         assert!(ra.before_float_recolor.is_empty());
         assert_eq!(out.allocs.len(), small.operands.len());
+    }
+
+    #[test]
+    fn branching_loop_spills_single_use_params_and_trims_dead_tails() {
+        // Simulate a VM dispatch loop with more header block params than
+        // callee-saved registers, where:
+        // - header spine (block 1 -> block 2) uses `hot_a` and `hot_b` on every turn,
+        // - arms (blocks 3..=6) each use at most one single-arm param and contain a call,
+        // - block 3 reloads its single-arm param `cold_0`; later arms (4..=6) never read
+        //   `cold_0` and must NOT get cascading dead reloads of `cold_0` at block entry.
+        let p = PReg;
+        let env = RegEnv {
+            allocatable: [vec![p(0), p(1), p(2), p(3)], vec![]],
+            callee_saved: PRegSet::EMPTY.with(p(2)).with(p(3)),
+            partially_saved: PRegSet::EMPTY,
+            vector_units: 2,
+        };
+        let call_clob = PRegSet::EMPTY.with(p(0)).with(p(1));
+        let mut f = RaFunc::default();
+        let clob = f.add_clobber_set(call_clob);
+
+        // Block 0 (entry): define 5 initial values -> jump to header (block 1).
+        f.begin_block();
+        let init: Vec<VReg> = (0..5).map(|_| f.new_vreg(RegClass::Int)).collect();
+        for &v in &init {
+            inst(&mut f, &[(v.into(), Def)]);
+        }
+        inst(&mut f, &[]); // jump
+        f.add_succ(1);
+        for &v in &init {
+            f.add_arg(v);
+        }
+
+        // Block 1 (header): 5 loop params (> 2 callee-saved regs):
+        // params[0]=hot_a (used in b1), params[1]=hot_b (used in b2),
+        // params[2..5]=cold_0..cold_2 (each used once in one arm).
+        f.begin_block();
+        let params: Vec<VReg> = (0..5).map(|_| f.new_vreg(RegClass::Int)).collect();
+        for &v in &params {
+            f.add_param(v);
+        }
+        let t1 = f.new_vreg(RegClass::Int);
+        inst(&mut f, &[(t1.into(), Def), (params[0].into(), Use)]);
+        inst(&mut f, &[(t1.into(), Use)]); // branch to b2 (spine)
+        f.add_succ(2);
+
+        // Block 2 (spine dispatch): uses hot_b, fans out to arms 3, 4, 5, 6.
+        f.begin_block();
+        let t2 = f.new_vreg(RegClass::Int);
+        inst(&mut f, &[(t2.into(), Def), (params[1].into(), Use)]);
+        inst(&mut f, &[(t2.into(), Use)]); // jump table -> 3, 4, 5, 6
+        for arm in 3..=6 {
+            f.add_succ(arm);
+        }
+
+        // Arm 3: uses cold_0 once, calls, jumps back to block 1.
+        f.begin_block();
+        let u3 = f.new_vreg(RegClass::Int);
+        inst(&mut f, &[(u3.into(), Def), (params[2].into(), Use)]);
+        let op_s = f.operands.len() as u32;
+        f.add_inst(op_s, 0, clob);
+        inst(&mut f, &[(u3.into(), Use)]);
+        inst(&mut f, &[]); // jump back to 1
+        f.add_succ(1);
+        for &v in &params {
+            f.add_arg(v);
+        }
+
+        // Arms 4, 5, 6: never read cold_0 (arms 4 and 5 read cold_1/cold_2, arm 6 reads hot_a).
+        for (idx, use_param) in [params[3], params[4], params[0]].into_iter().enumerate() {
+            let _ = idx;
+            f.begin_block();
+            let u = f.new_vreg(RegClass::Int);
+            inst(&mut f, &[(u.into(), Def), (use_param.into(), Use)]);
+            let op_s = f.operands.len() as u32;
+            f.add_inst(op_s, 0, clob);
+            inst(&mut f, &[(u.into(), Use)]);
+            inst(&mut f, &[]); // jump back to 1
+            f.add_succ(1);
+            for &v in &params {
+                f.add_arg(v);
+            }
+        }
+
+        let mut ra = RegAllocator::new();
+        ra.set_branching_loop_heuristics(true);
+        let mut out = RaOutput::default();
+        ra.run(&f, &env, &mut out).unwrap();
+        assert!(ra.loop_spine[1] && ra.loop_spine[2], "header spine must cover b1 and b2");
+        assert!(ra.loop_many_params[1], "b1 has more params than callee-saved GPRs");
+
+        // Both header-spine hot values (`hot_a` and `hot_b`) must keep callee-saved
+        // registers without being spilled, while single-use cold params spill.
+        assert_eq!(ra.spill_slot[params[0].0 as usize], NONE, "hot_a on header spine should stay in a register");
+        assert_eq!(ra.spill_slot[params[1].0 as usize], NONE, "hot_b on header spine should stay in a register");
+        assert_ne!(ra.spill_slot[params[2].0 as usize], NONE, "single-use cold_0 should spill at header");
+
+        // Arm 6 (which only reads hot_a and never reads cold_0..cold_2) must not
+        // have any reload at block entry (its only stack traffic is spilling its
+        // own local `u` across the call). Similarly, arms 4 and 5 must each have
+        // at most one entry reload (their own single-arm param, never an earlier
+        // arm's cold param).
+        for (arm_idx, max_entry_reloads) in [(4usize, 1usize), (5, 1), (6, 0)] {
+            let blk = &f.blocks[arm_idx];
+            let entry_reloads = out
+                .edits
+                .iter()
+                .filter(|e| e.gap == blk.inst_start && matches!(e.from, Loc::Stack(_)))
+                .count();
+            assert!(
+                entry_reloads <= max_entry_reloads,
+                "arm {arm_idx} had {entry_reloads} entry reloads (max {max_entry_reloads}): edits={:?}",
+                out.edits
+            );
+        }
+
+        // With branching-loop heuristics disabled (default, used by x86-64),
+        // header-spine/many-params tracking and tier-3/tier-0 demotion stay off.
+        let mut ra_off = RegAllocator::new();
+        let mut out_off = RaOutput::default();
+        ra_off.run(&f, &env, &mut out_off).unwrap();
+        assert!(ra_off.loop_spine.is_empty(), "loop_spine must stay empty when disabled");
+        assert!(ra_off.loop_many_params.is_empty(), "loop_many_params must stay empty when disabled");
+        assert_eq!(
+            ra_off.vreg_hot_flags[params[1].0 as usize] & VREG_USED_IN_HEADER,
+            0,
+            "spine-only param hot_b must not get VREG_USED_IN_HEADER when disabled"
+        );
+        let w_hdr = ra_off.block_weight[1];
+        assert_eq!(
+            ra_off.hot_tier(params[1].0, w_hdr, 1, 1, true),
+            1,
+            "hot_b must stay tier 1 at header when disabled"
+        );
+        assert_eq!(
+            ra_off.hot_tier(params[2].0, w_hdr, 1, 1, true),
+            1,
+            "cold_0 must not be demoted to tier 0 when disabled"
+        );
+        assert_eq!(
+            ra.hot_tier(params[1].0, ra.block_weight[1], 1, 1, true),
+            3,
+            "hot_b must be tier 3 at header when enabled"
+        );
+        assert_eq!(
+            ra.hot_tier(params[2].0, ra.block_weight[1], 1, 1, true),
+            0,
+            "cold_0 must be demoted to tier 0 when enabled"
+        );
+        // Without header pre-spilling and dead-tail trimming, the disabled path
+        // produces a strictly different allocation on this branching loop.
+        assert_ne!(
+            (out.allocs, out.edits),
+            (out_off.allocs, out_off.edits),
+            "enabled and disabled branching-loop heuristics should differ on VM-dispatch loop"
+        );
+
+        // Fast (-O0) mode must also allocate cleanly on the same branching loop
+        // even when branching-loop heuristics are enabled.
+        let mut ra_fast = RegAllocator::new();
+        ra_fast.set_branching_loop_heuristics(true);
+        ra_fast.set_fast(true);
+        let mut out_fast = RaOutput::default();
+        ra_fast.run(&f, &env, &mut out_fast).unwrap();
+        assert!(out_fast.edits.is_sorted_by_key(|e| e.gap));
+    }
+
+    #[test]
+    fn hot_block_arg_only_interval_stays_in_register_before_cold_calls() {
+        // Models a Peekable<Chars> loop where a loop-carried state value is
+        // passed through a multi-branch dispatch (block 2 -> {3, 4} -> 5 -> 1)
+        // solely via block arguments (no register use inside blocks 2..=5),
+        // while cold slow-path calls (blocks 6, 7) are laid out after the loop
+        // and clobber all caller-saved registers. All callee-saved registers
+        // are occupied by other live values.
+        //
+        // The block-arg-only interval must take a caller-saved register across
+        // the hot loop (splitting only at the cold calls), and its spill store
+        // must sink out of hot block 2 into cold blocks 6 and 7.
+        let r0 = PReg(0); // caller-saved
+        let r1 = PReg(1); // caller-saved
+        let r2 = PReg(2); // caller-saved
+        let r3 = PReg(3); // callee-saved (occupied by `hold`)
+        let env = RegEnv {
+            allocatable: [vec![r0, r1, r2, r3], vec![]],
+            callee_saved: PRegSet::EMPTY.with(r3),
+            partially_saved: PRegSet::EMPTY,
+            vector_units: 2,
+        };
+        let mut g = RaFunc::default();
+        let clob = g.add_clobber_set(PRegSet::EMPTY.with(r0).with(r1).with(r2));
+        let hold = g.new_vreg(RegClass::Int);
+        let init_state = g.new_vreg(RegClass::Int);
+        let hdr_state = g.new_vreg(RegClass::Int);
+        let mid_state = g.new_vreg(RegClass::Int);
+        let cond = g.new_vreg(RegClass::Int);
+
+        // B0 (entry) -> B1(init_state)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[(hold.into(), Def)]);
+        inst(&mut g, &[(init_state.into(), Def)]);
+        inst(&mut g, &[]);
+        g.add_succ(1);
+        g.add_arg(init_state);
+
+        // B1 (header): param hdr_state -> B2 (hot) or B9 (exit)
+        g.begin_block();
+        g.block_cold.push(false);
+        g.add_param(hdr_state);
+        inst(&mut g, &[(cond.into(), Def), (hdr_state.into(), Use), (hold.into(), Use)]);
+        inst(&mut g, &[(cond.into(), Use)]);
+        g.add_succ(2);
+        g.add_succ(9);
+
+        // B2 (edge) -> B3(hdr_state)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[]);
+        g.add_succ(3);
+        g.add_arg(hdr_state);
+
+        // B3 (hot dispatch): param mid_state (block-arg-only!) -> B4 or B5
+        g.begin_block();
+        g.block_cold.push(false);
+        g.add_param(mid_state);
+        inst(&mut g, &[(cond.into(), Use)]);
+        g.add_succ(4);
+        g.add_succ(5);
+
+        // B4 (hot arm A) -> B9 (cold call) or B5 (split edge -> B8)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[(hold.into(), Use)]);
+        g.add_succ(9);
+        g.add_succ(5);
+
+        // B5 (split edge A) -> B8
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[]);
+        g.add_succ(8);
+
+        // B6 (hot arm B) -> B10 (cold call) or B7 (split edge -> B8)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[(hold.into(), Use)]);
+        g.add_succ(10);
+        g.add_succ(7);
+
+        // B7 (split edge B) -> B8
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[]);
+        g.add_succ(8);
+
+        // B8 (hot join) -> B1(mid_state)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[(hold.into(), Use)]);
+        inst(&mut g, &[]);
+        g.add_succ(1);
+        g.add_arg(mid_state);
+
+        // B9 (cold call A) -> B8
+        g.begin_block();
+        g.block_cold.push(true);
+        let op_s = g.operands.len() as u32;
+        g.add_inst(op_s, 0, clob);
+        inst(&mut g, &[]);
+        g.add_succ(8);
+
+        // B10 (cold call B) -> B8
+        g.begin_block();
+        g.block_cold.push(true);
+        let op_s = g.operands.len() as u32;
+        g.add_inst(op_s, 0, clob);
+        inst(&mut g, &[]);
+        g.add_succ(8);
+
+        // B11 (exit)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[(hold.into(), Use)]);
+
+        // Fix B1 exit succ (9 -> 11) and B3 second succ (5 -> 6).
+        let b1s = g.blocks[1].succ_start as usize;
+        g.succs[b1s + 1] = 11;
+        let b3s = g.blocks[3].succ_start as usize;
+        g.succs[b3s + 1] = 6;
+
+        let mut ra = RegAllocator::new();
+        let mut out = RaOutput::default();
+        ra.run(&g, &env, &mut out).unwrap();
+
+        // Zero stack stores or reloads anywhere in the hot loop (B1..=B8)!
+        let hot_end = g.blocks[8].inst_end;
+        let hot_start = g.blocks[1].inst_start;
+        let hot_stack_edits: Vec<_> = out
+            .edits
+            .iter()
+            .filter(|e| {
+                e.gap >= hot_start
+                    && e.gap < hot_end
+                    && (matches!(e.from, Loc::Stack(_)) || matches!(e.to, Loc::Stack(_)))
+            })
+            .collect();
+        assert!(
+            hot_stack_edits.is_empty(),
+            "hot loop must have zero stack spills/reloads for block-arg-only state; got {:?}\n{}",
+            hot_stack_edits,
+            ra.dump()
+        );
+    }
+
+    #[test]
+    fn hot_block_arg_only_interval_outranks_remat_constant_under_pressure() {
+        // Under tight register pressure inside a loop, a hot block-arg-only
+        // value (`mid_state`, passed on the backedge B3 -> B1) must NOT be
+        // evicted ahead of a rematerializable constant (`k`).
+        let r0 = PReg(0);
+        let r1 = PReg(1);
+        let r2 = PReg(2);
+        let env = RegEnv {
+            allocatable: [vec![r0, r1, r2], vec![]],
+            callee_saved: PRegSet::EMPTY,
+            partially_saved: PRegSet::EMPTY,
+            vector_units: 2,
+        };
+        let mut f = RaFunc::default();
+        let k = f.new_vreg(RegClass::Int);
+        let init = f.new_vreg(RegClass::Int);
+        let hdr = f.new_vreg(RegClass::Int);
+        let mid = f.new_vreg(RegClass::Int);
+        let t1 = f.new_vreg(RegClass::Int);
+        let t2 = f.new_vreg(RegClass::Int);
+        let t3 = f.new_vreg(RegClass::Int);
+        f.remat.resize(f.vreg_class.len(), false);
+        f.remat[k.index()] = true;
+
+        // B0: define remat constant `k` and `init` -> B1(init)
+        f.begin_block();
+        inst(&mut f, &[(k.into(), Def)]);
+        inst(&mut f, &[(init.into(), Def)]);
+        inst(&mut f, &[]);
+        f.add_succ(1);
+        f.add_arg(init);
+
+        // B1 (loop header): param `hdr`, reads `hdr` and `k` -> B2(hdr) or B4
+        f.begin_block();
+        f.add_param(hdr);
+        let c = f.new_vreg(RegClass::Int);
+        f.remat.resize(f.vreg_class.len(), false);
+        inst(&mut f, &[(c.into(), Def), (hdr.into(), Use), (k.into(), Use)]);
+        inst(&mut f, &[(c.into(), Use)]);
+        f.add_succ(2);
+        f.add_succ(4);
+
+        // B2 (edge) -> B3(hdr)
+        f.begin_block();
+        inst(&mut f, &[]);
+        f.add_succ(3);
+        f.add_arg(hdr);
+
+        // B3 (loop body): param `mid` (block-arg-only!), creates 2 live temps
+        // (`t1`, `t2`) plus `mid` + `k` = 4 live across 3 regs, then jumps to B1(mid).
+        f.begin_block();
+        f.add_param(mid);
+        inst(&mut f, &[(t1.into(), Def)]);
+        inst(&mut f, &[(t2.into(), Def)]);
+        inst(&mut f, &[(t3.into(), Def), (t1.into(), Use), (t2.into(), Use)]);
+        inst(&mut f, &[(t3.into(), Use)]);
+        f.add_succ(1);
+        f.add_arg(mid);
+
+        // B4 (exit): uses `k`
+        f.begin_block();
+        inst(&mut f, &[(k.into(), Use)]);
+
+        let mut ra = RegAllocator::new();
+        let mut out = RaOutput::default();
+        ra.run(&f, &env, &mut out).unwrap();
+
+        assert_eq!(
+            ra.spill_slot[mid.index()],
+            NONE,
+            "hot block-arg-only `mid` must stay in a register while remat constant `k` is evicted\n{}",
+            ra.dump()
+        );
+    }
+
+    #[test]
+    fn sink_spill_stores_colder_boundary_respects_restore_and_side_entries() {
+        // B0 (weight 16) stores r0 -> Stack(0) and branches to B1 (cold, weight 0)
+        // and B2 (hot, weight 16). B1 calls (clobbering r0), optionally reloads
+        // Stack(0) -> r0, and rejoins B2. B2 branches to B3 (cold, weight 0,
+        // reads Stack(0)) and B4 (hot, weight 16, does not read Stack(0)).
+        //
+        // When B1 restores r0 from Stack(0), the store at B0 must sink into B1
+        // and B3 (leaving B0 with zero stores). When B1 does NOT restore r0,
+        // the store must stay in B0.
+        let r0 = PReg(0);
+        let r1 = PReg(1);
+        let env = RegEnv {
+            allocatable: [vec![r0, r1], vec![]],
+            callee_saved: PRegSet::EMPTY,
+            partially_saved: PRegSet::EMPTY,
+            vector_units: 2,
+        };
+        let run_case = |restore_r0: bool, extra_side_entry: bool| {
+            let mut f = RaFunc::default();
+            let clob = f.add_clobber_set(PRegSet::EMPTY.with(r0));
+            // B0 (hot): def r0, branch -> B1 (cold) or B2 (hot)
+            f.begin_block();
+            inst(&mut f, &[(r0.into(), Def)]);
+            inst(&mut f, &[]);
+            f.add_succ(1);
+            f.add_succ(2);
+            // B1 (cold): call (clobbers r0), jump -> B2
+            f.begin_block();
+            let op_s = f.operands.len() as u32;
+            f.add_inst(op_s, 0, clob);
+            inst(&mut f, &[]);
+            f.add_succ(2);
+            // B2 (hot): branch -> B3 (cold) or B4 (hot)
+            f.begin_block();
+            inst(&mut f, &[(r1.into(), Use)]);
+            f.add_succ(3);
+            f.add_succ(4);
+            // B3 (cold): reads Stack(0) into r0, jump -> B4
+            f.begin_block();
+            inst(&mut f, &[(r0.into(), Use)]);
+            inst(&mut f, &[]);
+            f.add_succ(4);
+            // B4 (hot exit)
+            f.begin_block();
+            inst(&mut f, &[]);
+            if extra_side_entry {
+                // B5 (side entry) -> B2 directly, bypassing B0.
+                f.begin_block();
+                inst(&mut f, &[]);
+                f.add_succ(2);
+            }
+
+            let mut out = RaOutput {
+                allocs: vec![r0, r1, r0],
+                edits: vec![
+                    Edit { gap: f.blocks[0].inst_start + 1, from: Loc::Reg(r0), to: Loc::Stack(0), class: RegClass::Int },
+                    Edit {
+                        gap: f.blocks[1].inst_end - 1,
+                        from: Loc::Stack(0),
+                        to: Loc::Reg(if restore_r0 { r0 } else { r1 }),
+                        class: RegClass::Int,
+                    },
+                    Edit { gap: f.blocks[3].inst_start, from: Loc::Stack(0), to: Loc::Reg(r0), class: RegClass::Int },
+                ],
+                used: PRegSet::EMPTY.with(r0).with(r1),
+                num_spill_slots: 1,
+                dead_remat_defs: Vec::new(),
+            };
+            let weights = if extra_side_entry {
+                vec![16, 0, 16, 0, 16, 16]
+            } else {
+                vec![16, 0, 16, 0, 16]
+            };
+            sink_spill_stores_with(&f, &env, &weights, false, &mut out);
+            (f, out)
+        };
+
+        // Positive case: B1 restores r0 from Stack(0) and B0 dominates B1..B3.
+        let (f_ok, out_ok) = run_case(true, false);
+        let stores_ok: Vec<u32> = out_ok
+            .edits
+            .iter()
+            .filter(|e| matches!(e.to, Loc::Stack(0)))
+            .map(|e| e.gap)
+            .collect();
+        assert!(
+            stores_ok.contains(&f_ok.blocks[1].inst_start) && stores_ok.contains(&f_ok.blocks[3].inst_start),
+            "expected store sunk into cold B1 and B3, got {:?}",
+            out_ok.edits
+        );
+        assert!(
+            !stores_ok.contains(&(f_ok.blocks[0].inst_start + 1)),
+            "hot B0 must not keep the sunk store: {:?}",
+            out_ok.edits
+        );
+
+        // Negative case 1: B1 reloads into r1 (not r0), so r0 is clobbered on B1 -> B2 -> B3.
+        let (f_no_restore, out_no_restore) = run_case(false, false);
+        assert!(
+            out_no_restore
+                .edits
+                .iter()
+                .any(|e| e.gap == f_no_restore.blocks[0].inst_start + 1 && e.to == Loc::Stack(0)),
+            "store must stay in B0 when cold target B1 does not restore r0: {:?}",
+            out_no_restore.edits
+        );
+
+        // Negative case 2: side entry B5 -> B2 means B0 does not dominate B2.
+        let (f_side, out_side) = run_case(true, true);
+        assert!(
+            out_side
+                .edits
+                .iter()
+                .any(|e| e.gap == f_side.blocks[0].inst_start + 1 && e.to == Loc::Stack(0)),
+            "store must stay in B0 when B2 has a side entry outside B0's region: {:?}",
+            out_side.edits
+        );
+    }
+
+    #[test]
+    fn share_slots_keeps_cold_only_reg_edge_slots_separate_for_sinking() {
+        // Models the escape-arm -> push-char merge (B26 -> B27 -> B28 and B55 -> B28):
+        // `esc_state` (B2) and `push_state` (B4) are both in registers across
+        // the edge B3 -> B4 and only spilled in cold calls (B6, B7). Keeping
+        // their slots separate before `sink_spill_stores` lets both spill
+        // stores sink into cold blocks B6 and B7 with zero hot-loop stores.
+        let r0 = PReg(0);
+        let r1 = PReg(1);
+        let r2 = PReg(2);
+        let r3 = PReg(3); // callee-saved
+        let env = RegEnv {
+            allocatable: [vec![r0, r1, r2, r3], vec![]],
+            callee_saved: PRegSet::EMPTY.with(r3),
+            partially_saved: PRegSet::EMPTY,
+            vector_units: 2,
+        };
+        let mut g = RaFunc::default();
+        let clob = g.add_clobber_set(PRegSet::EMPTY.with(r0).with(r1).with(r2));
+        let hold = g.new_vreg(RegClass::Int);
+        let init = g.new_vreg(RegClass::Int);
+        let hdr = g.new_vreg(RegClass::Int);
+        let cond = g.new_vreg(RegClass::Int);
+        let esc_state = g.new_vreg(RegClass::Int);
+        let push_state = g.new_vreg(RegClass::Int);
+
+        // B0: entry -> B1(init)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[(hold.into(), Def)]);
+        inst(&mut g, &[(init.into(), Def)]);
+        inst(&mut g, &[]);
+        g.add_succ(1);
+        g.add_arg(init);
+
+        // B1 (header): param hdr -> B2, B3, B12 (exit)
+        g.begin_block();
+        g.block_cold.push(false);
+        g.add_param(hdr);
+        inst(&mut g, &[(cond.into(), Def), (hdr.into(), Use), (hold.into(), Use)]);
+        inst(&mut g, &[(cond.into(), Use)]);
+        g.add_succ(2);
+        g.add_succ(3);
+        g.add_succ(12);
+
+        // B2 (edge to escape): -> B4(hdr)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[]);
+        g.add_succ(4);
+        g.add_arg(hdr);
+
+        // B3 (edge to push): -> B7(hdr)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[]);
+        g.add_succ(7);
+        g.add_arg(hdr);
+
+        // B4 (escape): param esc_state -> B10 (cold) or B5 (split edge -> B6)
+        g.begin_block();
+        g.block_cold.push(false);
+        g.add_param(esc_state);
+        inst(&mut g, &[(hold.into(), Use)]);
+        g.add_succ(10);
+        g.add_succ(5);
+
+        // B5 (split edge escape): -> B6
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[]);
+        g.add_succ(6);
+
+        // B6 (escape cont): -> B7(esc_state)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[(hold.into(), Use)]);
+        inst(&mut g, &[]);
+        g.add_succ(7);
+        g.add_arg(esc_state);
+
+        // B7 (push, 2 preds B3 and B6): param push_state -> B11 (cold) or B8 (split edge -> B9)
+        g.begin_block();
+        g.block_cold.push(false);
+        g.add_param(push_state);
+        inst(&mut g, &[(hold.into(), Use)]);
+        g.add_succ(11);
+        g.add_succ(8);
+
+        // B8 (split edge push): -> B9
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[]);
+        g.add_succ(9);
+
+        // B9 (hot backedge): -> B1(push_state)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[(hold.into(), Use)]);
+        inst(&mut g, &[]);
+        g.add_succ(1);
+        g.add_arg(push_state);
+
+        // B10 (cold escape call): -> B6
+        g.begin_block();
+        g.block_cold.push(true);
+        let op_s = g.operands.len() as u32;
+        g.add_inst(op_s, 0, clob);
+        inst(&mut g, &[]);
+        g.add_succ(6);
+
+        // B11 (cold push call): -> B9
+        g.begin_block();
+        g.block_cold.push(true);
+        let op_s = g.operands.len() as u32;
+        g.add_inst(op_s, 0, clob);
+        inst(&mut g, &[]);
+        g.add_succ(9);
+
+        // B12 (exit)
+        g.begin_block();
+        g.block_cold.push(false);
+        inst(&mut g, &[(hold.into(), Use)]);
+
+        let mut ra = RegAllocator::new();
+        let mut out = RaOutput::default();
+        ra.run(&g, &env, &mut out).unwrap();
+
+        let hot_start = g.blocks[1].inst_start;
+        let hot_end = g.blocks[9].inst_end;
+        let hot_stack_edits: Vec<_> = out
+            .edits
+            .iter()
+            .filter(|e| {
+                e.gap >= hot_start
+                    && e.gap < hot_end
+                    && (matches!(e.from, Loc::Stack(_)) || matches!(e.to, Loc::Stack(_)))
+            })
+            .collect();
+        assert!(
+            hot_stack_edits.is_empty(),
+            "hot loop must have zero stack stores/reloads across escape -> push merge; got {:?}\n{}",
+            hot_stack_edits,
+            ra.dump()
+        );
+    }
+
+    #[test]
+    fn outer_block_arg_only_value_does_not_evict_outer_reg_used_value_in_inner_loop() {
+        // Models the nested-loop pressure pattern from `miniz_oxide::decompress_fast`:
+        // an outer loop (B1..=B4, weight 4) contains an inner loop (B2, weight 16).
+        // Live through B2 are:
+        //   - `arg_only`: an outer-loop block parameter with no register uses,
+        //     forwarded only as a block arg at B3 -> B4 (closer in linear order);
+        //   - `reg_used`: a loop-invariant pointer with real register uses in B4
+        //     (further in linear order than B3).
+        // When inner loop B2 spills one tier-0 outer-loop value, `arg_only`'s
+        // outer-loop block-arg copy must not give it a finite `next_use_around`
+        // inside B2, so `arg_only` is evicted and `reg_used` stays in a register.
+        let r0 = PReg(0);
+        let r1 = PReg(1);
+        let r2 = PReg(2);
+        let env = RegEnv {
+            allocatable: [vec![r0, r1, r2], vec![]],
+            callee_saved: PRegSet::EMPTY,
+            partially_saved: PRegSet::EMPTY,
+            vector_units: 2,
+        };
+        let mut f = RaFunc::default();
+        let reg_used = f.new_vreg(RegClass::Int);
+        let init_arg = f.new_vreg(RegClass::Int);
+        let arg_only = f.new_vreg(RegClass::Int);
+        let b4_param = f.new_vreg(RegClass::Int);
+        let t1 = f.new_vreg(RegClass::Int);
+        let t2 = f.new_vreg(RegClass::Int);
+        let t3 = f.new_vreg(RegClass::Int);
+        let out_v = f.new_vreg(RegClass::Int);
+
+        // B0 (entry): define reg_used, init_arg -> B1(init_arg)
+        f.begin_block();
+        inst(&mut f, &[(reg_used.into(), Def)]);
+        inst(&mut f, &[(init_arg.into(), Def)]);
+        inst(&mut f, &[]);
+        f.add_succ(1);
+        f.add_arg(init_arg);
+
+        // B1 (outer loop header): param arg_only -> B2
+        f.begin_block();
+        f.add_param(arg_only);
+        inst(&mut f, &[]);
+        f.add_succ(2);
+
+        // B2 (inner loop header, weight 16): needs 2 simultaneous temps (t1, t2) while
+        // `reg_used` and `arg_only` are both live-through (4 live across 3 regs).
+        f.begin_block();
+        inst(&mut f, &[(t1.into(), Def)]);
+        inst(&mut f, &[(t2.into(), Def)]);
+        inst(&mut f, &[(t3.into(), Def), (t1.into(), Use), (t2.into(), Use)]);
+        inst(&mut f, &[(t3.into(), Use)]);
+        f.add_succ(3);
+        f.add_succ(4);
+
+        // B3 (inner loop latch): -> B2
+        f.begin_block();
+        inst(&mut f, &[]);
+        f.add_succ(2);
+
+        // B4 (outer loop, closer than B5): passes arg_only as a block arg to B5.
+        f.begin_block();
+        inst(&mut f, &[]);
+        f.add_succ(5);
+        f.add_arg(arg_only);
+
+        // B5 (outer loop latch): real register uses of `reg_used` (further than B4)
+        // and `b4_param`, then branches to B6 (backedge) or B7 (exit).
+        f.begin_block();
+        f.add_param(b4_param);
+        inst(&mut f, &[(out_v.into(), Def), (reg_used.into(), Use), (b4_param.into(), Use)]);
+        inst(&mut f, &[(out_v.into(), Use), (reg_used.into(), Use)]);
+        f.add_succ(6);
+        f.add_succ(7);
+
+        // B6 (outer backedge): -> B1(b4_param)
+        f.begin_block();
+        inst(&mut f, &[]);
+        f.add_succ(1);
+        f.add_arg(b4_param);
+
+        // B7 (exit)
+        f.begin_block();
+        inst(&mut f, &[(reg_used.into(), Use)]);
+
+        let mut ra = RegAllocator::new();
+        let mut out = RaOutput::default();
+        ra.run(&f, &env, &mut out).unwrap();
+
+        assert_eq!(
+            ra.spill_slot[reg_used.index()],
+            NONE,
+            "outer-loop value `reg_used` must stay in a register while outer block-arg-only `arg_only` is evicted\n{}",
+            ra.dump()
+        );
+        assert_ne!(
+            ra.spill_slot[arg_only.index()],
+            NONE,
+            "outer-loop block-arg-only `arg_only` should be evicted inside the inner loop\n{}",
+            ra.dump()
+        );
+    }
+
+    #[test]
+    fn past_last_reg_use_with_remaining_block_arg_is_evicted_before_live_reg_use() {
+        // Inside a loop, `past` has a real register `Use` in B1 and then only a
+        // block-arg copy on an exit edge in B2 (earlier in linear order than B3),
+        // while `live` has a real register `Use` later in B3. Under pressure in
+        // B1 after `past`'s register use, `past` (not `VREG_BLOCK_ARG_ONLY`)
+        // must be evicted ahead of `live`.
+        let r0 = PReg(0);
+        let r1 = PReg(1);
+        let r2 = PReg(2);
+        let env = RegEnv {
+            allocatable: [vec![r0, r1, r2], vec![]],
+            callee_saved: PRegSet::EMPTY,
+            partially_saved: PRegSet::EMPTY,
+            vector_units: 2,
+        };
+        let mut f = RaFunc::default();
+        let past = f.new_vreg(RegClass::Int);
+        let live = f.new_vreg(RegClass::Int);
+        let t1 = f.new_vreg(RegClass::Int);
+        let t2 = f.new_vreg(RegClass::Int);
+        let t3 = f.new_vreg(RegClass::Int);
+        let exit_p = f.new_vreg(RegClass::Int);
+
+        // B0 -> B1
+        f.begin_block();
+        inst(&mut f, &[]);
+        f.add_succ(1);
+
+        // B1 (loop header): defines `past` and `live`, uses `past` once in a
+        // register, then needs two simultaneous temps `t1`, `t2` (4 live across 3).
+        f.begin_block();
+        inst(&mut f, &[(past.into(), Def)]);
+        inst(&mut f, &[(live.into(), Def)]);
+        inst(&mut f, &[(t1.into(), Def), (past.into(), Use)]);
+        inst(&mut f, &[(t2.into(), Def)]);
+        inst(&mut f, &[(t3.into(), Def), (t1.into(), Use), (t2.into(), Use)]);
+        inst(&mut f, &[(t3.into(), Use)]);
+        f.add_succ(2);
+        f.add_succ(3);
+
+        // B2 (exit edge, before B3 in linear order): only passes `past` as block arg.
+        f.begin_block();
+        inst(&mut f, &[]);
+        f.add_succ(4);
+        f.add_arg(past);
+
+        // B3 (loop latch, after B2): real register use of `live`, loops to B1.
+        f.begin_block();
+        inst(&mut f, &[(live.into(), Use)]);
+        f.add_succ(1);
+
+        // B4 (exit): param `exit_p`
+        f.begin_block();
+        f.add_param(exit_p);
+        inst(&mut f, &[(exit_p.into(), Use)]);
+
+        let mut ra = RegAllocator::new();
+        let mut out = RaOutput::default();
+        ra.run(&f, &env, &mut out).unwrap();
+
+        assert_eq!(
+            ra.spill_slot[live.index()],
+            NONE,
+            "`live` (real register use in B3) must stay in a register while `past` (past its last reg use) is evicted\n{}",
+            ra.dump()
+        );
+        assert_ne!(
+            ra.spill_slot[past.index()],
+            NONE,
+            "`past` (no remaining reg use, only block-arg copy) should be evicted\n{}",
+            ra.dump()
+        );
+    }
+
+    /// Spill stores and reloads that `f` gets in block `b`.
+    fn spill_moves_in(f: &RaFunc, out: &RaOutput, b: usize) -> (usize, usize) {
+        let bl = &f.blocks[b];
+        let count = |store: bool| {
+            let slot = |e: &&Edit| matches!(if store { e.to } else { e.from }, Loc::Stack(_));
+            out.edits.iter().filter(|e| (bl.inst_start..bl.inst_end).contains(&e.gap)).filter(slot).count()
+        };
+        (count(true), count(false))
+    }
+
+    #[test]
+    fn the_spill_line_counts_the_moves_to_and_from_the_stack() {
+        let (r0, r1) = (Loc::Reg(PReg(0)), Loc::Reg(PReg(1)));
+        let edit = |gap, from, to| Edit { gap, from, to, class: RegClass::Int };
+        // Block 0 runs once, block 1 eight times.
+        let allocator = RegAllocator { inst_block: vec![0, 0, 1, 1], block_weight: vec![1, 8], ..Default::default() };
+        let out = RaOutput {
+            edits: vec![
+                edit(0, r0, Loc::Stack(0)),
+                edit(1, r0, r1),
+                edit(1, Loc::Stack(3), Loc::Stack(3)),
+                edit(2, Loc::Stack(0), r0),
+                edit(3, Loc::Stack(0), r1),
+                edit(3, Loc::Stack(0), Loc::Stack(1)),
+                edit(3, Loc::Remat(7), r1),
+            ],
+            num_spill_slots: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            allocator.spill_line("f", &out),
+            "{\"function\":\"f\",\"spills\":2,\"spill_weight\":9,\"reloads\":3,\"reload_weight\":24,\"slots\":2}\n"
+        );
+    }
+
+    /// A loop of three loop-carried values and two invariants, which fill
+    /// five registers when its header needs two more. The carried values are
+    /// the ones used again last, but they change on every turn: spilled, each
+    /// costs a store and a reload per turn, an invariant only the reload.
+    /// The header ends in a branch to `arms` blocks that start the next turn.
+    fn carried_and_invariant_loop(arms: usize) -> RaFunc {
+        let mut f = RaFunc::default();
+        let vs: Vec<VReg> = (0..13).map(|_| f.new_vreg(RegClass::Int)).collect();
+        let [x, y, a0, b0, c0, a, b, c, t, u, a1, b1, c1] = vs[..] else { unreachable!() };
+        f.begin_block();
+        for v in [x, y, a0, b0, c0] {
+            inst(&mut f, &[(v.into(), Def)]);
+        }
+        inst(&mut f, &[]);
+        f.add_succ(1);
+        for v in [a0, b0, c0] {
+            f.add_arg(v);
+        }
+        f.begin_block();
+        for v in [a, b, c] {
+            f.add_param(v);
+        }
+        inst(&mut f, &[(t.into(), Def)]);
+        inst(&mut f, &[(u.into(), Def), (t.into(), Use)]);
+        inst(&mut f, &[(t.into(), Use), (u.into(), Use)]);
+        inst(&mut f, &[(x.into(), Use)]);
+        inst(&mut f, &[(y.into(), Use)]);
+        for (new, old) in [(a1, a), (b1, b), (c1, c)] {
+            inst(&mut f, &[(new.into(), Def), (old.into(), Use)]);
+        }
+        inst(&mut f, &[]);
+        for k in 0..=arms {
+            f.add_succ(2 + k as u32);
+        }
+        for _ in 0..arms {
+            f.begin_block();
+            inst(&mut f, &[]);
+            f.add_succ(1);
+            for v in [a1, b1, c1] {
+                f.add_arg(v);
+            }
+        }
+        f.begin_block();
+        inst(&mut f, &[(a1.into(), Use), (b1.into(), Use), (c1.into(), Use)]);
+        f
+    }
+
+    #[test]
+    fn loop_spill_costs_evict_invariants_before_loop_carried_values() {
+        let f = carried_and_invariant_loop(1);
+        let (mut ra, mut out) = (RegAllocator::new(), RaOutput::default());
+        let mut turn = |costs: bool| {
+            ra.set_evict_policy(EvictPolicy::NextUse);
+            ra.set_loop_spill_costs(costs);
+            ra.run(&f, &int_env(5), &mut out).unwrap();
+            let ((s1, r1), (s2, r2)) = (spill_moves_in(&f, &out, 1), spill_moves_in(&f, &out, 2));
+            assert_eq!(ra.int_loop_spill_weight(&out), 4 * (s1 + r1 + s2 + r2) as u64, "{:?}", out.edits);
+            (s1 + s2, r1 + r2, ra.dump())
+        };
+        let (stores, _, dump) = turn(false);
+        assert!(stores > 0, "the loop should need the costs to keep its stores out:\n{dump}");
+        let (stores, reloads, dump) = turn(true);
+        assert_eq!(stores, 0, "no store on each turn:\n{dump}");
+        assert_eq!(reloads, 2, "one per invariant:\n{dump}");
+    }
+
+    #[test]
+    fn cost_eviction_keeps_loop_carried_values_with_or_without_loop_costs() {
+        // The invariants go: each costs one reload per turn, a carried value
+        // a store and a reload. Also in a loop with many arms, where the
+        // loop costs are off: whichever arm runs, the reloads are the same.
+        let (mut ra, mut out) = (RegAllocator::new(), RaOutput::default());
+        ra.set_evict_policy(EvictPolicy::Cost);
+        for arms in [1, MAX_TURN_ARMS - 1, MAX_TURN_ARMS, 2 * MAX_TURN_ARMS] {
+            let f = carried_and_invariant_loop(arms);
+            for costs in [false, true] {
+                ra.set_loop_spill_costs(costs);
+                ra.run(&f, &int_env(5), &mut out).unwrap();
+                let moves: Vec<_> = (1..2 + arms).map(|b| spill_moves_in(&f, &out, b)).collect();
+                let stores: usize = moves.iter().map(|m| m.0).sum();
+                let reloads: usize = moves.iter().map(|m| m.1).sum();
+                assert_eq!((stores, reloads), (0, 2), "{arms} arms, costs {costs}: {moves:?}\n{}", ra.dump());
+            }
+        }
+    }
+
+    #[test]
+    fn loop_spill_costs_keep_constants_that_the_loop_reads() {
+        // `t` and `u` need one register more than there is. `o` is not read
+        // before the end of the loop, so it goes, not the constant `k`, even
+        // though `k` needs no slot: each turn would have to compute it again.
+        let mut f = RaFunc::default();
+        let vs: Vec<VReg> = (0..7).map(|_| f.new_vreg(RegClass::Int)).collect();
+        let [k, o, p0, p, t, u, p1] = vs[..] else { unreachable!() };
+        f.remat = vec![false; 7];
+        f.remat[k.index()] = true;
+        f.begin_block();
+        for v in [k, o, p0] {
+            inst(&mut f, &[(v.into(), Def)]);
+        }
+        inst(&mut f, &[]);
+        f.add_succ(1);
+        f.add_arg(p0);
+        f.begin_block();
+        f.add_param(p);
+        inst(&mut f, &[(t.into(), Def), (p.into(), Use)]);
+        inst(&mut f, &[(u.into(), Def), (t.into(), Use)]);
+        inst(&mut f, &[(t.into(), Use), (u.into(), Use)]);
+        inst(&mut f, &[(k.into(), Use)]);
+        inst(&mut f, &[(p1.into(), Def), (p.into(), Use)]);
+        f.add_succ(2);
+        f.add_succ(3);
+        f.begin_block();
+        inst(&mut f, &[]);
+        f.add_succ(1);
+        f.add_arg(p1);
+        f.begin_block();
+        inst(&mut f, &[(o.into(), Use)]);
+
+        let (mut ra, mut out) = (RegAllocator::new(), RaOutput::default());
+        ra.set_loop_spill_costs(true);
+        ra.run(&f, &int_env(4), &mut out).unwrap();
+        let in_loop = f.blocks[1].inst_start..f.blocks[2].inst_end;
+        assert!(!out.edits.iter().any(|e| in_loop.contains(&e.gap) && e.from != e.to), "{:?}\n{}", out.edits, ra.dump());
+    }
+
+    #[test]
+    fn loop_spill_costs_leave_dispatch_loops_alone() {
+        // With many arms the weight of an arm says nothing about how often it
+        // runs: the costs must not change what the loop spills.
+        let (mut ra, mut out) = (RegAllocator::new(), RaOutput::default());
+        let mut loop_moves = |arms: usize, costs: bool| {
+            let f = carried_and_invariant_loop(arms);
+            ra.set_evict_policy(EvictPolicy::NextUse);
+            ra.set_loop_spill_costs(costs);
+            ra.run(&f, &int_env(5), &mut out).unwrap();
+            (1..2 + arms).map(|b| spill_moves_in(&f, &out, b)).collect::<Vec<_>>()
+        };
+        assert_ne!(loop_moves(MAX_TURN_ARMS - 1, false), loop_moves(MAX_TURN_ARMS - 1, true));
+        assert_eq!(loop_moves(MAX_TURN_ARMS, false), loop_moves(MAX_TURN_ARMS, true));
+    }
+
+    #[test]
+    fn cascading_branch_loop_prefers_shallower_fast_path_for_phi_coalescing() {
+        // Depth-1 loop with a cascading 3-way branch:
+        //   B1 (header, weight 256) -> B2 (fast, 128) | B3 (mid, 128)
+        //   B3 -> B4 (arm2, 64) | B5 (deep, 64)
+        //   B5 -> B6 (arm3, 32) | B7 (arm4, 32)
+        // All four arms jump to B8(phi) -> B1.
+        // `v_fast` (defined in B1) is live through B3 and B5 (so it interferes
+        // with `v_arm2`, `v_arm3`, and `v_arm4` in a 3-register environment).
+        // `v_arm2` and `v_arm3` share a different register, while `v_arm4` can
+        // take `v_fast`'s register. Static copy weights give B2 (128) > B4+B6 (96),
+        // so `phi` must coalesce with `v_fast` leaving zero copy edits in B2.
+        let env = int_env(4);
+        let mut f = RaFunc::default();
+        let v_fast = f.new_vreg(RegClass::Int);
+        let v_shared = f.new_vreg(RegClass::Int);
+        let v_arm2 = f.new_vreg(RegClass::Int);
+        let v_arm3 = f.new_vreg(RegClass::Int);
+        let v_arm4 = f.new_vreg(RegClass::Int);
+        let phi = f.new_vreg(RegClass::Int);
+        let v_sum = f.new_vreg(RegClass::Int);
+        let v_next = f.new_vreg(RegClass::Int);
+
+        // B0 (entry): -> B1(v_init)
+        let v_init = f.new_vreg(RegClass::Int);
+        f.begin_block();
+        inst(&mut f, &[(v_init.into(), Def)]);
+        inst(&mut f, &[]);
+        f.add_succ(1);
+        f.add_arg(v_init);
+
+        // B1 (loop header): defines v_fast, branches to B2 (fast) or B3 (mid)
+        f.begin_block();
+        f.add_param(v_sum);
+        inst(&mut f, &[(v_fast.into(), Def)]);
+        inst(&mut f, &[(v_fast.into(), Use)]);
+        f.add_succ(2);
+        f.add_succ(3);
+
+        // B2 (fast arm, 50%): passes v_fast to B8
+        f.begin_block();
+        let b2_gap = f.insts.len() as u32;
+        inst(&mut f, &[]);
+        f.add_succ(8);
+        f.add_arg(v_fast);
+
+        // B3 (mid, 50%): defines v_shared from v_fast, tests v_fast, branches to B4 or B5
+        f.begin_block();
+        inst(&mut f, &[(v_shared.into(), Def), (v_fast.into(), Use)]);
+        inst(&mut f, &[(v_fast.into(), Use)]);
+        f.add_succ(4);
+        f.add_succ(5);
+
+        // B4 (arm2, 25%): computes v_arm2 reusing v_shared, passes v_arm2 to B8
+        f.begin_block();
+        let op_s = f.operands.len() as u32;
+        f.operands.push(Operand::new(v_arm2.into(), Def));
+        f.operands.push(Operand::new(v_shared.into(), Use));
+        f.add_inst(op_s, INST_REUSE_HINT, NO_CLOBBER);
+        inst(&mut f, &[]);
+        f.add_succ(8);
+        f.add_arg(v_arm2);
+
+        // B5 (deep, 25%): tests v_fast, branches to B6 or B7
+        f.begin_block();
+        inst(&mut f, &[(v_fast.into(), Use)]);
+        f.add_succ(6);
+        f.add_succ(7);
+
+        // B6 (arm3, 12.5%): computes v_arm3 reusing v_shared, passes v_arm3 to B8
+        f.begin_block();
+        let op_s = f.operands.len() as u32;
+        f.operands.push(Operand::new(v_arm3.into(), Def));
+        f.operands.push(Operand::new(v_shared.into(), Use));
+        f.add_inst(op_s, INST_REUSE_HINT, NO_CLOBBER);
+        inst(&mut f, &[]);
+        f.add_succ(8);
+        f.add_arg(v_arm3);
+
+        // B7 (arm4, 12.5%): v_fast is dead here; defines v_arm4 and passes it to B8
+        f.begin_block();
+        inst(&mut f, &[(v_arm4.into(), Def), (v_shared.into(), Use)]);
+        inst(&mut f, &[]);
+        f.add_succ(8);
+        f.add_arg(v_arm4);
+
+        // B8 (join): uses phi and v_sum -> branches to B9 (backedge) or B10 (exit)
+        f.begin_block();
+        f.add_param(phi);
+        inst(&mut f, &[(v_next.into(), Def), (v_sum.into(), Use), (phi.into(), Use)]);
+        f.add_succ(9);
+        f.add_succ(10);
+
+        // B9 (backedge): -> B1(v_next)
+        f.begin_block();
+        inst(&mut f, &[]);
+        f.add_succ(1);
+        f.add_arg(v_next);
+
+        // B10 (exit)
+        f.begin_block();
+        inst(&mut f, &[(v_next.into(), Use)]);
+
+        let mut ra = RegAllocator::new();
+        let mut out = RaOutput::default();
+        ra.run(&f, &env, &mut out).unwrap();
+
+        assert!(ra.copy_weight[2] > ra.copy_weight[4], "copy_weight={:?}", ra.copy_weight);
+        assert!(ra.copy_weight[4] > ra.copy_weight[6], "copy_weight={:?}", ra.copy_weight);
+        assert_eq!(
+            ra.last_reg[phi.index()],
+            ra.last_reg[v_fast.index()],
+            "phi should coalesce with the shallower fast-path value `v_fast`\n{}",
+            ra.dump()
+        );
+        let b2_copies = out.edits.iter().filter(|e| e.gap == b2_gap).count();
+        assert_eq!(b2_copies, 0, "fast-path edge B2 should have zero copy edits: {:?}", out.edits);
+    }
+
+    /// The copy weights of a function that is only control flow, given the
+    /// successors of each block.
+    fn copy_weights(blocks: &[&[u32]]) -> Vec<u32> {
+        let mut f = RaFunc::default();
+        for succs in blocks {
+            f.begin_block();
+            inst(&mut f, &[]);
+            for &s in *succs {
+                f.add_succ(s);
+            }
+        }
+        let mut ra = RegAllocator::new();
+        ra.run(&f, &int_env(4), &mut RaOutput::default()).unwrap();
+        ra.copy_weight
+    }
+
+    #[test]
+    fn loop_exits_take_no_share_of_the_frequency() {
+        // The edge blocks of the exits (3 and 5, or 4) are laid out in the loop.
+        let two_exits = copy_weights(&[&[1], &[2, 3], &[4, 5], &[6], &[6], &[1], &[]]);
+        assert_eq!(two_exits[1..6], [256; 5]);
+        let other_order = copy_weights(&[&[1], &[2, 3], &[6], &[4, 5], &[1], &[6], &[]]);
+        assert_eq!(other_order[1..5], [256; 4]);
+        // An exit that is a path of its own (3 and 4), with a branch in it.
+        let returns = copy_weights(&[&[1], &[2, 5], &[3, 4], &[], &[], &[1]]);
+        assert_eq!(returns[1..], [256, 256, 128, 128, 256]);
+        // Branches that stay (2 and 4) still share the frequency, exit or not.
+        let split = copy_weights(&[&[1], &[2, 3, 4], &[5], &[6], &[5], &[1], &[]]);
+        assert_eq!(split[1..6], [256, 128, 128, 128, 256]);
+        // So does one (4) that is laid out below the block it goes on with.
+        let below = copy_weights(&[&[1], &[2, 4], &[3], &[5], &[3], &[6, 7], &[1], &[]]);
+        assert_eq!(below[1..7], [256, 128, 256, 128, 256, 256]);
+    }
+
+    #[test]
+    fn exits_of_nested_loops_take_no_share_of_the_frequency() {
+        // Out of the inner loop (3 to 7) by an edge block (5) that goes on
+        // with the outer one (1 to 8).
+        let to_outer = copy_weights(&[&[1], &[2, 9], &[3], &[4, 5], &[6, 7], &[1], &[8], &[3], &[1], &[]]);
+        assert_eq!(to_outer[1..9], [256, 256, 4096, 4096, 4096, 4096, 4096, 256]);
+        // The loop at 3 is on a path that leaves the outer one (1 to 6).
+        let last_loop = copy_weights(&[&[1], &[2, 6], &[3], &[4, 5], &[3], &[], &[1]]);
+        assert_eq!([last_loop[1], last_loop[2], last_loop[6]], [256; 3]);
+        // The same, but the outer loop goes on after the loop at 3.
+        let inner_loop = copy_weights(&[&[1], &[2, 6], &[3], &[4, 5], &[3], &[1], &[1]]);
+        assert_eq!([inner_loop[1], inner_loop[2], inner_loop[6]], [256, 128, 128]);
+        // The loop at 3 (to 9) goes on with the outer one (1 to 10) from the
+        // loop at 5 in it only, and returns otherwise.
+        let from_innermost = copy_weights(&[
+            &[1], &[2, 10], &[3], &[4, 11], &[5], &[6, 7], &[1], &[8, 9], &[5], &[3], &[1], &[],
+        ]);
+        assert_eq!([from_innermost[1], from_innermost[2], from_innermost[10]], [256, 128, 128]);
+        // The loop at 6 goes on with both loops around it: the exit (4) of the
+        // one at 3 (to 10) still leaves that one.
+        let to_both = copy_weights(&[
+            &[1], &[2, 11], &[3], &[4, 5], &[1], &[6], &[7, 8], &[1], &[9, 10], &[6], &[3], &[1],
+        ]);
+        assert_eq!([to_both[3], to_both[5]], [4096; 2]);
     }
 }
 

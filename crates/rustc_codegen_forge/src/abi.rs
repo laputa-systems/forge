@@ -607,12 +607,17 @@ pub(crate) fn sig_from_fn_abi<'tcx>(tcx: TyCtxt<'tcx>, fn_abi: &FnAbi<'tcx, Ty<'
 
 // --------------------------------------------------------------- prelude
 
-fn make_local_place<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, local: Local, info: LocalInfo<'tcx>) -> CPlace<'tcx> {
+fn make_local_place<'tcx>(
+    fx: &mut FunctionCx<'_, '_, 'tcx>,
+    local: Local,
+    info: LocalInfo<'tcx>,
+    force_stack: bool,
+) -> CPlace<'tcx> {
     let layout = info.layout;
     if layout.is_unsized() {
         fx.tcx.dcx().span_fatal(fx.mir.local_decls[local].source_info.span, "unsized locals are not supported");
     }
-    if !info.needs_address {
+    if !force_stack && !info.needs_address {
         match layout.backend_repr {
             BackendRepr::Scalar(_) => return CPlace::new_var(fx, layout),
             BackendRepr::ScalarPair { .. } => return CPlace::new_var_pair(fx, layout),
@@ -649,7 +654,7 @@ fn cvalue_for_param<'tcx>(
         PassMode::Cast { ref cast, pad_i32_count } => {
             from_casted_value(fx, &vals[pad_i32_count as usize..], arg_abi.layout, &cast_target_to_params(cast))
         }
-        PassMode::Indirect { .. } => CValue::by_ref(Pointer::new(vals[0]), arg_abi.layout),
+        PassMode::Indirect { .. } => CValue::by_ref(Pointer::new_aligned(vals[0], arg_abi.layout.align), arg_abi.layout),
         PassMode::IndirectUnsized { .. } => CValue::by_ref_unsized(Pointer::new(vals[0]), vals[1], arg_abi.layout),
     })
 }
@@ -745,10 +750,25 @@ pub(crate) fn codegen_fn_prelude<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, start_
     let block_params: SmallVec<[Value; 8]> = SmallVec::from_slice(fx.bcx.func.block_params(start_block));
     let mut params = block_params.as_slice();
 
+    let debug_pinned = if fx.debug_locals && !fx.mir.var_debug_info.is_empty() {
+        let mut set = rustc_index::bit_set::DenseBitSet::new_empty(fx.mir.local_decls.len());
+        for var in &fx.mir.var_debug_info {
+            if let rustc_middle::mir::VarDebugInfoContents::Place(p) = &var.value
+                && p.projection.is_empty()
+            {
+                set.insert(p.local);
+            }
+        }
+        Some(set)
+    } else {
+        None
+    };
+    let is_debug_pinned = |local: Local| debug_pinned.as_ref().is_some_and(|s| s.contains(local));
+
     let ret_layout = fx.fn_abi.ret.layout;
     let ret_place = match fx.fn_abi.ret.mode {
-        PassMode::Indirect { .. } => CPlace::for_ptr(Pointer::new(*params.split_off_first().unwrap()), ret_layout),
-        _ => make_local_place(fx, RETURN_PLACE, locals[RETURN_PLACE]),
+        PassMode::Indirect { .. } => CPlace::for_ptr(Pointer::new_aligned(*params.split_off_first().unwrap(), ret_layout.align), ret_layout),
+        _ => make_local_place(fx, RETURN_PLACE, locals[RETURN_PLACE], is_debug_pinned(RETURN_PLACE)),
     };
     assert_eq!(fx.local_map.push(ret_place), RETURN_PLACE);
 
@@ -788,7 +808,7 @@ pub(crate) fn codegen_fn_prelude<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, start_
             CPlace::for_ptr(slot, layout)
         } else if Some(local) == fx.mir.spread_arg {
             let ty::Tuple(tys) = info.layout.ty.kind() else { bug(format_args!("spread arg isn't a tuple")) };
-            let place = make_local_place(fx, local, info);
+            let place = make_local_place(fx, local, info, is_debug_pinned(local));
             for i in 0..tys.len() {
                 if let Some(v) = cvalue_for_param(fx, arg_abis.next().unwrap(), &mut params) {
                     let field = place.place_field(fx, FieldIdx::new(i));
@@ -805,7 +825,7 @@ pub(crate) fn codegen_fn_prelude<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, start_
                     None => CPlace::for_ptr(addr, v.layout()),
                 }
             } else {
-                let place = make_local_place(fx, local, info);
+                let place = make_local_place(fx, local, info, is_debug_pinned(local));
                 if let Some(v) = value {
                     place.write_cvalue(fx, v);
                 }
@@ -834,7 +854,7 @@ pub(crate) fn codegen_fn_prelude<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, start_
     let scoped = scoped_locals(fx);
     for local in fx.mir.vars_and_temps_iter() {
         let first_slot = fx.bcx.func.slots.len();
-        let place = make_local_place(fx, local, locals[local]);
+        let place = make_local_place(fx, local, locals[local], is_debug_pinned(local));
         assert_eq!(fx.local_map.push(place), local);
         if scoped.as_ref().is_some_and(|s| s.contains(local))
             && fx.bcx.func.slots.len() == first_slot + 1

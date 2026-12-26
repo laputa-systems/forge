@@ -152,8 +152,44 @@ pub fn with_upper(env: &RegEnv) -> RegEnv {
     env
 }
 
+/// `env` for a function without a frame record, which may allocate rbp as
+/// one more callee-saved GPR (the last choice).
+pub fn with_rbp(env: &RegEnv) -> RegEnv {
+    let mut env = env.clone();
+    env.allocatable[0].push(RBP);
+    env.callee_saved = env.callee_saved.with(RBP);
+    env
+}
+
 /// Allocatable-or-ABI register (appears as an allocator operand).
+/// `rbp` is allocatable in frameless functions (see `LowerCtx::allow_rbp`).
 #[inline]
 pub fn is_ra_preg(p: PReg) -> bool {
-    p.0 < 32 && p != RSP && p != RBP && p != R11 && p != XMM15
+    p.0 < 32 && p != RSP && p != R11 && p != XMM15
+}
+
+/// The registers of `s` that [`is_ra_preg`] accepts, one bit each.
+#[inline]
+pub(crate) fn ra_pregs(s: PRegSet) -> u32 {
+    s.0[0] as u32 & !((1 << RSP.0) | (1 << R11.0) | (1 << XMM15.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ra_pregs_keeps_what_is_ra_preg_accepts() {
+        let one_by_one = |s: PRegSet| s.iter().filter(|&p| is_ra_preg(p)).fold(0u32, |m, p| m | 1 << p.0);
+        let mut all = PRegSet::EMPTY;
+        for n in 0..128 {
+            let s = PRegSet::EMPTY.with(PReg(n));
+            assert_eq!(ra_pregs(s), one_by_one(s), "{:?}", PReg(n));
+            all.insert(PReg(n));
+        }
+        for s in [all, PRegSet::EMPTY, caller_saved(), callee_saved()] {
+            assert_eq!(ra_pregs(s), one_by_one(s), "{s:?}");
+        }
+        assert_eq!(ra_pregs(all).count_ones(), 29);
+    }
 }

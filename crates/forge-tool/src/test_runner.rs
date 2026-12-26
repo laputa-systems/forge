@@ -904,7 +904,7 @@ fn start(mut cmd: Command, capture: Capture) -> Result<Running, String> {
 impl Running {
     /// Waits for the command's end, or stops it at `timeout` and when the
     /// user interrupts. `slow` is called once if it still runs after
-    /// `slow_after`. Nothing of its process group is left behind.
+    /// `slow_after`. A timeout or interrupt stops the entire group.
     fn wait(mut self, timeout: Option<Duration>, slow_after: Duration, slow: &mut dyn FnMut(Duration)) -> Ended {
         let mut outputs: [Option<Vec<u8>>; 2] = [None, None];
         let mut missing = self.pipes;
@@ -957,10 +957,9 @@ impl Running {
         // The command is over, its output may not be: something it started
         // still holds the pipe, and gets a moment to finish.
         receive(&mut missing, LEAK_GRACE);
-        // Whatever it left running goes with it, while the leader's id is
-        // still its group's; then the leader is reaped.
-        let stopped = timed_out || interrupted;
-        let status = self.group.stop(LEAK_GRACE).ok().filter(|_| !stopped);
+        // The build runs separately. A test binary owns even quiet children
+        // it leaked on success, unlike a watch step that can start a linker.
+        let status = if timed_out || interrupted { None } else { self.group.stop(LEAK_GRACE).ok() };
         receive(&mut missing, Duration::from_secs(2));
         let [output, errors] = outputs.map(Option::unwrap_or_default);
         Ended { status, timed_out, interrupted, duration, output, errors }

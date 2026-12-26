@@ -259,10 +259,15 @@ fn cases() -> Vec<(String, Vec<u32>)> {
             c(&format!("cmge v1.{t}, v2.{t}, #0"), enc_vec_rr(VecOp2::Cmge0, sz, 1, 2));
             c(&format!("cmlt v1.{t}, v2.{t}, #0"), enc_vec_rr(VecOp2::Cmlt0, sz, 1, 2));
             c(&format!("cmle v1.{t}, v2.{t}, #0"), enc_vec_rr(VecOp2::Cmle0, sz, 1, 2));
+            c(&format!("abs v31.{t}, v30.{t}"), enc_vec_rr(VecOp2::Abs, sz, 31, 30));
             let lb = 8u8 << sz;
             c(&format!("shl v1.{t}, v2.{t}, #{}", lb - 1), enc_vec_shift_imm(VecShiftOp::Shl, sz, 1, 2, lb - 1));
             c(&format!("shl v1.{t}, v2.{t}, #1"), enc_vec_shift_imm(VecShiftOp::Shl, sz, 1, 2, 1));
             c(&format!("ushr v1.{t}, v2.{t}, #{lb}"), enc_vec_shift_imm(VecShiftOp::Ushr, sz, 1, 2, lb));
+            c(&format!("usra v1.{t}, v2.{t}, #1"), enc_vec_shift_acc(false, sz, 1, 2, 1));
+            c(&format!("usra v1.{t}, v2.{t}, #{lb}"), enc_vec_shift_acc(false, sz, 1, 2, lb));
+            c(&format!("ssra v1.{t}, v2.{t}, #1"), enc_vec_shift_acc(true, sz, 1, 2, 1));
+            c(&format!("ssra v1.{t}, v2.{t}, #{lb}"), enc_vec_shift_acc(true, sz, 1, 2, lb));
             c(&format!("sshr v1.{t}, v2.{t}, #1"), enc_vec_shift_imm(VecShiftOp::Sshr, sz, 1, 2, 1));
             c(&format!("sshr v1.{t}, v2.{t}, #{}", lb - 1), enc_vec_shift_imm(VecShiftOp::Sshr, sz, 1, 2, lb - 1));
             let tl = ["b", "h", "s", "d"][sz as usize];
@@ -299,6 +304,10 @@ fn cases() -> Vec<(String, Vec<u32>)> {
             }
         }
         c("rev16 v1.16b, v2.16b", enc_vec_rr(VecOp2::Rev16, 0, 1, 2));
+        c("rbit v1.16b, v2.16b", enc_vec_rr(VecOp2::Rbit, 0, 1, 2));
+        c("rbit v31.16b, v30.16b", enc_vec_rr(VecOp2::Rbit, 0, 31, 30));
+        c("orr v31.4s, #0x5a, lsl #16", enc_vec_modimm(31, 0, 5, 0x5a));
+        c("bic v31.8h, #0x5a, lsl #8", enc_vec_modimm(31, 1, 11, 0x5a));
         // Long ops: lanes of `sz` in, twice as wide out.
         let half = ["8b", "4h", "2s"];
         for sz in 0..3u8 {
@@ -310,6 +319,7 @@ fn cases() -> Vec<(String, Vec<u32>)> {
                 c(&format!("{s}mlal2 v31.{w}, v2.{t}, v30.{t}"), enc_vec_mlal(signed, sz, true, 31, 2, 30));
                 c(&format!("{s}adalp v1.{w}, v30.{t}"), enc_vec_adalp(signed, sz, 1, 30));
             }
+            c(&format!("urhadd v1.{t}, v2.{t}, v3.{t}"), enc_vec_rrr(VecOp3::Urhadd, sz, 1, 2, 3));
             c(&format!("uaddlp v1.{w}, v2.{t}"), enc_vec_rr(VecOp2::Uaddlp, sz, 1, 2));
             c(&format!("saddlp v31.{w}, v2.{t}"), enc_vec_rr(VecOp2::Saddlp, sz, 31, 2));
             c(&format!("xtn v1.{h}, v30.{w}"), enc_vec_rr(VecOp2::Xtn, sz, 1, 30));
@@ -499,6 +509,14 @@ fn encodings_match_assembler() {
     }
     assert_eq!(k, words.len(), "instruction count mismatch");
     assert!(bad.is_empty(), "{} mismatches:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn vector_rbit_encoding_words_match_assembler() {
+    // Apple assembler: `rbit v1.16b, v2.16b` = 0x6E60_5841,
+    // `rbit v31.16b, v30.16b` = 0x6E60_5BDF.
+    assert_eq!(enc_vec_rr(VecOp2::Rbit, 0, 1, 2), 0x6E60_5841);
+    assert_eq!(enc_vec_rr(VecOp2::Rbit, 0, 31, 30), 0x6E60_5BDF);
 }
 
 #[test]
@@ -906,6 +924,43 @@ fn restores(w: u32) -> bool {
 }
 
 #[test]
+fn empty_branch_target_keeps_its_fallthrough_exit() {
+    use forge_codegen::{CodegenContext, Triple};
+
+    // Forwarding block3 makes both arms of block2 fall through to block4.
+    // For p = 0 the entry branch still lands at the start of block2.
+    let ir = r#"
+func @f(i32) export {
+block0(p: i32):
+  brif p, block1, block2
+block1:
+  return
+block2:
+  brif p, block3, block4
+block3:
+  jump block4
+block4:
+  return
+}
+"#;
+    let isa = forge_aarch64::isa(Triple::parse("aarch64-apple-darwin").unwrap());
+    let traps = ir.replace("return", "trap 1");
+    for (src, exit) in [(ir, RET), (traps.as_str(), enc_brk(1))] {
+        let m = forge_ir::parse::parse_module(src).unwrap();
+        forge_ir::verify::verify_module(&m).unwrap();
+        let (_, f) = m.defined_funcs().next().unwrap();
+        for fast in [false, true] {
+            let mut ctx = CodegenContext::new();
+            ctx.fast = fast;
+            let cf = isa.compile_function(&m.decls, f, &mut ctx).unwrap();
+            let words = code_words(&cf.code);
+            let expected = [enc_cbz(false, Size::W, 0, 8), exit, exit];
+            assert_eq!(words, expected, "fast={fast}: {words:08x?}");
+        }
+    }
+}
+
+#[test]
 fn many_hot_returns_share_the_first_epilogue() {
     for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
         let code = code_words(&compile_one(triple, MANY_RETURNS, "pick").code);
@@ -942,6 +997,84 @@ fn a_cold_return_branches_to_the_hot_epilogue() {
     let ret = code.iter().position(|&w| w == RET_WORD).unwrap();
     let last_b = code.iter().rposition(|&w| w & 0xfc00_0000 == 0x1400_0000).unwrap();
     assert!(last_b > ret, "the cold block comes last and branches back: {code:08x?}");
+}
+
+#[test]
+fn wide_indexed_accesses_share_a_base_and_fold_the_scale() {
+    let src = r#"func @lookup(i64, i64) -> i64 export {
+block0(i: i64, j: i64):
+  three = iconst.i64 3
+  x = ishl i, three
+  base = iconst.i64 70373039144960
+  p = iadd x, base
+  a = load.i64 p
+  y = ishl j, three
+  field = iconst.i64 70373039144984
+  q = iadd field, y
+  store a, q-8
+  return a
+}
+"#;
+    for triple in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
+        let words = |src: &str| code_words(&compile_one(triple, src, "lookup").code);
+        let code = words(src);
+        // MOVZ base; LDR [base, i, LSL #3]; ADD tmp, base, j, LSL #3; STR [tmp, #16].
+        let bases: Vec<_> = code.iter().filter(|&&w| w & !31 == 0xd2c8_0020).collect();
+        assert_eq!(bases.len(), 1, "{triple}: {code:08x?}");
+        let rn = (bases[0] & 31) << 5;
+        assert!(code.iter().any(|&w| w & 0xffe0_ffe0 == 0xf860_7800 | rn), "{code:08x?}");
+        let add = code.iter().find(|&&w| w & 0xffe0_ffe0 == 0x8b00_0c00 | rn).unwrap();
+        assert!(code.iter().any(|&w| w & !31 == 0xf900_0800 | ((add & 31) << 5)), "{code:08x?}");
+
+        // A shared shift remains available to an integer user.
+        let shared = words(&src.replace("return a", "z = bxor a, x\n  return z"));
+        assert!(shared.iter().any(|&w| w & 0xffe0_fc00 == 0xf860_7800), "{shared:08x?}");
+        // Do not keep a rematerialized base live through a call.
+        let call = format!("decl @observe(i64) import\n{}", src.replace("  y = ", "  call @observe(a)\n  y = "));
+        let code = words(&call);
+        assert_eq!(code.iter().filter(|&&w| w & !31 == 0xd2c8_0020).count(), 2, "{code:08x?}");
+        // A shared address, incompatible shift, or ordinary field cannot use this fold.
+        for other in [
+            src.replace("return a", "return p"),
+            src.replace("iconst.i64 3\n", "iconst.i64 2\n"),
+            src.replace("70373039144960", "4096"),
+        ] {
+            let code = words(&other);
+            assert!(!code.iter().any(|&w| w & 0xffe0_fc00 == 0xf860_7800), "{other}\n{code:08x?}");
+        }
+    }
+}
+
+#[test]
+fn wide_indexed_displacement_limits() {
+    let load = |base: i64, offset: i32| {
+        let src = format!("func @get(i64) -> i64 export {{
+block0(i: i64):
+  k = iconst.i64 {base}
+  n = iconst.i64 3
+  x = ishl i, n
+  p = iadd k, x
+  a = load.i64 volatile p{offset:+}
+  return a
+}}
+");
+        code_words(&compile_one("aarch64-apple-darwin", &src, "get").code)
+    };
+    let base = 0x4001_0000_0000;
+    for off in [255, 256, 257, 32760, 32768] {
+        let code = load(base, off);
+        let word = match off {
+            255 => 0xf84f_f000, // LDUR #255
+            256 => 0xf940_8000, // LDR #256
+            32760 => 0xf97f_fc00, // LDR #4095 * 8
+            _ => 0xf860_7800, // Unencodable field: use the full constant.
+        };
+        let mask = if word == 0xf860_7800 { 0xffe0_fc00 } else { 0xffff_fc00 };
+        assert!(code.iter().any(|&w| w & mask == word), "{off}: {code:08x?}");
+    }
+    // Combine the address and the signed memory offset modulo 2^64.
+    assert_eq!(load(i64::MAX, 1), load(i64::MIN, 0));
+    assert_eq!(load(-base + 24, -8), load(-base, 16));
 }
 
 #[test]
@@ -1118,6 +1251,39 @@ fn multiplies_by_a_successor_are_one_madd() {
     // `x + 1` is read again: `add; mul`.
     let v = lower("  o = iconst.i32 1\n  t = iadd y, o\n  r0 = imul x, t\n  r = bxor r0, t\n  return r\n");
     assert_eq!(madd(&v), 0, "{v:?}");
+}
+
+#[test]
+fn accumulate_multiply_and_shift_is_madd_plus_shifted_add() {
+    use forge_aarch64::abi::Platform;
+    use forge_aarch64::lower::{Lower, LowerCtx};
+    use forge_ir::parse::parse_module;
+
+    let lower = |ty: &str, body: &str| -> Vec<MInst> {
+        let src = format!("func @f({ty}, {ty}, {ty}, {ty}) -> {ty} export {{\nblock0(acc: {ty}, a: {ty}, b: {ty}, x: {ty}):\n{body}}}\n");
+        let m = parse_module(&src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        let f = m.body(m.decls.func_by_name("f").unwrap()).unwrap();
+        let mut c = LowerCtx::default();
+        Lower { f, decls: &m.decls, c: &mut c, platform: Platform::Darwin, lse: true, crc: true, dotprod: true, fp16: true, x18: false, cur_block: 0 }.run().unwrap();
+        std::mem::take(&mut c.insts)
+    };
+    for (ty, sz) in [("i64", Size::X), ("i32", Size::W)] {
+        for (op, shift) in [("ushr", ShiftOp::Lsr), ("sshr", ShiftOp::Asr), ("ishl", ShiftOp::Lsl)] {
+            let body = format!("  p = imul a, b\n  k = iconst.{ty} 11\n  s = {op} x, k\n  t = iadd p, s\n  r = iadd acc, t\n  return r\n");
+            let v = lower(ty, &body);
+            let madd = v.iter().find(|i| matches!(i, MInst::AluRRRR { op: Alu3Op::Madd, sz: s, .. } if *s == sz)).copied().unwrap_or_else(|| panic!("{ty} {op}: no madd: {v:?}"));
+            let MInst::AluRRRR { rd, .. } = madd else { unreachable!() };
+            assert!(v.iter().any(|i| matches!(*i, MInst::AluRRRShift { op: AluOp::Add, sz: s, rn, shift: sh, amt: 11, .. } if s == sz && rn == rd && sh == shift)), "{ty} {op}: {v:?}");
+            assert!(!v.iter().any(|i| matches!(*i, MInst::Bfm { rn, immr: 11, .. } if rn == rd)), "{ty} {op}: standalone shift left in: {v:?}");
+        }
+    }
+    // Shared inner addition and shared shift keep the generic lowering.
+    let shared = lower("i64", "  p = imul a, b\n  k = iconst.i64 11\n  s = ushr x, k\n  t = iadd p, s\n  r = iadd acc, t\n  y = bxor t, s\n  return y\n");
+    assert!(!shared.iter().any(|i| matches!(i, MInst::AluRRRShift { op: AluOp::Add, .. })), "{shared:?}");
+    // A single-use non-hoisted constant factor must keep the generic
+    // strength-reduced shifted adds, not become a materialized `madd`.
+    let constant = lower("i64", "  c = iconst.i64 24\n  p = imul a, c\n  k = iconst.i64 11\n  s = ushr x, k\n  t = iadd p, s\n  r = iadd acc, t\n  return r\n");
+    assert!(!constant.iter().any(|i| matches!(i, MInst::AluRRRR { op: Alu3Op::Madd | Alu3Op::Msub, .. })), "{constant:?}");
 }
 
 #[test]
@@ -3090,4 +3256,346 @@ block0(a: i64, b: i64, c: i64):
     let w = code_words(&compile_one("aarch64-apple-darwin", src, "f").code);
     // Either an AND, or an ANDS whose result register is live.
     assert!(w.iter().any(|&w| is_and_imm(w) || (w & 0x7f80_0000 == 0x7200_0000 && w & 31 != 31)), "{w:08x?}");
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+struct ExecBuf {
+    ptr: *mut u8,
+    len: usize,
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+impl ExecBuf {
+    fn new(words: &[u32]) -> Self {
+        use std::ffi::c_void;
+        unsafe extern "C" {
+            fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
+            #[cfg(target_os = "macos")]
+            fn pthread_jit_write_protect_np(enabled: i32);
+            #[cfg(target_os = "macos")]
+            fn sys_icache_invalidate(start: *mut c_void, len: usize);
+            #[cfg(target_os = "linux")]
+            fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+        }
+        let byte_len = words.len() * 4;
+        let len = byte_len.max(1).next_multiple_of(65536);
+        #[cfg(target_os = "macos")]
+        unsafe {
+            const PROT_RWX: i32 = 1 | 2 | 4;
+            const MAP_PRIVATE_ANON_JIT: i32 = 0x0002 | 0x1000 | 0x0800;
+            let ptr = mmap(std::ptr::null_mut(), len, PROT_RWX, MAP_PRIVATE_ANON_JIT, -1, 0);
+            assert!(!ptr.is_null() && ptr as isize != -1, "mmap failed");
+            pthread_jit_write_protect_np(0);
+            std::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, ptr as *mut u8, byte_len);
+            pthread_jit_write_protect_np(1);
+            sys_icache_invalidate(ptr, byte_len);
+            Self { ptr: ptr as *mut u8, len }
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            const PROT_RW: i32 = 1 | 2;
+            const PROT_RX: i32 = 1 | 4;
+            const MAP_PRIVATE_ANON: i32 = 0x02 | 0x20;
+            let ptr = mmap(std::ptr::null_mut(), len, PROT_RW, MAP_PRIVATE_ANON, -1, 0);
+            assert!(!ptr.is_null() && ptr as isize != -1, "mmap failed");
+            std::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, ptr as *mut u8, byte_len);
+            assert_eq!(mprotect(ptr, len, PROT_RX), 0, "mprotect failed");
+            let mut p = ptr as usize;
+            let end = p + byte_len;
+            while p < end {
+                std::arch::asm!("dc cvau, {p}", p = in(reg) p, options(nostack, preserves_flags));
+                p += 4;
+            }
+            std::arch::asm!("dsb ish", options(nostack, preserves_flags));
+            let mut p = ptr as usize;
+            while p < end {
+                std::arch::asm!("ic ivau, {p}", p = in(reg) p, options(nostack, preserves_flags));
+                p += 4;
+            }
+            std::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags));
+            Self { ptr: ptr as *mut u8, len }
+        }
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+impl Drop for ExecBuf {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
+        }
+        unsafe { munmap(self.ptr as *mut _, self.len) };
+    }
+}
+
+/// `__forge_a64_fjcvtzs` lowers to `FJCVTZS Wd, Dn` (`0x1e7e0000 | (rn << 5) | rd`)
+/// and executes JavaScript ToInt32 semantics natively when `jsconv` is present.
+#[test]
+fn fjcvtzs_encoding_and_execution() {
+    use forge_codegen::{CodegenContext, Triple};
+    use forge_ir::parse::parse_module;
+    use forge_ir::verify::verify_module;
+
+    const FJCVTZS_BASE: u32 = 0x1e7e_0000;
+    const RET: u32 = 0xD65F_03C0;
+
+    // Cross-check the bit encoding against the system assembler when available.
+    if let Some(got) = assemble(".arch armv8.3-a\nfjcvtzs w0, d0\nfjcvtzs w0, d2\nfjcvtzs w7, d15\nfjcvtzs w29, d31\n") {
+        assert_eq!(
+            got,
+            vec![
+                FJCVTZS_BASE,
+                FJCVTZS_BASE | (2 << 5),
+                FJCVTZS_BASE | (15 << 5) | 7,
+                FJCVTZS_BASE | (31 << 5) | 29,
+            ]
+        );
+    }
+
+    let ir = "\
+decl @__forge_a64_fjcvtzs(f64) -> i32 import
+func @jcvt0(f64) -> i32 export {
+block0(x: f64):
+  r = call @__forge_a64_fjcvtzs(x)
+  return r
+}
+func @jcvt2(f64, f64, f64) -> i32 export {
+block0(_a: f64, _b: f64, x: f64):
+  r = call @__forge_a64_fjcvtzs(x)
+  return r
+}
+";
+    let m = parse_module(ir).unwrap();
+    verify_module(&m).unwrap();
+    let isa = forge_aarch64::isa(Triple::parse("aarch64-apple-darwin").unwrap());
+
+    let f0 = m.body(m.decls.func_by_name("jcvt0").unwrap()).unwrap();
+    let w0 = code_words(&isa.compile_function(&m.decls, f0, &mut CodegenContext::default()).unwrap().code);
+    assert_eq!(w0, vec![FJCVTZS_BASE, RET], "expected `fjcvtzs w0, d0; ret`, got {w0:08x?}");
+
+    let f2 = m.body(m.decls.func_by_name("jcvt2").unwrap()).unwrap();
+    let w2 = code_words(&isa.compile_function(&m.decls, f2, &mut CodegenContext::default()).unwrap().code);
+    assert_eq!(w2, vec![FJCVTZS_BASE | (2 << 5), RET], "expected `fjcvtzs w0, d2; ret`, got {w2:08x?}");
+
+    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+    if std::arch::is_aarch64_feature_detected!("jsconv") {
+        let buf0 = ExecBuf::new(&w0);
+        let buf2 = ExecBuf::new(&w2);
+        let fn0: extern "C" fn(f64) -> i32 = unsafe { std::mem::transmute(buf0.ptr) };
+        let fn2: extern "C" fn(f64, f64, f64) -> i32 = unsafe { std::mem::transmute(buf2.ptr) };
+        for (x, expected) in [
+            (-0.0_f64, 0_i32),
+            (0.0, 0),
+            (42.0, 42),
+            (42.75, 42),
+            (-42.75, -42),
+            (2_147_483_648.0, i32::MIN),
+            (-2_147_483_649.0, i32::MAX),
+            (4_294_967_297.5, 1),
+            (-4_294_967_297.5, -1),
+            (f64::MAX, 0),
+            (f64::INFINITY, 0),
+            (f64::NEG_INFINITY, 0),
+            (f64::NAN, 0),
+        ] {
+            assert_eq!(fn0(x), expected, "jcvt0({x})");
+            assert_eq!(fn2(1.25, -3.5, x), expected, "jcvt2({x})");
+        }
+    }
+}
+
+/// `FJCVTZS` overwrites NZCV (`Z=1` on exact conversion, `Z=0` otherwise, `N=C=V=0`).
+/// A compare feeding selects and branches across `__forge_a64_fjcvtzs` must never
+/// reuse pre-`FJCVTZS` flags (tested in both fast/O0 and optimized codegen).
+#[test]
+fn fjcvtzs_clobbers_nzcv_flags_safely() {
+    use forge_codegen::{CodegenContext, Triple};
+    use forge_ir::parse::parse_module;
+    use forge_ir::verify::verify_module;
+
+    let is_fjcvtzs = |w: u32| (w & 0xffff_fc00) == 0x1e7e_0000;
+    // Flag-setting compare/test (`subs`/`adds`/`ands`) or materialized boolean branch (`cbz`/`cbnz`/`tbz`/`tbnz`).
+    let is_flag_setter = |w: u32| {
+        let op24_30 = (w >> 24) & 0x7f;
+        matches!(op24_30, 0x2b | 0x6b | 0x31 | 0x71 | 0x6a | 0x72)
+    };
+    let is_cond_select_or_br = |w: u32| {
+        (w & 0x7fe0_0c00) == 0x1a80_0000 // CSEL/CSINC/CSINV/CSNEG
+            || (w & 0xff00_0010) == 0x5400_0000 // B.cond
+    };
+
+    for (name, cmp_op, expect_cmp) in [
+        ("eq_clobber", "icmp eq", (|a: i64, b: i64| a == b) as fn(i64, i64) -> bool),
+        ("slt_clobber", "icmp slt", (|a: i64, b: i64| a < b) as fn(i64, i64) -> bool),
+    ] {
+        let ir = format!(
+            "\
+decl @__forge_a64_fjcvtzs(f64) -> i32 import
+func @{name}(i64, i64, f64) -> i64 export {{
+block0(a: i64, b: i64, x: f64):
+  c = {cmp_op} a, b
+  k1 = iconst.i64 100
+  k2 = iconst.i64 200
+  pre = select c, k1, k2
+  j = call @__forge_a64_fjcvtzs(x)
+  je = sext.i64 j
+  k3 = iconst.i64 1000
+  k4 = iconst.i64 2000
+  post = select c, k3, k4
+  brif c, block1, block2
+block1:
+  s1 = iadd pre, post
+  r1 = iadd s1, je
+  t1 = iconst.i64 10000
+  out1 = iadd r1, t1
+  return out1
+block2:
+  s2 = iadd pre, post
+  r2 = iadd s2, je
+  t2 = iconst.i64 20000
+  out2 = iadd r2, t2
+  return out2
+}}
+"
+        );
+        let m = parse_module(&ir).unwrap();
+        verify_module(&m).unwrap();
+        let f = m.body(m.decls.func_by_name(name).unwrap()).unwrap();
+        let isa = forge_aarch64::isa(Triple::parse("aarch64-apple-darwin").unwrap());
+
+        for fast in [true, false] {
+            let mut ctx = CodegenContext::default();
+            ctx.fast = fast;
+            let cf = isa.compile_function(&m.decls, f, &mut ctx).unwrap();
+            assert!(cf.relocs.is_empty(), "{name} fast={fast}: unexpected relocs");
+            let w = code_words(&cf.code);
+            let fj_idx = w.iter().position(|&ins| is_fjcvtzs(ins))
+                .unwrap_or_else(|| panic!("{name} fast={fast}: missing FJCVTZS in {w:08x?}"));
+
+            // Any CSEL / B.cond after FJCVTZS must be preceded by a fresh
+            // flag-setting instruction after FJCVTZS (never reusing stale flags).
+            let mut flags_recomputed = false;
+            for &ins in &w[fj_idx + 1..] {
+                if is_flag_setter(ins) {
+                    flags_recomputed = true;
+                } else if is_cond_select_or_br(ins) {
+                    assert!(
+                        flags_recomputed,
+                        "{name} fast={fast}: cond op {ins:08x} after FJCVTZS without recomputed flags in {w:08x?}"
+                    );
+                }
+            }
+
+            #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+            if std::arch::is_aarch64_feature_detected!("jsconv") {
+                let buf = ExecBuf::new(&w);
+                let func: extern "C" fn(i64, i64, f64) -> i64 = unsafe { std::mem::transmute(buf.ptr) };
+                for (a, b) in [(5, 5), (5, 6), (6, 5), (-3, 2), (2, -3)] {
+                    let cond = expect_cmp(a, b);
+                    let branch_sum = if cond { 100 + 1000 + 10000 } else { 200 + 2000 + 20000 };
+                    for (x, j_want) in [
+                        (42.0_f64, 42_i64),            // exact: FJCVTZS sets Z=1
+                        (42.5, 42),                    // inexact: FJCVTZS sets Z=0
+                        (-0.0, 0),                     // -0.0: FJCVTZS sets Z=0
+                        (2_147_483_648.0, i32::MIN as i64),
+                        (f64::NAN, 0),                 // NaN: FJCVTZS sets Z=0
+                    ] {
+                        assert_eq!(
+                            func(a, b, x),
+                            branch_sum + j_want,
+                            "{name} fast={fast} a={a} b={b} x={x}"
+                        );
+                    }
+                }
+            }
+            let _ = expect_cmp;
+        }
+    }
+}
+
+#[test]
+fn dot_mmla_encodings_match_system_assembler() {
+    let cases = [
+        ("sdot v0.2s, v0.8b, v0.8b", enc_vec_dot_mmla(DotMmlaOp::Sdot2s, 0, 0, 0)),
+        ("sdot v1.2s, v2.8b, v3.8b", enc_vec_dot_mmla(DotMmlaOp::Sdot2s, 1, 2, 3)),
+        ("sdot v31.2s, v30.8b, v29.8b", enc_vec_dot_mmla(DotMmlaOp::Sdot2s, 31, 30, 29)),
+        ("sdot v0.4s, v0.16b, v0.16b", enc_vec_dot_mmla(DotMmlaOp::Sdot4s, 0, 0, 0)),
+        ("sdot v1.4s, v2.16b, v3.16b", enc_vec_dot_mmla(DotMmlaOp::Sdot4s, 1, 2, 3)),
+        ("sdot v31.4s, v30.16b, v29.16b", enc_vec_dot_mmla(DotMmlaOp::Sdot4s, 31, 30, 29)),
+        ("udot v0.2s, v0.8b, v0.8b", enc_vec_dot_mmla(DotMmlaOp::Udot2s, 0, 0, 0)),
+        ("udot v1.2s, v2.8b, v3.8b", enc_vec_dot_mmla(DotMmlaOp::Udot2s, 1, 2, 3)),
+        ("udot v31.2s, v30.8b, v29.8b", enc_vec_dot_mmla(DotMmlaOp::Udot2s, 31, 30, 29)),
+        ("udot v0.4s, v0.16b, v0.16b", enc_vec_dot_mmla(DotMmlaOp::Udot4s, 0, 0, 0)),
+        ("udot v1.4s, v2.16b, v3.16b", enc_vec_dot_mmla(DotMmlaOp::Udot4s, 1, 2, 3)),
+        ("udot v31.4s, v30.16b, v29.16b", enc_vec_dot_mmla(DotMmlaOp::Udot4s, 31, 30, 29)),
+        ("usdot v0.2s, v0.8b, v0.8b", enc_vec_dot_mmla(DotMmlaOp::Usdot2s, 0, 0, 0)),
+        ("usdot v1.2s, v2.8b, v3.8b", enc_vec_dot_mmla(DotMmlaOp::Usdot2s, 1, 2, 3)),
+        ("usdot v31.2s, v30.8b, v29.8b", enc_vec_dot_mmla(DotMmlaOp::Usdot2s, 31, 30, 29)),
+        ("usdot v0.4s, v0.16b, v0.16b", enc_vec_dot_mmla(DotMmlaOp::Usdot4s, 0, 0, 0)),
+        ("usdot v1.4s, v2.16b, v3.16b", enc_vec_dot_mmla(DotMmlaOp::Usdot4s, 1, 2, 3)),
+        ("usdot v31.4s, v30.16b, v29.16b", enc_vec_dot_mmla(DotMmlaOp::Usdot4s, 31, 30, 29)),
+        ("smmla v0.4s, v0.16b, v0.16b", enc_vec_dot_mmla(DotMmlaOp::Smmla, 0, 0, 0)),
+        ("smmla v1.4s, v2.16b, v3.16b", enc_vec_dot_mmla(DotMmlaOp::Smmla, 1, 2, 3)),
+        ("smmla v31.4s, v30.16b, v29.16b", enc_vec_dot_mmla(DotMmlaOp::Smmla, 31, 30, 29)),
+        ("ummla v0.4s, v0.16b, v0.16b", enc_vec_dot_mmla(DotMmlaOp::Ummla, 0, 0, 0)),
+        ("ummla v1.4s, v2.16b, v3.16b", enc_vec_dot_mmla(DotMmlaOp::Ummla, 1, 2, 3)),
+        ("ummla v31.4s, v30.16b, v29.16b", enc_vec_dot_mmla(DotMmlaOp::Ummla, 31, 30, 29)),
+        ("usmmla v0.4s, v0.16b, v0.16b", enc_vec_dot_mmla(DotMmlaOp::Usmmla, 0, 0, 0)),
+        ("usmmla v1.4s, v2.16b, v3.16b", enc_vec_dot_mmla(DotMmlaOp::Usmmla, 1, 2, 3)),
+        ("usmmla v31.4s, v30.16b, v29.16b", enc_vec_dot_mmla(DotMmlaOp::Usmmla, 31, 30, 29)),
+    ];
+    let mut asm = String::from(".arch_extension dotprod\n.arch_extension i8mm\n.text\n");
+    for (text, _) in &cases {
+        asm.push_str(text);
+        asm.push('\n');
+    }
+    let Some(expected) = assemble(&asm) else { return };
+    assert_eq!(expected.len(), cases.len());
+    for ((text, got), want) in cases.iter().zip(expected) {
+        assert_eq!(*got, want, "encoding mismatch for `{text}`: got 0x{got:08x}, want 0x{want:08x}");
+    }
+}
+
+#[test]
+fn dot_mmla_ir_lowering_and_low64() {
+    use forge_codegen::{CodegenContext, Triple};
+    use forge_ir::parse::parse_module;
+    use forge_ir::verify::verify_module;
+
+    // 8-byte sdot_2s skips `dup v.2d, v.d[0]` via low64_src,
+    // and 16-byte smmla coalesces rd == acc with zero mov instructions.
+    let src = "
+decl @__forge_a64_sdot_2s(v128, v128, v128) -> v128 import
+decl @__forge_a64_smmla(v128, v128, v128) -> v128 import
+func @dot2s(f64, f64, f64) -> f64 export {
+block0(acc: f64, a: f64, b: f64):
+  va = splat.f64x2 acc
+  vb = splat.f64x2 a
+  vc = splat.f64x2 b
+  r = call @__forge_a64_sdot_2s(va, vb, vc)
+  out = extractlane.f64x2 r, 0
+  return out
+}
+func @smmla_reuse(v128, v128, v128) -> v128 export {
+block0(acc: v128, a: v128, b: v128):
+  r = call @__forge_a64_smmla(acc, a, b)
+  return r
+}
+";
+    let m = parse_module(src).unwrap();
+    verify_module(&m).unwrap();
+    let isa = forge_aarch64::isa(Triple::parse("aarch64-apple-darwin").unwrap());
+
+    let f_dot = m.body(m.decls.func_by_name("dot2s").unwrap()).unwrap();
+    let cf_dot = isa.compile_function(&m.decls, f_dot, &mut CodegenContext::default()).unwrap();
+    assert!(cf_dot.relocs.is_empty());
+    let w_dot = code_words(&cf_dot.code);
+    assert_eq!(w_dot.iter().filter(|&&w| w & 0xFFE0_FC00 == 0x0E80_9400).count(), 1, "{w_dot:08x?}");
+    assert!(!w_dot.iter().any(|&w| w & 0xBFE0_FC00 == 0x0E00_0400), "unexpected dup in dot2s: {w_dot:08x?}");
+
+    let f_mmla = m.body(m.decls.func_by_name("smmla_reuse").unwrap()).unwrap();
+    let cf_mmla = isa.compile_function(&m.decls, f_mmla, &mut CodegenContext::default()).unwrap();
+    assert!(cf_mmla.relocs.is_empty());
+    let w_mmla = code_words(&cf_mmla.code);
+    assert_eq!(w_mmla, [enc_vec_dot_mmla(DotMmlaOp::Smmla, 0, 1, 2), 0xD65F_03C0], "{w_mmla:08x?}");
 }

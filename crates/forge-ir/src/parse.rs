@@ -557,6 +557,8 @@ impl<'a> P<'a> {
                     return self.err("invalid target feature name");
                 }
                 d.target_features = crate::TargetFeatures::new(feats);
+            } else if self.eat_ident("explicit_target_features") {
+                d.explicit_target_features = true;
             } else if self.eat_ident("align") {
                 let align = self.alignment()?;
                 if align > (1 << 29) {
@@ -566,6 +568,9 @@ impl<'a> P<'a> {
             } else {
                 break;
             }
+        }
+        if d.explicit_target_features && d.target_features.is_none() {
+            return self.err("explicit_target_features requires target_features");
         }
         Ok(())
     }
@@ -614,6 +619,7 @@ pub fn parse_module(src: &str) -> Result<Module, ParseError> {
                 "no_trap_after_noreturn" => m.decls.no_trap_after_noreturn = true,
                 "unreachable_traps" => m.decls.unreachable_traps = true,
                 "commute_float_nans" => m.decls.commute_float_nans = true,
+                "unordered_float_zeros" => m.decls.unordered_float_zeros = true,
                 "home" => {
                     while !p.at_eol() {
                         m.decls.home.push(p.integer("home module")?);
@@ -623,7 +629,17 @@ pub fn parse_module(src: &str) -> Result<Module, ParseError> {
                 "personality" => personality = Some(p.sym()?.to_string()),
                 "debug" => {
                     let (producer, name, comp_dir) = (p.string()?, p.string()?, p.string()?);
-                    m.decls.debug = Some(Box::new(DebugInfo { producer, name, comp_dir, ..Default::default() }));
+                    let level = if p.at_eol() {
+                        crate::DebugLevel::default()
+                    } else {
+                        match p.ident()? {
+                            "line_tables_only" => crate::DebugLevel::LineTablesOnly,
+                            "limited" => crate::DebugLevel::Limited,
+                            "full" => crate::DebugLevel::Full,
+                            other => return p.err(format!("unknown debug level `{other}`")),
+                        }
+                    };
+                    m.decls.debug = Some(Box::new(DebugInfo { producer, name, comp_dir, level, ..Default::default() }));
                 }
                 "dfile" | "dfunc" => {
                     let Some(dbg) = m.decls.debug.as_mut() else { return p.err(format!("{kw} without debug")) };
@@ -1006,6 +1022,9 @@ fn parse_body(p: &mut P<'_>, decls: &ModuleDecls, decl: &FuncDecl) -> R<Function
             p.expect_punct(':')?;
             if p.eat_ident("cold") {
                 f.blocks[b.index()].cold = true;
+            }
+            if p.eat_ident("aside") {
+                f.blocks[b.index()].aside = true;
             }
             cur = Some(b);
             continue;

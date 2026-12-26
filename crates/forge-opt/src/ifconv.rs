@@ -18,13 +18,22 @@ use smallvec::SmallVec;
 use crate::PassCtx;
 use crate::util::*;
 
+const MAX_ROUNDS: usize = 6;
+/// Rounds beyond `MAIN_ROUNDS` only flatten loop-internal float diamonds so
+/// multi-arm float ladders (e.g. piecewise `lerp`/`smoothstep`) finish without
+/// changing integer branch flattening behavior.
+const MAIN_ROUNDS: usize = 3;
+
 pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
     // Converting an inner diamond can make the one around it convertible
     // (`if x == y { if z ^ x { c } else { b } } else { a }`).
-    let mut a = false;
+    let mut a = cx.level == crate::OptLevel::O3
+        && cx.decls.x86_64
+        && f.opt_size.level() == 0
+        && select_load_arms(f);
     if f.layout.len() >= 2 {
-        for _ in 0..3 {
-            if !ifconv(f) {
+        for round in 0..MAX_ROUNDS {
+            if !ifconv_where(f, None, round >= MAIN_ROUNDS) {
                 break;
             }
             a = true;
@@ -39,6 +48,309 @@ pub fn run(f: &mut Function, cx: &PassCtx) -> bool {
         resolve_aliases(f);
     }
     a | b
+}
+
+/// A condition that tests a single bit of an integer, including sign
+/// comparisons. Returns (input, bit number, true when that bit is set).
+fn tested_bit(f: &Function, cond: Value) -> Option<(Value, u32, bool)> {
+    let band = |v: Value| -> Option<(Value, u32)> {
+        let InstData::Binary { op: BinaryOp::Band, args: [a, b] } = *f.value_inst_data(v)? else { return None };
+        let (x, mask) = if let Some((_, k)) = iconst_of(f, b) { (a, k) } else { (b, iconst_of(f, a)?.1) };
+        if !f.value_type(x).is_int() || !matches!(f.value_type(x), Type::I32 | Type::I64) || !mask.is_power_of_two() {
+            return None;
+        }
+        Some((f.resolve(x), mask.trailing_zeros()))
+    };
+    if let Some((x, bit)) = band(cond) { return Some((x, bit, true)); }
+    let InstData::Icmp { cc, args: [a, b] } = *f.value_inst_data(cond)? else { return None };
+    let (x, cc) = if iconst_of(f, b).is_some_and(|(_, k)| k == 0) {
+        (a, cc)
+    } else if iconst_of(f, a).is_some_and(|(_, k)| k == 0) {
+        (b, cc.swap())
+    } else { return None; };
+    match cc {
+        IntCC::Eq | IntCC::Ne => band(x).map(|(v, bit)| (v, bit, cc == IntCC::Ne)),
+        IntCC::Slt | IntCC::Sge if matches!(f.value_type(x), Type::I32 | Type::I64) => {
+            Some((f.resolve(x), f.value_type(x).bits()-1, cc == IntCC::Slt))
+        }
+        _ => None,
+    }
+}
+
+/// Late tail merging may expose a two-way constant displacement diamond
+/// after ordinary if-conversion has already run. If the two offsets differ
+/// by a power of two and the guard tests one input bit, move that bit directly
+/// to the offset's bit position instead of comparing and branching.
+/// The selected displacement is still the same constant on each original
+/// edge; no load executes earlier or on an additional path.
+pub fn bit_const_diamond(f: &mut Function, cx: &PassCtx) -> bool {
+    if cx.level != crate::OptLevel::O3 || !cx.decls.x86_64
+        || f.opt_size.level() != 0 || !f.pgo_block_counts.is_empty() || f.layout.len() < 4
+    {
+        return false;
+    }
+    let Some(entry) = f.entry_block() else { return false; };
+    // A literal and a jump on both sides of a branch: few functions have
+    // such a diamond, and the others need none of the tables below.
+    let literal = |b: Block| {
+        let &[i, t] = f.block_insts(b) else { return false };
+        matches!(f.inst(i), InstData::Iconst { ty: Type::I64, .. }) && matches!(f.inst(t), InstData::Jump { .. })
+    };
+    let diamond = |&h: &Block| match f.terminator(h).map(|t| *f.inst(t)) {
+        Some(InstData::Brif { then_dest: t, else_dest: e, .. }) => t.block != e.block && literal(t.block) && literal(e.block),
+        _ => false,
+    };
+    if !f.layout.iter().any(diamond) {
+        return false;
+    }
+    let mut preds = vec![0u32; f.blocks.len()];
+    for &b in &f.layout {
+        if let Some(t) = f.terminator(b) {
+            f.for_each_dest(t, |d| preds[d.block.index()] += 1);
+        }
+    }
+    let uses = use_counts(f);
+    // Only private literal-producing arms with no side effects, passing a
+    // single literal to their common join.
+    let arm = |f: &Function, dest: BlockCall, head: Block| -> Option<(Block, u64)> {
+        let b = dest.block;
+        if b == head || b == entry || f.blocks[b.index()].cold
+            || preds[b.index()] != 1 || !f.list(dest.args).is_empty() || !f.block_params(b).is_empty()
+        { return None; }
+        let &[i, t] = f.block_insts(b) else { return None; };
+        let InstData::Iconst { ty: Type::I64, imm } = *f.inst(i) else { return None; };
+        let InstData::Jump { dest: j } = *f.inst(t) else { return None; };
+        let val = f.first_result(i);
+        if f.list(j.args).len() != 1 || f.resolve(f.list(j.args)[0]) != val
+            || uses[val.index()] != 1 || j.block == b || j.block == entry || j.block == head
+        { return None; }
+        let k = u64::try_from(imm).ok()?;
+        // Address displacements must be encodable as positive signed i32.
+        if k > i32::MAX as u64 { return None; }
+        Some((j.block, k))
+    };
+    let mut changed = false;
+    let blocks = f.layout.clone();
+    for h in blocks {
+        if f.blocks[h.index()].cold { continue; }
+        let Some(term) = f.terminator(h) else { continue; };
+        let InstData::Brif { cond, then_dest, else_dest } = *f.inst(term) else { continue; };
+        if then_dest.block == else_dest.block { continue; }
+        let Some((x, source_bit, set_true)) = tested_bit(f, cond) else { continue; };
+        let (Some((j, a)), Some((k, b))) = (arm(f, then_dest, h), arm(f, else_dest, h)) else { continue; };
+        if j != k || preds[j.index()] != 2 || j == then_dest.block || j == else_dest.block
+            || f.block_params(j).len() != 1 || f.blocks[j.index()].cold
+        { continue; }
+        let p = f.block_params(j)[0];
+        if f.value_type(p) != Type::I64 || uses[p.index()] != 1 { continue; }
+        // This is an address-selection optimization, not a blanket policy
+        // to replace arbitrary predictable branches with arithmetic.
+        let address = f.block_insts(j).iter().find_map(|&i| {
+            let InstData::Binary { op: BinaryOp::Iadd, args: [u,v] } = *f.inst(i) else { return None };
+            let (u,v) = (f.resolve(u), f.resolve(v));
+            if u == p && v != p { Some((i,v)) }
+            else if v == p && u != p { Some((i,u)) }
+            else { None }
+        });
+        let Some((address, base)) = address else { continue };
+        let diff = a.abs_diff(b);
+        if !diff.is_power_of_two() || diff.trailing_zeros() > source_bit { continue; }
+        let common = a.min(b);
+        let set_arm = if set_true { a } else { b };
+        let invert = set_arm == common;
+        let ty = f.value_type(x);
+        let mut seq = Vec::new();
+        let src = if invert {
+            let (i, v) = make1(f, InstData::Unary { op: UnaryOp::Bnot, ty, arg: x }, ty);
+            seq.push(i); v
+        } else { x };
+        let shift = source_bit - diff.trailing_zeros();
+        let src = if shift != 0 {
+            let (i, v) = make_const(f, ty, u128::from(shift)).unwrap();
+            seq.push(i);
+            let (i, v) = make1(f, InstData::Binary { op: BinaryOp::Ushr, args: [src, v] }, ty);
+            seq.push(i); v
+        } else { src };
+        let (i, mask) = make_const(f, ty, u128::from(diff)).unwrap();
+        seq.push(i);
+        let (i, v) = make1(f, InstData::Binary { op: BinaryOp::Band, args: [src, mask] }, ty);
+        seq.push(i);
+        let v = if ty != Type::I64 {
+            let (i,v) = make1(f, InstData::Unary { op: UnaryOp::Uext, ty: Type::I64, arg: v }, Type::I64);
+            seq.push(i); v
+        } else { v };
+        // For a new carry-containing offset pair, pass just the variable
+        // delta to the private join. Reassociate its unique address user
+        // to (base + delta) + common so the backend can use a single LEA
+        // even when the address is kept across multiple memory accesses.
+        let carry = (a ^ b) != diff;
+        if carry {
+            let (ki, k) = make_const(f, Type::I64, u128::from(common)).unwrap();
+            let (si, sum) = make1(f, InstData::Binary { op: BinaryOp::Iadd, args: [base,p] }, Type::I64);
+            f.copy_loc(address, ki);
+            f.copy_loc(address, si);
+            let at = f.block_insts(j).iter().position(|&i| i == address).unwrap();
+            f.blocks[j.index()].insts.splice(at..at, [si,ki]);
+            *f.inst_mut(address) = InstData::Binary { op: BinaryOp::Iadd, args: [sum,k] };
+        }
+        let v = if common != 0 && !carry {
+            let (i,c) = make_const(f, Type::I64, u128::from(common)).unwrap();
+            seq.push(i);
+            let (i,v) = make1(f, InstData::Binary { op: BinaryOp::Iadd, args: [v,c] }, Type::I64);
+            seq.push(i); v
+        } else { v };
+        let dest = f.block_call(j, &[v]);
+        seq.push(f.make_inst(InstData::Jump { dest }, &[]));
+        for &i in &seq { f.copy_loc(term, i); }
+        let pos = f.block_insts(h).len()-1;
+        f.blocks[h.index()].insts.splice(pos..pos+1, seq);
+        if std::env::var_os("FORGE_BIT_DIAMOND_STATS").is_some() {
+            eprintln!("bit-const-diamond {}: bit {} -> {}, offsets {a}/{b}", f.name, source_bit, diff.trailing_zeros());
+        }
+        changed = true;
+    }
+    if changed {
+        remove_unreachable_blocks(f);
+        crate::run_pass("cfg_simplify", f, cx);
+    }
+    changed
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadArmEnd {
+    Return,
+    Jump(Block),
+}
+
+struct LoadArm {
+    base: Value,
+    offset: i32,
+    ty: Type,
+    flags: MemFlags,
+    end: LoadArmEnd,
+}
+
+/// Match a private side block that does nothing except compute a constant
+/// displacement, load one scalar and return or pass it to a common join.
+fn load_arm(f: &Function, b: Block) -> Option<LoadArm> {
+    if f.blocks[b.index()].cold || !f.block_params(b).is_empty() {
+        return None;
+    }
+    let (&term, body) = f.block_insts(b).split_last()?;
+    let (&ld, addr_insts) = body.split_last()?;
+    if addr_insts.len() > 2 { return None; }
+    let InstData::Load { ty, flags, addr, offset } = *f.inst(ld) else { return None };
+    if flags.contains(MemFlags::VOLATILE) || ty.is_vector() || f.value_type(addr) != Type::I64 {
+        return None;
+    }
+    let r = f.first_result(ld);
+    let (end, args) = match *f.inst(term) {
+        InstData::Return { args } => (LoadArmEnd::Return, args),
+        InstData::Jump { dest } => (LoadArmEnd::Jump(dest.block), dest.args),
+        _ => return None,
+    };
+    if f.list(args) != [r] { return None; }
+    let mut base = f.resolve(addr);
+    let mut off = offset;
+    let addr_def = f.value_inst(base);
+    if let Some(&InstData::Binary { op: BinaryOp::Iadd, args: [a, b] }) = f.value_inst_data(base) {
+        let (x, k) = match (iconst_of(f, a), iconst_of(f, b)) {
+            (None, Some((_, k))) => (a, k),
+            (Some((_, k)), None) => (b, k),
+            _ => return None,
+        };
+        let delta = i32::try_from(k as u64 as i64).ok()?;
+        off = off.checked_add(delta)?;
+        base = f.resolve(x);
+    } else if !addr_insts.is_empty() {
+        return None;
+    }
+    for &i in addr_insts {
+        if Some(i) != addr_def && !matches!(f.inst(i), InstData::Iconst { .. }) {
+            return None;
+        }
+    }
+    Some(LoadArm { base, offset: off, ty, flags, end })
+}
+
+/// Convert a private two-way load diamond to a single conditional address
+/// followed by a load. Unlike speculation of both loads, this still accesses
+/// exactly one original address even when the other address would trap.
+/// Restrict to nearby offsets that can use an x86 SIB scale.
+fn select_load_arms(f: &mut Function) -> bool {
+    if f.layout.len() < 3 { return false; }
+    let Some(entry) = f.entry_block() else { return false };
+    let mut npreds = vec![0u32; f.blocks.len()];
+    for &b in &f.layout {
+        if let Some(t) = f.terminator(b) {
+            f.for_each_dest(t, |d| npreds[d.block.index()] += 1);
+        }
+    }
+    let mut changed = false;
+    for bi in 0..f.layout.len() {
+        let h = f.layout[bi];
+        let Some(term) = f.terminator(h) else { continue };
+        let InstData::Brif { cond, then_dest, else_dest } = *f.inst(term) else { continue };
+        let (tb, eb) = (then_dest.block, else_dest.block);
+        if tb == eb || tb == h || eb == h || tb == entry || eb == entry
+            || npreds[tb.index()] != 1 || npreds[eb.index()] != 1
+            || !f.list(then_dest.args).is_empty() || !f.list(else_dest.args).is_empty()
+        {
+            continue;
+        }
+        if !f.pgo_block_counts.is_empty() {
+            let t = f.pgo_block_counts.get(tb.index()).copied().unwrap_or(0);
+            let e = f.pgo_block_counts.get(eb.index()).copied().unwrap_or(0);
+            if u128::from(t.min(e)) * 10 < u128::from(t) + u128::from(e) { continue; }
+        }
+        let (Some(t), Some(e)) = (load_arm(f, tb), load_arm(f, eb)) else { continue };
+        if t.base != e.base || t.ty != e.ty || t.end != e.end { continue; }
+        if matches!(t.end, LoadArmEnd::Jump(j) if j == h || j == tb || j == eb) { continue; }
+        // A shared input must be defined outside both arms.
+        match f.value_def(t.base) {
+            ValueDef::Param(b, _) if b == tb || b == eb => continue,
+            ValueDef::Result(i, _) if f.block_insts(tb).contains(&i) || f.block_insts(eb).contains(&i) => continue,
+            _ => {}
+        }
+        let delta = i64::from(t.offset).abs_diff(i64::from(e.offset));
+        if !matches!(delta, 1 | 2 | 4 | 8) { continue; }
+        let ty = Type::I64;
+        let (zi, z) = make1(f, InstData::Iconst { ty, imm: 0 }, ty);
+        let (oi, o) = make1(f, InstData::Iconst { ty, imm: 1 }, ty);
+        let args = if t.offset > e.offset { [o, z] } else { [z, o] };
+        let (si, index) = make1(f, InstData::Select { cond: f.resolve(cond), args }, ty);
+        let mut inserted = vec![zi, oi, si];
+        let scaled = if delta == 1 {
+            index
+        } else {
+            let (ki, k) = make1(f, InstData::Iconst { ty, imm: i64::from(delta.trailing_zeros()) }, ty);
+            let (mi, m) = make1(f, InstData::Binary { op: BinaryOp::Ishl, args: [index, k] }, ty);
+            inserted.extend([ki, mi]);
+            m
+        };
+        let (ai, addr) = make1(f, InstData::Binary { op: BinaryOp::Iadd, args: [t.base, scaled] }, ty);
+        let (li, val) = make1(f, InstData::Load { ty: t.ty, flags: t.flags.common(e.flags), addr, offset: t.offset.min(e.offset) }, t.ty);
+        inserted.extend([ai, li]);
+        let end = match t.end {
+            LoadArmEnd::Return => InstData::Return { args: f.make_list(&[val]) },
+            LoadArmEnd::Jump(j) => {
+                npreds[j.index()] -= 1; // two old incoming edges collapse into one
+                InstData::Jump { dest: f.block_call(j, &[val]) }
+            }
+        };
+        let insts = &mut f.blocks[h.index()].insts;
+        insts.pop();
+        insts.extend(inserted);
+        insts.push(term);
+        f.insts[term.index()] = end;
+        npreds[tb.index()] -= 1;
+        npreds[eb.index()] -= 1;
+        changed = true;
+    }
+    if changed {
+        remove_unreachable_blocks(f);
+    }
+    changed
 }
 
 type Address = (Value, i64);
@@ -169,11 +481,71 @@ const MAX_SIDE_INSTS: usize = 3;
 /// Pure-only private side blocks may hold one extra instruction (e.g. an inner
 /// `ifconv` result `icmp + bxor + select` feeding an enclosing range check).
 const MAX_PURE_SIDE_INSTS: usize = 4;
+/// Inside a loop, pure float diamonds/triangles that flatten into `select`
+/// chains (e.g. piecewise `lerp` / `smoothstep` / multi-arm clamps) unblock
+/// the loop vectorizer, which requires a single block chain. Integer diamonds
+/// keep the standard `MAX_PURE_SIDE_INSTS` budget so predictable scalar
+/// decoder/scanner loops do not turn cheap branches into heavy select chains.
+const MAX_LOOP_PURE_SIDE_INSTS: usize = 10;
+const MAX_LOOP_SHARED_PURE_INSTS: usize = 5;
+const MAX_LOOP_DIAMOND_COST: usize = 14;
 const MAX_SELECTS: usize = 3;
+const MAX_LOOP_SELECTS: usize = 4;
 
-/// If `b` is a candidate side block, returns its jump target and whether it is
+/// Whether a branch is a float diamond/triangle: its condition is a floating-point
+/// compare (`fcmp`) or at least one differing selected result is `f32`/`f64`.
+fn is_float_diamond(f: &Function, cond: Value, a: &[Value], b: &[Value]) -> bool {
+    matches!(f.value_inst_data(f.resolve(cond)), Some(InstData::Fcmp { .. }))
+        || a.iter().zip(b).any(|(&x, &y)| x != y && f.value_type(x).is_float())
+}
+
+/// Pure and safe to speculate unconditionally (`NonNull` is UB on zero and
+/// must never be speculated across a guard).
+fn speculatable_pure(d: &InstData) -> bool {
+    d.is_pure()
+        && !matches!(
+            d,
+            InstData::Unary { op: UnaryOp::NonNull, .. } | InstData::TlsAddr { .. }
+        )
+}
+
+/// Weighted cost of a pure instruction when deciding whether to speculate a
+/// loop-internal branch arm.
+fn pure_weight(d: &InstData) -> usize {
+    match d {
+        InstData::Iconst { .. }
+        | InstData::Fconst { .. }
+        | InstData::Vconst { .. }
+        | InstData::StackAddr { .. }
+        | InstData::SymbolAddr { .. } => 0,
+        InstData::Binary { op: BinaryOp::Fdiv, .. } | InstData::Unary { op: UnaryOp::Sqrt, .. } => 4,
+        _ => 1,
+    }
+}
+
+/// Lazily computed set of blocks that belong to at least one natural loop.
+fn is_in_loop(f: &Function, b: Block, cache: &mut Option<Option<BitSet>>) -> bool {
+    let set = cache.get_or_insert_with(|| {
+        if !may_have_loops(f) {
+            return None;
+        }
+        let ana = analyses_loops(f);
+        let mut bits = BitSet::new(f.blocks.len());
+        for l in &ana.li().loops {
+            for &lb in &l.blocks {
+                bits.insert(lb.index());
+            }
+        }
+        Some(bits)
+    });
+    set.as_ref().is_some_and(|s| s.contains(b.index()))
+}
+
+/// If `b` is a candidate side block, returns its jump target, whether it is
 /// shared with other predecessors (`npreds[b] > 1`, meaning it must be cloned
-/// rather than moved into `h`).
+/// rather than moved into `h`), its weighted pure instruction cost, and
+/// whether it relied on the widened loop-float pure budget.
+#[allow(clippy::too_many_arguments)]
 fn side_block(
     f: &Function,
     b: Block,
@@ -182,7 +554,8 @@ fn side_block(
     entry: Block,
     an: &mut Option<Analyses>,
     uses_cache: &mut Option<Vec<u32>>,
-) -> Option<(BlockCall, bool)> {
+    loop_blocks: &mut Option<Option<BitSet>>,
+) -> Option<(BlockCall, bool, usize, bool)> {
     let np = npreds[b.index()];
     if np == 0 || f.blocks[b.index()].cold || b == h || b == entry {
         return None;
@@ -196,17 +569,26 @@ fn side_block(
     }
     // Constants cost nothing to compute on the path that does not need them.
     let non_const = body.iter().filter(|&&i| !matches!(f.inst(i), InstData::Iconst { .. } | InstData::Fconst { .. })).count();
-    let all_pure = body.iter().all(|&i| f.inst(i).is_pure());
+    let all_pure = body.iter().all(|&i| speculatable_pure(f.inst(i)));
+    let weight = if all_pure { body.iter().map(|&i| pure_weight(f.inst(i))).sum() } else { non_const };
     if shared {
         // Cloning a shared side block duplicates its instructions into `h`,
         // so keep it tiny and free of dominance-dependent loads. Also verify
         // that none of `b`'s parameters or defined values escape `b` (e.g.
         // when `b` is a loop header dominating `h` and `dest.block`): bypassing
         // `b` on one edge would leave those dominating values stale.
-        if non_const > MAX_SIDE_INSTS || body.len() > MAX_SIDE_INSTS + 3 {
+        let widened = if non_const <= MAX_SIDE_INSTS && body.len() <= MAX_SIDE_INSTS + 3 {
+            false
+        } else if all_pure
+            && weight <= MAX_LOOP_SHARED_PURE_INSTS
+            && body.len() <= MAX_LOOP_SHARED_PURE_INSTS + 3
+            && is_in_loop(f, h, loop_blocks)
+        {
+            true
+        } else {
             return None;
-        }
-        if !all_pure && !body.iter().all(|&i| f.inst(i).is_pure() || dereferenceable_load(f, i)) {
+        };
+        if !all_pure && !body.iter().all(|&i| speculatable_pure(f.inst(i)) || dereferenceable_load(f, i)) {
             return None;
         }
         let mut defs: SmallVec<[Value; 8]> = SmallVec::new();
@@ -239,16 +621,24 @@ fn side_block(
                 return None;
             }
         }
-        return Some((dest, true));
+        return Some((dest, true, weight, widened));
     }
     let limit = if all_pure { MAX_PURE_SIDE_INSTS } else { MAX_SIDE_INSTS };
-    if non_const > limit {
+    let widened = if non_const <= limit {
+        false
+    } else if all_pure && weight <= MAX_LOOP_PURE_SIDE_INSTS && is_in_loop(f, h, loop_blocks) {
+        true
+    } else {
+        return None;
+    };
+    if !all_pure
+        && !body
+            .iter()
+            .all(|&i| speculatable_pure(f.inst(i)) || dereferenceable_load(f, i) || covered_load(f, i, dest.block) || loaded_before_cached(f, i, h, an))
+    {
         return None;
     }
-    if !all_pure && !body.iter().all(|&i| f.inst(i).is_pure() || dereferenceable_load(f, i) || covered_load(f, i, dest.block) || loaded_before_cached(f, i, h, an)) {
-        return None;
-    }
-    Some((dest, false))
+    Some((dest, false, weight, widened))
 }
 
 /// Reference argument guarantees hold throughout this function, including
@@ -410,15 +800,15 @@ fn needs_vector_select(f: &Function, a: &[Value], b: &[Value]) -> bool {
 }
 
 pub fn ifconv(f: &mut Function) -> bool {
-    ifconv_where(f, None)
+    ifconv_where(f, None, false)
 }
 
 /// [`ifconv`] of the branches that end one of `blocks` (by index), as many
 /// rounds as [`run`] makes. Operands are left with no alias.
 pub(crate) fn run_in(f: &mut Function, blocks: &BitSet) -> bool {
     let mut changed = false;
-    for _ in 0..3 {
-        if !ifconv_where(f, Some(blocks)) {
+    for round in 0..MAX_ROUNDS {
+        if !ifconv_where(f, Some(blocks), round >= MAIN_ROUNDS) {
             break;
         }
         changed = true;
@@ -430,7 +820,7 @@ pub(crate) fn run_in(f: &mut Function, blocks: &BitSet) -> bool {
     changed
 }
 
-fn ifconv_where(f: &mut Function, only: Option<&BitSet>) -> bool {
+fn ifconv_where(f: &mut Function, only: Option<&BitSet>, float_loop_only: bool) -> bool {
     let Some(entry) = f.entry_block() else { return false };
     let mut npreds = vec![0u32; f.blocks.len()];
     for &b in &f.layout {
@@ -441,9 +831,13 @@ fn ifconv_where(f: &mut Function, only: Option<&BitSet>) -> bool {
     let mut changed = false;
     let mut an: Option<Analyses> = None;
     let mut uses_cache: Option<Vec<u32>> = None;
+    let mut loop_blocks: Option<Option<BitSet>> = None;
     for bi in 0..f.layout.len() {
         let h = f.layout[bi];
         if only.is_some_and(|s| !s.contains(h.index())) {
+            continue;
+        }
+        if float_loop_only && !is_in_loop(f, h, &mut loop_blocks) {
             continue;
         }
         let Some(t) = f.terminator(h) else { continue };
@@ -453,7 +847,17 @@ fn ifconv_where(f: &mut Function, only: Option<&BitSet>) -> bool {
             // brif c, j(a..), j(b..)  =>  jump j(select c, a, b ..)
             let ta: SmallVec<[Value; 4]> = f.list(then_dest.args).iter().map(|&v| f.resolve(v)).collect();
             let ea: SmallVec<[Value; 4]> = f.list(else_dest.args).iter().map(|&v| f.resolve(v)).collect();
-            if ta.iter().zip(&ea).filter(|(a, b)| a != b).count() > MAX_SELECTS || needs_vector_select(f, &ta, &ea) {
+            let is_float = is_float_diamond(f, cond, &ta, &ea);
+            if float_loop_only && !is_float {
+                continue;
+            }
+            let nsel = ta.iter().zip(&ea).filter(|(a, b)| a != b).count();
+            let max_sel = if nsel > MAX_SELECTS && is_float && is_in_loop(f, h, &mut loop_blocks) {
+                MAX_LOOP_SELECTS
+            } else {
+                MAX_SELECTS
+            };
+            if nsel > max_sel || needs_vector_select(f, &ta, &ea) {
                 continue;
             }
             let cond = f.resolve(cond);
@@ -478,12 +882,15 @@ fn ifconv_where(f: &mut Function, only: Option<&BitSet>) -> bool {
             changed = true;
             an = None;
             uses_cache = None;
+            loop_blocks = None;
             continue;
         }
         if tb == entry || eb == entry {
             continue;
         }
-        if let Some((tr, er)) = return_arms(f, h, tb, eb, &npreds) {
+        if !float_loop_only
+            && let Some((tr, er)) = return_arms(f, h, tb, eb, &npreds)
+        {
             // Both sides return: merge them into one select + return.
             let targs = subst(f, tb, then_dest.args, tr);
             let eargs = subst(f, eb, else_dest.args, er);
@@ -535,18 +942,19 @@ fn ifconv_where(f: &mut Function, only: Option<&BitSet>) -> bool {
             changed = true;
             an = None;
             uses_cache = None;
+            loop_blocks = None;
             continue;
         }
-        let ts = side_block(f, tb, &npreds, h, entry, &mut an, &mut uses_cache);
-        let es = side_block(f, eb, &npreds, h, entry, &mut an, &mut uses_cache);
-        // (join, then-side info, else-side info)
+        let ts = side_block(f, tb, &npreds, h, entry, &mut an, &mut uses_cache, &mut loop_blocks);
+        let es = side_block(f, eb, &npreds, h, entry, &mut an, &mut uses_cache, &mut loop_blocks);
+        // (join, then-side info, else-side info, combined weight, any_widened)
         // Each side is `Option<(Block, BlockCall /* jump dest */, bool /* shared */)>`.
-        let (join, t_side, e_side) = match (ts, es) {
-            (Some((tj, tsh)), Some((ej, esh))) if tj.block == ej.block => {
-                (tj.block, Some((tb, tj, tsh)), Some((eb, ej, esh)))
+        let (join, t_side, e_side, total_weight, any_widened) = match (ts, es) {
+            (Some((tj, tsh, tw, twid)), Some((ej, esh, ew, ewid))) if tj.block == ej.block => {
+                (tj.block, Some((tb, tj, tsh)), Some((eb, ej, esh)), tw + ew, twid || ewid)
             }
-            (Some((tj, tsh)), _) if tj.block == eb => (eb, Some((tb, tj, tsh)), None),
-            (_, Some((ej, esh))) if ej.block == tb => (tb, None, Some((eb, ej, esh))),
+            (Some((tj, tsh, tw, twid)), _) if tj.block == eb => (eb, Some((tb, tj, tsh)), None, tw, twid),
+            (_, Some((ej, esh, ew, ewid))) if ej.block == tb => (tb, None, Some((eb, ej, esh)), ew, ewid),
             _ => continue,
         };
         if join == h || join == entry {
@@ -561,12 +969,24 @@ fn ifconv_where(f: &mut Function, only: Option<&BitSet>) -> bool {
             Some((s, ej, _)) => subst(f, s, else_dest.args, ej.args),
             None => f.list(else_dest.args).iter().map(|&v| f.resolve(v)).collect(),
         };
+        let is_float = is_float_diamond(f, cond, &targs_preview, &eargs_preview);
+        if float_loop_only && !is_float {
+            continue;
+        }
+        if any_widened && (!is_float || total_weight > MAX_LOOP_DIAMOND_COST) {
+            continue;
+        }
         // Note: cloning a shared side only replaces values defined inside that
         // side (so two operands equal in preview stay distinct after cloning,
         // while differing types/vectors remain identical). Check the upper bound
         // on selects and vector selects conservatively.
         let nsel = targs_preview.iter().zip(&eargs_preview).filter(|(a, b)| a != b).count();
-        if nsel > MAX_SELECTS || needs_vector_select(f, &targs_preview, &eargs_preview) {
+        let max_sel = if nsel > MAX_SELECTS && is_float && is_in_loop(f, h, &mut loop_blocks) {
+            MAX_LOOP_SELECTS
+        } else {
+            MAX_SELECTS
+        };
+        if nsel > max_sel || needs_vector_select(f, &targs_preview, &eargs_preview) {
             continue;
         }
         let mut moved: Vec<Inst> = Vec::new();
@@ -649,6 +1069,7 @@ fn ifconv_where(f: &mut Function, only: Option<&BitSet>) -> bool {
         changed = true;
         an = None;
         uses_cache = None;
+        loop_blocks = None;
     }
     if changed {
         remove_unreachable_blocks(f);
@@ -677,7 +1098,7 @@ fn return_arms(f: &Function, h: Block, t: Block, e: Block, npreds: &[u32]) -> Op
     }
     let mut insts = tb.iter().chain(eb);
     if private == (true, true) && tb.len().max(eb.len()) <= MAX_SIDE_INSTS {
-        return insts.all(|&i| f.inst(i).is_pure() || dereferenceable_load(f, i)).then_some((ta, ea));
+        return insts.all(|&i| speculatable_pure(f.inst(i)) || dereferenceable_load(f, i)).then_some((ta, ea));
     }
     // Across a shared exit, or when small immediates pushed an arm over
     // its usual limit, bound the cost of executing both sides together.
@@ -713,6 +1134,184 @@ fn subst(f: &Function, s: Block, branch_args: ValueList, join_args: ValueList) -
         .collect()
 }
 
+
+#[cfg(test)]
+mod bit_diamond_tests {
+    use super::*;
+    use forge_interp::{Interpreter, Val};
+
+    const DIAMOND: &str = r#"
+func @get(i64, i32) -> i32 export {
+block0(base: i64, id: i32):
+  mask = iconst.i32 2147483648
+  c = band id, mask
+  brif c, block1, block2
+block1:
+  a = iconst.i64 856
+  jump block3(a)
+block2:
+  b = iconst.i64 888
+  jump block3(b)
+block3(off: i64):
+  p = iadd base, off
+  result = load.i32 p
+  return result
+}
+"#;
+
+    fn optimize(m: &mut Module, level: crate::OptLevel) -> bool {
+        let id = m.decls.func_by_name("get").unwrap();
+        let changed = bit_const_diamond(m.bodies[id.index()].as_mut().unwrap(), &PassCtx { decls: &m.decls, level, attrs: None });
+        forge_ir::verify::verify_module(m).unwrap();
+        changed
+    }
+
+    #[test]
+    fn bit_diamond_selects_the_same_address_for_both_signs_and_inversions() {
+        let conds = [
+            "mask = iconst.i32 2147483648\n  c = band id, mask",
+            "zero = iconst.i32 0\n  c = icmp slt id, zero",
+            "zero = iconst.i32 0\n  c = icmp sge id, zero",
+            "mask = iconst.i32 2147483648\n  bits = band id, mask\n  zero = iconst.i32 0\n  c = icmp eq bits, zero",
+            "mask = iconst.i32 256\n  c = band id, mask",
+        ];
+        for cond in conds {
+            for swap in [false,true] {
+                let src = DIAMOND.replace("mask = iconst.i32 2147483648\n  c = band id, mask", cond);
+                let src = if swap { src.replace("856","999").replace("888","856").replace("999","888") } else { src };
+                let mut orig = forge_ir::parse::parse_module(&src).unwrap();
+                orig.decls.x86_64 = true;
+                let mut opt = orig.clone();
+                assert!(optimize(&mut opt, crate::OptLevel::O3), "{src}");
+                let f = opt.body(opt.decls.func_by_name("get").unwrap()).unwrap();
+                assert!(!f.layout_insts().any(|(_,i)| matches!(f.inst(i), InstData::Brif { .. })), "{opt}");
+                assert_eq!(f.layout_insts().filter(|&(_,i)| matches!(f.inst(i), InstData::Load { .. })).count(),1);
+                let mut a = Interpreter::new(&orig);
+                let mut b = Interpreter::new(&opt);
+                let pa = a.mem.malloc(896).unwrap();
+                let pb = b.mem.malloc(896).unwrap();
+                for (off,val) in [(856,0x12345678),(888,0xfeedbeef)] {
+                    a.mem.write_uint(pa+off,4,val).unwrap();
+                    b.mem.write_uint(pb+off,4,val).unwrap();
+                }
+                for id in [0,1,255,256,257,0x7fff_ffff,0x8000_0000,0x8000_0001,0xffff_ffff] {
+                    let args = |p| [Val::u64(p),Val::new(Type::I32,id)];
+                    assert_eq!(a.call("get",&args(pa)),b.call("get",&args(pb)), "{src} id={id}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bit_diamond_folds_single_bit_arithmetic_delta_with_carry() {
+        let src = DIAMOND.replace("856", "1648").replace("888", "1712")
+            .replace("return result", "other = load.i32 p+4\n  sum = iadd result, other\n  return sum");
+        for swap in [false, true] {
+            let src = if swap { src.replace("1648", "9999").replace("1712", "1648").replace("9999", "1712") } else { src.clone() };
+            let mut orig = forge_ir::parse::parse_module(&src).unwrap();
+            orig.decls.x86_64 = true;
+            let mut opt = orig.clone();
+            assert!(optimize(&mut opt, crate::OptLevel::O3));
+            let f = opt.body(opt.decls.func_by_name("get").unwrap()).unwrap();
+            assert!(!f.layout_insts().any(|(_,i)| matches!(f.inst(i), InstData::Brif { .. })));
+            let mut a = Interpreter::new(&orig);
+            let mut b = Interpreter::new(&opt);
+            let pa = a.mem.malloc(1720).unwrap();
+            let pb = b.mem.malloc(1720).unwrap();
+            for (off,val) in [(1648,10),(1652,20),(1712,40),(1716,80)] {
+                a.mem.write_uint(pa+off,4,val).unwrap();
+                b.mem.write_uint(pb+off,4,val).unwrap();
+            }
+            for id in [0,1,0x7fff_ffff,0x8000_0000,0xffff_ffff] {
+                let args = |p| [Val::u64(p),Val::new(Type::I32,id)];
+                assert_eq!(a.call("get",&args(pa)), b.call("get",&args(pb)));
+            }
+        }
+    }
+
+    #[test]
+    fn bit_diamond_keeps_other_targets_and_non_address_or_multi_bit_constants() {
+        let mut m = forge_ir::parse::parse_module(DIAMOND).unwrap();
+        assert!(!optimize(&mut m, crate::OptLevel::O3));
+        m.decls.x86_64 = true;
+        assert!(!optimize(&mut m, crate::OptLevel::O2));
+        let srcs = [
+            DIAMOND.replace("2147483648", "2147483649"),
+            DIAMOND.replace("888", "900"),
+            DIAMOND.replace("2147483648", "1"),
+            DIAMOND.replace("a = iconst.i64 856", "a = load.i64 base+8"),
+            DIAMOND.replace("p = iadd base, off\n  result = load.i32 p", "result = trunc.i32 off"),
+        ];
+        for src in srcs {
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            m.decls.x86_64 = true;
+            assert!(!optimize(&mut m, crate::OptLevel::O3), "{src}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod load_select_tests {
+    use super::*;
+
+    const DIAMOND: &str = r#"
+func @f(i64, i8) -> i64 export {
+block0(p: i64, c: i8):
+  brif c, block1, block2
+block1:
+  a = load.i64 p+8
+  return a
+block2:
+  b = load.i64 p+16
+  return b
+}
+"#;
+
+    #[test]
+    fn choose_address_reads_only_one_original_load() {
+        let mut m = forge_ir::parse::parse_module(DIAMOND).unwrap();
+        let id = m.decls.func_by_name("f").unwrap();
+        let f = m.bodies[id.index()].as_mut().unwrap();
+        assert!(select_load_arms(f));
+        assert_eq!(f.layout_insts().filter(|&(_, i)| matches!(f.inst(i), InstData::Load { .. })).count(), 1);
+        assert!(!f.layout_insts().any(|(_, i)| matches!(f.inst(i), InstData::Brif { .. })));
+        forge_ir::verify::verify_module(&m).unwrap();
+    }
+
+    #[test]
+    fn choose_address_can_forward_one_load_to_a_join() {
+        let src = DIAMOND.replace("return a", "jump block3(a)")
+            .replace("return b", "jump block3(b)\nblock3(v: i64):\n  return v");
+        let mut m = forge_ir::parse::parse_module(&src).unwrap();
+        let id = m.decls.func_by_name("f").unwrap();
+        let f = m.bodies[id.index()].as_mut().unwrap();
+        assert!(select_load_arms(f));
+        assert_eq!(f.layout_insts().filter(|&(_, i)| matches!(f.inst(i), InstData::Load { .. })).count(), 1);
+        forge_ir::verify::verify_module(&m).unwrap();
+    }
+
+    #[test]
+    fn choose_address_respects_profile_bias_and_volatile_accesses() {
+        let mut m = forge_ir::parse::parse_module(DIAMOND).unwrap();
+        let id = m.decls.func_by_name("f").unwrap();
+        let f = m.bodies[id.index()].as_mut().unwrap();
+        f.pgo_block_counts = vec![1000, 999, 1];
+        assert!(!select_load_arms(f));
+        let src = DIAMOND.replace("load.i64 p+8", "load.i64 volatile p+8");
+        let mut m = forge_ir::parse::parse_module(&src).unwrap();
+        let id = m.decls.func_by_name("f").unwrap();
+        assert!(!select_load_arms(m.bodies[id.index()].as_mut().unwrap()));
+    }
+
+    #[test]
+    fn choose_address_rejects_large_displacement_delta() {
+        let src = DIAMOND.replace("p+16", "p+24");
+        let mut m = forge_ir::parse::parse_module(&src).unwrap();
+        let id = m.decls.func_by_name("f").unwrap();
+        assert!(!select_load_arms(m.bodies[id.index()].as_mut().unwrap()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,6 +1331,12 @@ block3(a: i64, b: i64):
   return b, a
 }
 "#;
+
+    #[test]
+    fn tls_addr_is_not_speculated() {
+        assert!(!speculatable_pure(&InstData::TlsAddr { data: forge_ir::DataId::new(0) }));
+        assert!(speculatable_pure(&InstData::Iconst { ty: forge_ir::Type::I64, imm: 1 }));
+    }
 
     #[test]
     fn shared_return_keeps_other_edges_and_reorders_results() {
@@ -1121,5 +1726,241 @@ block3(res: i64):
             let args = [Val::i64(n), Val::i64(10)];
             check_refines(&run_outcome(&orig, id, &args, 1000), &run_outcome(&m, id, &args, 1000)).unwrap();
         }
+    }
+
+    /// Issue #191 `interpolate(a, x, y)`: `if a == 0.0 { x } else if a == 1.0 { y } else { x + a * (y - x) }`.
+    /// Inside a loop, the outer branch sees a 5-instruction pure arm after the
+    /// inner diamond flattens and must still if-convert so `loop_vectorize` sees
+    /// a single chain, while preserving exact IEEE-754 `NaN` / `-0.0` semantics.
+    #[test]
+    fn loop_lerp_float_diamond_flattens_and_preserves_ieee754() {
+        let src = r#"
+func @lerp_loop(i64, i64, i64, i64) export {
+block0(buf: i64, a_ptr: i64, b_ptr: i64, n: i64):
+  zero = iconst.i64 0
+  jump block1(zero)
+block1(i: i64):
+  go = icmp ult i, n
+  brif go, block2, block7
+block2:
+  sh = iconst.i64 2
+  off = ishl i, sh
+  pbuf = iadd buf, off
+  pa = iadd a_ptr, off
+  pb = iadd b_ptr, off
+  al = load.f32 notrap pbuf
+  x = load.f32 notrap pa
+  y = load.f32 notrap pb
+  f0 = fconst.f32 0x0
+  is0 = fcmp eq al, f0
+  brif is0, block6(x), block3
+block3:
+  f1 = fconst.f32 0x3f800000
+  is1 = fcmp eq al, f1
+  brif is1, block6(y), block4
+block4:
+  diff = fsub y, x
+  prod = fmul al, diff
+  res = fadd x, prod
+  jump block6(res)
+block6(v: f32):
+  store notrap v, pbuf
+  one = iconst.i64 1
+  next = iadd i, one
+  jump block1(next)
+block7:
+  return
+}
+func @drive(f32, f32, f32) -> i32 export {
+  ss0 = slot 4 align 4
+  ss1 = slot 4 align 4
+  ss2 = slot 4 align 4
+block0(al: f32, x: f32, y: f32):
+  p0 = stack_addr ss0
+  p1 = stack_addr ss1
+  p2 = stack_addr ss2
+  store al, p0
+  store x, p1
+  store y, p2
+  one = iconst.i64 1
+  call @lerp_loop(p0, p1, p2, one)
+  out = load.f32 p0
+  bits = bitcast.i32 out
+  return bits
+}
+"#;
+        let orig = forge_ir::parse::parse_module(src).unwrap();
+        forge_ir::verify::verify_module(&orig).unwrap();
+        let mut m = orig.clone();
+        let id = m.decls.func_by_name("lerp_loop").unwrap();
+        let cx = PassCtx { decls: &m.decls, level: crate::OptLevel::O2, attrs: None };
+        assert!(run(m.bodies[id.index()].as_mut().unwrap(), &cx));
+        forge_ir::verify::verify_module(&m).unwrap();
+        let text = forge_ir::print::function_to_string(m.body(id).unwrap(), Some(&m.decls));
+        // Only the loop header branch remains; both float diamonds became `select`.
+        assert_eq!(text.matches("brif ").count(), 1, "{text}");
+        assert_eq!(text.matches("select ").count(), 2, "{text}");
+
+        let drive = orig.decls.func_by_name("drive").unwrap();
+        let vals = [0.0f32, -0.0, 1.0, 0.5, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        for al in vals {
+            for x in [0.0f32, -0.0, 2.0, f32::NAN] {
+                for y in [0.0f32, -0.0, 5.0, f32::NAN] {
+                    let args = [
+                        Val::new(Type::F32, al.to_bits() as u128),
+                        Val::new(Type::F32, x.to_bits() as u128),
+                        Val::new(Type::F32, y.to_bits() as u128),
+                    ];
+                    check_refines(&run_outcome(&orig, drive, &args, 500), &run_outcome(&m, drive, &args, 500))
+                        .unwrap_or_else(|e| panic!("al={al:?} x={x:?} y={y:?}: {e}"));
+                }
+            }
+        }
+    }
+
+    /// Loop-expanded pure budget must still never speculate trapping ops
+    /// (`sdiv`/`udiv`), `nonnull`, unproven loads, or heavy multi-`fdiv` arms.
+    #[test]
+    fn loop_ifconv_refuses_trapping_nonnull_and_heavy_fdiv() {
+        let base = r#"
+func @f(i64, i64, i64) -> i64 export {
+block0(n: i64, a: i64, b: i64):
+  z = iconst.i64 0
+  jump block1(z, a)
+block1(i: i64, acc: i64):
+  go = icmp ult i, n
+  brif go, block2, block6
+block2:
+  c = icmp ne b, z
+  brif c, block3, block4
+block3:
+  BODY
+  jump block5(r)
+block4:
+  jump block5(acc)
+block5(v: i64):
+  one = iconst.i64 1
+  ni = iadd i, one
+  jump block1(ni, v)
+block6:
+  return acc
+}
+"#;
+        for body in [
+            "r = sdiv acc, b",
+            "r = udiv acc, b",
+            "r = nonnull.i64 b",
+            "r = load.i64 b",
+            "fa = bitcast.f64 acc\n  fb = bitcast.f64 b\n  d1 = fdiv fa, fb\n  d2 = fdiv d1, fb\n  d3 = fdiv d2, fb\n  r = bitcast.i64 d3",
+        ] {
+            let src = base.replace("BODY", body);
+            let mut m = forge_ir::parse::parse_module(&src).unwrap();
+            forge_ir::verify::verify_module(&m).unwrap();
+            let f = m.bodies[0].as_mut().unwrap();
+            assert!(!ifconv(f), "must not speculate:\n{src}");
+        }
+    }
+
+    /// Acyclic diamonds keep their original instruction-count budget (not
+    /// gated by the loop-only `MAX_LOOP_DIAMOND_COST` weighted cap).
+    #[test]
+    fn acyclic_diamond_not_capped_by_loop_weight() {
+        let src = r#"
+func @f(i8, f64, f64) -> f64 export {
+block0(c: i8, a: f64, b: f64):
+  brif c, block1, block2
+block1:
+  x1 = fdiv a, b
+  x2 = fdiv x1, b
+  jump block3(x2)
+block2:
+  y1 = fdiv b, a
+  y2 = fdiv y1, a
+  jump block3(y2)
+block3(r: f64):
+  return r
+}
+"#;
+        let mut m = forge_ir::parse::parse_module(src).unwrap();
+        forge_ir::verify::verify_module(&m).unwrap();
+        let f = m.bodies[0].as_mut().unwrap();
+        assert!(ifconv(f), "acyclic diamond within MAX_PURE_SIDE_INSTS should still convert");
+        forge_ir::verify::verify_module(&m).unwrap();
+    }
+
+    /// Integer-only loop diamonds keep the original `MAX_PURE_SIDE_INSTS = 4`
+    /// budget so predictable scalar decoder/scanner loops (e.g. inflate,
+    /// strings) do not flatten into heavy unconditional select chains, while
+    /// float diamonds still respect `MAX_LOOP_PURE_SIDE_INSTS` (rejecting heavy
+    /// `fdiv` chains).
+    #[test]
+    fn loop_integer_diamond_keeps_standard_budget_and_float_fdiv_stays_capped() {
+        let int_loop = r#"
+func @decode_step(i64, i64, i64) -> i64 export {
+block0(n: i64, a: i64, b: i64):
+  z = iconst.i64 0
+  jump block1(z, a)
+block1(i: i64, acc: i64):
+  go = icmp ult i, n
+  brif go, block2, block6
+block2:
+  c = icmp ne b, z
+  brif c, block3, block4
+block3:
+  k1 = iconst.i64 3
+  t1 = ishl acc, k1
+  t2 = bxor t1, b
+  t3 = iadd t2, i
+  t4 = imul t3, b
+  r = isub t4, acc
+  jump block5(r)
+block4:
+  jump block5(acc)
+block5(v: i64):
+  one = iconst.i64 1
+  ni = iadd i, one
+  jump block1(ni, v)
+block6:
+  return acc
+}
+"#;
+        let mut m = forge_ir::parse::parse_module(int_loop).unwrap();
+        forge_ir::verify::verify_module(&m).unwrap();
+        let f = m.bodies[0].as_mut().unwrap();
+        assert!(!ifconv(f), "5-op integer loop diamond must not use widened float budget");
+
+        let heavy_float_fdiv = r#"
+func @heavy_fdiv(i64, f64, f64) -> f64 export {
+block0(n: i64, a: f64, b: f64):
+  z = iconst.i64 0
+  jump block1(z, a)
+block1(i: i64, acc: f64):
+  go = icmp ult i, n
+  brif go, block2, block6
+block2:
+  fz = fconst.f64 0x0
+  c = fcmp gt acc, fz
+  brif c, block3, block4
+block3:
+  d1 = fdiv acc, b
+  d2 = fdiv d1, b
+  d3 = fdiv d2, b
+  s1 = fadd d3, b
+  r = fmul s1, acc
+  jump block5(r)
+block4:
+  jump block5(acc)
+block5(v: f64):
+  one = iconst.i64 1
+  ni = iadd i, one
+  jump block1(ni, v)
+block6:
+  return acc
+}
+"#;
+        let mut m2 = forge_ir::parse::parse_module(heavy_float_fdiv).unwrap();
+        forge_ir::verify::verify_module(&m2).unwrap();
+        let f2 = m2.bodies[0].as_mut().unwrap();
+        assert!(!ifconv(f2), "float loop diamond exceeding weighted fdiv cap must not flatten");
     }
 }

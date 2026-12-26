@@ -7,6 +7,31 @@ use forge_ir::analysis::{Cfg, DomTree, LoopInfo, reverse_postorder};
 use forge_ir::*;
 use smallvec::SmallVec;
 
+/// Combines `(opt_cap, opt_size)` across source functions for a shared helper
+/// or canonical merged body.
+///
+/// Picks the least size-restricted `opt_size` (`None < Size < MinSize`) and
+/// the highest optimization level (`0` = uncapped, otherwise `max(opt_cap)`),
+/// so a helper shared only by `-Oz` callers stays `-Oz` while a helper shared
+/// with an `-O2`/`-O3` caller is not degraded to size optimization.
+pub(crate) fn combine_opt_meta<'a>(funcs: impl IntoIterator<Item = &'a Function>) -> (u8, OptSize) {
+    let mut cap: Option<u8> = None;
+    let mut size: Option<OptSize> = None;
+    for f in funcs {
+        cap = Some(match cap {
+            None => f.opt_cap,
+            Some(0) => 0,
+            Some(_) if f.opt_cap == 0 => 0,
+            Some(c) => c.max(f.opt_cap),
+        });
+        size = Some(match size {
+            None => f.opt_size,
+            Some(s) => s.min(f.opt_size),
+        });
+    }
+    (cap.unwrap_or(0), size.unwrap_or(OptSize::None))
+}
+
 /// Whether `callee` is an in-place x86-64 inline assembly call
 /// (`forge_ir::x86_intrinsic::X86_ASM_PREFIX`), which can depend on its
 /// frame/`[rip]` position and requires literal `SymbolAddr` operands for `sym`
@@ -22,7 +47,7 @@ pub(crate) fn is_inline_asm_call(decls: &ModuleDecls, callee: FuncId) -> bool {
 #[inline]
 pub(crate) fn is_pure_backend_intrinsic(d: &FuncDecl) -> bool {
     d.linkage == Linkage::Import
-        && forge_ir::x86_intrinsic::is_pure_x86_intrinsic(&d.name)
+        && (forge_ir::x86_intrinsic::is_pure_x86_intrinsic(&d.name) || forge_ir::a64_intrinsic::is_pure(&d.name))
 }
 
 /// Whether `callee` is a standard C99/libm deterministic floating-point math
@@ -162,8 +187,9 @@ pub(crate) fn is_fp_env_or_errno_call(decls: &ModuleDecls, callee: FuncId) -> bo
 #[inline]
 pub(crate) fn is_backend_intrinsic(d: &FuncDecl) -> bool {
     d.linkage == Linkage::Import
-        && forge_ir::x86_intrinsic::lookup_x86_intrinsic(&d.name)
+        && (forge_ir::x86_intrinsic::lookup_x86_intrinsic(&d.name)
             .is_some_and(|(s, _)| s.kind != forge_ir::x86_intrinsic::X86IntrinsicKind::RawCall)
+            || forge_ir::a64_intrinsic::is_intrinsic(&d.name))
 }
 
 thread_local! {
@@ -282,6 +308,29 @@ pub fn inst_const_bits(d: &InstData) -> Option<(Type, u128)> {
         }
         _ => None,
     }
+}
+
+/// [`known_nonzero`] for a fold that makes a use of `v` run where it did
+/// not: true only if `v` is nonzero wherever it is computed. A `nonnull` is
+/// no proof of that. It is pure, so `licm`, `hoist` and `jump_thread` move
+/// it above the check that guards it, and `cse` reuses the moved value;
+/// only its operand counts. Neither is a sum that a load's `bool` range
+/// keeps from wrapping, for the same reason.
+pub fn nonzero_anywhere(f: &Function, decls: &ModuleDecls, v: Value) -> bool {
+    fn go(f: &Function, decls: &ModuleDecls, v: Value, d: u32) -> bool {
+        let v = f.resolve(v);
+        if let ValueDef::Param(b, idx) = f.values[v.index()].def {
+            return f.entry_block() == Some(b) && f.deref_args.iter().chain(&f.ro_args).any(|&(i, _)| i == u32::from(idx));
+        }
+        match f.value_inst_data(v) {
+            Some(&InstData::Unary { op: UnaryOp::NonNull | UnaryOp::Uext | UnaryOp::Sext, arg, .. }) => d < 4 && go(f, decls, arg, d + 1),
+            Some(&InstData::Select { args: [a, b], .. }) => d < 4 && go(f, decls, a, d + 1) && go(f, decls, b, d + 1),
+            Some(&InstData::Binary { op: BinaryOp::Bor, args: [a, b] }) => d < 4 && (go(f, decls, a, d + 1) || go(f, decls, b, d + 1)),
+            Some(InstData::Iconst { .. } | InstData::StackAddr { .. } | InstData::TlsAddr { .. } | InstData::SymbolAddr { .. }) => known_nonzero(f, decls, v),
+            _ => false,
+        }
+    }
+    go(f, decls, v, 0)
 }
 
 /// True if `v` is provably nonzero (`nonnull` markers, stack/symbol
@@ -1393,25 +1442,47 @@ pub fn may_have_loops(f: &Function) -> bool {
     // placed blocks goes to a later one (and no block is placed twice), there
     // is no cycle, without the walk of Kahn's algorithm.
     const UNPLACED: u32 = u32::MAX;
-    let mut pos = vec![UNPLACED; f.blocks.len()];
-    let mut indegree = vec![0u32; f.blocks.len()];
-    let mut forward = true;
+    let mut pos: SmallVec<[u32; 64]> = smallvec::smallvec![UNPLACED; f.blocks.len()];
+    let pos = pos.as_mut_slice();
+    let mut once = true;
     for (k, &b) in f.layout.iter().enumerate() {
-        forward &= std::mem::replace(&mut pos[b.index()], k as u32) == UNPLACED;
+        once &= std::mem::replace(&mut pos[b.index()], k as u32) == UNPLACED;
     }
-    for (k, &b) in f.layout.iter().enumerate() {
-        if let Some(t) = f.terminator(b) {
+    if once {
+        // The positions of the target and of the source of the first edge
+        // that goes back.
+        let mut back = None;
+        for (k, &b) in f.layout.iter().enumerate() {
+            let Some(t) = f.terminator(b) else { continue };
             f.for_each_dest(t, |d| {
                 let p = pos[d.block.index()];
-                if p != UNPLACED {
-                    indegree[d.block.index()] += 1;
-                    forward &= p > k as u32;
+                if p <= k as u32 {
+                    back = back.max(Some((p as usize, k)));
                 }
             });
+            if back.is_some() {
+                break;
+            }
+        }
+        let Some((target, source)) = back else { return false };
+        // Many loops are laid out as they run: each block between the two
+        // goes to the next one.
+        let goes_on = |k: usize| {
+            let mut next = false;
+            if let Some(t) = f.terminator(f.layout[k]) {
+                f.for_each_dest(t, |d| next |= pos[d.block.index()] == k as u32 + 1);
+            }
+            next
+        };
+        if (target..source).all(goes_on) {
+            return true;
         }
     }
-    if forward {
-        return false;
+    let mut indegree = vec![0u32; f.blocks.len()];
+    for &b in &f.layout {
+        if let Some(t) = f.terminator(b) {
+            f.for_each_dest(t, |d| indegree[d.block.index()] += 1);
+        }
     }
     let mut ready: Vec<Block> = f.layout.iter().copied().filter(|&b| indegree[b.index()] == 0).collect();
     let mut left = f.layout.len();
@@ -1585,11 +1656,12 @@ pub fn mark_ro_arg_loads(f: &mut Function) -> bool {
 
 /// Loads that now run on paths where they did not (hoisted out of a branch
 /// or out of a loop that may not reach them): a `bool` load only promises
-/// 0 or 1 where the program read a `bool`, so the promise goes.
+/// 0 or 1 where the program read a `bool`, and `align16` may only hold under
+/// the skipped branch condition, so both promises go.
 pub(crate) fn drop_speculation_unsafe_flags(f: &mut Function, insts: &[Inst]) {
     for &i in insts {
         if let InstData::Load { flags, .. } = &mut f.insts[i.index()] {
-            *flags = flags.without(MemFlags::BOOL);
+            *flags = flags.without(MemFlags::BOOL).without(MemFlags::ALIGN16);
         }
     }
 }
@@ -1699,6 +1771,55 @@ block3:
         assert!(may_have_loops(function(&m, "loopy")));
     }
 
+    /// Against the paths of small random graphs, whatever the layout, with
+    /// blocks out of it.
+    #[test]
+    fn may_have_loops_is_exact_in_any_layout() {
+        use forge_interp::progen::Rng;
+        let mut loops = 0;
+        for seed in 0..2000 {
+            let mut r = Rng::new(seed);
+            let n = 1 + r.below(7) as usize;
+            let mut f = Function::default();
+            let mut layout: Vec<Block> = (0..n).map(|_| f.create_block()).collect();
+            let cond = f.append_block_param(layout[0], Type::I8);
+            let mut reach = vec![vec![false; n]; n];
+            for (a, reach) in reach.iter_mut().enumerate() {
+                let kind = if a + 1 == n { 0 } else { r.below(6) };
+                // Mostly forward: about half of the graphs have no cycle.
+                let mut dest = |f: &mut Function| {
+                    let b = if r.chance(1, 4) { r.below(n as u64) as usize } else { (a + 1 + r.below(2) as usize).min(n - 1) };
+                    reach[b] = true;
+                    f.block_call(Block::new(b), &[])
+                };
+                let data = match kind {
+                    0 => InstData::Return { args: ValueList::EMPTY },
+                    1 => InstData::Jump { dest: dest(&mut f) },
+                    _ => InstData::Brif { cond, then_dest: dest(&mut f), else_dest: dest(&mut f) },
+                };
+                let t = f.make_inst(data, &[]);
+                f.append_inst(Block::new(a), t);
+            }
+            for k in (1..n).rev() {
+                layout.swap(k, r.below(k as u64 + 1) as usize);
+            }
+            layout.truncate(n - r.below(2) as usize * (n / 3));
+            let placed = |b: usize| layout.contains(&Block::new(b));
+            for k in (0..n).filter(|&k| placed(k)) {
+                for a in 0..n {
+                    for b in 0..n {
+                        reach[a][b] |= reach[a][k] && reach[k][b];
+                    }
+                }
+            }
+            let expected = (0..n).any(|b| placed(b) && reach[b][b]);
+            f.layout = layout;
+            assert_eq!(may_have_loops(&f), expected, "{seed}: {f}");
+            loops += usize::from(expected);
+        }
+        assert!((400..1600).contains(&loops), "{loops} graphs with a cycle");
+    }
+
     #[test]
     fn pipeline_guards_preserve_generated_ir() {
         use forge_interp::progen::{GenConfig, generate};
@@ -1740,7 +1861,7 @@ block2: cold
         let flags = Some(crate::FuncFlags::compute(&f, &cx));
         assert!(!requirement.met(&f, &cx, flags));
         let mut unguarded = f.clone();
-        assert!(crate::run_pass_at(idx, &mut unguarded, &cx, opts, true, true, true));
+        assert!(crate::run_pass_at(idx, &mut unguarded, &cx, opts, Some(crate::PASSES[idx].run), true, true));
         crate::run_passes(&["sroa"], &mut f, &cx);
         assert!(!forge_ir::unwind::has_invoke_tail(&f));
         assert_eq!(format!("{f:?}"), format!("{unguarded:?}"));
@@ -1829,6 +1950,52 @@ block2: cold
         for sym in ["__forge_x86_asm_90", "__forge_x86_cmpps_8", "__forge_x86_sha1rnds4_4", "__forge_x86_avx2_bogus"] {
             let id = decls.declare_func(sym, Signature::new(&[], &[]), Linkage::Import);
             assert!(!is_pure_backend_intrinsic(decls.func(id)), "`{sym}` must not be pure");
+        }
+    }
+
+    #[test]
+    fn pure_backend_intrinsic_agrees_with_a64_registry() {
+        use forge_ir::a64_intrinsic::{A64_INTRINSIC_PREFIX, A64_INTRINSICS};
+
+        let mut decls = ModuleDecls::default();
+        for entry in A64_INTRINSICS {
+            let sym = format!("{A64_INTRINSIC_PREFIX}{}", entry.name);
+            let id = decls.declare_func(&sym, Signature::new(&[], &[]), Linkage::Import);
+            assert_eq!(is_pure_backend_intrinsic(decls.func(id)), entry.pure, "purity mismatch for `{sym}`");
+            assert!(is_backend_intrinsic(decls.func(id)), "`{sym}`");
+            let local_id = decls.declare_func(&format!("{sym}_local"), Signature::new(&[], &[]), Linkage::Local);
+            assert!(!is_pure_backend_intrinsic(decls.func(local_id)));
+        }
+        let exported = decls.declare_func("__forge_a64_sha256h", Signature::new(&[], &[]), Linkage::Export);
+        assert!(!is_pure_backend_intrinsic(decls.func(exported)) && !is_backend_intrinsic(decls.func(exported)));
+
+        for (sym, pure) in [
+            ("__forge_a64_xar_13", true),
+            ("__forge_a64_raw_1f000000_dnma_f32f32f32f32", true),
+            ("__forge_a64_raw_4e200c00_dnm_v128v128v128", true),
+            ("__forge_a64_raw_7f415400_dnt_f64f64f64", true),
+            ("__forge_a64_raw_6e408400_dnmt_v128v128v128v128", true),
+            ("__forge_a64_ldst_4c407000", false),
+            ("__forge_a64_raw_f9400000_dn", false),
+            ("__forge_a64_raw_d503201f_x", false),
+            ("__forge_a64_raw_d53b4200_dn", false),
+        ] {
+            let id = decls.declare_func(sym, Signature::new(&[], &[]), Linkage::Import);
+            assert_eq!(is_pure_backend_intrinsic(decls.func(id)), pure, "`{sym}`");
+            assert!(is_backend_intrinsic(decls.func(id)), "`{sym}` is a backend intrinsic");
+        }
+
+        for sym in [
+            "__forge_a64_asm_1f000000_dnma_f32f32f32f32",
+            "__forge_a64_xar_00",
+            "__forge_a64_xar_64",
+            "__forge_a64_raw_1f000000",
+            "__forge_a64_ldst_4c40000",
+            "__forge_a64_unknown",
+        ] {
+            let id = decls.declare_func(sym, Signature::new(&[], &[]), Linkage::Import);
+            assert!(!is_pure_backend_intrinsic(decls.func(id)), "`{sym}`");
+            assert!(!is_backend_intrinsic(decls.func(id)), "`{sym}`");
         }
     }
 

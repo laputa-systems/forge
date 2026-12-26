@@ -531,7 +531,7 @@ fn live(m: &ir::Module) -> (Vec<bool>, Vec<bool>) {
 }
 
 pub(crate) fn enabled() -> bool {
-    crate::env_flag("FORGE_LTO")
+    std::env::var("FORGE_LTO").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "local"))
 }
 
 /// `-C lto` (`yes`, `fat`, `thin`): what cargo passes the crate that links
@@ -543,25 +543,61 @@ pub(crate) fn cli_requested(sess: &rustc_session::Session) -> bool {
     matches!(sess.opts.cg.lto, LtoCli::Yes | LtoCli::Fat | LtoCli::NoParam | LtoCli::Thin)
 }
 
-/// The crate types `-C lto` is supported for: executables (and the rlibs
-/// they link). Under `-C lto` rustc links no Rust object of an rlib, and
-/// the objects Forge links again ([`relink_upstream_objects`]) are archives
-/// the linker takes members from only for undefined symbols. An executable
-/// needs nothing else; a `cdylib` or `dylib` would lose the `#[no_mangle]`
-/// and `#[used]` items of dependencies nothing references (rustc's
-/// `symbols.o`, which holds them, is not made under LTO), and a `staticlib`
-/// is an archive, which no linker argument reaches.
+/// The crate types `-C lto` is supported for: an executable (or rlib), a
+/// single-type `cdylib`, and a single-type `staticlib`.
+///
+/// Under `-C lto` rustc links no Rust object of an rlib and omits
+/// `symbols.o`:
+/// * An executable links unmerged rlibs via [`relink_upstream_objects`].
+/// * A `cdylib` merges every non-sysroot static dependency into
+///   whole-program LTO under its export contract ([`Exports`]); if any
+///   non-sysroot dependency remains unmerged, linking fails cleanly rather
+///   than silently dropping unreferenced `#[no_mangle]`, `#[export_name]`,
+///   `#[used]`, or constructor items.
+/// * A `staticlib` has no linker invocation, so [`upstream_archive_objects`]
+///   adds unmerged upstream Rust objects (from `lib.rmeta-link`) as modules of
+///   its archive.
+///
+/// Multi-type lists combining `staticlib` or `cdylib` with other crate types
+/// (such as `["staticlib", "cdylib"]` or `["staticlib", "rlib"]`) are rejected
+/// because whole-program LTO and archive completion only run for single-type
+/// `staticlib` and `cdylib` crates.
 pub(crate) fn check_cli_crate_types(sess: &rustc_session::Session, types: &[CrateType]) -> Result<(), String> {
     if !cli_requested(sess) {
         return Ok(());
     }
-    match types.iter().find(|&&t| !(t == CrateType::Executable || t == CrateType::Rlib)) {
-        None => Ok(()),
-        Some(t) => Err(format!(
-            "rustc_codegen_forge: `-C lto` is supported for executables only, not for a `{t}`; \
-             build without it (cargo: `lto = false`) or with `FORGE_LTO=1`"
-        )),
+    check_cli_crate_types_list(types)
+}
+
+fn check_cli_crate_types_list(types: &[CrateType]) -> Result<(), String> {
+    if types == [CrateType::StaticLib]
+        || types == [CrateType::Cdylib]
+        || types.iter().all(|&t| matches!(t, CrateType::Executable | CrateType::Rlib))
+    {
+        return Ok(());
     }
+    if let Some(t) = types
+        .iter()
+        .find(|&&t| !matches!(t, CrateType::Executable | CrateType::Rlib | CrateType::Cdylib | CrateType::StaticLib))
+    {
+        return Err(format!(
+            "rustc_codegen_forge: `-C lto` is supported for executables, single-type cdylibs and single-type staticlibs only, not for a `{t}`; \
+             build without it (cargo: `lto = false`) or with `FORGE_LTO=1`",
+        ));
+    }
+    let list = types.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+    Err(format!(
+        "rustc_codegen_forge: `-C lto` is supported for executables, single-type cdylibs and single-type staticlibs only, not for multi-type crate `[{list}]`; \
+         build without it (cargo: `lto = false`) or with `FORGE_LTO=1`",
+    ))
+}
+
+fn native_cdylib_unmerged_error(dep: &str) -> String {
+    format!(
+        "rustc_codegen_forge: `-C lto` on a native `cdylib` requires every non-sysroot static dependency to merge into LTO, \
+         but {dep} cannot be merged (unreferenced `#[no_mangle]`, `#[export_name]`, `#[used]`, or constructor items would be dropped without rustc's `symbols.o`); \
+         build without `-C lto` (cargo: `lto = false`) or with `FORGE_LTO=1`",
+    )
 }
 
 /// Raw LLVM bitcode stream magic (`"BC\xc0\xde"`).
@@ -1155,10 +1191,20 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
         };
     }
     let dylib = types == [CrateType::Dylib] && dylib_enabled();
-    if !dylib && (types != [CrateType::Executable] || (auto() && tcx.sess.opts.test)) {
+    let drops_upstream = drops_upstream_objects(tcx.sess);
+    // A `cdylib` only enters whole-program LTO when rustc drops upstream Rust
+    // objects and `symbols.o` (fat LTO, or thin LTO without
+    // `-C linker-plugin-lto`).
+    let cdylib = types == [CrateType::Cdylib] && drops_upstream;
+    // A `staticlib` when rustc drops upstream Rust objects (fat LTO, or thin
+    // LTO without `-C linker-plugin-lto`): rustc bundles no Rust object of an
+    // rlib into the archive, so the whole-program step is what puts the
+    // dependencies' code in the crate's own object.
+    let staticlib = types == [CrateType::StaticLib] && drops_upstream;
+    if !dylib && !cdylib && !staticlib && (types != [CrateType::Executable] || (auto() && tcx.sess.opts.test)) {
         return Role::None;
     }
-    let crate_type = if dylib { CrateType::Dylib } else { CrateType::Executable };
+    let crate_type = if dylib { CrateType::Dylib } else if cdylib { CrateType::Cdylib } else if staticlib { CrateType::StaticLib } else { CrateType::Executable };
     use rustc_middle::middle::dependency_format::Linkage;
     let formats = tcx.dependency_formats(());
     let Some(list) = formats.get(&crate_type) else { return Role::None };
@@ -1202,25 +1248,39 @@ pub(crate) fn role(tcx: TyCtxt<'_>) -> Role {
                         deps.push(ir);
                     }
                     Ok(None) => deps.push(ir),
-                    Err(()) => match scan_opaque_rlib_refs(rlib, &tcx.sess.target) {
-                        Ok(refs) => {
-                            if forge_ir::time::enabled() {
-                                forge_ir::time::print(format_args!(
-                                    "LTO: keeping crate `{}` opaque (assembly; {} boundary refs)",
-                                    tcx.crate_name(cnum),
-                                    refs.len()
-                                ));
-                            }
-                            boundary_refs.extend(refs);
-                            opaque_crates += 1;
+                    Err(()) => {
+                        if cdylib {
+                            tcx.dcx().fatal(native_cdylib_unmerged_error(&format!(
+                                "crate `{}` (contains unmergeable assembly)",
+                                tcx.crate_name(cnum),
+                            )));
                         }
-                        Err(()) => return note(tcx, &format!("crate `{}` has assembly", tcx.crate_name(cnum))),
-                    },
+                        match scan_opaque_rlib_refs(rlib, &tcx.sess.target) {
+                            Ok(refs) => {
+                                if forge_ir::time::enabled() {
+                                    forge_ir::time::print(format_args!(
+                                        "LTO: keeping crate `{}` opaque (assembly; {} boundary refs)",
+                                        tcx.crate_name(cnum),
+                                        refs.len()
+                                    ));
+                                }
+                                boundary_refs.extend(refs);
+                                opaque_crates += 1;
+                            }
+                            Err(()) => return note(tcx, &format!("crate `{}` has assembly", tcx.crate_name(cnum))),
+                        }
+                    }
                 }
             } else {
                 deps.push(ir);
             }
         } else if !(rlib.starts_with(&sysroot_libs) || tcx.is_compiler_builtins(cnum)) {
+            if cdylib {
+                tcx.dcx().fatal(native_cdylib_unmerged_error(&format!(
+                    "crate `{}` (missing Forge LTO IR)",
+                    tcx.crate_name(cnum),
+                )));
+            }
             match scan_opaque_rlib_refs(rlib, &tcx.sess.target) {
                 Ok(refs) => {
                     if forge_ir::time::enabled() {
@@ -1299,7 +1359,7 @@ pub(crate) fn stub() -> Option<String> {
 
 fn deferred_mode_allows(lto: Option<&str>, lazy_libs: Option<&str>) -> bool {
     let is_auto = lto == Some("auto");
-    let is_enabled = lto.is_some_and(|v| !v.is_empty() && v != "0");
+    let is_enabled = lto.is_some_and(|v| !matches!(v, "" | "0" | "local"));
     (is_auto && lazy_libs != Some("0")) || (is_enabled && lazy_libs == Some("1"))
 }
 
@@ -1480,7 +1540,7 @@ pub(crate) fn native_object(module: &Path, base: &crate::backend::CompileOptions
     let mut key = Key::new();
     key.field(scan.raw_bytes());
     key.field(base.triple.as_bytes());
-    key.field(&[base.verify as u8, base.function_sections as u8, inline_policy as u8, base.static_reloc as u8, base.no_unique_section_names as u8, base.fold_identical as u8]);
+    key.field(&[base.verify as u8, base.function_sections as u8, inline_policy as u8, base.static_reloc as u8, base.no_unique_section_names as u8, base.fold_identical as u8, base.relocatable_jump_tables as u8]);
     key_pgo_into(&base.pgo, &mut key);
     // The configuration includes the plugin identity and backend flags.
     // Outside the Forge driver no such identity is available.
@@ -1910,8 +1970,15 @@ fn read_bytes(path: &Path, keyed: bool) -> Result<(Vec<u8>, Option<String>), Str
     read_bytes_for(path, keyed, archive_id(path))
 }
 
+fn check_lto_magic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if !bytes.starts_with(b"forge-lto ") {
+        return Err(format!("{}: not a Forge LTO module", path.display()));
+    }
+    Ok(())
+}
+
 fn verify_wire_deferred(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let bad = || format!("{}: not a Forge LTO module", path.display());
+    let bad = || format!("{}: invalid deferred Forge LTO header", path.display());
     let Some(nl) = bytes.iter().position(|&b| b == b'\n') else {
         return Ok(());
     };
@@ -1950,7 +2017,11 @@ fn verify_wire_deferred(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn read_bytes_for(path: &Path, keyed: bool, expected: Option<&str>) -> Result<(Vec<u8>, Option<String>), String> {
+fn read_bytes_for(
+    path: &Path,
+    keyed: bool,
+    expected: Option<&str>,
+) -> Result<(Vec<u8>, Option<String>), String> {
     let err = |e| format!("cannot read {}: {e}", path.display());
     let bytes = std::fs::read(path).map_err(err)?;
     let key = if keyed || expected.is_some() {
@@ -1964,6 +2035,7 @@ fn read_bytes_for(path: &Path, keyed: bool, expected: Option<&str>) -> Result<(V
             _ => file_key(&bytes),
         })
     } else { None };
+    check_lto_magic(path, &bytes)?;
     verify_wire_deferred(path, &bytes)?;
     let bytes = forge_ir::sidecar::decode(bytes).map_err(err)?;
     Ok((bytes, key))
@@ -1978,8 +2050,14 @@ fn scan_bytes(path: &Path, bytes: Vec<u8>, eager: bool) -> Result<Scan, String> 
     scan_bytes_inner(path, bytes, eager, false)
 }
 
-fn scan_bytes_inner(path: &Path, bytes: Vec<u8>, eager: bool, wire_deferred_verified: bool) -> Result<Scan, String> {
-    let bad = || format!("{}: not a Forge LTO module", path.display());
+fn scan_bytes_inner(
+    path: &Path,
+    bytes: Vec<u8>,
+    eager: bool,
+    wire_deferred_verified: bool,
+) -> Result<Scan, String> {
+    check_lto_magic(path, &bytes)?;
+    let bad = || format!("{}: invalid Forge LTO module", path.display());
     let nl = bytes.iter().position(|&b| b == b'\n').ok_or_else(bad)?;
     let header_str = std::str::from_utf8(&bytes[..nl]).map_err(|_| bad())?;
     let Header { format, private: np, asm: na, level, opt_size, deferred, target } = parse_header(header_str).ok_or_else(bad)?;
@@ -2033,10 +2111,11 @@ fn scan_bytes_inner(path: &Path, bytes: Vec<u8>, eager: bool, wire_deferred_veri
         });
     }
     let (index, raw_bodies) = if wire {
-        forge_ir::sidecar::decode_wire_index(&bytes[body_start..]).map_err(|_| bad())?
+        forge_ir::sidecar::decode_wire_index(&bytes[body_start..])
     } else {
-        forge_ir::sidecar::decode_binary_index(&bytes[body_start..]).map_err(|_| bad())?
-    };
+        forge_ir::sidecar::decode_binary_index(&bytes[body_start..])
+    }
+    .map_err(|e| format!("{}: cannot decode Forge LTO index: {e}", path.display()))?;
     let bodies_offset = bytes.len() - raw_bodies.len();
     let internal: rustc_hash::FxHashSet<&str> = private.iter().map(|n| n.as_str()).collect();
     let mut table: rustc_hash::FxHashMap<&str, u32> = Default::default();
@@ -2107,7 +2186,7 @@ fn scan_bytes_inner(path: &Path, bytes: Vec<u8>, eager: bool, wire_deferred_veri
 }
 
 fn scan_text_inner(path: &Path, text: String, eager: bool) -> Result<Scan, String> {
-    let bad = || format!("{}: not a Forge LTO module", path.display());
+    let bad = || format!("{}: invalid Forge LTO text", path.display());
     let (header, mut rest) = text.split_once('\n').ok_or_else(bad)?;
     let Header { private: np, asm: na, level, opt_size, deferred, target, .. } = parse_header(header).ok_or_else(bad)?;
     let count = name_count(np, na, rest.len()).ok_or_else(bad)?;
@@ -2356,11 +2435,11 @@ impl Scans {
 
     fn parse(self, live: Option<Vec<bool>>, snapshot: Option<(pruned::Location, [u8; 32])>) -> Result<Vec<Loaded>, String> {
         let (live, nodes) = (&live, &self.nodes);
-        let packer = pruned::Packer::new();
-        let results = par_map(self.files, |fi, f| {
+        let stream = snapshot.and_then(|(loc, roots)| loc.begin(roots, self.files.len()));
+        let modules = par_map(self.files, |fi, f| {
             let dead = |item: &FuncItem| live.as_ref().is_some_and(|l| !l[nodes[fi][item.sym as usize] as usize]);
             let Scan { payload, private, asm_syms, level, opt_size, funcs, .. } = f;
-            match payload {
+            let res: Result<Loaded, String> = (|| match payload {
                 ScanPayload::Text { text, ir } => {
                     let mut pruned = String::new();
                     let ir_text = if funcs.iter().any(dead) {
@@ -2378,8 +2457,11 @@ impl Scans {
                         &text[ir..]
                     };
                     let module = ir::parse::parse_module(ir_text).map_err(|e| format!("a Forge LTO module: {e}"))?;
-                    let block = snapshot.as_ref().and_then(|_| packer.block_text(&text[..ir], private.len(), asm_syms.len(), level, opt_size, ir_text));
-                    Ok((Loaded { module, private, asm_syms, level, opt_size }, block))
+                    if let Some(stream) = &stream {
+                        let block = stream.packer().block_text(&text[..ir], private.len(), asm_syms.len(), level, opt_size, ir_text);
+                        stream.push(fi, block);
+                    }
+                    Ok(Loaded { module, private, asm_syms, level, opt_size })
                 }
                 ScanPayload::Binary { wire, bytes, body_start, bodies_offset, index } => {
                     let (idx, raw_bodies) = match index {
@@ -2392,27 +2474,33 @@ impl Scans {
                     } else {
                         vec![true; idx.funcs.len()]
                     };
-                    let block = snapshot.as_ref().and_then(|_| {
-                        if wire {
-                            packer.block_wire(&private, &asm_syms, level, opt_size, &idx.decls, &idx.funcs, raw_bodies, &keep)
+                    if let Some(stream) = &stream {
+                        let block = if wire {
+                            stream.packer().block_wire(&private, &asm_syms, level, opt_size, &idx.decls, &idx.funcs, raw_bodies, &keep)
                         } else {
-                            packer.block_binary(&private, &asm_syms, level, opt_size, &idx.decls, &idx.funcs, raw_bodies, &keep)
-                        }
-                    });
+                            stream.packer().block_binary(&private, &asm_syms, level, opt_size, &idx.decls, &idx.funcs, raw_bodies, &keep)
+                        };
+                        stream.push(fi, block);
+                    }
                     let module = if wire {
                         forge_ir::sidecar::decode_wire_indexed_module(idx, raw_bodies, Some(&keep), false)
                     } else {
                         forge_ir::sidecar::decode_indexed_module(idx, raw_bodies, Some(&keep))
                     }
                     .map_err(|e| format!("a Forge LTO module: {e}"))?;
-                    Ok((Loaded { module, private, asm_syms, level, opt_size }, block))
+                    Ok(Loaded { module, private, asm_syms, level, opt_size })
                 }
+            })();
+            if res.is_err()
+                && let Some(stream) = &stream
+            {
+                stream.abort();
             }
+            res
         }).into_iter().map(|r| r.unwrap_or_else(|| Err("reading a Forge LTO module panicked".into())))
             .collect::<Result<Vec<_>, String>>()?;
-        let (modules, blocks): (Vec<_>, Vec<_>) = results.into_iter().unzip();
-        if let Some((snapshot, roots)) = snapshot && let Some(blocks) = blocks.into_iter().collect() {
-            snapshot.write(roots, blocks);
+        if let Some(stream) = stream {
+            stream.finish();
         }
         Ok(modules)
     }
@@ -2612,7 +2700,7 @@ pub(crate) fn cache_root() -> Option<PathBuf> {
 fn is_known_forge_env(name: &str) -> bool {
     const KNOWN: &[&str] = &[
         "FORGE_LTO", "FORGE_DYLIB_LTO", "FORGE_DYLIB_EXPORTS", "FORGE_LAZY_LIBS", "FORGE_TIME", "FORGE_STORE", "FORGE_STORE_NO_CLONE", "FORGE_STORE_LINK_MODE", "FORGE_STORE_VERIFY", "FORGE_STORE_INCREMENTAL", "FORGE_HOME", "FORGE_BACKEND",
-        "FORGE_ALLOW_UNTRUSTED_BACKEND", "FORGE_CARGO", "FORGE_RUSTC",
+        "FORGE_ALLOW_UNTRUSTED_BACKEND", "FORGE_CARGO", "FORGE_RUSTC", "FORGE_TOOLCHAIN",
         "FORGE_THREADS", "FORGE_VERBOSE", "FORGE_KEY_TRACE", "FORGE_NO_PROBE_CACHE", "FORGE_BUILD_STD",
         // These configure Cargo's native compiler cache or the Docker linker
         // and runner. The cached object precedes native assembly and linking.
@@ -2624,6 +2712,10 @@ fn is_known_forge_env(name: &str) -> bool {
         "FORGE_TIMINGS_LOG",
         // Native Forge PGO (hashed explicitly into LTO and library cache keys).
         "FORGE_PGO_GEN", "FORGE_PGO_ATOMIC", "FORGE_PGO_USE",
+        // Where a program built with `FORGE_PGO_GEN` writes its profile.
+        "FORGE_PGO_GEN_OUT",
+        // Opt-in per-CGU function body/codegen cache (`1` or `verify`) and turbo meta-flag.
+        "FORGE_CGU_CACHE", "FORGE_TURBO",
     ];
     KNOWN.contains(&name)
 }
@@ -2783,6 +2875,19 @@ pub(crate) fn cache_get(object: &Path, out: &Path) -> Option<u64> {
     Some(len)
 }
 
+/// The whole object stored at `object`, checked as [`cache_get`] checks
+/// it, or `None`.
+pub(crate) fn cache_read(object: &Path) -> Option<Vec<u8>> {
+    let mut bytes = std::fs::read(object).ok()?;
+    let len = bytes.len().checked_sub(32)?;
+    let (payload, digest) = bytes.split_at(len);
+    if blake3::hash(payload).as_bytes() != digest || !complete_object(payload) {
+        return None;
+    }
+    bytes.truncate(len);
+    Some(bytes)
+}
+
 /// Publish the payload and its checksum as one generation, so a reader
 /// cannot see a digest belonging to a different object.
 pub(crate) fn store_object(object: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -2820,6 +2925,10 @@ fn store_link_mode_env_does_not_disable_lto_cache() {
     assert!(is_known_forge_env("FORGE_MAX_MEMORY"));
     assert!(is_known_forge_env("FORGE_SCHEDULER_MEM"));
     assert!(is_known_forge_env("FORGE_STORE_INCREMENTAL"));
+    assert!(is_known_forge_env("FORGE_CGU_CACHE"));
+    assert!(is_known_forge_env("FORGE_TURBO"));
+    assert!(is_known_forge_env("FORGE_TOOLCHAIN"));
+    assert!(!is_known_forge_env("FORGE_OPT"));
     assert!(!is_known_forge_env("FORGE_UNKNOWN_DEBUG_SWITCH"));
 }
 
@@ -2946,6 +3055,48 @@ fn sidecar_roundtrips_opt_size_in_wire_text_deferred_and_pruned() {
     for bad in ["4", "S", "Z", "sz", "2s"] {
         assert!(parse_header(&format!("{MAGIC_WIRE} 0 0 {bad}")).is_none(), "{bad}");
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scans_load_streams_pruned_snapshot_and_cleans_up_on_error() {
+    let dir = std::env::temp_dir().join(format!("forge-lto-stream-load-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let ir_live = "func @keep_wire() -> i64 export {\nblock0:\n  v0 = iconst.i64 42\n  return v0\n}\nfunc @drop_wire() -> i64 export {\nblock0:\n  v0 = iconst.i64 99\n  return v0\n}\n";
+    let mod_wire = ir::parse::parse_module(ir_live).unwrap();
+    let wire_path = dir.join("wire.forge-lto");
+    write(&wire_path, &mod_wire, &["keep_wire".to_string()], &[], 2, ir::OptSize::None).unwrap();
+    let scan_wire = scan(&wire_path, false).unwrap();
+
+    let text_path = dir.join("text.forge-lto");
+    let ir_text = "func @keep_text() -> i64 export {\nblock0:\n  v0 = iconst.i64 7\n  return v0\n}\nfunc @drop_text() -> i64 export {\nblock0:\n  v0 = iconst.i64 8\n  return v0\n}\n";
+    let scan_txt = scan_text(&text_path, format!("{MAGIC} 1 0 3\nkeep_text\n{ir_text}"), false).unwrap();
+
+    let loc = pruned::Location::new(&dir, "deps-ok", "app", "compiler".as_ref());
+    let loaded = make_scans(vec![scan_wire, scan_txt])
+        .load(&["keep_wire", "keep_text"], Some(pruned::Location::new(&dir, "deps-ok", "app", "compiler".as_ref())))
+        .unwrap();
+    assert_eq!(loaded.len(), 2);
+
+    let snap = loc.read(2).unwrap();
+    assert_eq!(snap.roots, pruned::root_key(&["keep_wire", "keep_text"]));
+    let reparsed = snap.parse(&[wire_path.clone(), text_path.clone()]).unwrap();
+    assert_eq!(reparsed.len(), 2);
+    assert_eq!(reparsed[0].module.to_string(), loaded[0].module.to_string());
+    assert_eq!(reparsed[1].module.to_string(), loaded[1].module.to_string());
+
+    // Error during parse must abort and leave no temp file or partial snapshot.
+    let bad_path = dir.join("bad.forge-lto");
+    let bad_scan = scan_text(&bad_path, format!("{MAGIC} 0 0 2\nfunc @broken() -> i64 export {{\n  not valid ir\n}}\n"), false).unwrap();
+    let ok_scan = scan(&wire_path, false).unwrap();
+    let err_loc = pruned::Location::new(&dir, "deps-err", "app", "compiler".as_ref());
+    assert!(make_scans(vec![ok_scan, bad_scan]).load(&["keep_wire", "broken"], Some(err_loc)).is_err());
+    let err_dir = dir.join("deps-err");
+    let leftovers: Vec<_> = std::fs::read_dir(&err_dir).unwrap().map(|e| e.unwrap().path()).collect();
+    assert!(leftovers.is_empty(), "expected no stray files after failed load, found {leftovers:?}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3081,6 +3232,53 @@ fn cached_native_code_follows_contents_even_with_an_identical_timestamp() {
     };
     assert_ne!(build(1), build(2));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sidecar_scan_preserves_index_errors() {
+    let path = Path::new("libtest.forge-lto");
+    let scan_error = |index: &[u8]| {
+        let mut framed = format!("{MAGIC_WIRE} 0 0 3\n").into_bytes();
+        let mut payload = (index.len() as u32).to_le_bytes().to_vec();
+        payload.extend_from_slice(index);
+        forge_ir::sidecar::write_binary_body(&mut framed, &payload).unwrap();
+        let bytes = forge_ir::sidecar::decode(framed).unwrap();
+        scan_bytes(path, bytes, false).err().unwrap()
+    };
+
+    // The first varint requests a declaration table just over the base
+    // budget. The scanner must report it without allocating the table.
+    let limit = 512 << 20;
+    let size = std::mem::size_of::<ir::FuncDecl>();
+    let count = limit / size + 1;
+    let mut index = vec![252];
+    index.extend_from_slice(&(count as u32).to_le_bytes());
+    let required = count * size;
+    assert_eq!(
+        scan_error(&index),
+        format!(
+            "libtest.forge-lto: cannot decode Forge LTO index: \
+             Forge IR decode budget exceeded: {required} bytes required, limit {limit} bytes"
+        )
+    );
+
+    let error = scan_error(&[255]);
+    assert!(error.contains("invalid Forge IR binary data"), "{error}");
+    assert!(!error.contains("not a Forge LTO module"), "{error}");
+}
+
+#[test]
+fn sidecar_scan_distinguishes_foreign_bytes_from_a_bad_header() {
+    let path = Path::new("libtest.forge-lto");
+    let error = |bytes: &[u8]| scan_bytes(path, bytes.to_vec(), false).err().unwrap();
+    assert_eq!(
+        error(b"other data\n"),
+        "libtest.forge-lto: not a Forge LTO module"
+    );
+    assert_eq!(
+        error(b"forge-lto 7 bad\n"),
+        "libtest.forge-lto: invalid Forge LTO module"
+    );
 }
 
 #[test]
@@ -6454,33 +6652,39 @@ fn drops_upstream_objects(sess: &rustc_session::Session) -> bool {
 /// did not run) are linked from their rlibs as usual, after the crate's
 /// objects. A GNU-style ELF linker reads them as a group: rustc's object
 /// that breaks the cycles inside std is not made under LTO either.
-pub(crate) fn relink_upstream_objects(sess: &rustc_session::Session, info: &mut rustc_codegen_ssa::CrateInfo) {
+pub(crate) fn relink_upstream_objects(sess: &rustc_session::Session, info: &mut rustc_codegen_ssa::CrateInfo) -> Result<(), String> {
     use rustc_middle::middle::dependency_format::Linkage;
     use crate::NativeLibKind;
     if !drops_upstream_objects(sess) {
-        return;
+        return Ok(());
     }
     let merged = crate::driver::merged();
+    let cdylib = info.crate_types == [CrateType::Cdylib];
+    let sysroot_libs = sess.opts.sysroot.path().join("lib").join("rustlib");
     let mut rlibs: Vec<PathBuf> = Vec::new();
-    for ty in info.crate_types.iter().filter(|t| **t != CrateType::Rlib) {
+    for ty in info.crate_types.iter().filter(|t| !matches!(**t, CrateType::Rlib | CrateType::StaticLib)) {
         let Some(list) = info.dependency_formats.get(ty) else { continue };
         for &cnum in &info.used_crates {
-            if list.get(cnum) != Some(&Linkage::Static)
-                || info.compiler_builtins == Some(cnum)
-                || info.is_no_builtins.contains(&cnum)
-            {
-                // (rustc links those itself, LTO or not.)
+            if list.get(cnum) != Some(&Linkage::Static) || info.compiler_builtins == Some(cnum) {
                 continue;
             }
             let Some(rlib) = info.used_crate_source.get(&cnum).and_then(|s| s.rlib.clone()) else { continue };
-            if merged.contains(&sidecar(&rlib)) || rlibs.contains(&rlib) {
+            if merged.contains(&sidecar(&rlib)) {
+                continue;
+            }
+            if cdylib && !rlib.starts_with(&sysroot_libs) {
+                let name = rlib.file_name().unwrap_or(rlib.as_os_str()).to_string_lossy();
+                return Err(native_cdylib_unmerged_error(&format!("`{name}`")));
+            }
+            if info.is_no_builtins.contains(&cnum) || rlibs.contains(&rlib) {
+                // (rustc links no_builtins itself, LTO or not.)
                 continue;
             }
             rlibs.push(rlib);
         }
     }
     if rlibs.is_empty() {
-        return;
+        return Ok(());
     }
     let target = &sess.target;
     // (GNU ld for ELF; not ld64.)
@@ -6501,4 +6705,1006 @@ pub(crate) fn relink_upstream_objects(sess: &rustc_session::Session, info: &mut 
     if group {
         info.used_libraries.push(arg("--end-group"));
     }
+    Ok(())
+}
+
+fn read_rmeta_link(
+    data: &[u8],
+    rlib: &Path,
+    is_like_aix: bool,
+) -> Option<rustc_codegen_ssa::back::rmeta_link::RmetaLink> {
+    rustc_codegen_ssa::back::rmeta_link::read_from_data(data, rlib, is_like_aix)
+}
+
+/// Reads the Rust object members listed in an unmerged `.rlib`'s
+/// `lib.rmeta-link` (`RmetaLink::rust_object_files`), matching the exact
+/// `ArchiveEntryKind::RustObj` entries that `rustc_codegen_ssa`'s
+/// `link_staticlib` skips under `-C lto` (including `*.rcgu.o` and
+/// `*.rcgu.asm.o`, while leaving bundled native C objects untouched so they
+/// are never duplicated).
+///
+/// Rejects thin archives, archives missing valid `lib.rmeta-link` metadata,
+/// and bitcode-only `-C linker-plugin-lto` members rather than silently
+/// omitting code or emitting raw bitcode into a native `staticlib`.
+fn extract_rlib_cgu_objects(rlib: &Path, is_like_aix: bool) -> Result<Vec<Vec<u8>>, String> {
+    let data = std::fs::read(rlib).map_err(|e| format!("rustc_codegen_forge: reading {}: {e}", rlib.display()))?;
+    let archive = object::read::archive::ArchiveFile::parse(&*data)
+        .map_err(|e| format!("rustc_codegen_forge: {} is not an archive: {e}", rlib.display()))?;
+    if archive.is_thin() {
+        return Err(format!(
+            "rustc_codegen_forge: {} is a thin archive and cannot be bundled into a `staticlib` under `-C lto`",
+            rlib.display(),
+        ));
+    }
+    let Some(rmeta_link) = read_rmeta_link(&data, rlib, is_like_aix) else {
+        return Err(format!(
+            "rustc_codegen_forge: {} is missing valid `lib.rmeta-link` metadata and cannot be bundled into a `staticlib` under `-C lto`",
+            rlib.display(),
+        ));
+    };
+    let rust_objects: rustc_hash::FxHashSet<&[u8]> =
+        rmeta_link.rust_object_files.iter().map(String::as_bytes).collect();
+    let mut objects = Vec::new();
+    for member in archive.members() {
+        let member = member.map_err(|e| format!("rustc_codegen_forge: reading {}: {e}", rlib.display()))?;
+        if !rust_objects.contains(member.name()) {
+            continue;
+        }
+        let bytes = member
+            .data(&*data)
+            .map_err(|e| format!("rustc_codegen_forge: reading member of {}: {e}", rlib.display()))?;
+        if is_llvm_bitcode(bytes) {
+            return Err(format!(
+                "rustc_codegen_forge: {} contains LLVM bitcode in `{}` instead of a native object; \
+                 build without `-C lto` (cargo: `lto = false`) or with `FORGE_LTO=1`",
+                rlib.display(),
+                String::from_utf8_lossy(member.name()),
+            ));
+        }
+        objects.push(bytes.to_vec());
+    }
+    Ok(objects)
+}
+
+/// Under `-C lto` rustc archives no Rust object listed in `lib.rmeta-link` of
+/// upstream rlibs: the ones the whole-program step did not merge are handed to
+/// the linker from their rlibs ([`relink_upstream_objects`]). A `staticlib`
+/// has no linker invocation, so its archive takes those Rust objects as
+/// modules of its own.
+///
+/// Only the plain `staticlib` output (`crate-type = ["staticlib"]`): a
+/// multi-type compilation is rejected by [`check_cli_crate_types`].
+pub(crate) fn upstream_archive_objects(
+    sess: &rustc_session::Session,
+    outputs: &rustc_session::config::OutputFilenames,
+    info: &rustc_codegen_ssa::CrateInfo,
+) -> Result<Vec<rustc_codegen_ssa::CompiledModule>, String> {
+    use rustc_codegen_ssa::{CompiledModule, ModuleKind};
+    use rustc_middle::middle::dependency_format::Linkage;
+    use rustc_session::config::OutputType;
+    if !drops_upstream_objects(sess) || info.crate_types != [CrateType::StaticLib] {
+        return Ok(Vec::new());
+    }
+    let Some(list) = info.dependency_formats.get(&CrateType::StaticLib) else {
+        return Ok(Vec::new());
+    };
+    let merged = crate::driver::merged();
+    let mut rlibs: Vec<PathBuf> = Vec::new();
+    for &cnum in &info.used_crates {
+        // Match `rustc_codegen_ssa::back::link::ignored_for_lto`: when the
+        // target lowers builtins, rustc keeps `compiler_builtins` and
+        // `no_builtins` crates in the staticlib archive itself.
+        if list.get(cnum) != Some(&Linkage::Static)
+            || (!sess.target.no_builtins
+                && (info.compiler_builtins == Some(cnum) || info.is_no_builtins.contains(&cnum)))
+        {
+            continue;
+        }
+        let Some(rlib) = info.used_crate_source.get(&cnum).and_then(|s| s.rlib.clone()) else {
+            continue;
+        };
+        if merged.contains(&sidecar(&rlib)) || rlibs.contains(&rlib) {
+            continue;
+        }
+        rlibs.push(rlib);
+    }
+    let mut modules = Vec::new();
+    for rlib in &rlibs {
+        for bytes in extract_rlib_cgu_objects(rlib, sess.target.is_like_aix)? {
+            let i = modules.len();
+            let path = outputs.temp_path_for_cgu(OutputType::Object, &format!("forge-upstream.{i}"));
+            std::fs::write(&path, &bytes).map_err(|e| format!("rustc_codegen_forge: writing {}: {e}", path.display()))?;
+            modules.push(CompiledModule {
+                name: format!("forge-upstream.{i}"),
+                kind: ModuleKind::Regular,
+                object: Some(path),
+                global_asm_object: None,
+                dwarf_object: None,
+                bytecode: None,
+                assembly: None,
+                llvm_ir: None,
+            });
+        }
+    }
+    Ok(modules)
+}
+
+#[test]
+fn check_cli_crate_types_rejects_multi_type_and_unsupported() {
+    assert!(check_cli_crate_types_list(&[CrateType::Executable]).is_ok());
+    assert!(check_cli_crate_types_list(&[CrateType::Rlib]).is_ok());
+    assert!(check_cli_crate_types_list(&[CrateType::Executable, CrateType::Rlib]).is_ok());
+    assert!(check_cli_crate_types_list(&[CrateType::StaticLib]).is_ok());
+    assert!(check_cli_crate_types_list(&[CrateType::Cdylib]).is_ok());
+
+    for rejected in [
+        &[CrateType::Dylib][..],
+        &[CrateType::ProcMacro][..],
+        &[CrateType::StaticLib, CrateType::Cdylib][..],
+        &[CrateType::StaticLib, CrateType::Rlib][..],
+        &[CrateType::Cdylib, CrateType::Rlib][..],
+        &[CrateType::StaticLib, CrateType::Executable][..],
+        &[CrateType::Cdylib, CrateType::Executable][..],
+    ] {
+        let err = check_cli_crate_types_list(rejected)
+            .expect_err(&format!("expected {rejected:?} to be rejected under -C lto"));
+        assert!(
+            err.contains("`-C lto` is supported for executables"),
+            "unexpected error for {rejected:?}: {err}"
+        );
+    }
+}
+
+#[cfg(test)]
+fn make_test_rmeta_link(rust_objects: &[&str], native_libs: &[Option<&str>]) -> Vec<u8> {
+    use rustc_serialize::Encodable as _;
+    use rustc_serialize::opaque::MAGIC_END_BYTES;
+    use rustc_serialize::opaque::mem_encoder::MemEncoder;
+    let rust_object_files: Vec<String> = rust_objects.iter().map(|s| (*s).to_string()).collect();
+    let native_lib_filenames: Vec<Option<String>> =
+        native_libs.iter().map(|s| s.map(str::to_string)).collect();
+    let mut encoder = MemEncoder::new();
+    rust_object_files.encode(&mut encoder);
+    native_lib_filenames.encode(&mut encoder);
+    let mut data = encoder.finish();
+    data.extend_from_slice(MAGIC_END_BYTES);
+    data
+}
+
+#[test]
+fn extract_rlib_cgu_objects_selects_only_rcgu_members() {
+    let dir = std::env::temp_dir().join(format!("forge-rlib-cgu-extract-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Includes ELF, Mach-O, and global_asm `*.rcgu.asm.o` members listed in
+    // `lib.rmeta-link`, plus bundled C / unlisted `.o` objects and metadata that must be skipped.
+    let elf_obj = b"\x7fELF\x02\x01\x01\x00";
+    let macho_obj = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01";
+    let asm_obj = b"\x7fELFglobal-asm-object";
+    let bundled_c_obj = b"\x7fELFbundled-c-object";
+
+    let rmeta_link = make_test_rmeta_link(
+        &[
+            "g.rcgu.asm.o",
+            "l.rcgu.o",
+            "m.rcgu.o",
+        ],
+        &[Some("c_helper.o")],
+    );
+
+    let rlib = dir.join("libmixed.rlib");
+    std::fs::write(
+        &rlib,
+        make_test_archive(&[
+            ("lib.rmeta", b"meta"),
+            ("lib.rmeta-link", &rmeta_link),
+            ("meta.bin", b"old-meta"),
+            ("c_helper.o", bundled_c_obj),
+            ("c_helper.obj", bundled_c_obj),
+            ("unlisted.rcgu.o", bundled_c_obj),
+            ("g.rcgu.asm.o", asm_obj),
+            ("l.rcgu.o", elf_obj),
+            ("m.rcgu.o", macho_obj),
+        ]),
+    )
+    .unwrap();
+    let extracted = extract_rlib_cgu_objects(&rlib, false).unwrap();
+    assert_eq!(
+        extracted,
+        vec![
+            asm_obj.to_vec(),
+            elf_obj.to_vec(),
+            macho_obj.to_vec(),
+        ]
+    );
+
+    // Missing or corrupt `lib.rmeta-link` must fail cleanly.
+    let missing_rmeta_link = dir.join("libno_rmeta_link.rlib");
+    std::fs::write(
+        &missing_rmeta_link,
+        make_test_archive(&[("lib.rmeta", b"meta"), ("cgu0.rcgu.o", elf_obj)]),
+    )
+    .unwrap();
+    let err = extract_rlib_cgu_objects(&missing_rmeta_link, false).unwrap_err();
+    assert!(err.contains("lib.rmeta-link"), "unexpected error for missing lib.rmeta-link: {err}");
+
+    let corrupt_rmeta_link = dir.join("libcorrupt_rmeta_link.rlib");
+    std::fs::write(
+        &corrupt_rmeta_link,
+        make_test_archive(&[
+            ("lib.rmeta", b"meta"),
+            ("lib.rmeta-link", b"not-valid-rmeta-link"),
+            ("cgu0.rcgu.o", elf_obj),
+        ]),
+    )
+    .unwrap();
+    let err = extract_rlib_cgu_objects(&corrupt_rmeta_link, false).unwrap_err();
+    assert!(err.contains("lib.rmeta-link"), "unexpected error for corrupt lib.rmeta-link: {err}");
+
+    // Raw and wrapped LLVM bitcode inside a listed Rust object must fail cleanly.
+    let bc_rmeta_link = make_test_rmeta_link(&["cgu0.rcgu.o"], &[]);
+    let raw_bc = dir.join("libraw_bc.rlib");
+    std::fs::write(
+        &raw_bc,
+        make_test_archive(&[
+            ("lib.rmeta-link", &bc_rmeta_link),
+            ("cgu0.rcgu.o", b"BC\xc0\xde\x35\x14\x00\x00"),
+        ]),
+    )
+    .unwrap();
+    let err = extract_rlib_cgu_objects(&raw_bc, false).unwrap_err();
+    assert!(err.contains("LLVM bitcode"), "unexpected error for raw bitcode: {err}");
+
+    let wrapped_bc = dir.join("libwrapped_bc.rlib");
+    std::fs::write(
+        &wrapped_bc,
+        make_test_archive(&[
+            ("lib.rmeta-link", &bc_rmeta_link),
+            ("cgu0.rcgu.o", b"\xde\xc0\x17\x0b\x00\x00\x00\x00"),
+        ]),
+    )
+    .unwrap();
+    let err = extract_rlib_cgu_objects(&wrapped_bc, false).unwrap_err();
+    assert!(err.contains("LLVM bitcode"), "unexpected error for wrapped bitcode: {err}");
+
+    // Thin archives must fail cleanly.
+    let thin = dir.join("libthin.rlib");
+    std::fs::write(&thin, b"!<thin>\n").unwrap();
+    let err = extract_rlib_cgu_objects(&thin, false).unwrap_err();
+    assert!(err.contains("thin archive"), "unexpected error for thin archive: {err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(all(test, unix))]
+fn find_forge_backend_plugin() -> Option<PathBuf> {
+    let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let lib_name = format!("librustc_codegen_forge.{ext}");
+    std::env::var_os("FORGE_BACKEND")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let exe = std::env::current_exe().ok()?;
+            exe.ancestors().take(6).map(|d| d.join(&lib_name)).find(|p| p.is_file())
+        })
+        .filter(|p| p.is_file())
+}
+
+#[cfg(all(test, unix))]
+fn clean_rustc_cmd() -> std::process::Command {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let mut cmd = std::process::Command::new(&rustc);
+    for (k, _) in std::env::vars_os() {
+        if k.to_str().is_none_or(|s| s.starts_with("FORGE_") || s.starts_with("__FORGE_")) {
+            cmd.env_remove(k);
+        }
+    }
+    cmd
+}
+
+/// `-C lto` on a `staticlib`: rustc archives no Rust `.rcgu.o` object of an
+/// rlib, so whole-program LTO merges Forge dependencies into the crate's own
+/// object and `upstream_archive_objects` adds unmerged `.rcgu.o` objects (such
+/// as `std`) without duplicating bundled C objects. Covers real `std` (`alloc`
+/// and `fmt`) calls, bundled C objects, and both unwind and `panic = "abort"`.
+#[cfg(unix)]
+#[test]
+fn cli_lto_staticlib_archive_is_complete_end_to_end() {
+    use std::process::Command;
+
+    let Some(plugin) = find_forge_backend_plugin() else {
+        eprintln!("skipped: forge backend plugin not built yet");
+        return;
+    };
+
+    let dir = std::env::temp_dir().join(format!("forge-cli-lto-staticlib-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Compile a bundled C static library to verify `upstream_archive_objects`
+    // does not duplicate non-`.rcgu.o` C objects that rustc already copies.
+    let c_helper_c = dir.join("forge_c_helper.c");
+    let c_helper_o = dir.join("forge_c_helper.o");
+    let c_helper_a = dir.join("libforge_c_helper.a");
+    std::fs::write(&c_helper_c, "unsigned forge_c_helper_add(unsigned x) { return x + 7; }\n").unwrap();
+    let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let c_out = Command::new(&cc)
+        .args(["-c", "-O2"])
+        .arg(&c_helper_c)
+        .arg("-o")
+        .arg(&c_helper_o)
+        .output()
+        .unwrap();
+    assert!(c_out.status.success(), "cc -c failed:\n{}", String::from_utf8_lossy(&c_out.stderr));
+    let ar_out = Command::new("ar")
+        .args(["rcs"])
+        .arg(&c_helper_a)
+        .arg(&c_helper_o)
+        .output()
+        .unwrap();
+    assert!(ar_out.status.success(), "ar failed:\n{}", String::from_utf8_lossy(&ar_out.stderr));
+
+    let dep_rs = dir.join("forge_dep.rs");
+    let sl_rs = dir.join("forge_sl.rs");
+    let main_c = dir.join("main.c");
+    std::fs::write(
+        &dep_rs,
+        r#"
+#[link(name = "forge_c_helper", kind = "static", modifiers = "+bundle")]
+unsafe extern "C" {
+    fn forge_c_helper_add(x: u32) -> u32;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_dep_export(n: u32) -> u32 {
+    let s = format!("dep:{n}");
+    let bytes: Vec<u8> = s.into_bytes();
+    unsafe { forge_c_helper_add(bytes.len() as u32 + n) }
+}
+
+pub fn forge_dep_value(n: u32) -> u32 {
+    let mut parts: Vec<String> = Vec::new();
+    for i in 0..3 {
+        parts.push(format!("{}-{}", n + i, i));
+    }
+    parts.join(",").len() as u32 + unsafe { forge_c_helper_add(n) }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &sl_rs,
+        r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_sl_entry(n: u32) -> u32 {
+    let s = format!("sl:{}", dep::forge_dep_value(n));
+    s.len() as u32 + dep::forge_dep_value(n)
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &main_c,
+        r#"
+#include <stdio.h>
+#include <stdlib.h>
+extern unsigned forge_sl_entry(unsigned n);
+extern unsigned forge_dep_export(unsigned n);
+int main(int argc, char **argv) {
+    unsigned n = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 10u;
+    unsigned a = forge_sl_entry(n);
+    unsigned b = forge_dep_export(n);
+    printf("%u %u\n", a, b);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    for (label, extra_flags) in [
+        ("unwind-thin", &["-Clto=thin"][..]),
+        ("abort-thin", &["-Cpanic=abort", "-Clto=thin"][..]),
+        ("abort-fat", &["-Cpanic=abort", "-Clto=fat"][..]),
+        ("thin-linker-plugin-lto", &["-Clto=thin", "-Clinker-plugin-lto"][..]),
+    ] {
+        let sub = dir.join(label);
+        std::fs::create_dir_all(&sub).unwrap();
+
+        let dep_rlib = sub.join("libforge_dep.rlib");
+        let mut dep_cmd = clean_rustc_cmd();
+        dep_cmd
+            .arg(format!("-Zcodegen-backend={}", plugin.display()))
+            .args(["--edition=2024", "-Copt-level=2", "--crate-type=rlib", "--crate-name=forge_dep"])
+            .arg(format!("-Lnative={}", dir.display()))
+            .arg(&dep_rs)
+            .arg("-o")
+            .arg(&dep_rlib);
+        if extra_flags.contains(&"-Cpanic=abort") {
+            dep_cmd.arg("-Cpanic=abort");
+        }
+        let dep_out = dep_cmd.output().unwrap();
+        assert!(dep_out.status.success(), "{label}: forge_dep failed:\n{}", String::from_utf8_lossy(&dep_out.stderr));
+
+        let archive = sub.join("libforge_sl.a");
+        let sl_out = clean_rustc_cmd()
+            .arg(format!("-Zcodegen-backend={}", plugin.display()))
+            .args(["--edition=2024", "-Copt-level=2", "--crate-type=staticlib", "--crate-name=forge_sl"])
+            .args(extra_flags)
+            .arg("--extern")
+            .arg(format!("dep={}", dep_rlib.display()))
+            .arg(&sl_rs)
+            .arg("-o")
+            .arg(&archive)
+            .output()
+            .unwrap();
+        assert!(
+            sl_out.status.success(),
+            "{label}: staticlib under `-C lto` must build:\n{}",
+            String::from_utf8_lossy(&sl_out.stderr)
+        );
+
+        // Verify symbols and ensure neither the bundled C object nor Rust
+        // dependency symbols are duplicated.
+        use object::read::{ReadCache, archive::ArchiveFile};
+        use object::{Object as _, ObjectSymbol as _};
+        let file = ReadCache::new(std::fs::File::open(&archive).unwrap());
+        let members = ArchiveFile::parse(&file).unwrap();
+        let mut syms: Vec<String> = Vec::new();
+        let mut c_helper_defs = 0usize;
+        let mut dep_export_defs = 0usize;
+        for member in members.members() {
+            let Ok(member) = member else { continue };
+            let Ok(data) = member.data(&file) else { continue };
+            let Ok(obj) = object::File::parse(data) else { continue };
+            for s in obj.symbols().filter(|s| s.is_definition()) {
+                if let Ok(name) = s.name() {
+                    if name == "forge_c_helper_add" || name == "_forge_c_helper_add" {
+                        c_helper_defs += 1;
+                    }
+                    if name == "forge_dep_export" || name == "_forge_dep_export" {
+                        dep_export_defs += 1;
+                    }
+                    syms.push(name.to_owned());
+                }
+            }
+        }
+        for sym in ["forge_sl_entry", "forge_dep_export", "forge_c_helper_add"] {
+            assert!(syms.iter().any(|s| s.contains(sym)), "{label}: {sym} missing from archive");
+        }
+        assert_eq!(c_helper_defs, 1, "{label}: bundled C object was duplicated ({c_helper_defs} definitions)");
+        assert_eq!(dep_export_defs, 1, "{label}: Rust dependency export was duplicated ({dep_export_defs} definitions)");
+
+        // Link and execute with a runtime argument so `std::format!` / `Vec` are not constant-folded.
+        let exe = sub.join("forge_sl_prog");
+        let mut cc_cmd = Command::new(&cc);
+        cc_cmd.arg(&main_c).arg(&archive).arg("-o").arg(&exe);
+        if !cfg!(target_os = "macos") {
+            cc_cmd.args(["-lpthread", "-ldl", "-lm"]);
+        }
+        let cc_out = cc_cmd.output().unwrap();
+        assert!(
+            cc_out.status.success(),
+            "{label}: linking the staticlib from C failed:\n{}",
+            String::from_utf8_lossy(&cc_out.stderr)
+        );
+        let run = Command::new(&exe).arg("10").output().unwrap();
+        assert!(run.status.success(), "{label}: the C program failed");
+        // n=10:
+        // parts = ["10-0", "11-1", "12-2"] -> joined = "10-0,11-1,12-2" (len 14)
+        // forge_dep_value(10) = 14 + (10 + 7) = 31
+        // "sl:31" (len 5) -> forge_sl_entry(10) = 5 + 31 = 36
+        // "dep:10" (len 6) -> forge_dep_export(10) = (6 + 10) + 7 = 23
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "36 23", "{label}: wrong output");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `-C lto` on a `staticlib` with `panic = "abort"` and an opaque (LLVM-built)
+/// dependency alongside a Forge dependency: `upstream_archive_objects` includes
+/// the opaque rlib's `.rcgu.o` members (preserving its `#[no_mangle]` exports
+/// and `#[used]` items) while Forge merges its own dependency.
+#[cfg(unix)]
+#[test]
+fn cli_lto_staticlib_with_opaque_dep_and_panic_abort_end_to_end() {
+    use std::process::Command;
+
+    let Some(plugin) = find_forge_backend_plugin() else {
+        eprintln!("skipped: forge backend plugin not built yet");
+        return;
+    };
+
+    let dir = std::env::temp_dir().join(format!("forge-cli-lto-staticlib-opaque-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let opaque_rs = dir.join("opaque_dep.rs");
+    let forge_rs = dir.join("forge_dep.rs");
+    let sl_rs = dir.join("forge_sl.rs");
+    let main_c = dir.join("main.c");
+
+    std::fs::write(
+        &opaque_rs,
+        r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn opaque_dep_export(n: u32) -> u32 {
+    format!("opaque:{n}").len() as u32 + n
+}
+
+#[used]
+#[unsafe(no_mangle)]
+pub static OPAQUE_USED_MAGIC: u32 = 0x55aa_1234;
+
+pub fn opaque_helper(n: u32) -> u32 {
+    n.wrapping_mul(3) + 1
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &forge_rs,
+        r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_dep_export(n: u32) -> u32 {
+    format!("forge:{n}").len() as u32 + n
+}
+
+pub fn forge_helper(n: u32) -> u32 {
+    n.wrapping_mul(2) + 5
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &sl_rs,
+        r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_sl_entry(n: u32) -> u32 {
+    forge_dep::forge_helper(n) + opaque_dep::opaque_helper(n)
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &main_c,
+        r#"
+#include <stdio.h>
+#include <stdlib.h>
+extern unsigned forge_sl_entry(unsigned n);
+extern unsigned forge_dep_export(unsigned n);
+extern unsigned opaque_dep_export(unsigned n);
+extern const unsigned OPAQUE_USED_MAGIC;
+int main(int argc, char **argv) {
+    unsigned n = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 4u;
+    printf("%u %u %u %x\n", forge_sl_entry(n), forge_dep_export(n), opaque_dep_export(n), OPAQUE_USED_MAGIC);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    // Build `opaque_dep` with LLVM (no Forge backend, no `.forge-lto` sidecar).
+    let opaque_rlib = dir.join("libopaque_dep.rlib");
+    let opaque_out = clean_rustc_cmd()
+        .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "--crate-type=rlib", "--crate-name=opaque_dep"])
+        .arg(&opaque_rs)
+        .arg("-o")
+        .arg(&opaque_rlib)
+        .output()
+        .unwrap();
+    assert!(opaque_out.status.success(), "opaque_dep failed:\n{}", String::from_utf8_lossy(&opaque_out.stderr));
+
+    // Build `forge_dep` with Forge (produces `.forge-lto` sidecar).
+    let forge_rlib = dir.join("libforge_dep.rlib");
+    let forge_out = clean_rustc_cmd()
+        .arg(format!("-Zcodegen-backend={}", plugin.display()))
+        .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "--crate-type=rlib", "--crate-name=forge_dep"])
+        .arg(&forge_rs)
+        .arg("-o")
+        .arg(&forge_rlib)
+        .output()
+        .unwrap();
+    assert!(forge_out.status.success(), "forge_dep failed:\n{}", String::from_utf8_lossy(&forge_out.stderr));
+
+    let archive = dir.join("libforge_sl.a");
+    let sl_out = clean_rustc_cmd()
+        .arg(format!("-Zcodegen-backend={}", plugin.display()))
+        .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "-Clto=thin", "--crate-type=staticlib", "--crate-name=forge_sl"])
+        .arg("--extern")
+        .arg(format!("forge_dep={}", forge_rlib.display()))
+        .arg("--extern")
+        .arg(format!("opaque_dep={}", opaque_rlib.display()))
+        .arg(&sl_rs)
+        .arg("-o")
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(sl_out.status.success(), "staticlib with opaque dep failed:\n{}", String::from_utf8_lossy(&sl_out.stderr));
+
+    let exe = dir.join("forge_sl_opaque_prog");
+    let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let mut cc_cmd = Command::new(&cc);
+    cc_cmd.arg(&main_c).arg(&archive).arg("-o").arg(&exe);
+    if !cfg!(target_os = "macos") {
+        cc_cmd.args(["-lpthread", "-ldl", "-lm"]);
+    }
+    let cc_out = cc_cmd.output().unwrap();
+    assert!(cc_out.status.success(), "linking staticlib with opaque dep failed:\n{}", String::from_utf8_lossy(&cc_out.stderr));
+    let run = Command::new(&exe).arg("4").output().unwrap();
+    assert!(run.status.success(), "staticlib opaque C program failed");
+    // n=4: sl_entry = (2*4+5) + (3*4+1) = 13 + 13 = 26
+    // forge_dep_export = len("forge:4") + 4 = 7 + 4 = 11
+    // opaque_dep_export = len("opaque:4") + 4 = 8 + 4 = 12
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "26 11 12 55aa1234");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `-C lto` on a native `cdylib`:
+/// 1. Keeps `#[no_mangle]`, `#[export_name]`, `#[used]` statics, and
+///    `.init_array` / `__mod_init_func` constructors from merged dependencies
+///    (including under `panic = "abort"` and with real `std` `format!`/`Vec`).
+/// 2. Does NOT opt native `cdylib` into whole-program LTO when `-C lto` is not
+///    passed (under `FORGE_LTO=auto` or `FORGE_LTO=1`).
+/// 3. Rejects an opaque or unmerged non-sysroot dependency cleanly rather than
+///    silently dropping its unreferenced exports or constructors.
+#[cfg(unix)]
+#[test]
+fn cli_lto_cdylib_keeps_dependency_exports_end_to_end() {
+    use std::process::Command;
+
+    let Some(plugin) = find_forge_backend_plugin() else {
+        eprintln!("skipped: forge backend plugin not built yet");
+        return;
+    };
+    let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+
+    let dir = std::env::temp_dir().join(format!("forge-cli-lto-cdylib-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let state_rs = dir.join("reg_state.rs");
+    let dep_rs = dir.join("forge_dep.rs");
+    let opaque_rs = dir.join("opaque_dep.rs");
+    let cd_rs = dir.join("forge_cd.rs");
+    let cd_opaque_rs = dir.join("forge_cd_opaque.rs");
+    let main_c = dir.join("main.c");
+
+    std::fs::write(
+        &state_rs,
+        r#"
+use std::sync::atomic::{AtomicU32, Ordering};
+pub static CTOR_STATE: AtomicU32 = AtomicU32::new(0);
+pub fn ctor_state() -> u32 { CTOR_STATE.load(Ordering::SeqCst) }
+"#,
+    )
+    .unwrap();
+
+    let init_section = if cfg!(target_os = "macos") {
+        "__DATA,__mod_init_func"
+    } else {
+        ".init_array"
+    };
+    std::fs::write(
+        &dep_rs,
+        format!(
+            r#"
+use std::sync::atomic::Ordering;
+
+extern "C" fn dep_init_ctor() {{
+    reg_state::CTOR_STATE.store(7, Ordering::SeqCst);
+}}
+
+#[used]
+#[unsafe(link_section = "{init_section}")]
+static DEP_INIT: extern "C" fn() = dep_init_ctor;
+
+#[used]
+#[unsafe(no_mangle)]
+pub static FORGE_DEP_USED_MARKER: u32 = 0x1234_5678;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_dep_export(n: u32) -> u32 {{
+    format!("nm:{{n}}").len() as u32 + n
+}}
+
+#[unsafe(export_name = "forge_dep_custom_export")]
+pub extern "C" fn internal_custom_fn(n: u32) -> u32 {{
+    format!("exp:{{n}}").len() as u32 + n * 2
+}}
+
+pub fn forge_dep_value(n: u32) -> u32 {{
+    let v: Vec<u32> = (0..n).map(|i| i + 1).collect();
+    v.into_iter().sum::<u32>()
+}}
+"#
+        ),
+    )
+    .unwrap();
+
+    std::fs::write(
+        &opaque_rs,
+        r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn opaque_cdylib_export() -> u32 { 99 }
+
+pub fn opaque_val(n: u32) -> u32 { n + 1 }
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        &cd_rs,
+        r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_cd_entry(n: u32) -> u32 {
+    dep::forge_dep_value(n) + reg_state::ctor_state()
+}
+
+#[unsafe(export_name = "forge_cd_custom_entry")]
+pub extern "C" fn local_hidden_entry(n: u32) -> u32 {
+    format!("cd:{n}").len() as u32 + n
+}
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        &cd_opaque_rs,
+        r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_cd_opaque_entry(n: u32) -> u32 {
+    opaque_dep::opaque_val(n)
+}
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        &main_c,
+        r#"
+#include <stdio.h>
+#include <stdlib.h>
+extern unsigned forge_cd_entry(unsigned n);
+extern unsigned forge_cd_custom_entry(unsigned n);
+extern unsigned forge_dep_export(unsigned n);
+extern unsigned forge_dep_custom_export(unsigned n);
+extern const unsigned FORGE_DEP_USED_MARKER;
+int main(int argc, char **argv) {
+    unsigned n = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 5u;
+    printf("%u %u %u %u %x\n",
+        forge_cd_entry(n),
+        forge_cd_custom_entry(n),
+        forge_dep_export(n),
+        forge_dep_custom_export(n),
+        FORGE_DEP_USED_MARKER);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+
+    let state_rlib = dir.join("libreg_state.rlib");
+    let state_out = clean_rustc_cmd()
+        .arg(format!("-Zcodegen-backend={}", plugin.display()))
+        .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "--crate-type=rlib", "--crate-name=reg_state"])
+        .arg(&state_rs)
+        .arg("-o")
+        .arg(&state_rlib)
+        .output()
+        .unwrap();
+    assert!(state_out.status.success(), "reg_state failed:\n{}", String::from_utf8_lossy(&state_out.stderr));
+
+    let dep_rlib = dir.join("libforge_dep.rlib");
+    let dep_out = clean_rustc_cmd()
+        .arg(format!("-Zcodegen-backend={}", plugin.display()))
+        .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "--crate-type=rlib", "--crate-name=forge_dep"])
+        .arg("--extern")
+        .arg(format!("reg_state={}", state_rlib.display()))
+        .arg(&dep_rs)
+        .arg("-o")
+        .arg(&dep_rlib)
+        .output()
+        .unwrap();
+    assert!(dep_out.status.success(), "forge_dep failed:\n{}", String::from_utf8_lossy(&dep_out.stderr));
+
+    // 1. Native `cdylib` under `-C lto=thin` + `-C panic=abort` builds, merges
+    //    dependencies, runs the constructor, and preserves all exports.
+    let cdylib = dir.join(format!("libforge_cd.{ext}"));
+    let cd_out = clean_rustc_cmd()
+        .arg(format!("-Zcodegen-backend={}", plugin.display()))
+        .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "-Clto=thin", "--crate-type=cdylib", "--crate-name=forge_cd"])
+        .args(dylib_host_flags())
+        .arg("-L")
+        .arg(&dir)
+        .arg("--extern")
+        .arg(format!("dep={}", dep_rlib.display()))
+        .arg("--extern")
+        .arg(format!("reg_state={}", state_rlib.display()))
+        .arg(&cd_rs)
+        .arg("-o")
+        .arg(&cdylib)
+        .output()
+        .unwrap();
+    assert!(
+        cd_out.status.success(),
+        "a cdylib under `-C lto` must build:\n{}",
+        String::from_utf8_lossy(&cd_out.stderr)
+    );
+
+    let exe = dir.join("forge_cd_prog");
+    let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let mut cc_cmd = Command::new(&cc);
+    cc_cmd
+        .arg(&main_c)
+        .arg(format!("-L{}", dir.display()))
+        .arg("-lforge_cd")
+        .arg(format!("-Wl,-rpath,{}", dir.display()))
+        .arg("-o")
+        .arg(&exe);
+    if !cfg!(target_os = "macos") {
+        cc_cmd.args(["-lpthread", "-ldl", "-lm"]);
+    }
+    let cc_out = cc_cmd.output().unwrap();
+    assert!(
+        cc_out.status.success(),
+        "linking the cdylib from C failed:\n{}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+    let run = Command::new(&exe).arg("5").output().unwrap();
+    assert!(run.status.success(), "the C program failed");
+    // n=5:
+    // forge_cd_entry(5) = (1+2+3+4+5) + 7 (from constructor) = 22
+    // forge_cd_custom_entry(5) = len("cd:5") + 5 = 4 + 5 = 9
+    // forge_dep_export(5) = len("nm:5") + 5 = 4 + 5 = 9
+    // forge_dep_custom_export(5) = len("exp:5") + 10 = 5 + 10 = 15
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "22 9 9 15 12345678");
+
+    // 2. Native `cdylib` WITHOUT `-C lto` must NOT opt into whole-program LTO
+    //    even under `FORGE_LTO=auto` or `FORGE_LTO=1`.
+    for mode in ["auto", "1"] {
+        let non_cli = dir.join(format!("libforge_cd_noncli_{mode}.{ext}"));
+        let out = clean_rustc_cmd()
+            .arg(format!("-Zcodegen-backend={}", plugin.display()))
+            .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "--crate-type=cdylib", "--crate-name=forge_cd"])
+            .args(dylib_host_flags())
+            .arg("-L")
+            .arg(&dir)
+            .arg("--extern")
+            .arg(format!("dep={}", dep_rlib.display()))
+            .arg("--extern")
+            .arg(format!("reg_state={}", state_rlib.display()))
+            .arg(&cd_rs)
+            .arg("-o")
+            .arg(&non_cli)
+            .env("FORGE_LTO", mode)
+            .env("FORGE_TIME", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "FORGE_LTO={mode} native cdylib failed:\n{stderr}");
+        assert!(
+            !stderr.contains("whole program of"),
+            "FORGE_LTO={mode} without `-C lto` must not force native cdylib into whole-program LTO:\n{stderr}"
+        );
+    }
+
+    // 3a. Native `cdylib` under `-C lto` with an opaque (LLVM-built) non-sysroot
+    //     dependency must fail cleanly instead of silently dropping exports.
+    let opaque_rlib = dir.join("libopaque_dep.rlib");
+    let opaque_out = clean_rustc_cmd()
+        .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "--crate-type=rlib", "--crate-name=opaque_dep"])
+        .arg(&opaque_rs)
+        .arg("-o")
+        .arg(&opaque_rlib)
+        .output()
+        .unwrap();
+    assert!(opaque_out.status.success(), "opaque_dep failed:\n{}", String::from_utf8_lossy(&opaque_out.stderr));
+
+    let opaque_cdylib = dir.join(format!("libforge_cd_opaque.{ext}"));
+    let opaque_cd_out = clean_rustc_cmd()
+        .arg(format!("-Zcodegen-backend={}", plugin.display()))
+        .args(["--edition=2024", "-Copt-level=2", "-Cpanic=abort", "-Clto=thin", "--crate-type=cdylib", "--crate-name=forge_cd_opaque"])
+        .args(dylib_host_flags())
+        .arg("--extern")
+        .arg(format!("opaque_dep={}", opaque_rlib.display()))
+        .arg(&cd_opaque_rs)
+        .arg("-o")
+        .arg(&opaque_cdylib)
+        .output()
+        .unwrap();
+    let opaque_stderr = String::from_utf8_lossy(&opaque_cd_out.stderr);
+    assert!(
+        !opaque_cd_out.status.success(),
+        "native cdylib with opaque dep under `-C lto` must be rejected"
+    );
+    assert!(
+        opaque_stderr.contains("requires every non-sysroot static dependency to merge into LTO"),
+        "expected clear unmerged-dep error, got:\n{opaque_stderr}"
+    );
+
+    // 3b. Native `cdylib` under `-C lto` at `-C opt-level=0` (where `role()`
+    //     returns `Role::None`) must also be rejected cleanly at link time when
+    //     non-sysroot dependencies are unmerged.
+    let opt0_cdylib = dir.join(format!("libforge_cd_opt0.{ext}"));
+    let opt0_out = clean_rustc_cmd()
+        .arg(format!("-Zcodegen-backend={}", plugin.display()))
+        .args(["--edition=2024", "-Copt-level=0", "-Cpanic=abort", "-Clto=thin", "--crate-type=cdylib", "--crate-name=forge_cd"])
+        .args(dylib_host_flags())
+        .arg("-L")
+        .arg(&dir)
+        .arg("--extern")
+        .arg(format!("dep={}", dep_rlib.display()))
+        .arg("--extern")
+        .arg(format!("reg_state={}", state_rlib.display()))
+        .arg(&cd_rs)
+        .arg("-o")
+        .arg(&opt0_cdylib)
+        .output()
+        .unwrap();
+    let opt0_stderr = String::from_utf8_lossy(&opt0_out.stderr);
+    assert!(
+        !opt0_out.status.success(),
+        "native cdylib at opt-level=0 with unmerged dep under `-C lto` must be rejected"
+    );
+    assert!(
+        opt0_stderr.contains("requires every non-sysroot static dependency to merge into LTO"),
+        "expected clear unmerged-dep error at link time, got:\n{opt0_stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Multi-crate-type invocations combining `staticlib` or `cdylib` with other
+/// crate types (as well as `dylib`) must be cleanly rejected under `-C lto`.
+#[cfg(unix)]
+#[test]
+fn cli_lto_rejects_multi_crate_types_end_to_end() {
+    let Some(plugin) = find_forge_backend_plugin() else {
+        eprintln!("skipped: forge backend plugin not built yet");
+        return;
+    };
+
+    let dir = std::env::temp_dir().join(format!("forge-cli-lto-multitype-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let lib_rs = dir.join("lib.rs");
+    std::fs::write(
+        &lib_rs,
+        r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn forge_multi_entry() -> u32 { 1 }
+"#,
+    )
+    .unwrap();
+
+    for (label, types) in [
+        ("staticlib-cdylib", &["staticlib", "cdylib"][..]),
+        ("staticlib-rlib", &["staticlib", "rlib"][..]),
+        ("cdylib-rlib", &["cdylib", "rlib"][..]),
+        ("dylib", &["dylib"][..]),
+    ] {
+        let mut cmd = clean_rustc_cmd();
+        cmd.arg(format!("-Zcodegen-backend={}", plugin.display()))
+            .args(["--edition=2024", "-Copt-level=2", "-Clto=thin", "--crate-name=forge_multi"])
+            .args(dylib_host_flags())
+            .arg("--out-dir")
+            .arg(&dir);
+        for ty in types {
+            cmd.arg(format!("--crate-type={ty}"));
+        }
+        let out = cmd.arg(&lib_rs).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{label}: expected `-C lto` to reject crate-types {types:?}"
+        );
+        assert!(
+            stderr.contains("`-C lto` is supported for executables"),
+            "{label}: unexpected stderr:\n{stderr}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

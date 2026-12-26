@@ -1027,6 +1027,7 @@ mod tests {
                 assert_eq!(config(&[("FORGE_CODEGEN_THREADS", "3"), ("FORGE_NO_JOBSERVER_THREADS", "1"), (name, flags)]), one);
                 // No token, no thread: also when the variable asks for more.
                 assert_eq!(config(&[("FORGE_CODEGEN_THREADS", "3"), (name, "--jobserver-auth=a_semaphore")]), one);
+                assert_eq!(config(&[("FORGE_CODEGEN_THREADS", "3"), (name, "--jobserver-auth=")]), one);
             }
         }
         assert_eq!(config(&[("CARGO_MAKEFLAGS", "--jobserver-auth=-1,4")]), one);

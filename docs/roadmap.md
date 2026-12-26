@@ -7,8 +7,18 @@ reference until a consumer is qualified on published bytes.
 
 ## Status
 
-Updated 2026-12-16.
+Updated 2026-12-25.
 
+- **Upstream v0.2.4 (2026-12-25):** merged at its exact release commit `8df6d5b6`. The fork
+  still builds the backend for `nightly-2026-11-09` and `nightly-2026-11-13` only, not for
+  stable 1.101.0.
+- **Overlapping `Cell` copies:** upstream v0.2.3 compiles a copy between overlapping `&Cell`s
+  as if they could not overlap, when an identical function takes `&mut` and the two merge.
+  Upstream fixed it in #1779 (`12606fc4`), which the fork has had since its merge of
+  `f1f01fa1`. A differential test of 144 such copies at O1, O2, O3 and Os found 8 wrong at O2,
+  O3 and Os with v0.2.3, and none with the fork before or after this merge. No release of this fork had the bug: those before
+  `cafe56d2` have no v0.2.3 code. `a_copy_between_cells_does_not_inherit_noalias_from_a_merge`
+  in `source_tests.rs` keeps it fixed.
 - Starting point is main. #10 is closed; #16 superseded it. #17 is superseded by upstream
   8afd854d, which made the ARM heuristic opt-in. Do not merge #17, and never stack both
   variants. #18 (optimizer, packed SLP, ARM JSConv) stays off the critical path unless a

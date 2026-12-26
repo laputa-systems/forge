@@ -151,7 +151,7 @@ jobs:
     concurrency:
       group: buildlib-release-darwin
       cancel-in-progress: false
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 120
     permissions:
       contents: read
@@ -180,44 +180,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      # As for the Linux archives, the scripts come from the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-aarch64-apple-darwin
           path: darwin
 
-      - name: Download the published checksums and manifests
+      - name: Check the Darwin archive, upload it and complete SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir published
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir published \
-            --pattern SHA256SUMS --pattern '*-linux-musl.manifest.json'
-
-      - name: Check the Darwin archive and refresh SHA256SUMS
-        run: |
-          ls -l darwin published
-          test "$(ls darwin | wc -l)" = 2
-          test "$(ls darwin/*.tar.xz | wc -l)" = 1
-          test "$(ls darwin/*.manifest.json | wc -l)" = 1
-          test "$(ls published/*.manifest.json | wc -l)" = 2
-          (cd published && grep -F -- '-linux-musl.manifest.json' SHA256SUMS | sha256sum -c)
-          (cd darwin && for m in *.manifest.json; do
-            a=${m%.manifest.json}.tar.xz
-            jq -e --arg sha "$(sha256sum "$a" | cut -d ' ' -f 1)" --arg rev "$RELEASE_SHA" \
-              '.schema_version == 1 and .product == "forge" and .archive_sha256 == $sha and .source_revision == $rev' "$m"
-          done)
-          test "$(jq -r .version darwin/*.manifest.json published/*.manifest.json | sort -u | wc -l)" = 1
-          mkdir refreshed
-          cp darwin/* refreshed/
-          { grep -v -- '-aarch64-apple-darwin\.' published/SHA256SUMS; (cd darwin && sha256sum -- *); } \
-            | LC_ALL=C sort -k 2 > refreshed/SHA256SUMS
-          (cd refreshed && grep -F -- '-aarch64-apple-darwin.' SHA256SUMS | sha256sum -c)
-          test "$(wc -l < refreshed/SHA256SUMS)" = 6
-
-      - name: Upload the Darwin archive, then SHA256SUMS
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber \
-            refreshed/*.tar.xz refreshed/*.manifest.json
-          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber refreshed/SHA256SUMS
+        run: scripts/release/publish-darwin.sh "$GITHUB_REPOSITORY" "$RELEASE_SHA" "$RELEASE_TAG" darwin

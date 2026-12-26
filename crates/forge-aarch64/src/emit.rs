@@ -337,8 +337,7 @@ struct Emitter<'a> {
     hot_returns: u32,
     /// Offset of the first block that only traps, or NONE.
     trap_at: u32,
-    /// Code offset that only a branch reaches (after a call that does not
-    /// return), or NONE.
+    /// End of a non-returning call or jump table, or NONE.
     dead_end: u32,
     call_sites: &'a mut Vec<(u32, u32, bool)>,
     block_cold: &'a mut Vec<(u32, u8)>,
@@ -510,8 +509,10 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
     }
     build_ra_func(lc, ec, fast)?;
     ec.regalloc.set_callee_pairs(CALLEE_PAIRS, env);
+    ec.regalloc.set_branching_loop_heuristics(true);
     ec.regalloc.set_fast(fast);
     ec.regalloc.run(&ec.ra, env, &mut ec.ra_out).map_err(CodegenError::RegAlloc)?;
+    ec.regalloc.report_spills(&f.name, &ec.ra_out);
     // Rewrite virtual registers.
     {
         let allocs = &ec.ra_out.allocs;
@@ -716,6 +717,9 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
         } else {
             0
         };
+        if !fast && !fn_cold {
+            fuse_sub_cbnz(ec);
+        }
         // Resolve fixups.
         let mut ok = true;
         // A branch out of reach that is not a short bit test.
@@ -860,6 +864,39 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
                 lines.dedup_by_key(|l| l.0);
                 lines.reverse();
             }
+            let has_debug_vars = decls
+                .debug
+                .as_ref()
+                .zip(decls.func_by_name(&f.name))
+                .is_some_and(|(d, fid)| d.has_vars_for(fid));
+            let (debug_frame_base, debug_slots) = if has_debug_vars {
+                let nir = f.slots.len().min(ec.slot_off.len());
+                if frame.realign > 0 {
+                    let slots = ec.slot_off[..nir]
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, &off)| (slot as u32, off as i64))
+                        .collect();
+                    (forge_codegen::DebugFrameBase::StackPointer, slots)
+                } else if frame.needs_frame {
+                    let cfa_above_locals = frame.locals as i64 + frame.cs_size as i64 + 16;
+                    let slots = ec.slot_off[..nir]
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, &off)| (slot as u32, off as i64 - cfa_above_locals))
+                        .collect();
+                    (forge_codegen::DebugFrameBase::Cfa, slots)
+                } else {
+                    let slots = ec.slot_off[..nir]
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, &off)| (slot as u32, off as i64))
+                        .collect();
+                    (forge_codegen::DebugFrameBase::Cfa, slots)
+                }
+            } else {
+                (forge_codegen::DebugFrameBase::Cfa, Vec::new())
+            };
             return Ok(CompiledFunction {
                 lines,
                 code: std::mem::take(&mut ec.code),
@@ -869,6 +906,10 @@ pub fn finish(lc: &mut LowerCtx, ec: &mut EmitCtx, env: &RegEnv, f: &Function, d
                 num_insts,
                 lsda,
                 cold: false,
+                debug_frame_base,
+                debug_slots,
+                jump_tables: Vec::new(),
+                constants: Vec::new(),
             });
         }
         if long == 2 {
@@ -1961,6 +2002,87 @@ fn chain_runs(ec: &mut EmitCtx, state: &mut Vec<u8>) -> u32 {
     4 * chained
 }
 
+/// A countdown loop's `sub rd, rd, #1` followed by `cbnz rd, loop`:
+/// `subs rd, rd, #1; b.ne loop`. Both test whether the decremented value is
+/// nonzero, so the flags are only live across the branch; reject when the
+/// `cbnz` can be entered elsewhere or either way can read the flags before
+/// setting them. This is the loop form the bounded countdown pass leaves on
+/// AArch64 (`cbnz` and `subs`+`b.ne` are the same instruction count, but the
+/// flag-setting pair avoids the adjacent `sub`→`cbnz` dependency).
+fn fuse_sub_cbnz(ec: &mut EmitCtx) {
+    let word = |code: &[u8], at: u32| u32::from_le_bytes(code[at as usize..at as usize + 4].try_into().unwrap());
+    let mut candidates: Vec<(u32, u32, u32, u32)> = Vec::new();
+    for i in 0..ec.code.len() / 4 {
+        let at = (i * 4) as u32;
+        if at + 8 > ec.code.len() as u32 {
+            break;
+        }
+        let w_sub = word(&ec.code, at);
+        // SUB (immediate, no flags): W 0x51..., X 0xD1..., imm12 = 1,
+        // lsl #12 clear, rd == rn, a general register.
+        if w_sub & 0x7f80_0000 != 0x5100_0000
+            || w_sub & 0x0040_0000 != 0
+            || (w_sub >> 10) & 0xfff != 1
+        {
+            continue;
+        }
+        let rd = w_sub & 31;
+        if rd == 31 || rd != (w_sub >> 5) & 31 {
+            continue;
+        }
+        let w_c = word(&ec.code, at + 4);
+        // CBNZ rd, label; same width, not a hop over a long branch.
+        if w_c & 0x7f00_0000 != 0x3500_0000
+            || (w_c & 0x8000_0000) != (w_sub & 0x8000_0000)
+            || w_c & 31 != rd
+            || is_hop(w_c)
+        {
+            continue;
+        }
+        let Some(skip) = ec.fixups.iter().position(|f| f.at == at + 4 && matches!(f.kind, FixKind::B19 | FixKind::B19At)) else {
+            continue;
+        };
+        let Some(target) = ec.fixups[skip].target(ec) else { continue };
+        if target == NONE || target == at + 4 {
+            continue;
+        }
+        candidates.push((at, w_sub, w_c, skip as u32));
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    let ti = TargetIndex::build(ec);
+    let mut fix_at = vec![NONE; ec.code.len() / 4];
+    let mut targets: Vec<Option<u32>> = Vec::with_capacity(ec.fixups.len());
+    for (q, f) in ec.fixups.iter().enumerate() {
+        if matches!(f.kind, FixKind::B19 | FixKind::B19At | FixKind::B14 | FixKind::B14At | FixKind::B26 | FixKind::B26At) {
+            fix_at[f.at as usize / 4] = q as u32;
+        }
+        targets.push(f.target(ec));
+    }
+    let mut relocs: Vec<u32> = ec.relocs.iter().filter(|r| r.kind == RelocKind::Arm64Call26).map(|r| r.offset).collect();
+    relocs.sort_unstable();
+    let jump = |p: u32| match *fix_at.get(p as usize / 4)? {
+        NONE => relocs.binary_search(&p).is_ok().then_some(NONE),
+        q => targets.get(q as usize).copied().flatten(),
+    };
+    let leaves = !calls_local_code(&ec.code, ec.raw_branch_reg, jump);
+    for (at, w_sub, w_c, skip) in candidates {
+        if ti.branched_to(ec, skip as usize, at + 4) {
+            continue;
+        }
+        let Some(target) = targets.get(skip as usize).copied().flatten() else { continue };
+        let subs = (w_sub | 0x2000_0000).to_le_bytes();
+        let bne = (0x5400_0000 | (w_c & 0x00ff_ffe0) | 1).to_le_bytes();
+        ec.code[at as usize..at as usize + 4].copy_from_slice(&subs);
+        ec.code[at as usize + 4..at as usize + 8].copy_from_slice(&bne);
+        if !flags_dead_at(&ec.code, target, leaves, jump) || !flags_dead_at(&ec.code, at + 8, leaves, jump) {
+            ec.code[at as usize..at as usize + 4].copy_from_slice(&w_sub.to_le_bytes());
+            ec.code[at as usize + 4..at as usize + 8].copy_from_slice(&w_c.to_le_bytes());
+        }
+    }
+}
+
 /// NZCV that makes each condition true (its inverse: false).
 const NZCV_TRUE: [u32; 14] = [4, 0, 2, 0, 8, 0, 1, 0, 2, 0, 0, 8, 0, 4];
 
@@ -2102,6 +2224,188 @@ fn flags_dead_at(code: &[u8], at: u32, ret_leaves: bool, jump: impl Fn(u32) -> O
     dead(code, at, ret_leaves, &jump, &mut 64)
 }
 
+/// If `w` is a pure, non-trapping, flag-preserving integer ALU instruction
+/// that writes a single GPR `rd` (`0..31`, never SP/XZR) without reading or
+/// writing NZCV or memory, returns `Some(rd)`.
+fn pure_flag_preserving_rd(w: u32) -> Option<u8> {
+    let rd = (w & 31) as u8;
+    if rd == 31 {
+        return None;
+    }
+    // Bitfield (`sbfm` / `bfm` / `ubfm`: `uxtb`, `uxth`, `ubfx`, `sxtb`,
+    // `sxth`, `sxtw`, `sbfx`, `lsr #imm`, `lsl #imm`, `asr #imm`).
+    if w & 0x1f80_0000 == 0x1300_0000 && (w >> 29) & 3 != 3 {
+        return Some(rd);
+    }
+    // Logical immediate (`and`, `orr`, `eor`; exclude `ands` = opc 3).
+    if w & 0x1f80_0000 == 0x1200_0000 && (w >> 29) & 3 != 3 {
+        return Some(rd);
+    }
+    // Move wide (`movn`, `movz`, `movk`; exclude unallocated opc 1).
+    if w & 0x1f80_0000 == 0x1280_0000 && (w >> 29) & 3 != 1 {
+        return Some(rd);
+    }
+    // Add / subtract immediate (`add`, `sub`; exclude `adds` / `subs`).
+    if w & 0x3f80_0000 == 0x1100_0000 {
+        return Some(rd);
+    }
+    // Logical shifted register (`and`, `orr`/`mov`, `eor`, `bic`, `orn`, `eon`;
+    // exclude `ands` / `bics` = opc 3).
+    if w & 0x1f00_0000 == 0x0a00_0000 && (w >> 29) & 3 != 3 {
+        return Some(rd);
+    }
+    // Add / subtract shifted register (`add`, `sub`; exclude `adds`/`subs` and
+    // reserved shift 11).
+    if w & 0x3f20_0000 == 0x0b00_0000 && (w >> 22) & 3 != 3 {
+        return Some(rd);
+    }
+    None
+}
+
+/// Conservatively proves that GPR `rd` (`0..31`) is dead at code offset `at`:
+/// every instruction walked along straight-line / unconditional-branch paths
+/// neither reads `rd` before overwriting it nor leaves with `rd` potentially
+/// live. Caller-saved non-argument scratch registers (`x9..=x15`) are dead at
+/// external calls (`bl` with call reloc), tail calls, and returns when
+/// `ret_leaves` is true.
+fn gpr_dead_at(code: &[u8], at: u32, rd: u8, ret_leaves: bool, jump: impl Fn(u32) -> Option<u32>) -> bool {
+    let mut p = at;
+    let is_scratch = (9..=15).contains(&rd);
+    for _ in 0..32 {
+        let Some(w) = word_at(code, p) else { return false };
+        if w & 0xffe0_001f == 0xd420_0000 {
+            // brk
+            return true;
+        }
+        if w & 0xffff_fc1f == 0xd65f_0000 {
+            // ret (also check Rn in case of a non-x30 return register).
+            return ret_leaves && is_scratch && ((w >> 5) & 31) as u8 != rd;
+        }
+        if w & 0xfc00_0000 == 0x9400_0000 {
+            // bl: external call with call relocation.
+            return jump(p) == Some(NONE) && is_scratch;
+        }
+        if w & 0xfc00_0000 == 0x1400_0000 {
+            // b
+            match jump(p) {
+                Some(NONE) => return is_scratch,
+                Some(t) if t != p => {
+                    p = t;
+                    continue;
+                }
+                _ => return false,
+            }
+        }
+        p += 4;
+        if w == 0xd503_201f {
+            // nop
+            continue;
+        }
+        let d = (w & 31) as u8;
+        let rn = ((w >> 5) & 31) as u8;
+        if w & 0x1f00_0000 == 0x1000_0000 {
+            // adr / adrp: writes Rd, reads no GPR.
+            if d == rd {
+                return true;
+            }
+            continue;
+        }
+        if w & 0x1f80_0000 == 0x1280_0000 {
+            // movn / movz / movk.
+            let opc = (w >> 29) & 3;
+            if opc == 1 {
+                return false;
+            }
+            if opc == 3 {
+                // movk reads and writes Rd.
+                if d == rd {
+                    return false;
+                }
+            } else if d == rd {
+                return true;
+            }
+            continue;
+        }
+        if w & 0x1f80_0000 == 0x1100_0000 || w & 0x1f80_0000 == 0x1200_0000 {
+            // add/sub/adds/subs immediate, logical immediate.
+            if rn == rd {
+                return false;
+            }
+            if d == rd {
+                return true;
+            }
+            continue;
+        }
+        if w & 0x1f80_0000 == 0x1300_0000 {
+            // sbfm / bfm / ubfm.
+            let opc = (w >> 29) & 3;
+            if opc == 3 {
+                return false;
+            }
+            if rn == rd {
+                return false;
+            }
+            if opc == 1 {
+                if d == rd {
+                    return false;
+                }
+            } else if d == rd {
+                return true;
+            }
+            continue;
+        }
+        if w & 0x1f00_0000 == 0x0a00_0000 || w & 0x1f00_0000 == 0x0b00_0000 {
+            // logical shifted reg, add/sub shifted or extended reg.
+            let rm = ((w >> 16) & 31) as u8;
+            if rn == rd || rm == rd {
+                return false;
+            }
+            if d == rd {
+                return true;
+            }
+            continue;
+        }
+        if w & 0x3b00_0000 == 0x3900_0000 {
+            // load/store register (unsigned offset), GPR or FP/SIMD.
+            if rn == rd {
+                return false;
+            }
+            if w & 0x0400_0000 == 0 {
+                let opc = (w >> 22) & 3;
+                let size = (w >> 30) & 3;
+                if opc == 0 {
+                    if d == rd {
+                        return false;
+                    }
+                } else if !(opc == 2 && size == 3) && d == rd {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if w & 0x3a00_0000 == 0x2800_0000 {
+            // load/store pair (signed/pre/post/no-allocate), GPR or FP/SIMD.
+            if rn == rd {
+                return false;
+            }
+            if w & 0x0400_0000 == 0 {
+                let rt2 = ((w >> 10) & 31) as u8;
+                let is_load = (w >> 22) & 1 != 0;
+                if !is_load {
+                    if d == rd || rt2 == rd {
+                        return false;
+                    }
+                } else if d == rd || rt2 == rd {
+                    return true;
+                }
+            }
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
 /// The "unconditional branch (register)" group: `br`, `blr`, `ret`, their
 /// pointer-authenticated forms (`braa`, `blraaz`, `retab`...), `eret`. Any
 /// of them may enter local code, or set up a `ret` that goes back into it.
@@ -2171,13 +2475,29 @@ fn fuse_ccmp(ec: &mut EmitCtx, merges: &mut Vec<(u32, u32, u32, u32)>, state: &m
         if !matches!(j.kind, FixKind::B19 | FixKind::B19At) || j.at < 8 {
             continue;
         }
-        let cat = j.at - 8;
-        let (wc, wj) = (word(&ec.code, cat), word(&ec.code, j.at));
-        let (c1, c2) = (wc & 15, wj & 15);
-        if wc & 0xff00_0010 != 0x5400_0000 || wj & 0xff00_0010 != 0x5400_0000 || c1 >= 14 || c2 >= 14 || is_hop(wc) || is_hop(wj) {
+        let wj = word(&ec.code, j.at);
+        let c2 = wj & 15;
+        if wj & 0xff00_0010 != 0x5400_0000 || c2 >= 14 || is_hop(wj) {
             continue;
         }
-        let Some(cc) = ccmp_of(word(&ec.code, cat + 4)) else { continue };
+        let cmp_at = j.at - 4;
+        let Some(cc) = ccmp_of(word(&ec.code, cmp_at)) else { continue };
+        let is_bcond = |w: u32| w & 0xff00_0010 == 0x5400_0000 && (w & 15) < 14 && !is_hop(w);
+        let (cat, mid_rd) = {
+            let w8 = word(&ec.code, j.at - 8);
+            if is_bcond(w8) {
+                (j.at - 8, None)
+            } else if j.at >= 12
+                && let Some(rd) = pure_flag_preserving_rd(w8)
+                && is_bcond(word(&ec.code, j.at - 12))
+            {
+                (j.at - 12, Some(rd))
+            } else {
+                continue;
+            }
+        };
+        let wc = word(&ec.code, cat);
+        let c1 = wc & 15;
         if !ready {
             // 3: carries a fixup or a relocation, 4: something leads here.
             ready = true;
@@ -2246,15 +2566,20 @@ fn fuse_ccmp(ec: &mut EmitCtx, merges: &mut Vec<(u32, u32, u32, u32)>, state: &m
         };
         // When the first condition holds, the code at `tc` is entered with
         // the made-up NZCV: it must set the flags before it reads them.
-        if state[c.at as usize / 4 + 1] != 0 || state[j.at as usize / 4] & 4 != 0 {
+        if state[c.at as usize / 4 + 1] != 0 || state[cmp_at as usize / 4] != 0 || state[j.at as usize / 4] & 4 != 0 {
             continue;
         }
         let leaves = *ret_leaves.get_or_insert_with(|| !calls_local_code(&ec.code, ec.raw_branch_reg, jump));
         if !flags_dead_at(&ec.code, tc, leaves, jump) {
             continue;
         }
+        if let Some(rd) = mid_rd
+            && !gpr_dead_at(&ec.code, tc, rd, leaves, jump)
+        {
+            continue;
+        }
         let new = cc | (c1 ^ 1) << 12 | nzcv;
-        ec.code[c.at as usize + 4..c.at as usize + 8].copy_from_slice(&new.to_le_bytes());
+        ec.code[cmp_at as usize..cmp_at as usize + 4].copy_from_slice(&new.to_le_bytes());
         ec.fixups[ci as usize].kind = FixKind::Gone;
         merges.push((c.at, c.at + 4, c.at, c.at));
     }
@@ -3316,15 +3641,32 @@ fn align_loops(lc: &LowerCtx, ec: &mut EmitCtx, min_off: u32) -> (u32, u32) {
         }
     }
 
+    let is_dead_pad = |pos: u32| -> bool {
+        if pos < 4 {
+            return false;
+        }
+        let Some(prev) = word_at(&ec.code, pos - 4) else {
+            return false;
+        };
+        let is_uncond = prev & 0xfc00_0000 == 0x1400_0000 // b
+            || prev & 0xffff_fc1f == 0xd65f_0000 // ret
+            || prev & 0xffff_fc1f == 0xd61f_0000; // br
+        is_uncond && !(pos >= 8 && word_at(&ec.code, pos - 8).is_some_and(is_hop))
+    };
+
     let n = merged.len();
+    let dead_pad: Vec<bool> = merged.iter().map(|&(t, _, _)| is_dead_pad(t)).collect();
     let mut want: Vec<u32> = merged
         .iter()
-        .map(|&(t, end, tight)| {
-            if tight && end - t <= 32 {
-                let has_code_call = (t..end).step_by(4).any(|p| {
+        .enumerate()
+        .map(|(i, &(t, end, tight))| {
+            let has_code_call = || {
+                (t..end).step_by(4).any(|p| {
                     word_at(&ec.code, p).is_some_and(|w| w & 0xfc00_0000 == 0x9400_0000 || w & 0xffff_fc1f == 0xd63f_0000)
-                });
-                if !has_code_call { 32 } else { 16 }
+                })
+            };
+            if (tight && end - t <= 32 && !has_code_call()) || (call_free[i] && dead_pad[i] && !has_code_call()) {
+                32
             } else {
                 16
             }
@@ -3346,9 +3688,11 @@ fn align_loops(lc: &LowerCtx, ec: &mut EmitCtx, min_off: u32) -> (u32, u32) {
             } else {
                 (w - (t & (w - 1))) & (w - 1)
             };
-            // Cap per-loop NOP padding at 12 B (3 NOPs) like LLVM's max-bytes:
-            // if 32 B alignment would emit >3 NOPs, fall back to 16 B (<= 12 B).
-            if w == 32 && pad > 12 {
+            // Cap executed fallthrough NOP padding at 12 B (3 NOPs) like LLVM's
+            // max-bytes: if 32 B alignment would emit >3 executed NOPs, fall
+            // back to 16 B (<= 12 B). Padding after an unconditional barrier
+            // (`b`/`br`/`ret`) is never executed, so allow up to 28 B there.
+            if w == 32 && !dead_pad[i] && pad > 12 {
                 w = 16;
                 pad = (16 - (t & 15)) & 15;
             }
@@ -3620,10 +3964,13 @@ fn pure_def_vreg(mi: &MInst) -> Option<forge_codegen::VReg> {
         | MInst::VecRR { rd, .. }
         | MInst::VecReduce { rd, .. }
         | MInst::VecShiftImm { rd, .. }
+        | MInst::VecShiftAccum { rd, .. }
+        | MInst::VecLogicImm { rd, .. }
         | MInst::VecExt { rd, .. }
         | MInst::VecDupGpr { rd, .. }
         | MInst::VecDupElem { rd, .. }
         | MInst::VecFmulElem { rd, .. }
+        | MInst::VecMulElem { rd, .. }
         | MInst::VecUmov { rd, .. }
         | MInst::VecInsGpr { rd, .. }
         | MInst::VecInsElem { rd, .. }
@@ -3632,6 +3979,7 @@ fn pure_def_vreg(mi: &MInst) -> Option<forge_codegen::VReg> {
         | MInst::VecMla { rd, .. }
         | MInst::VecMull { rd, .. }
         | MInst::VecAccum { rd, .. }
+        | MInst::VecDotMmla { rd, .. }
         | MInst::VecCrypto { rd, .. }
         | MInst::VecEorMul { rd, .. }
         | MInst::VecLoadConst { rd, .. }
@@ -5363,6 +5711,7 @@ fn emit_body(
             owner[li] = at;
         }
     }
+    let mut falls_in = true;
     let mut prev_fallthrough_ir_block = NONE;
     for (pos, &li) in post_live.iter().enumerate() {
         let mb = &lc.mblocks[li];
@@ -5381,7 +5730,7 @@ fn emit_body(
         {
             if em.trap_at == NONE {
                 em.trap_at = em.code.len() as u32;
-            } else if !em.long_branches && em.no_fallthrough() {
+            } else if !em.long_branches && !falls_in {
                 label_off[mb.id as usize] = em.trap_at;
                 em.bound[mb.id as usize] = em.trap_at;
                 em.last_cmp = None;
@@ -5397,7 +5746,7 @@ fn emit_body(
             && !(ek < edits.len() && edits[ek].gap <= mb.start)
             && em.epilogue_at != NONE
             && !em.long_branches
-            && em.no_fallthrough()
+            && !falls_in
         {
             label_off[mb.id as usize] = em.epilogue_at;
             em.bound[mb.id as usize] = em.epilogue_at;
@@ -5406,7 +5755,6 @@ fn emit_body(
             continue;
         }
         let block_start = em.code.len() as u32;
-        let falls_in = !em.no_fallthrough();
         label_off[mb.id as usize] = block_start;
         em.cold = lc.cold_ids.get(mb.id as usize).copied().unwrap_or(false);
         let is_main = (mb.id as usize) < lc.order.len();
@@ -5442,12 +5790,17 @@ fn emit_body(
         // prologue keeps the function's line.)
         if dbg || !lc.block_locs.is_empty() {
             em.cur_row = 0;
-            let loc = match lc.block_locs.get(mb.id as usize) {
-                Some(&loc) if loc != 0 => loc,
-                _ => inst_locs.get(mb.start as usize..mb.end as usize).and_then(|l| l.iter().copied().find(|&l| l != 0)).unwrap_or(0),
-            };
-            if !em.code.is_empty() {
-                em.row(loc);
+            // The entry block starts with `lower_params` and debug-variable prelude
+            // stores at loc == 0; keep them on the function's own line so
+            // `prologue_end` lands on the first body statement after argument spills.
+            if mb.id != entry_id || !dbg {
+                let loc = match lc.block_locs.get(mb.id as usize) {
+                    Some(&loc) if loc != 0 => loc,
+                    _ => inst_locs.get(mb.start as usize..mb.end as usize).and_then(|l| l.iter().copied().find(|&l| l != 0)).unwrap_or(0),
+                };
+                if !em.code.is_empty() {
+                    em.row(loc);
+                }
             }
         }
         let next = post_live.get(pos + 1).map_or(NONE, |&n| lc.mblocks[n].id);
@@ -5470,9 +5823,12 @@ fn emit_body(
         let mut last_cond_br: Option<MInst> = None;
         let mut did_copied_test: Option<(u32, u32)> = None;
         let mut skip_at = NONE;
-        // An increment held back for the access that absorbs it (see
-        // `writeback_at`): its position, the access's, the word.
-        let mut bumped: Option<(u32, u32, u32)> = None;
+        // Post-index increments already absorbed (and skipped) by an earlier
+        // access's fused word.
+        let mut wb_skip: smallvec::SmallVec<[u32; 4]> = smallvec::SmallVec::new();
+        // Pre-index writebacks deferred to their access:
+        // `(increment pos, access pos, fused word)`.
+        let mut deferred: smallvec::SmallVec<[(u32, u32, u32); 4]> = smallvec::SmallVec::new();
         // Constants materialized straight into the registers of the block
         // parameters they are passed to (see `const_arg_forward`): the
         // register the allocator gave them, their vreg.
@@ -5553,35 +5909,41 @@ fn emit_body(
                 }
             }
             let mi = lc.insts[i as usize];
+            if let Some(pos) = deferred.iter().position(|&(_, j, _)| i == j) {
+                let (at, _, word) = deferred.remove(pos);
+                em.track_flags(&mi);
+                em.track_flags(&lc.insts[at as usize]);
+                em.cp_after(&mi);
+                em.cp_after(&lc.insts[at as usize]);
+                em.put(word);
+                continue;
+            }
             if i == skip_at {
                 skip_at = NONE;
                 continue;
             }
-            if let Some((at, j, word)) = bumped {
-                if i == j {
-                    bumped = None;
-                    em.track_flags(&mi);
-                    em.track_flags(&lc.insts[at as usize]);
-                    em.cp_after(&mi);
-                    em.cp_after(&lc.insts[at as usize]);
-                    em.put(word);
-                    continue;
-                }
-            } else if skip_at == NONE
+            if let Some(pos) = wb_skip.iter().position(|&j| i == j) {
+                wb_skip.remove(pos);
+                continue;
+            }
+            if skip_at == NONE
                 && let Some((j, word, bump_first)) = writeback_at(lc, edits, ek, i, mb.end, !em.no_bumped)
+                && !wb_skip.contains(&j)
+                && !deferred.iter().any(|&(at, target, _)| at == j || target == j)
             {
                 if bump_first {
-                    bumped = Some((i, j, word));
+                    deferred.push((i, j, word));
                 } else {
                     em.track_flags(&mi);
                     em.track_flags(&lc.insts[j as usize]);
                     em.cp_after(&mi);
                     em.cp_after(&lc.insts[j as usize]);
                     em.put(word);
-                    skip_at = j;
+                    wb_skip.push(j);
                 }
                 continue;
             }
+            let pending_writeback = !wb_skip.is_empty() || !deferred.is_empty();
             // A constant whose register is written again before any read
             // (a hoisted constant whose interval was split right away).
             if let MInst::LoadConst { rd, .. } = mi
@@ -5599,7 +5961,7 @@ fn emit_body(
             // Compute a value and its comparison in one flag-setting ALU
             // instruction. A comparison of the result with zero can share N/Z
             // only when the subsequent condition cannot observe carry/overflow.
-            if skip_at == NONE && bumped.is_none()
+            if skip_at == NONE && !pending_writeback
                 && let Some((j, fused, exact)) = alu_compare_at(lc, &edits[ek..], i, mb.end)
             {
                 em.emit_inst(&fused, next, forward, &lc.jt_targets)?;
@@ -5618,7 +5980,7 @@ fn emit_body(
                 // Fold `tst rn, #mask; b.eq/b.ne` when `rn` holds a known constant.
                 if i + 2 == mb.end
                     && skip_at == NONE
-                    && bumped.is_none()
+                    && !pending_writeback
                     && edits.get(ek).is_none_or(|e| e.gap != i + 1)
                     && !edge_csel::has_selects(selects, i + 1)
                     && let MInst::AluRRImmLogic { op: AluOp::Ands, sz, rd, rn, bits } = mi
@@ -5639,7 +6001,7 @@ fn emit_body(
                 // and its branch (with no move between them) are one `cbz`.
                 if i + 2 == mb.end
                     && skip_at == NONE
-                    && bumped.is_none()
+                    && !pending_writeback
                     && edits.get(ek).is_none_or(|e| e.gap != i + 1)
                     && !edge_csel::has_selects(selects, i + 1)
                     && let Some(br) = em.zero_test(&mi, &lc.insts[i as usize + 1])
@@ -5752,6 +6114,7 @@ fn emit_body(
                 }
             }
         }
+        debug_assert!(wb_skip.is_empty() && deferred.is_empty(), "pending writeback at block end: {wb_skip:?} {deferred:?}");
         let mut prop = |tgt: u32, c: &IntConstants| {
             let t = tgt as usize;
             if seen_preds[t] == 0 {
@@ -5813,7 +6176,11 @@ fn emit_body(
                 }
             }
         }
-        if em.code.len() as u32 > block_start {
+        // An empty block can still be a branch target. It falls through
+        // even when the instruction before its label ends control flow.
+        let end = em.pos();
+        falls_in = end == block_start || (end != em.dead_end && !starts_run(em.code, end));
+        if end > block_start {
             prev_fallthrough_ir_block = ir_block;
             if !em.cold && is_main && !seen_loop.is_empty() {
                 let mut l = lc.loop_of.get(ir_block as usize).copied().unwrap_or(NONE);
@@ -5880,7 +6247,7 @@ fn copyable_result_for(mi: &mut MInst, src: PReg, dst: PReg, kind: CopyKind) -> 
             | MInst::MovFromFpu { rd, .. } | MInst::FpuToInt { rd, .. }
             | MInst::VecGetHi { rd, .. } | MInst::VecUmov { rd, .. } => (rd.to_preg() == src).then_some(rd),
             MInst::LoadAcquire { rt, .. } => (rt.to_preg() == src).then_some(rt),
-            MInst::LoadPair { op: LoadOp::U32 | LoadOp::X64, rd1, rd2, .. } => {
+            MInst::LoadPair { op: LoadOp::U32 | LoadOp::S32 | LoadOp::X64, rd1, rd2, .. } => {
                 if rd1.to_preg() == src && rd2.to_preg() != src && rd2.to_preg() != dst {
                     Some(rd1)
                 } else if rd2.to_preg() == src && rd1.to_preg() != src && rd1.to_preg() != dst {
@@ -5915,7 +6282,7 @@ fn copyable_result_for(mi: &mut MInst, src: PReg, dst: PReg, kind: CopyKind) -> 
             | MInst::MovToFpu { rd, .. }
             | MInst::VecRRR { rd, .. } | MInst::VecRR { rd, .. } | MInst::VecReduce { rd, .. }
             | MInst::VecShiftImm { rd, .. } | MInst::VecExt { rd, .. } | MInst::VecDupGpr { rd, .. }
-            | MInst::VecDupElem { rd, .. } | MInst::VecFmulElem { rd, .. } | MInst::VecMull { rd, .. }
+            | MInst::VecDupElem { rd, .. } | MInst::VecFmulElem { rd, .. } | MInst::VecMulElem { rd, .. } | MInst::VecMull { rd, .. }
             | MInst::VecEorMul { rd, .. } | MInst::VecLoadConst { rd, .. } | MInst::VecLd1r { rd, .. }
             | MInst::VecLane0 { rd, .. } | MInst::VecAddv { rd, .. } | MInst::VecCnt { rd, .. }
             | MInst::VMov { rd, .. } | MInst::Load { rd, .. } => (rd.to_preg() == src).then_some(rd),
@@ -6386,7 +6753,7 @@ fn sink_zero_offset_load_for_writeback(lc: &mut LowerCtx, edits: &[Edit]) {
                     continue;
                 }
             };
-            let ek = edits.partition_point(|e| e.gap <= i);
+            let ek = edits.partition_point(|e| e.gap < i);
             let mut last = i;
             for k in i + 1..mb.end.min(i + 8) {
                 if edits.get(ek).is_some_and(|e| e.gap <= k) {
@@ -6631,6 +6998,33 @@ fn base_increment(mi: MInst) -> Option<(Reg, i32)> {
     (rd == rn && imm != 0).then_some((rn, if op == AluOp::Add { i32::from(imm) } else { -i32::from(imm) }))
 }
 
+/// Keep the load extension through both offset and writeback addressing.
+#[derive(Clone, Copy)]
+enum PairOp {
+    Load(LoadOp),
+    Store(StoreOp),
+}
+
+impl PairOp {
+    fn fp(self) -> bool {
+        matches!(self, Self::Load(LoadOp::F32 | LoadOp::F64 | LoadOp::Q128)
+            | Self::Store(StoreOp::F32 | StoreOp::F64 | StoreOp::Q128))
+    }
+
+    fn log2(self) -> u32 {
+        match self {
+            Self::Load(op) => op.log2(),
+            Self::Store(op) => op.log2(),
+        }
+    }
+
+    fn encode(self, mode: u32, rt: u32, rt2: u32, rn: u32, off: i32) -> u32 {
+        let word = enc_pair(matches!(self, Self::Load(_)), self.fp(), self.log2(), mode, rt, rt2, rn, off);
+        // LDPSW has the same 4-byte scale as LDP W, but uses opc = 01.
+        if matches!(self, Self::Load(LoadOp::S32)) { word | (1 << 30) } else { word }
+    }
+}
+
 /// The access that also adds `bump` to its base. `bumped`: its offset is
 /// from the new base.
 fn writeback_word(access: MInst, base: Reg, bumped: bool, bump: i32) -> Option<u32> {
@@ -6651,9 +7045,9 @@ fn writeback_word(access: MInst, base: Reg, bumped: bool, bump: i32) -> Option<u
         MInst::Store { op, rt, .. } if rt != base && (-256..256).contains(&bump) =>
             Some(enc_ldst_simm9(ldst_base_store(op), h(rt), h(base), bump) | mode << 10),
         MInst::LoadPair { op, rd1, rd2, .. } if rd1 != rd2 && rd1 != base && rd2 != base && pair_fits(i64::from(bump), 1 << op.log2()) =>
-            Some(enc_pair(true, is_fpr(rd1.to_preg()), op.log2(), mode, h(rd1), h(rd2), h(base), bump)),
+            Some(PairOp::Load(op).encode(mode, h(rd1), h(rd2), h(base), bump)),
         MInst::StorePair { op, rt1, rt2, .. } if rt1 != base && rt2 != base && pair_fits(i64::from(bump), 1 << op.log2()) =>
-            Some(enc_pair(false, is_fpr(rt1.to_preg()), op.log2(), mode, h(rt1), h(rt2), h(base), bump)),
+            Some(PairOp::Store(op).encode(mode, h(rt1), h(rt2), h(base), bump)),
         _ => None,
     }
 }
@@ -7059,26 +7453,6 @@ impl Emitter<'_> {
     #[inline]
     fn pos(&self) -> u32 {
         self.code.len() as u32
-    }
-
-    /// The instruction emitted last never continues to the next one: `b`,
-    /// `br`, `ret`, `brk`, or a call that does not return. (Not the `b` of
-    /// a long conditional branch, `b.cc +8; b far`: the conditional one
-    /// continues after it.)
-    fn no_fallthrough(&self) -> bool {
-        let n = self.code.len();
-        if n < 4 {
-            return false;
-        }
-        if self.dead_end == n as u32 {
-            return true;
-        }
-        let word = |p: usize| u32::from_le_bytes([self.code[p], self.code[p + 1], self.code[p + 2], self.code[p + 3]]);
-        let w = word(n - 4);
-        if w & 0xfc00_0000 == 0x1400_0000 {
-            return !(n >= 8 && is_hop(word(n - 8)));
-        }
-        w & 0xffff_fc1f == 0xd61f_0000 || w == RET || w & 0xffe0_001f == 0xd420_0000
     }
 
     fn branch(&mut self, word: u32, label: u32, kind: FixKind) {
@@ -7933,8 +8307,9 @@ impl Emitter<'_> {
 
     /// ldp/stp of two 4-, 8- or 16-byte registers at `m` and `m + size`; two
     /// single accesses when the offset is not a scaled 7-bit immediate.
-    #[allow(clippy::too_many_arguments)]
-    fn mem_pair(&mut self, load: bool, base_word: u32, log2: u32, fp: bool, r1: u32, r2: u32, m: AMode) -> R<()> {
+    fn mem_pair(&mut self, op: PairOp, r1: u32, r2: u32, m: AMode) -> R<()> {
+        let fp = op.fp();
+        let log2 = op.log2();
         let (base, off) = match m {
             AMode::RegOff { rn, off } => (hw(rn.to_preg()), off),
             AMode::Slot { slot, off } => (31, self.slot_off[slot as usize] as i64 + off),
@@ -7943,7 +8318,7 @@ impl Emitter<'_> {
             _ => return err("internal: register-offset load/store pair"),
         };
         let size = 1i64 << log2;
-        let pair = |rn, disp| enc_pair(load, fp, log2, 2, r1, r2, rn, disp);
+        let pair = |rn, disp| op.encode(2, r1, r2, rn, disp);
         if off % size == 0 && (-64 * size..64 * size).contains(&off) {
             self.put(pair(base, off as i32));
             return Ok(());
@@ -7988,8 +8363,12 @@ impl Emitter<'_> {
                 }
             }
         }
+        let base_word = match op {
+            PairOp::Load(op) => ldst_base_load(op),
+            PairOp::Store(op) => ldst_base_store(op),
+        };
         // A load overwriting the base register goes last.
-        if load && r1 == base && !fp {
+        if matches!(op, PairOp::Load(_)) && r1 == base && !fp {
             self.access(base_word, log2, r2, base, off + size)?;
             self.access(base_word, log2, r1, base, off)
         } else {
@@ -8091,10 +8470,10 @@ impl Emitter<'_> {
             MInst::Load { op, rd, mem } => self.mem(ldst_base_load(op), op.log2(), h(rd), mem)?,
             MInst::Store { op, rt, mem } => self.mem(ldst_base_store(op), op.log2(), h(rt), mem)?,
             MInst::LoadPair { op, rd1, rd2, mem } => {
-                self.mem_pair(true, ldst_base_load(op), op.log2(), !matches!(op, LoadOp::X64 | LoadOp::U32), h(rd1), h(rd2), mem)?
+                self.mem_pair(PairOp::Load(op), h(rd1), h(rd2), mem)?
             }
             MInst::StorePair { op, rt1, rt2, mem } => {
-                self.mem_pair(false, ldst_base_store(op), op.log2(), !matches!(op, StoreOp::X64 | StoreOp::W32), h(rt1), h(rt2), mem)?
+                self.mem_pair(PairOp::Store(op), h(rt1), h(rt2), mem)?
             }
             MInst::FpuRR { op, sz, rd, rn } => self.put(enc_fpu_rr(op, sz, h(rd), h(rn))),
             MInst::FpuRRR { op, sz, rd, rn, rm } => self.put(enc_fpu_rrr(op, sz, h(rd), h(rn), h(rm))),
@@ -8116,10 +8495,33 @@ impl Emitter<'_> {
             MInst::VecRR { op, size, rd, rn } => self.put(enc_vec_rr(op, size, h(rd), h(rn))),
             MInst::VecReduce { op, size, rd, rn } => self.put(enc_vec_reduce(op, size, h(rd), h(rn))),
             MInst::VecShiftImm { op, size, rd, rn, amt } => self.put(enc_vec_shift_imm(op, size, h(rd), h(rn), amt)),
+            MInst::VecShiftAccum { signed, size, rd, acc, rn, amt } => {
+                let (d, a, n) = (h(rd), h(acc), h(rn));
+                if d == a {
+                    self.put(enc_vec_shift_acc(signed, size, d, n, amt));
+                } else if d == n {
+                    // Preserve the distinct accumulator when the destination
+                    // overlaps the shifted source: shift in place, then add.
+                    let op = if signed { VecShiftOp::Sshr } else { VecShiftOp::Ushr };
+                    self.put(enc_vec_shift_imm(op, size, d, n, amt));
+                    self.put(enc_vec_rrr(VecOp3::Add, size, d, d, a));
+                } else {
+                    self.put(enc_vmov16b(d, a));
+                    self.put(enc_vec_shift_acc(signed, size, d, n, amt));
+                }
+            }
+            MInst::VecLogicImm { bic, cmode, imm, rd, rn } => {
+                let (d, n) = (h(rd), h(rn));
+                if d != n {
+                    self.put(enc_vmov16b(d, n));
+                }
+                self.put(enc_vec_modimm(d, u8::from(bic), cmode, imm));
+            }
             MInst::VecExt { rd, rn, rm, imm } => self.put(enc_vec_ext(h(rd), h(rn), h(rm), imm)),
             MInst::VecDupGpr { size, rd, rn } => self.put(enc_dup_gpr(size, h(rd), h(rn))),
             MInst::VecDupElem { size, rd, rn, lane, scalar } => self.put(enc_dup_elem(size, h(rd), h(rn), lane, scalar)),
-            MInst::VecFmulElem { rd, rn, rm, lane, scalar } => self.put(enc_fmul_elem_2d(h(rd), h(rn), h(rm), lane, scalar)),
+            MInst::VecFmulElem { size, rd, rn, rm, lane, scalar } => self.put(enc_fmul_elem(size, h(rd), h(rn), h(rm), lane, scalar)),
+            MInst::VecMulElem { rd, rn, rm, lane } => self.put(enc_mul_elem_s(h(rd), h(rn), h(rm), lane)),
             MInst::VecUmov { size, rd, rn, lane } => self.put(enc_umov(size, h(rd), h(rn), lane)),
             MInst::VecInsGpr { size, rd, rn, rm, lane } => {
                 self.vmov(rd.to_preg(), rn.to_preg());
@@ -8176,7 +8578,8 @@ impl Emitter<'_> {
                     // rd holds an operand: the sum on its own, then the accumulator.
                     let addlp = if signed { VecOp2::Saddlp } else { VecOp2::Uaddlp };
                     match op {
-                        VecAccOp::Umlal | VecAccOp::Smlal => self.put(enc_vec_mull(signed, size, hi, d, n, m)),
+                        VecAccOp::Umlal | VecAccOp::Smlal | VecAccOp::Umlsl | VecAccOp::Smlsl =>
+                            self.put(enc_vec_mull(signed, size, hi, d, n, m)),
                         VecAccOp::Uadalp | VecAccOp::Sadalp => self.put(enc_vec_rr(addlp, size, d, n)),
                         VecAccOp::Udot | VecAccOp::Sdot => {
                             self.put(enc_vec_rr(addlp, 0, d, n));
@@ -8184,19 +8587,63 @@ impl Emitter<'_> {
                         }
                     }
                     let wide = if matches!(op, VecAccOp::Udot | VecAccOp::Sdot) { 2 } else { size + 1 };
-                    self.put(enc_vec_rrr(VecOp3::Add, wide, d, d, a));
+                    if matches!(op, VecAccOp::Umlsl | VecAccOp::Smlsl) {
+                        self.put(enc_vec_rrr(VecOp3::Sub, wide, d, a, d));
+                    } else {
+                        self.put(enc_vec_rrr(VecOp3::Add, wide, d, d, a));
+                    }
                 } else {
                     if d != a {
                         self.put(enc_vmov16b(d, a));
                     }
                     self.put(match op {
                         VecAccOp::Umlal | VecAccOp::Smlal => enc_vec_mlal(signed, size, hi, d, n, m),
+                        VecAccOp::Umlsl | VecAccOp::Smlsl => enc_vec_mlsl(signed, size, hi, d, n, m),
                         VecAccOp::Uadalp | VecAccOp::Sadalp => enc_vec_adalp(signed, size, d, n),
                         VecAccOp::Udot | VecAccOp::Sdot => enc_vec_dot(signed, d, n, m),
                     });
                 }
             }
+            MInst::VecDotMmla { op, rd, acc, rn, rm } => {
+                let (d, a, n, m) = (h(rd), h(acc), h(rn), h(rm));
+                if d == a {
+                    self.put(enc_vec_dot_mmla(op, d, n, m));
+                } else if d != n && d != m {
+                    self.put(enc_vmov16b(d, a));
+                    self.put(enc_vec_dot_mmla(op, d, n, m));
+                } else {
+                    // rd aliases rn or rm while rd != acc: save acc in scratch
+                    // GPRs x16/x17, accumulate in acc, copy to rd, restore acc.
+                    self.put(enc_umov(3, 16, a, 0));
+                    self.put(enc_umov(3, 17, a, 1));
+                    self.put(enc_vec_dot_mmla(op, a, n, m));
+                    self.put(enc_vmov16b(d, a));
+                    self.put(enc_ins_gpr(3, a, 16, 0));
+                    self.put(enc_ins_gpr(3, a, 17, 1));
+                }
+            }
             MInst::VecLdSt { word, rn, first } => self.put(word | (h(rn) << 5) | u32::from(first)),
+            MInst::Neon { enc, rd, rn, rm, acc } => {
+                let (d, n, m) = (h(rd), h(rn), rm.map_or(0, h));
+                let op = enc | (n << 5) | (m << 16);
+                let Some(a) = acc.map(h) else { self.put(op | d); return Ok(()); };
+                if d == a {
+                    self.put(op | d);
+                } else if d != n && (rm.is_none() || d != m) {
+                    self.put(enc_vmov16b(d, a));
+                    self.put(op | d);
+                } else {
+                    // Same preservation strategy as VecDotMmla: rd is a
+                    // source, so execute in the accumulator register, then
+                    // copy the result and restore the original accumulator.
+                    self.put(enc_umov(3, 16, a, 0));
+                    self.put(enc_umov(3, 17, a, 1));
+                    self.put(op | a);
+                    self.put(enc_vmov16b(d, a));
+                    self.put(enc_ins_gpr(3, a, 16, 0));
+                    self.put(enc_ins_gpr(3, a, 17, 1));
+                }
+            }
             MInst::Raw { enc, regs, shifts, n, tied, .. } => {
                 if tied != 0 {
                     let (d, s) = (h(regs[0]), h(regs[n as usize]));
@@ -8649,7 +9096,7 @@ impl Emitter<'_> {
                             Place::Reg(rn) => AMode::RegOff { rn, off: o },
                             Place::Slot { slot, off } => AMode::Slot { slot, off: i64::from(off) + o },
                         };
-                        self.mem_pair(false, ldst_base_store(StoreOp::X64), 3, false, src, src, mem)?;
+                        self.mem_pair(PairOp::Store(StoreOp::X64), src, src, mem)?;
                     } else {
                         self.store(sop(lg), src, dst, dst_off + o)?;
                     }
@@ -8712,6 +9159,28 @@ mod post_alloc_tests {
 
     fn edit(gap: u32, from: Loc, to: Loc) -> Edit {
         Edit { gap, from, to, class: RegClass::Int }
+    }
+
+    fn ld_x(rd: u8, rn: u8, off: i64) -> MInst {
+        MInst::Load { op: LoadOp::X64, rd: xr(rd), mem: AMode::RegOff { rn: xr(rn), off } }
+    }
+    fn ldp_x(rd1: u8, rd2: u8, rn: u8, off: i64) -> MInst {
+        MInst::LoadPair { op: LoadOp::X64, rd1: xr(rd1), rd2: xr(rd2), mem: AMode::RegOff { rn: xr(rn), off } }
+    }
+    fn stp_x(rt1: u8, rt2: u8, rn: u8, off: i64) -> MInst {
+        MInst::StorePair { op: StoreOp::X64, rt1: xr(rt1), rt2: xr(rt2), mem: AMode::RegOff { rn: xr(rn), off } }
+    }
+    fn add_x(r: u8, imm: u16) -> MInst {
+        MInst::AluRRImm12 { op: AluOp::Add, sz: Size::X, rd: xr(r), rn: xr(r), imm, lsl12: false }
+    }
+    fn mov_x(rd: u8, rm: u8) -> MInst {
+        MInst::Mov { rd: xr(rd), rm: xr(rm) }
+    }
+    fn post_load(op: LoadOp, rt: u8, rn: u8, bump: i32) -> u32 {
+        enc_ldst_simm9(ldst_base_load(op), rt as u32, rn as u32, bump) | (1 << 10)
+    }
+    fn pre_load(op: LoadOp, rt: u8, rn: u8, bump: i32) -> u32 {
+        enc_ldst_simm9(ldst_base_load(op), rt as u32, rn as u32, bump) | (3 << 10)
     }
 
     #[test]
@@ -9197,9 +9666,15 @@ mod post_alloc_tests {
     /// `emit_body` of a function with no frame and no forwarding: the code
     /// words and the blocks in the order emitted.
     fn emit_blocks(lc: &LowerCtx) -> (Vec<u32>, Vec<u32>) {
+        emit_blocks_opt(lc, &[], false)
+    }
+
+    fn emit_blocks_opt(lc: &LowerCtx, edits: &[Edit], no_bumped: bool) -> (Vec<u32>, Vec<u32>) {
         let n = lc.num_mblock_ids as usize;
+        let ra = RaOutput { edits: edits.to_vec(), ..Default::default() };
         let (live, words) = with_emitter(lc, &no_frame(), &[], &[], |em| {
             em.blk_end = 0;
+            em.no_bumped = no_bumped;
             let forward: Vec<u32> = (0..n as u32).collect();
             let mut label_off = vec![NONE; n];
             let mut loop_header_of = vec![NONE; n];
@@ -9210,7 +9685,7 @@ mod post_alloc_tests {
             emit_body(
                 em,
                 lc,
-                &RaOutput::default(),
+                &ra,
                 &forward,
                 &mut label_off,
                 &mut loop_header_of,
@@ -9503,6 +9978,23 @@ mod post_alloc_tests {
     }
 
     #[test]
+    fn signed_pair_preserves_sign_extension_across_addressing_modes() {
+        let load = |off| MInst::LoadPair {
+            op: LoadOp::S32, rd1: xr(8), rd2: xr(9), mem: AMode::RegOff { rn: xr(0), off },
+        };
+        let bump = add_x(0, 8);
+        let ret = MInst::Ret { info: 0 };
+        let emit = |insts: &[MInst]| emit_blocks(&build_blocks(&[insts])).0;
+        // ldpsw x8, x9, [x0], #8
+        assert_eq!(emit(&[load(0), bump, ret]), [0x68c1_2408, RET]);
+        // ldpsw x8, x9, [x0, #8]!
+        assert_eq!(emit(&[load(8), bump, ret]), [0x69c1_2408, RET]);
+        assert_eq!(emit(&[bump, load(0), ret]), [0x69c1_2408, RET]);
+        // Just beyond the pair's range, both scalar loads must still be LDRSW.
+        assert_eq!(emit(&[load(256), ret]), [0xb981_0008, 0xb981_0409, RET]);
+    }
+
+    #[test]
     fn accesses_at_the_new_address_use_pre_index_writeback() {
         let at = |off| AMode::RegOff { rn: xr(0), off };
         let bump = MInst::AluRRImm12 { op: AluOp::Add, sz: Size::X, rd: xr(0), rn: xr(0), imm: 16, lsl12: false };
@@ -9552,6 +10044,315 @@ mod post_alloc_tests {
         let ldr = enc_ldst_uimm(ldst_base_load(LoadOp::X64), 1, 9, 0);
         assert_eq!(pre_index_word(ldr, 9, 16), Some(enc_ldst_simm9(ldst_base_load(LoadOp::X64), 1, 9, 16) | 0xc00));
         assert_eq!(pre_index_word(0xf980_0120, 9, 16), None);
+    }
+
+    #[test]
+    fn multiple_post_index_streams_fuse_exact_words() {
+        // Two independent post-index loads.
+        let insts = [ld_x(1, 0, 0), ld_x(2, 1, 0), add_x(0, 8), add_x(1, 8), MInst::Ret { info: 0 }];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(words, [post_load(LoadOp::X64, 1, 0, 8), post_load(LoadOp::X64, 2, 1, 8), RET]);
+
+        // Three streams including a load pair and a store pair.
+        let insts = [
+            ldp_x(1, 2, 3, 0),
+            ld_x(7, 8, 0),
+            stp_x(4, 5, 6, 0),
+            add_x(3, 16),
+            add_x(8, 8),
+            add_x(6, 16),
+            MInst::Ret { info: 0 },
+        ];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(
+            words,
+            [
+                enc_pair(true, false, 3, 1, 1, 2, 3, 16),
+                post_load(LoadOp::X64, 7, 8, 8),
+                enc_pair(false, false, 3, 1, 4, 5, 6, 16),
+                RET,
+            ]
+        );
+    }
+
+    #[test]
+    fn multiple_pre_index_pairs_and_mixed_pre_post_fuse_exact_words() {
+        let insts = [
+            add_x(3, 16),
+            ldp_x(1, 2, 3, 0),
+            add_x(6, 16),
+            ldp_x(4, 5, 6, 0),
+            MInst::Ret { info: 0 },
+        ];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(
+            words,
+            [
+                enc_pair(true, false, 3, 3, 1, 2, 3, 16),
+                enc_pair(true, false, 3, 3, 4, 5, 6, 16),
+                RET,
+            ]
+        );
+
+        // A post-index pair and a deferred pre-index pair coexist in one block.
+        let insts = [
+            ldp_x(1, 2, 3, 0),
+            add_x(6, 16),
+            ldp_x(4, 5, 6, 0),
+            add_x(3, 16),
+            MInst::Ret { info: 0 },
+        ];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(
+            words,
+            [
+                enc_pair(true, false, 3, 1, 1, 2, 3, 16),
+                enc_pair(true, false, 3, 3, 4, 5, 6, 16),
+                RET,
+            ]
+        );
+    }
+
+    #[test]
+    fn writeback_claims_are_unique_and_range_guards_hold() {
+        // Two offset-0 loads with one increment: only the access adjacent to
+        // the increment consumes it.
+        let insts = [ld_x(1, 0, 0), ld_x(2, 0, 0), add_x(0, 8), MInst::Ret { info: 0 }];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(
+            words,
+            [
+                enc_ldst_uimm(ldst_base_load(LoadOp::X64), 1, 0, 0),
+                post_load(LoadOp::X64, 2, 0, 8),
+                RET,
+            ]
+        );
+
+        // An access is consumed once: a later increment is not folded into a
+        // different access position after the first pre-index fusion.
+        let insts = [add_x(0, 8), ld_x(1, 0, 0), add_x(0, 8), MInst::Ret { info: 0 }];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(words, [pre_load(LoadOp::X64, 1, 0, 8), enc_alu_imm12(AluOp::Add, Size::X, 0, 0, 8, false), RET]);
+
+        // Out-of-range or misaligned increments keep the separate increment.
+        let insts = [ld_x(1, 0, 0), add_x(0, 300), MInst::Ret { info: 0 }];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(
+            words,
+            [
+                enc_ldst_uimm(ldst_base_load(LoadOp::X64), 1, 0, 0),
+                enc_alu_imm12(AluOp::Add, Size::X, 0, 0, 300, false),
+                RET,
+            ]
+        );
+        for bump in [520u16, 12] {
+            let insts = [ldp_x(1, 2, 0, 0), add_x(0, bump), MInst::Ret { info: 0 }];
+            let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+            assert_eq!(
+                words,
+                [
+                    enc_pair(true, false, 3, 2, 1, 2, 0, 0),
+                    enc_alu_imm12(AluOp::Add, Size::X, 0, 0, bump, false),
+                    RET,
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn intervening_use_edit_and_barrier_block_only_their_stream() {
+        let insts = [
+            ld_x(5, 0, 0),
+            ld_x(6, 1, 0),
+            mov_x(7, 0),
+            add_x(0, 8),
+            add_x(1, 8),
+            MInst::Ret { info: 0 },
+        ];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(
+            words,
+            [
+                enc_ldst_uimm(ldst_base_load(LoadOp::X64), 5, 0, 0),
+                post_load(LoadOp::X64, 6, 1, 8),
+                enc_alu_rrr(AluOp::Orr, Size::X, 7, 31, 0),
+                enc_alu_imm12(AluOp::Add, Size::X, 0, 0, 8, false),
+                RET,
+            ]
+        );
+
+        let insts = [
+            ld_x(5, 0, 0),
+            ld_x(6, 1, 0),
+            add_x(0, 8),
+            add_x(1, 8),
+            MInst::Ret { info: 0 },
+        ];
+        let lc = build_blocks(&[&insts]);
+        let edits = [edit(1, Loc::Reg(x(9)), Loc::Reg(x(10)))];
+        let (words, _) = emit_blocks_opt(&lc, &edits, false);
+        assert_eq!(
+            words,
+            [
+                enc_ldst_uimm(ldst_base_load(LoadOp::X64), 5, 0, 0),
+                enc_alu_rrr(AluOp::Orr, Size::X, 10, 31, 9),
+                post_load(LoadOp::X64, 6, 1, 8),
+                enc_alu_imm12(AluOp::Add, Size::X, 0, 0, 8, false),
+                RET,
+            ]
+        );
+
+        let insts = [
+            ld_x(5, 0, 0),
+            MInst::CompilerBarrier,
+            ld_x(6, 1, 0),
+            add_x(0, 8),
+            add_x(1, 8),
+            MInst::Ret { info: 0 },
+        ];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(
+            words,
+            [
+                enc_ldst_uimm(ldst_base_load(LoadOp::X64), 5, 0, 0),
+                post_load(LoadOp::X64, 6, 1, 8),
+                enc_alu_imm12(AluOp::Add, Size::X, 0, 0, 8, false),
+                RET,
+            ]
+        );
+
+        // A call between the first access and its increment blocks only the
+        // first stream.
+        let insts = [
+            ld_x(5, 0, 0),
+            MInst::CallInd { rn: xr(9), info: 0 },
+            ld_x(6, 1, 0),
+            add_x(0, 8),
+            add_x(1, 8),
+            MInst::Ret { info: 0 },
+        ];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert!(!words.contains(&post_load(LoadOp::X64, 5, 0, 8)));
+        assert!(words.contains(&post_load(LoadOp::X64, 6, 1, 8)));
+        assert!(words.contains(&enc_ldst_uimm(ldst_base_load(LoadOp::X64), 5, 0, 0)));
+
+        // A branch to another block starts a new scope for writebacks; the
+        // other stream fuses within its own block.
+        let block0 = [ld_x(5, 0, 0), MInst::Jump { target: 1 }];
+        let block1 = [ld_x(6, 1, 0), add_x(0, 8), add_x(1, 8), MInst::Ret { info: 0 }];
+        let (words, _) = emit_blocks(&build_blocks(&[&block0, &block1]));
+        assert!(!words.contains(&post_load(LoadOp::X64, 5, 0, 8)));
+        assert!(words.contains(&post_load(LoadOp::X64, 6, 1, 8)));
+    }
+
+    #[test]
+    fn fused_writeback_tracks_flags_and_copies() {
+        let cmp = MInst::AluRRR { op: AluOp::Subs, sz: Size::X, rd: zr(), rn: xr(1), rm: xr(2) };
+        // Operands untouched by the fused access/increment: the repeated
+        // compare is redundant and is not emitted.
+        let insts = [cmp, ld_x(3, 0, 0), add_x(0, 8), cmp, MInst::Ret { info: 0 }];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(words, [enc_alu_rrr(AluOp::Subs, Size::X, 31, 1, 2), post_load(LoadOp::X64, 3, 0, 8), RET]);
+
+        // The access defines a compare operand: flags tracking must forget it.
+        let cmp_rd = MInst::AluRRR { op: AluOp::Subs, sz: Size::X, rd: zr(), rn: xr(3), rm: xr(2) };
+        let insts = [cmp_rd, ld_x(3, 0, 0), add_x(0, 8), cmp_rd, MInst::Ret { info: 0 }];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(
+            words,
+            [
+                enc_alu_rrr(AluOp::Subs, Size::X, 31, 3, 2),
+                post_load(LoadOp::X64, 3, 0, 8),
+                enc_alu_rrr(AluOp::Subs, Size::X, 31, 3, 2),
+                RET,
+            ]
+        );
+
+        // The increment defines a compare operand: also forget the flags.
+        let cmp_base = MInst::AluRRR { op: AluOp::Subs, sz: Size::X, rd: zr(), rn: xr(0), rm: xr(2) };
+        let insts = [cmp_base, ld_x(3, 0, 0), add_x(0, 8), cmp_base, MInst::Ret { info: 0 }];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(
+            words,
+            [
+                enc_alu_rrr(AluOp::Subs, Size::X, 31, 0, 2),
+                post_load(LoadOp::X64, 3, 0, 8),
+                enc_alu_rrr(AluOp::Subs, Size::X, 31, 0, 2),
+                RET,
+            ]
+        );
+
+        // A fused access redefining x3 invalidates the copy x7 = x3, so the
+        // later move is emitted again.
+        let insts = [mov_x(7, 3), ld_x(3, 0, 0), add_x(0, 8), mov_x(7, 3), MInst::Ret { info: 0 }];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(
+            words,
+            [
+                enc_alu_rrr(AluOp::Orr, Size::X, 7, 31, 3),
+                post_load(LoadOp::X64, 3, 0, 8),
+                enc_alu_rrr(AluOp::Orr, Size::X, 7, 31, 3),
+                RET,
+            ]
+        );
+
+        // The fused increment redefining x0 invalidates the copy x7 = x0.
+        let insts = [mov_x(7, 0), ld_x(3, 0, 0), add_x(0, 8), mov_x(7, 0), MInst::Ret { info: 0 }];
+        let (words, _) = emit_blocks(&build_blocks(&[&insts]));
+        assert_eq!(
+            words,
+            [
+                enc_alu_rrr(AluOp::Orr, Size::X, 7, 31, 0),
+                post_load(LoadOp::X64, 3, 0, 8),
+                enc_alu_rrr(AluOp::Orr, Size::X, 7, 31, 0),
+                RET,
+            ]
+        );
+    }
+
+    #[test]
+    fn no_bumped_access_keeps_pre_index_increments_separate() {
+        let insts = [
+            ldp_x(1, 2, 3, 0),
+            add_x(6, 16),
+            ldp_x(4, 5, 6, 0),
+            add_x(3, 16),
+            MInst::Ret { info: 0 },
+        ];
+        let lc = build_blocks(&[&insts]);
+        let (words, _) = emit_blocks_opt(&lc, &[], true);
+        assert_eq!(
+            words,
+            [
+                enc_pair(true, false, 3, 1, 1, 2, 3, 16),
+                enc_alu_imm12(AluOp::Add, Size::X, 6, 6, 16, false),
+                enc_pair(true, false, 3, 2, 4, 5, 6, 0),
+                RET,
+            ]
+        );
+    }
+
+    #[test]
+    fn sink_zero_offset_load_does_not_rotate_across_edits() {
+        let insts = [
+            ld_x(4, 12, 0),
+            ld_x(3, 12, 8),
+            ld_x(2, 12, 16),
+            ld_x(1, 12, 24),
+            add_x(12, 32),
+            MInst::Ret { info: 0 },
+        ];
+        // An edit at the gap before the offset-0 load must stop the rotation;
+        // moving the load across the edit would reorder the move and the load.
+        for gap in [0u32, 1] {
+            let mut lc = build_blocks(&[&insts]);
+            let edits = [edit(gap, Loc::Reg(x(9)), Loc::Reg(x(10)))];
+            sink_zero_offset_load_for_writeback(&mut lc, &edits);
+            assert_eq!(lc.insts, insts, "edit gap {gap} must prevent rotation");
+        }
+        let mut clean = build_blocks(&[&insts]);
+        sink_zero_offset_load_for_writeback(&mut clean, &[]);
+        assert_eq!(clean.insts[3], ld_x(4, 12, 0), "no edit: offset-0 load still rotates after its siblings");
     }
 }
 
@@ -10110,6 +10911,49 @@ mod loop_align_and_large_fn_tests {
         // Hot function, genuinely hot loop -> align!
         let (align, added) = run(Some(100), 1000);
         assert!(align >= 16 && added > 0, "expected hot loop alignment, got ({align}, {added})");
+    }
+
+    #[test]
+    fn align_loops_uses_32b_dead_pad_after_unconditional_branch() {
+        let mut lc = LowerCtx::default();
+        lc.loop_parent = vec![NONE];
+        lc.loop_of = vec![0];
+        lc.loop_has_call = vec![false];
+        let mut ec = EmitCtx {
+            forward: vec![0],
+            loop_header_of: vec![0],
+            // Unconditional `b` at offset 4, followed by a 64-byte call-free loop at offset 8.
+            // 8 -> 32 requires 24 B (6 unreachable NOPs), allowed because offset 4 is an
+            // unconditional branch and not preceded by a long-branch hop.
+            code: vec![0u8; 72],
+            ..Default::default()
+        };
+        ec.code[4..8].copy_from_slice(&enc_b(0).to_le_bytes());
+        ec.code[68..72].copy_from_slice(&enc_bcond(Cond::Ne, 0).to_le_bytes());
+        ec.label_off = vec![8];
+        ec.fixups = vec![Fixup { at: 68, label: 0, kind: FixKind::B19, src: NONE, src_block: 0 }];
+        let (align, added) = align_loops(&lc, &mut ec, 0);
+        assert_eq!(align, FN_LOOP_ALIGN);
+        assert_eq!(added, 6);
+        assert_eq!(ec.label_off[0], 32);
+
+        // When preceded by a long-branch hop (`b.cc +8; b far`), the padding position is
+        // reachable by fallthrough, so it must stay capped at 16 B (2 NOPs here).
+        let mut ec_hop = EmitCtx {
+            forward: vec![0],
+            loop_header_of: vec![0],
+            code: vec![0u8; 72],
+            ..Default::default()
+        };
+        ec_hop.code[0..4].copy_from_slice(&enc_bcond(Cond::Eq, 8).to_le_bytes());
+        ec_hop.code[4..8].copy_from_slice(&enc_b(0).to_le_bytes());
+        ec_hop.code[68..72].copy_from_slice(&enc_bcond(Cond::Ne, 0).to_le_bytes());
+        ec_hop.label_off = vec![8];
+        ec_hop.fixups = vec![Fixup { at: 68, label: 0, kind: FixKind::B19, src: NONE, src_block: 0 }];
+        let (align_hop, added_hop) = align_loops(&lc, &mut ec_hop, 0);
+        assert_eq!(align_hop, FN_LOOP_ALIGN);
+        assert_eq!(added_hop, 2);
+        assert_eq!(ec_hop.label_off[0], 16);
     }
 
     #[test]
@@ -10827,5 +11671,243 @@ mod peephole_pairing_tests {
         // Overlapping preceding store to same base blocks ldr+ldr -> ldp (STLF guard).
         let out_stlf = run(&[str_x(5, 0, 0), ldr_x(1, 0, 0), ldr_x(2, 0, 8)], false);
         assert_eq!(out_stlf.len(), 3);
+    }
+
+    #[test]
+    fn pure_flag_preserving_rd_and_gpr_dead_at_soundness() {
+        // uxtb w12, w12 / lsr x10, x10, #8 / and w11, w11, #0xff / add w9, w9, #1 / movz w13, #2
+        assert_eq!(pure_flag_preserving_rd(enc_bfm(false, Size::W, 12, 12, 0, 7)), Some(12));
+        assert_eq!(pure_flag_preserving_rd(enc_bfm(false, Size::X, 10, 10, 8, 63)), Some(10));
+        let imm_ff = logical_imm(0xff, 32).unwrap();
+        assert_eq!(pure_flag_preserving_rd(enc_logic_imm(AluOp::And, Size::W, 11, 11, imm_ff)), Some(11));
+        assert_eq!(pure_flag_preserving_rd(enc_alu_imm12(AluOp::Add, Size::W, 9, 9, 1, false)), Some(9));
+        assert_eq!(pure_flag_preserving_rd(enc_movwide(2, Size::W, 13, 2, 0)), Some(13));
+        // Reject flag-setting, SP/XZR destination, loads, and branches.
+        assert_eq!(pure_flag_preserving_rd(enc_alu_imm12(AluOp::Subs, Size::W, 9, 9, 1, false)), None);
+        assert_eq!(pure_flag_preserving_rd(enc_logic_imm(AluOp::Ands, Size::W, 11, 11, imm_ff)), None);
+        assert_eq!(pure_flag_preserving_rd(enc_alu_imm12(AluOp::Add, Size::X, 31, 31, 16, false)), None);
+        assert_eq!(pure_flag_preserving_rd(enc_ldst_uimm(ldst_base_load(LoadOp::X64), 9, 0, 0)), None);
+        assert_eq!(pure_flag_preserving_rd(enc_b(0)), None);
+
+        // gpr_dead_at: overwrite proves dead; read before overwrite rejects;
+        // ret proves scratch x9..=x15 dead (and rejects x0 and x19).
+        let to_bytes = |ws: &[u32]| -> Vec<u8> { ws.iter().flat_map(|w| w.to_le_bytes()).collect() };
+        let ret_only = to_bytes(&[RET]);
+        assert!(gpr_dead_at(&ret_only, 0, 12, true, |_| None));
+        assert!(!gpr_dead_at(&ret_only, 0, 12, false, |_| None));
+        assert!(!gpr_dead_at(&ret_only, 0, 0, true, |_| None));
+        assert!(!gpr_dead_at(&ret_only, 0, 19, true, |_| None));
+
+        // Overwriting x0 before ret makes even x0 dead at entry.
+        let clobber_x0 = to_bytes(&[enc_movwide(2, Size::X, 0, 7, 0), RET]);
+        assert!(gpr_dead_at(&clobber_x0, 0, 0, true, |_| None));
+
+        // Reading x12 before overwriting rejects.
+        let read_x12 = to_bytes(&[enc_alu_imm12(AluOp::Add, Size::X, 0, 12, 1, false), RET]);
+        assert!(!gpr_dead_at(&read_x12, 0, 12, true, |_| None));
+
+        // movk reads its destination register, so it must reject.
+        let movk_x12 = to_bytes(&[enc_movwide(3, Size::X, 12, 1, 1), RET]);
+        assert!(!gpr_dead_at(&movk_x12, 0, 12, true, |_| None));
+
+        // bfm reads its destination register, so it must reject.
+        let bfm_x12 = to_bytes(&[0x3300_1d4c, RET]);
+        assert!(!gpr_dead_at(&bfm_x12, 0, 12, true, |_| None));
+
+        // External call (bl with call reloc) proves scratch x9..=x15 dead,
+        // rejects x0/x19, and rejects local bl without call reloc.
+        let bl_only = to_bytes(&[0x9400_0000]);
+        assert!(gpr_dead_at(&bl_only, 0, 12, true, |p| (p == 0).then_some(NONE)));
+        assert!(!gpr_dead_at(&bl_only, 0, 0, true, |p| (p == 0).then_some(NONE)));
+        assert!(!gpr_dead_at(&bl_only, 0, 19, true, |p| (p == 0).then_some(NONE)));
+        assert!(!gpr_dead_at(&bl_only, 0, 12, true, |_| None));
+
+        // Store reading x12 rejects; load overwriting x12 (with different base) proves dead;
+        // PRFM (size=3, opc=2) does not write Rt so must not prove x12 dead.
+        let str_x12 = to_bytes(&[enc_ldst_uimm(ldst_base_store(StoreOp::X64), 12, 0, 0), RET]);
+        assert!(!gpr_dead_at(&str_x12, 0, 12, true, |_| None));
+        let ldr_x12 = to_bytes(&[enc_ldst_uimm(ldst_base_load(LoadOp::X64), 12, 0, 0), RET]);
+        assert!(gpr_dead_at(&ldr_x12, 0, 12, true, |_| None));
+        let ldr_base_x12 = to_bytes(&[enc_ldst_uimm(ldst_base_load(LoadOp::X64), 12, 12, 0), RET]);
+        assert!(!gpr_dead_at(&ldr_base_x12, 0, 12, true, |_| None));
+        // prfm #12, [x0] -> size=11, 111, V=0, 01, opc=10, imm12=0, Rn=0, Rt=12 -> 0xf980_000c
+        let prfm_x12 = to_bytes(&[0xf980_000c, enc_alu_imm12(AluOp::Add, Size::X, 0, 12, 1, false), RET]);
+        assert!(!gpr_dead_at(&prfm_x12, 0, 12, true, |_| None));
+
+        // ldp overwriting x12 proves dead; stp reading x12 rejects.
+        // ldp x11, x12, [x0] -> 0xa940_300b; stp x11, x12, [x0] -> 0xa900_300b
+        let ldp_x12 = to_bytes(&[0xa940_300b, RET]);
+        assert!(gpr_dead_at(&ldp_x12, 0, 12, true, |_| None));
+        let stp_x12 = to_bytes(&[0xa900_300b, RET]);
+        assert!(!gpr_dead_at(&stp_x12, 0, 12, true, |_| None));
+    }
+
+    #[test]
+    fn fuse_ccmp_across_uxtb_fuses_dead_reg_and_guards_live_reg() {
+        let run_pair = |err_tail: &[u32], rd: u32| -> Vec<u32> {
+            let mut ec = EmitCtx::default();
+            // 0: cmp w9, #2
+            // 4: b.ne err
+            // 8: uxtb w{rd}, w10
+            // 12: cmp w{rd}, #2
+            // 16: b.ne err
+            // 20: mov w0, #1
+            // 24: ret
+            // 28: err_tail...
+            let words = [
+                enc_alu_imm12(AluOp::Subs, Size::W, 31, 9, 2, false),
+                enc_bcond(Cond::Ne, 0),
+                enc_bfm(false, Size::W, rd, 10, 0, 7),
+                enc_alu_imm12(AluOp::Subs, Size::W, 31, rd, 2, false),
+                enc_bcond(Cond::Ne, 0),
+                enc_movwide(2, Size::W, 0, 1, 0),
+                RET,
+            ];
+            for &w in &words {
+                ec.code.extend_from_slice(&w.to_le_bytes());
+            }
+            let err_off = ec.code.len() as u32;
+            for &w in err_tail {
+                ec.code.extend_from_slice(&w.to_le_bytes());
+            }
+            ec.fixups.push(Fixup { at: 4, label: err_off, kind: FixKind::B19At, src: 0, src_block: NONE });
+            ec.fixups.push(Fixup { at: 16, label: err_off, kind: FixKind::B19At, src: 0, src_block: NONE });
+            let mut merges = Vec::new();
+            let mut state = Vec::new();
+            fuse_ccmp(&mut ec, &mut merges, &mut state, true);
+            ec.code.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
+        };
+
+        // Scratch w12 is dead at `err` (which sets w0 = 0 and returns): must fuse!
+        let err_dead = [enc_movwide(2, Size::W, 0, 0, 0), RET];
+        let fused = run_pair(&err_dead, 12);
+        assert_eq!(fused.len(), 8, "first b.ne should be removed, leaving 8 words");
+        // Word 2 (after cmp and uxtb) must be ccmp w12, #2, #0, eq.
+        assert_eq!(fused[2], enc_ccmp_imm(Size::W, 12, 2, 0, Cond::Eq));
+
+        // If `err` reads w12 (`add w0, w12, #0; ret`), fusion must NOT run.
+        let err_live = [enc_alu_imm12(AluOp::Add, Size::W, 0, 12, 0, false), RET];
+        let unfused = run_pair(&err_live, 12);
+        assert_eq!(unfused.len(), 9, "must not fuse when intervening uxtb clobbers a register live at target");
+    }
+
+    #[test]
+    fn switch_jump_table_falls_through_guard_and_narrow_tst_folds_shift() {
+        use forge_codegen::{CodegenContext, TargetIsa, Triple};
+        // Non-exhaustive 6-arm switch inside a loop where arm 0 passes an updated
+        // block arg back to the loop header (creating an aux edge trampoline).
+        let ir = r#"
+func @vm_loop(i64, i64) -> i64 export {
+block0(code: i64, n: i64):
+  z = iconst.i64 0
+  jump block1(z, z)
+block1(ip: i64, acc: i64):
+  done = icmp uge ip, n
+  brif done, block8, block2
+block2:
+  p = iadd code, ip
+  op = load.i8 p
+  one = iconst.i64 1
+  ip1 = iadd ip, one
+  switch op, block8 [0: block1(ip1, acc), 1: block3, 2: block4, 3: block5, 4: block6, 5: block7]
+block3:
+  a1 = iadd acc, one
+  jump block1(ip1, a1)
+block4:
+  k2 = iconst.i64 2
+  a2 = iadd acc, k2
+  jump block1(ip1, a2)
+block5:
+  k3 = iconst.i64 3
+  a3 = iadd acc, k3
+  jump block1(ip1, a3)
+block6:
+  k4 = iconst.i64 4
+  a4 = iadd acc, k4
+  jump block1(ip1, a4)
+block7:
+  k5 = iconst.i64 5
+  a5 = iadd acc, k5
+  jump block1(ip1, a5)
+block8:
+  return acc
+}
+"#;
+        let isa = crate::Aarch64Isa::new(Triple::parse("aarch64-apple-darwin").unwrap());
+        let mut ctx = CodegenContext::new();
+        let m = forge_ir::parse::parse_module(ir).unwrap();
+        let out = isa.compile_function(&m.decls, m.bodies[0].as_ref().unwrap(), &mut ctx).unwrap();
+        let words: Vec<u32> = out.code.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+        // Find the jump-table `br x16` (0xd61f_0200): 3 words earlier is `adr x16, #16`,
+        // and the instruction immediately before `adr x16, #16` must be `b.hi` (not an
+        // unconditional `b` jumping over arm 0's edge block).
+        let br_idx = words.iter().position(|&w| w == 0xd61f_0200).expect("expected jump-table br x16");
+        let adr_idx = br_idx - 3;
+        assert_eq!(words[adr_idx], 0x1000_0090, "expected adr x16, #16");
+        let before_adr = words[adr_idx - 1];
+        assert_ne!(before_adr & 0xfc00_0000, 0x1400_0000, "guard must fall straight through into jump table without unconditional b");
+        assert_eq!(before_adr & 0xff00_001f, 0x5400_0008, "expected b.hi guard directly before adr x16, #16");
+
+        // Narrow `trunc.i8(ushr.i64(x, 8)) == 0` should fold into a single `tst x0, #0xff00`
+        // without emitting a separate `lsr` or `uxtb`.
+        let ir_tst = r#"
+func @byte1_zero(i64) -> i64 export {
+block0(x: i64):
+  k8 = iconst.i64 8
+  s = ushr x, k8
+  b = trunc.i8 s
+  z = iconst.i8 0
+  c = icmp eq b, z
+  brif c, block1, block2
+block1:
+  r1 = iconst.i64 1
+  return r1
+block2:
+  r0 = iconst.i64 0
+  return r0
+}
+"#;
+        let m2 = forge_ir::parse::parse_module(ir_tst).unwrap();
+        let out2 = isa.compile_function(&m2.decls, m2.bodies[0].as_ref().unwrap(), &mut ctx).unwrap();
+        let words2: Vec<u32> = out2.code.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+        let tst_ff00 = enc_logic_imm(AluOp::Ands, Size::X, 31, 0, logical_imm(0xff00, 64).unwrap());
+        assert!(words2.contains(&tst_ff00), "expected fused tst x0, #0xff00 in {words2:#x?}");
+        // Must not contain ubfm/lsr on x0.
+        assert!(
+            !words2.iter().any(|&w| w & 0x7f80_0000 == 0x5300_0000),
+            "unexpected ubfm/lsr/uxtb alongside fused tst x0, #0xff00: {words2:#x?}"
+        );
+
+        // Same fold for i16: `trunc.i16(ushr.i64(x, 16)) != 0` -> `tst x0, #0xffff0000`.
+        let ir_tst16 = r#"
+func @half1_nonzero(i64) -> i64 export {
+block0(x: i64):
+  k16 = iconst.i64 16
+  s = ushr x, k16
+  h = trunc.i16 s
+  z = iconst.i16 0
+  c = icmp ne h, z
+  brif c, block1, block2
+block1:
+  r1 = iconst.i64 1
+  return r1
+block2:
+  r0 = iconst.i64 0
+  return r0
+}
+"#;
+        let m3 = forge_ir::parse::parse_module(ir_tst16).unwrap();
+        let out3 = isa.compile_function(&m3.decls, m3.bodies[0].as_ref().unwrap(), &mut ctx).unwrap();
+        let words3: Vec<u32> = out3.code.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+        let tst_ffff0000 = enc_logic_imm(AluOp::Ands, Size::X, 31, 0, logical_imm(0xffff_0000, 64).unwrap());
+        assert!(words3.contains(&tst_ffff0000), "expected fused tst x0, #0xffff0000 in {words3:#x?}");
+
+        // Fast (-O0) mode must also compile both functions cleanly.
+        let mut fast_ctx = CodegenContext::new();
+        fast_ctx.fast = true;
+        let out_fast = isa.compile_function(&m.decls, m.bodies[0].as_ref().unwrap(), &mut fast_ctx).unwrap();
+        assert!(!out_fast.code.is_empty());
+        let out2_fast = isa.compile_function(&m2.decls, m2.bodies[0].as_ref().unwrap(), &mut fast_ctx).unwrap();
+        assert!(!out2_fast.code.is_empty());
     }
 }

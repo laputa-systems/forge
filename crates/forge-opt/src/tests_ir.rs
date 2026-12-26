@@ -724,6 +724,31 @@ block0(v0: i64, v1: i32, v2: i8, v3: i64):
 }
 
 #[test]
+fn wide_division_by_constants_is_strength_reduced() {
+    let src = r#"
+func @f(i128, i128) -> i128, i128 export {
+block0(v0: i128, v1: i128):
+  v2 = iconst.i128 10
+  v3 = udiv v0, v2
+  v4 = iconst.i128 7
+  v5 = urem v1, v4
+  return v3, v5
+}
+"#;
+    let runs = [
+        ("f", vec![Val::i128(0), Val::i128(0)]),
+        ("f", vec![Val::i128(123456789012345678901234567890), Val::i128(-7)]),
+        ("f", vec![Val::i128(-1), Val::i128(i128::MIN)]),
+        ("f", vec![Val::i128(i128::MAX), Val::i128(i128::MAX)]),
+    ];
+    let m = opt(src, OptLevel::O2, &runs);
+    let t = text(&m, "f");
+    assert_not(&t, "= udiv ");
+    assert_not(&t, "= urem ");
+    assert_has(&t, "umulhi");
+}
+
+#[test]
 fn licm_hoists_invariant_computation() {
     let src = r#"
 decl @sink(i64) import
@@ -1022,7 +1047,7 @@ fn unroll_once(src: &str, lim: &crate::unroll::Limits) -> Module {
 /// The O3 limits without the call, nesting and cold rules (what
 /// `FORGE_UNROLL=legacy` gives).
 const UNROLL_LEGACY: crate::unroll::Limits =
-    crate::unroll::Limits { max_trips: 16, budget: 400, call_budget: usize::MAX, nest: false, cold: false };
+    crate::unroll::Limits { max_trips: 16, budget: 400, call_budget: usize::MAX, nest: false, cold: false, stack_cursor: false };
 
 /// Four trips over a body that calls `@use`: copies would repeat the call to
 /// save three loop tests. They are made when the whole unrolled loop is
@@ -2155,6 +2180,33 @@ block0(v0: i64):
 }
 
 #[test]
+fn large_memmove_becomes_a_copy_only_between_distinct_slots() {
+    let src = r#"
+func @shift(i8) -> i8 export {
+  ss0 = slot 128 align 1
+  ss1 = slot 129 align 1
+block0(x: i8):
+  a = stack_addr ss0
+  b = stack_addr ss1
+  c = stack_addr ss1+1
+  n = iconst.i64 128
+  memset a, x, n
+  memmove b, a, n
+  memmove c, b, n
+  v = load.i8 b+128
+  return v
+}
+"#;
+    let m = passes(src, &["instcombine"]);
+    let t = text(&m, "shift");
+    assert_has(&t, "memcpy v2, v1, v4");
+    assert_has(&t, "memmove v3, v2, v4");
+    let runs = [("shift", vec![Val::i8(42)])];
+    check_runs(src, &m, &runs);
+    let _ = opt(src, OptLevel::O2, &runs);
+}
+
+#[test]
 fn dse_keeps_store_read_by_overlapping_memmove() {
     // Regression (fuzz seed 609042): the memmove reads the stored bytes
     // before overwriting part of them.
@@ -2265,6 +2317,470 @@ block3:
     // The loop body has no memory traffic; one store-back before the call.
     assert_eq!(count(&t, "store"), 1, "{t}");
     assert_eq!(count(&t, "load"), 1, "{t}");
+}
+
+#[test]
+fn sroa_keeps_fields_in_ssa_across_a_nocapture_call_in_a_loop() {
+    // The call may read and write the slot, but it does not keep its
+    // address: when the loop accesses the slot enough to outweigh the sync
+    // traffic, the fields are stored before the call and loaded after it, and
+    // the loop carries them in SSA instead of keeping the whole loop in memory.
+    let src = r#"
+func @touch(i64) local noinline {
+block0(p: i64):
+  v = load.i64 notrap p
+  one = iconst.i64 1
+  n = iadd v, one
+  store notrap n, p
+  return
+}
+func @f(i64) -> i64 export {
+  ss0 = slot 8 align 8
+block0(n: i64):
+  p = stack_addr ss0
+  z = iconst.i64 0
+  store notrap z, p
+  jump block1(z)
+block1(i: i64):
+  c = icmp ult i, n
+  brif c, block2, block3
+block2:
+  cur = load.i64 notrap p
+  next = iadd cur, i
+  store notrap next, p
+  call @touch(p)
+  one = iconst.i64 1
+  ni = iadd i, one
+  jump block1(ni)
+block3:
+  r = load.i64 notrap p
+  return r
+}
+"#;
+    let m = attr_passes(src, &["sroa"]);
+    check_runs(src, &m, &[("f", vec![Val::i64(5)])]);
+    let t = text(&m, "f");
+    let header = block_text(&t, "block1");
+    assert_eq!(count(header, ": i64"), 2, "the loop carries the slot value:\n{t}");
+    assert_not(block_text(&t, "block3"), "load.i64");
+}
+
+#[test]
+fn sroa_nocapture_callee_written_bits_preserved_in_i64_and_v128() {
+    // Item 1a: partial i32 store -> nocapture callee writes high 32 bits ->
+    // partial i32 store -> i64 load must preserve the callee-written high bits.
+    let src_i64 = r#"
+func @hi(i64) local noinline {
+block0(p: i64):
+  v = iconst.i32 0x12345678
+  store notrap v, p+4
+  return
+}
+func @f() -> i64 export {
+  ss0 = slot 8 align 8
+block0:
+  p = stack_addr ss0
+  c1 = iconst.i32 1
+  store notrap c1, p
+  call @hi(p)
+  c9 = iconst.i32 9
+  store notrap c9, p
+  r = load.i64 notrap p
+  return r
+}
+"#;
+    let m = attr_passes(src_i64, &["sroa"]);
+    check_runs(src_i64, &m, &[("f", vec![])]);
+    let id = m.decls.func_by_name("f").unwrap();
+    assert_eq!(run_outcome(&m, id, &[], 100_000).result, Ok(vec![Val::i64(0x1234_5678_0000_0009)]));
+    let m_o2 = opt(src_i64, OptLevel::O2, &[("f", vec![])]);
+    assert_eq!(run_outcome(&m_o2, id, &[], 100_000).result, Ok(vec![Val::i64(0x1234_5678_0000_0009)]));
+
+    // Item 1b: V128 lane variant: only lane 0 is stored in the caller while
+    // the nocapture callee writes lanes 1..3.
+    let src_v128 = r#"
+func @hi_lanes(i64) local noinline {
+block0(p: i64):
+  v1 = iconst.i32 0x11111111
+  v2 = iconst.i32 0x22222222
+  v3 = iconst.i32 0x33333333
+  store notrap v1, p+4
+  store notrap v2, p+8
+  store notrap v3, p+12
+  return
+}
+func @f() -> i64, i64 export {
+  ss0 = slot 16 align 16
+block0:
+  p = stack_addr ss0
+  c1 = iconst.i32 1
+  store notrap c1, p
+  call @hi_lanes(p)
+  c9 = iconst.i32 9
+  store notrap c9, p
+  v = load.v128 notrap p
+  lo = extractlane.i64x2 v, 0
+  hi = extractlane.i64x2 v, 1
+  return lo, hi
+}
+"#;
+    let mv = attr_passes(src_v128, &["sroa"]);
+    check_runs(src_v128, &mv, &[("f", vec![])]);
+    let idv = mv.decls.func_by_name("f").unwrap();
+    let expected = vec![Val::i64(0x1111_1111_0000_0009), Val::i64(0x3333_3333_2222_2222)];
+    assert_eq!(run_outcome(&mv, idv, &[], 100_000).result, Ok(expected.clone()));
+    let mv_o2 = opt(src_v128, OptLevel::O2, &[("f", vec![])]);
+    assert_eq!(run_outcome(&mv_o2, idv, &[], 100_000).result, Ok(expected));
+}
+
+#[test]
+fn sroa_wide_copy_coalescing_respects_nocapture_clobber_calls() {
+    // Item 2a: 4x i64 loads from ss0, then a nocapture call clobbering ss0,
+    // then 4x i64 stores into a v256 slot ss1 must not sink the loads past the call.
+    let src_sink = r#"
+func @clobber(i64) local noinline {
+block0(p: i64):
+  neg = iconst.i64 -1
+  store notrap neg, p
+  store notrap neg, p+8
+  store notrap neg, p+16
+  store notrap neg, p+24
+  return
+}
+func @f() -> i64, i64, i64, i64 export {
+  ss0 = slot 32 align 32
+  ss1 = slot 32 align 32
+block0:
+  s = stack_addr ss0
+  d = stack_addr ss1
+  k1 = iconst.i64 1
+  k2 = iconst.i64 2
+  k3 = iconst.i64 3
+  k4 = iconst.i64 4
+  store notrap aligned k1, s
+  store notrap aligned k2, s+8
+  store notrap aligned k3, s+16
+  store notrap aligned k4, s+24
+  a0 = load.i64 notrap aligned s
+  a1 = load.i64 notrap aligned s+8
+  a2 = load.i64 notrap aligned s+16
+  a3 = load.i64 notrap aligned s+24
+  call @clobber(s)
+  store notrap aligned a0, d
+  store notrap aligned a1, d+8
+  store notrap aligned a2, d+16
+  store notrap aligned a3, d+24
+  v = load.v256 notrap aligned d
+  lo = vhalf.lo v
+  hi = vhalf.hi v
+  r0 = extractlane.i64x2 lo, 0
+  r1 = extractlane.i64x2 lo, 1
+  r2 = extractlane.i64x2 hi, 0
+  r3 = extractlane.i64x2 hi, 1
+  return r0, r1, r2, r3
+}
+"#;
+    let expected = vec![Val::i64(1), Val::i64(2), Val::i64(3), Val::i64(4)];
+    let m = attr_passes(src_sink, &["sroa"]);
+    check_runs(src_sink, &m, &[("f", vec![])]);
+    let id = m.decls.func_by_name("f").unwrap();
+    assert_eq!(run_outcome(&m, id, &[], 100_000).result, Ok(expected.clone()));
+    let m_o2 = opt(src_sink, OptLevel::O2, &[("f", vec![])]);
+    assert_eq!(run_outcome(&m_o2, id, &[], 100_000).result, Ok(expected));
+
+    // Item 2b: live_v256 must be invalidated across a nocapture clobber call.
+    let src_live = r#"
+func @clobber(i64) local noinline {
+block0(p: i64):
+  v = iconst.i64 99
+  store notrap v, p+8
+  return
+}
+func @f(i64) -> i64, i64, i64, i64 export {
+  ss0 = slot 32 align 32
+  ss1 = slot 32 align 32
+block0(x: i64):
+  s = stack_addr ss0
+  d = stack_addr ss1
+  v0 = splat.i64x4 x
+  store notrap aligned v0, s
+  call @clobber(s)
+  a0 = load.i64 notrap aligned s
+  a1 = load.i64 notrap aligned s+8
+  a2 = load.i64 notrap aligned s+16
+  a3 = load.i64 notrap aligned s+24
+  store notrap aligned a0, d
+  store notrap aligned a1, d+8
+  store notrap aligned a2, d+16
+  store notrap aligned a3, d+24
+  v = load.v256 notrap aligned d
+  lo = vhalf.lo v
+  hi = vhalf.hi v
+  r0 = extractlane.i64x2 lo, 0
+  r1 = extractlane.i64x2 lo, 1
+  r2 = extractlane.i64x2 hi, 0
+  r3 = extractlane.i64x2 hi, 1
+  return r0, r1, r2, r3
+}
+"#;
+    let expected_live = vec![Val::i64(7), Val::i64(99), Val::i64(7), Val::i64(7)];
+    let ml = attr_passes(src_live, &["sroa"]);
+    check_runs(src_live, &ml, &[("f", vec![Val::i64(7)])]);
+    let idl = ml.decls.func_by_name("f").unwrap();
+    assert_eq!(run_outcome(&ml, idl, &[Val::i64(7)], 100_000).result, Ok(expected_live.clone()));
+    let ml_o2 = opt(src_live, OptLevel::O2, &[("f", vec![Val::i64(7)])]);
+    assert_eq!(run_outcome(&ml_o2, idl, &[Val::i64(7)], 100_000).result, Ok(expected_live));
+
+    // Item 2c: slot_only_written_in_entry must not treat a slot clobbered by a
+    // nocapture call in a loop as loop-invariant.
+    let src_entry = r#"
+func @bump(i64) local noinline {
+block0(p: i64):
+  v = load.i64 notrap p
+  one = iconst.i64 1
+  n = iadd v, one
+  store notrap n, p
+  return
+}
+func @f(i64) -> i64 export {
+  ss0 = slot 32 align 32
+  ss1 = slot 32 align 32
+block0(n: i64):
+  s = stack_addr ss0
+  d = stack_addr ss1
+  z = iconst.i64 0
+  v0 = splat.i64x4 z
+  store notrap aligned v0, s
+  a0 = load.i64 notrap aligned s
+  a1 = load.i64 notrap aligned s+8
+  a2 = load.i64 notrap aligned s+16
+  a3 = load.i64 notrap aligned s+24
+  jump block1(z, z)
+block1(i: i64, acc: i64):
+  c = icmp ult i, n
+  brif c, block2, block3
+block2:
+  call @bump(s)
+  store notrap aligned a0, d
+  store notrap aligned a1, d+8
+  store notrap aligned a2, d+16
+  store notrap aligned a3, d+24
+  v = load.v256 notrap aligned d
+  lo = vhalf.lo v
+  x = extractlane.i64x2 lo, 0
+  nacc = iadd acc, x
+  one = iconst.i64 1
+  ni = iadd i, one
+  jump block1(ni, nacc)
+block3:
+  return acc
+}
+"#;
+    let me = attr_passes(src_entry, &["sroa"]);
+    check_runs(src_entry, &me, &[("f", vec![Val::i64(4)])]);
+    let ide = me.decls.func_by_name("f").unwrap();
+    assert_eq!(run_outcome(&me, ide, &[Val::i64(4)], 100_000).result, Ok(vec![Val::i64(0)]));
+    let me_o2 = opt(src_entry, OptLevel::O2, &[("f", vec![Val::i64(4)])]);
+    assert_eq!(run_outcome(&me_o2, ide, &[Val::i64(4)], 100_000).result, Ok(vec![Val::i64(0)]));
+}
+
+#[test]
+fn sroa_keeps_declared_alignment_for_nocapture_callee() {
+    // Item 3: a slot with align 32 passed to a nocapture callee that may issue
+    // aligned 32-byte accesses must keep align 32 even when the caller only
+    // accesses it with i64 loads and stores.
+    let src = r#"
+func @read_aligned_v256(i64) -> i64 local noinline {
+block0(p: i64):
+  v = load.v256 notrap aligned p
+  lo = vhalf.lo v
+  r = extractlane.i64x2 lo, 0
+  return r
+}
+func @f(i64) -> i64 export {
+  ss0 = slot 32 align 32
+block0(x: i64):
+  p = stack_addr ss0
+  store notrap x, p
+  store notrap x, p+8
+  store notrap x, p+16
+  store notrap x, p+24
+  r = call @read_aligned_v256(p)
+  return r
+}
+"#;
+    let m = attr_passes(src, &["sroa"]);
+    check_runs(src, &m, &[("f", vec![Val::i64(42)])]);
+    let id = m.decls.func_by_name("f").unwrap();
+    let f = m.body(id).unwrap();
+    assert_eq!(f.slots[0].align, 32, "alignment must not shrink for nocapture callee:\n{f}");
+    assert_eq!(run_outcome(&m, id, &[Val::i64(42)], 100_000).result, Ok(vec![Val::i64(42)]));
+}
+
+#[test]
+fn sroa_partial_store_before_reading_nocapture_call_not_zero_seeded() {
+    // Item 4: in a loop body that overwrites all bytes of a slot around a
+    // reading nocapture call (partial store low -> call -> partial store high),
+    // the upward-exposed kill scan must treat the call as a read so the first
+    // partial store is not zero-seeded and the prior high 32 bits survive.
+    let src_ro = r#"
+func @read_both(i64) -> i64 local noinline {
+block0(p: i64):
+  v = load.i64 notrap p
+  return v
+}
+func @f(i64) -> i64 export {
+  ss0 = slot 8 align 8
+block0(n: i64):
+  p = stack_addr ss0
+  init = iconst.i64 0x0000000100000000
+  store notrap init, p
+  z = iconst.i64 0
+  jump block1(z, z)
+block1(i: i64, acc: i64):
+  c = icmp ult i, n
+  brif c, block2, block3
+block2:
+  lo = trunc.i32 i
+  store notrap lo, p
+  seen = call @read_both(p)
+  one32 = iconst.i32 1
+  hi = iadd lo, one32
+  store notrap hi, p+4
+  nacc = iadd acc, seen
+  one = iconst.i64 1
+  ni = iadd i, one
+  jump block1(ni, nacc)
+block3:
+  r = load.i64 notrap p
+  out = iadd acc, r
+  return out
+}
+"#;
+    // Iter 0: store lo=0, read_both sees (1<<32)|0, store hi=1
+    // Iter 1: store lo=1, read_both sees (1<<32)|1, store hi=2
+    // Iter 2: store lo=2, read_both sees (2<<32)|2, store hi=3
+    // Exit:   r = (3<<32)|2
+    // Sum:    (1+1+2+3)<<32 + (0+1+2+2) = 0x0000_0007_0000_0005
+    let expected_ro = vec![Val::i64(0x0000_0007_0000_0005)];
+    let m_ro = attr_passes(src_ro, &["sroa"]);
+    check_runs(src_ro, &m_ro, &[("f", vec![Val::i64(3)])]);
+    let id_ro = m_ro.decls.func_by_name("f").unwrap();
+    assert_eq!(run_outcome(&m_ro, id_ro, &[Val::i64(3)], 100_000).result, Ok(expected_ro.clone()));
+    let m_ro_o2 = opt(src_ro, OptLevel::O2, &[("f", vec![Val::i64(3)])]);
+    assert_eq!(run_outcome(&m_ro_o2, id_ro, &[Val::i64(3)], 100_000).result, Ok(expected_ro));
+
+    // Same pattern with a writable nocapture callee (reads full i64 and bumps high half).
+    let src_rw = r#"
+func @bump_hi(i64) -> i64 local noinline {
+block0(p: i64):
+  v = load.i64 notrap p
+  hi = load.i32 notrap p+4
+  ten = iconst.i32 10
+  nhi = iadd hi, ten
+  store notrap nhi, p+4
+  return v
+}
+func @f(i64) -> i64 export {
+  ss0 = slot 8 align 8
+block0(n: i64):
+  p = stack_addr ss0
+  init = iconst.i64 0x0000000500000000
+  store notrap init, p
+  z = iconst.i64 0
+  jump block1(z, z)
+block1(i: i64, acc: i64):
+  c = icmp ult i, n
+  brif c, block2, block3
+block2:
+  lo = trunc.i32 i
+  store notrap lo, p
+  seen = call @bump_hi(p)
+  store notrap lo, p+4
+  nacc = iadd acc, seen
+  one = iconst.i64 1
+  ni = iadd i, one
+  jump block1(ni, nacc)
+block3:
+  r = load.i64 notrap p
+  out = iadd acc, r
+  return out
+}
+"#;
+    // Iter 0: store lo=0, bump_hi sees (5<<32)|0, then caller stores hi=0
+    // Iter 1: store lo=1, bump_hi sees (0<<32)|1, then caller stores hi=1
+    // Iter 2: store lo=2, bump_hi sees (1<<32)|2, then caller stores hi=2
+    // Exit:   r = (2<<32)|2
+    // Sum:    (5+0+1+2)<<32 + (0+1+2+2) = 0x0000_0008_0000_0005
+    let expected_rw = vec![Val::i64(0x0000_0008_0000_0005)];
+    let m_rw = attr_passes(src_rw, &["sroa"]);
+    check_runs(src_rw, &m_rw, &[("f", vec![Val::i64(3)])]);
+    let id_rw = m_rw.decls.func_by_name("f").unwrap();
+    assert_eq!(run_outcome(&m_rw, id_rw, &[Val::i64(3)], 100_000).result, Ok(expected_rw.clone()));
+    let m_rw_o2 = opt(src_rw, OptLevel::O2, &[("f", vec![Val::i64(3)])]);
+    assert_eq!(run_outcome(&m_rw_o2, id_rw, &[Val::i64(3)], 100_000).result, Ok(expected_rw));
+}
+
+#[test]
+fn sroa_nocapture_readonly_skips_reload_and_3byte_field_stays_in_bounds() {
+    // A readonly nocapture call stores fields before the call and keeps the
+    // SSA value live after it without emitting a redundant reload.
+    let src_ro = r#"
+func @peek(i64) -> i64 local noinline {
+block0(p: i64):
+  v = load.i64 notrap p
+  return v
+}
+func @f(i64) -> i64 export {
+  ss0 = slot 8 align 8
+block0(x: i64):
+  p = stack_addr ss0
+  store notrap x, p
+  a = call @peek(p)
+  b = load.i64 notrap p
+  r = iadd a, b
+  return r
+}
+"#;
+    let m_ro = attr_passes(src_ro, &["sroa"]);
+    check_runs(src_ro, &m_ro, &[("f", vec![Val::i64(21)])]);
+    let t = text(&m_ro, "f");
+    assert_eq!(count(&t, "load.i64"), 0, "readonly nocapture call should not reload:\n{t}");
+
+    // A 3-byte overlapping group in a 3-byte slot passed to a nocapture call
+    // must not be rounded up to an out-of-bounds 4-byte sync store/load.
+    let src_3b = r#"
+func @bump_b2(i64) local noinline {
+block0(p: i64):
+  b = load.i8 notrap p+2
+  one = iconst.i8 1
+  nb = iadd b, one
+  store notrap nb, p+2
+  return
+}
+func @f() -> i32 export {
+  ss0 = slot 3 align 2
+block0:
+  p = stack_addr ss0
+  lo = iconst.i16 0x0201
+  hi = iconst.i16 0x0302
+  store notrap lo, p
+  store notrap hi, p+1
+  call @bump_b2(p)
+  a = load.i16 notrap p
+  b = load.i8 notrap p+2
+  au = uext.i32 a
+  bu = uext.i32 b
+  sh = iconst.i32 16
+  bs = ishl bu, sh
+  r = bor au, bs
+  return r
+}
+"#;
+    let m_3b = attr_passes(src_3b, &["sroa"]);
+    check_runs(src_3b, &m_3b, &[("f", vec![])]);
+    let id_3b = m_3b.decls.func_by_name("f").unwrap();
+    assert_eq!(run_outcome(&m_3b, id_3b, &[], 100_000).result, Ok(vec![Val::i32(0x0004_0201)]));
 }
 
 #[test]
@@ -16204,18 +16720,25 @@ block8: cold
     assert_eq!(count(&t, "call @panic_bounds"), 2, "{t}");
     assert_eq!(count(&t, "load.i64"), 4, "{t}");
     let entry = &t[..t.find("\nblock1(").unwrap()];
-    assert_eq!(count(entry, "icmp ule"), 4, "the guard: {t}");
+    // `b[i]` starts at 0 so its guard is a single `n <= blen`; `a[i + 1]` needs `1 <= alen && n <= alen - 1`.
+    assert_eq!(count(entry, "icmp ule"), 3, "the guard: {t}");
     for level in [OptLevel::O2, OptLevel::O3] {
         opt(&src, level, &runs);
     }
+    let stride2 = src.replace("  v10 = icmp ult v9, v1\n", "  v30 = iadd v9, v9\n  v10 = icmp ult v30, v1\n");
+    let m2 = passes_at(&stride2, &["range_version"], OptLevel::O3);
+    assert_ne!(text(&m2, "mix"), text(&parse(&stride2), "mix"), "stride 2 should version");
+    check_runs(&stride2, &m2, &runs);
     let unchanged = |s: &str, what: &str| {
         let before = text(&parse(s), "mix");
         let m = passes_at(s, &["range_version"], OptLevel::O3);
         assert_eq!(text(&m, "mix"), before, "{what}");
         check_runs(s, &m, &runs);
     };
-    unchanged(&src.replace("  v10 = icmp ult v9, v1\n", "  v30 = iadd v9, v9\n  v10 = icmp ult v30, v1\n"), "stride 2");
-    unchanged(&src.replace("block6:\n  return v4\n", "block6:\n  return v6\n"), "loop value after it");
+    unchanged(&src.replace("  v10 = icmp ult v9, v1\n", "  v30 = iconst.i64 3\n  v31 = imul v9, v30\n  v10 = icmp ult v31, v1\n"), "stride 3");
+    // Unknown-trip loops with live-out header params stay unversioned so short
+    // calls do not pay guard overhead.
+    unchanged(&src.replace("block6:\n  return v4\n", "block6:\n  return v6\n"), "unknown-trip live-out");
     // `i32` indexes: `x = i + (k << 32)` is `i + k`, not `i`.
     let narrow = r#"
 decl @panic_bounds(i32, i32) import cold noreturn
@@ -16582,4 +17105,211 @@ block0(v0: i32):
     let mut runs = widen_runs;
     runs.extend(same_runs);
     check_runs(src, &m, &runs);
+}
+
+/// Thread-local address lookups are pure, so a repeated lookup in one block
+/// reuses the first one.
+#[test]
+fn cse_deduplicates_tls_addr() {
+    let src = r#"
+data @ERRNO local tls align 4 zero 4
+func @f() -> i32 export {
+block0:
+  p0 = tls_addr @ERRNO
+  v0 = load.i32 p0
+  p1 = tls_addr @ERRNO
+  v1 = load.i32 p1
+  r = iadd v0, v1
+  return r
+}
+"#;
+    let m = passes(src, &["cse", "dce"]);
+    let t = text(&m, "f");
+    assert_eq!(count(&t, "tls_addr"), 1, "{t}");
+    check_runs(src, &m, &[("f", vec![])]);
+}
+
+#[test]
+fn cloned_tls_addresses_fold_only_for_the_same_symbol() {
+    let src = r#"
+data @a local tls align 8 zero 8
+data @b local tls align 8 zero 8
+func @f(i8) -> i64 export {
+block0(c: i8):
+  brif c, block1, block2
+block1:
+  x = tls_addr @a
+  jump block3(x)
+block2:
+  y = tls_addr @b
+  jump block3(y)
+block3(p: i64):
+  v = load.i64 p
+  return v
+}
+"#;
+    for (input, expected) in [(src.to_owned(), 2), (src.replace("tls_addr @b", "tls_addr @a"), 1)] {
+        let m = passes(&input, &["cfg_simplify", "dce"]);
+        let t = text(&m, "f");
+        assert_eq!(count(&t, "tls_addr"), expected, "{t}");
+        check_runs(&input, &m, &[("f", vec![Val::i8(0)]), ("f", vec![Val::i8(1)])]);
+    }
+}
+
+/// A thread-local lookup may lower to a runtime call, so LICM leaves it on
+/// the path that uses it rather than speculating it to the loop preheader.
+#[test]
+fn licm_does_not_hoist_tls_addr() {
+    let src = r#"
+data @ERRNO local tls align 4 zero 4
+func @f(i64) -> i32 export {
+block0(n: i64):
+  z = iconst.i64 0
+  jump block1(z)
+block1(i: i64):
+  cond = icmp ult i, n
+  brif cond, block2, block3
+block2:
+  p = tls_addr @ERRNO
+  v = load.i32 p
+  one = iconst.i64 1
+  next = iadd i, one
+  jump block1(next)
+block3:
+  r = iconst.i32 0
+  return r
+}
+"#;
+    let m = passes(src, &["licm"]);
+    let t = text(&m, "f");
+    let header = t.find("block1(").unwrap();
+    let tls = t.find("tls_addr").unwrap();
+    assert!(tls > header, "tls_addr was hoisted before the loop header:\n{t}");
+}
+
+/// An `alwaysinline` member of a recursive call cycle is not cut as a cycle
+/// head; it can still be inlined into the other members while the non-always
+/// member keeps the recursion.
+#[test]
+fn alwaysinline_member_of_cycle_still_inlines() {
+    use std::fmt::Write as _;
+    let mut src = String::new();
+    for (name, callee, hint) in [("a", "b", " alwaysinline"), ("b", "a", "")] {
+        writeln!(src, "func @{name}(i64) -> i64 local{hint} {{\nblock0(x: i64):\n  v0 = iadd x, x").unwrap();
+        for k in 1..50 {
+            writeln!(src, "  v{k} = imul v{}, x", k - 1).unwrap();
+        }
+        writeln!(src, "  r1 = call @{callee}(v49)\n  r2 = call @{callee}(v49)\n  r = iadd r1, r2\n  return r\n}}").unwrap();
+    }
+    src += "func @main(i64) -> i64 export {\nblock0(x: i64):\n  r = call @b(x)\n  return r\n}\n";
+    let mut m = parse(&src);
+    optimize_module_early(&mut m, OptLevel::O3, &mut |_| {});
+    verify_module(&m).unwrap();
+    let b = text(&m, "b");
+    assert_not(&b, "call @a");
+    assert_has(&b, "imul");
+}
+
+/// `if test(x, lo1) || test(x, lo2) { x | 1 } else { x + y }` on `ty`, each test
+/// written as `form` says, with the numbers counted from `lo` in it.
+fn two_ranges(ty: &str, forms: [usize; 2], los: [u64; 2], len: u64) -> String {
+    let mask = if ty == "i64" { u64::MAX } else { (1u64 << ty[1..].parse::<u32>().unwrap()) - 1 };
+    let test = |at: usize, form: usize, lo: u64, hit: &str, miss: &str| {
+        let [k, x, n, c] = [0, 1, 2, 3].map(|i| format!("v{at}{i}"));
+        let neg = lo.wrapping_neg() & mask;
+        let (count, cmp, swap) = match form {
+            0 => (format!("iadd v0, {k}"), format!("icmp ule {x}, {n}"), false),
+            1 => (format!("isub v0, {k}"), format!("icmp ugt {x}, {n}"), true),
+            2 => (format!("iadd {k}, v0"), format!("icmp uge {n}, {x}"), false),
+            _ => (format!("isub v0, {k}"), format!("icmp uge {x}, {n}"), true),
+        };
+        let from = if form == 1 || form == 3 { lo } else { neg };
+        let last = if form == 3 { len + 1 } else { len };
+        let (a, b) = if swap { (miss, hit) } else { (hit, miss) };
+        format!("  {k} = iconst.{ty} {from}\n  {x} = {count}\n  {n} = iconst.{ty} {last}\n  {c} = {cmp}\n  brif {c}, {a}, {b}\n")
+    };
+    format!(
+        "func @f({ty}, {ty}) -> {ty} export {{\nblock0(v0: {ty}, v1: {ty}):\n{}block1:\n{}block2(v2: {ty}):\n  v3 = iconst.{ty} 1\n  v4 = bor v0, v3\n  v5 = bxor v4, v2\n  return v5\nblock3:\n  v6 = iadd v0, v1\n  return v6\n}}\n",
+        test(1, forms[0], los[0], "block2(v1)", "block1"),
+        test(2, forms[1], los[1], "block2(v1)", "block3"),
+    )
+}
+
+/// Two ranges as far apart as a power of two that is more than their length
+/// are one test, whichever comes first and however they are written.
+#[test]
+fn ranges_a_power_of_two_apart_are_one_test() {
+    let u8s: Vec<(&str, Vec<Val>)> = (0..256u128).map(|x| ("f", vec![Val::new(forge_ir::Type::I8, x), Val::new(forge_ir::Type::I8, 77)])).collect();
+    for forms in [[0, 0], [1, 0], [0, 1], [2, 3], [3, 2], [1, 1]] {
+        for (los, len, one) in [
+            ([97, 65], 25, true),
+            ([65, 97], 25, true),
+            ([65, 97], 31, true),
+            ([0, 128], 127, true),
+            ([48, 56], 1, true),
+            ([20, 21], 0, true),
+            ([223, 239], 15, true),
+            // The ranges meet the end of the type, the length or the distance.
+            ([224, 240], 16, false),
+            ([65, 97], 32, false),
+            ([65, 98], 25, false),
+            ([65, 89], 7, false),
+            ([65, 65], 25, false),
+        ] {
+            let src = two_ranges("i8", forms, los, len);
+            let m = passes(&src, &["twin_ranges"]);
+            let t = text(&m, "f");
+            assert_eq!(count(&t, "brif"), if one { 1 } else { 2 }, "{src}\n{t}");
+            check_runs(&src, &m, &u8s);
+        }
+    }
+    for (ty, it, bits) in [("i16", forge_ir::Type::I16, 16), ("i32", forge_ir::Type::I32, 32), ("i64", forge_ir::Type::I64, 64)] {
+        let top = 1u64 << (bits - 1);
+        for (los, len) in [([97, 65], 25), ([5, 5 + top], 1000), ([0x4e0, 0x5e0], 0xff)] {
+            let src = two_ranges(ty, [0, 1], los, len);
+            let m = passes(&src, &["twin_ranges"]);
+            assert_eq!(count(&text(&m, "f"), "brif"), 1, "{src}");
+            let edges = los.into_iter().flat_map(|lo| [lo.wrapping_sub(1), lo, lo + len / 2, lo + len, lo + len + 1]);
+            let runs: Vec<(&str, Vec<Val>)> =
+                edges.chain([0, top - 1, top, u64::MAX]).map(|x| ("f", vec![Val::new(it, u128::from(x) & ((1 << bits) - 1)), Val::new(it, 9)])).collect();
+            check_runs(&src, &m, &runs);
+        }
+    }
+}
+
+/// The second test stays where something else needs it.
+#[test]
+fn ranges_with_more_than_a_test_between_them_stay_two() {
+    let src = two_ranges("i32", [0, 0], [97, 65], 25);
+    let runs: Vec<(&str, Vec<Val>)> = (40..140u128).map(|x| ("f", vec![Val::new(forge_ir::Type::I32, x), Val::new(forge_ir::Type::I32, 5)])).collect();
+    let second = "block1:\n  v20 =";
+    for (from, to) in [
+        // Another destination or another argument, another value.
+        ("v23, block2(v1), block3", "v23, block3, block2(v1)"),
+        ("v23, block2(v1), block3", "v23, block2(v0), block3"),
+        ("v21 = iadd v0, v20", "v21 = iadd v1, v20"),
+        // Work that only the second test's way does.
+        (second, "block1:\n  v31 = udiv v0, v1\n  v20 ="),
+        // Another way to the second test.
+        ("block0(v0: i32, v1: i32):\n", "block0(v0: i32, v1: i32):\n  v40 = iconst.i32 90\n  v41 = icmp ult v0, v40\n  brif v41, block1, block4\nblock4:\n"),
+    ] {
+        let edited = src.replacen(from, to, 1);
+        assert_ne!(src, edited);
+        let m = passes(&edited, &["twin_ranges"]);
+        assert_eq!(count(&text(&m, "f"), "brif"), count(&edited, "brif"), "{edited}");
+        check_runs(&edited, &m, &runs);
+    }
+    // A third range as far from the second as that is from the first: the
+    // second test is gone, it does not take the third along.
+    let third = "block4:\n  v50 = iconst.i32 4294967167\n  v51 = iadd v0, v50\n  v52 = iconst.i32 25\n  v53 = icmp ule v51, v52\n  brif v53, block2(v1), block3\nblock2(v2: i32):\n";
+    let three = src.replace("v23, block2(v1), block3", "v23, block2(v1), block4").replace("block2(v2: i32):\n", third);
+    let m = passes(&three, &["twin_ranges"]);
+    assert_eq!(count(&text(&m, "f"), "brif"), 2);
+    let runs: Vec<(&str, Vec<Val>)> = (0..260u128).map(|x| ("f", vec![Val::new(forge_ir::Type::I32, x), Val::new(forge_ir::Type::I32, 5)])).collect();
+    check_runs(&three, &m, &runs);
+    // A value of the second test that its other way reads still reaches it.
+    let read = src.replace("v6 = iadd v0, v1", "v6 = iadd v21, v1");
+    let m = passes(&read, &["twin_ranges"]);
+    assert_eq!(count(&text(&m, "f"), "brif"), 1);
+    check_runs(&read, &m, &runs);
 }
