@@ -1,5 +1,5 @@
 Prefix: FRG
-Next: 10
+Next: 11
 
 ### FRG-3 · P2 · Releases cannot compile for x86_64-unknown-none, so the Asterinas guest kernel has no released backend
 
@@ -27,3 +27,12 @@ Next: 10
 - **Recommendation:** Run `tests/run_forge_lto_sidecar.sh` on macOS and AArch64.
 - **Fix with:** root-cause
 - **Effort:** S
+
+### FRG-10 · P4 · AArch64 code that loads or stores one lane of several vectors does not build
+
+- **Area:** AArch64 vector intrinsics
+- **Where:** `crates/rustc_codegen_forge/src/simd.rs` (`try_native_ldst`); `crates/forge-ir/src/a64_intrinsic.rs`; group 1 of [`aarch64-refused-intrinsics.md`](docs/research/aarch64-refused-intrinsics.md)
+- **Problem:** 230 functions stop a build with "is not supported by rustc_codegen_forge yet": `vld2/3/4_lane`, `vst2/3/4_lane` and `vld2/3/4_dup` with their `q` forms, for every lane type but half floats. The whole-vector forms work. No published crate in the search named in that file needs one today, but code for pixels and other interleaved data uses them.
+- **Recommendation:** Extend `try_native_ldst` with the single-structure forms of `ld2`/`ld3`/`ld4`/`st2`/`st3`/`st4` and with `ld2r`/`ld3r`/`ld4r` when a crate needs them. Compare each with LLVM bit for bit, the bytes around the stored ones included.
+- **Fix with:** none
+- **Effort:** M
