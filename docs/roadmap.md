@@ -7,8 +7,9 @@ reference until a consumer is qualified on published bytes.
 
 ## Status
 
-Updated 2026-12-25.
+Updated 2026-12-27.
 
+- **Repair work stopped (owner direction, 2026-12-27):** two arm64 fixes wait on branches. See the [handoff](#handoff-2026-12-27-the-fleet-repair-work-stopped-owner-direction).
 - **Upstream v0.2.4 (2026-12-25):** merged at its exact release commit `8df6d5b6`. The fork
   still builds the backend for `nightly-2026-11-09` and `nightly-2026-11-13` only, not for
   stable 1.101.0.
@@ -55,6 +56,21 @@ Updated 2026-12-25.
   `XSH_CODEGEN=forge` selection for dist.
 - Slice 3, Crabc fixtures: owned by the XSH gate-fixtures lane. It fixes the unquoted
   adapter path and the provider-specific skip reasons that made run 49791551215 NO-GO.
+
+### Handoff, 2026-12-27: the fleet repair work stopped (owner direction)
+
+The owner stopped the agent-run repair work, and nothing is running. Two fixes wait on branches, without a PR. Another agent read both and ran nothing. Both still merge cleanly with `main` at `2914a14f`.
+
+**A green `main` releases Forge by itself**, so each merge is also a release.
+
+1. `fix/arm64-half-fma` `ff739093b5ebc1e27f0d2fa424fed9f288755ff4`: `vfma_f16`, `vfmaq_f16` and everything built on `simd_fma` with 16-bit lanes gave wrong numbers on arm64. Without FEAT_FP16 the last digit could also be rounded twice.
+2. `fix/arm64-minmax-nan` `b4d194f3cfe77f8276337379a4fad184b30ac265`: the arm64 minimum and maximum across a vector lost a NaN. Each is now the one instruction that Arm defines.
+
+Either order works, and one merge of both together means one release instead of two.
+
+Tested on both: a new or longer test that fails on `main` and passes at O0 to O3 under `qemu-aarch64`, results compared with LLVM, and `cargo test` for `forge-aarch64`, `forge-ir` and `rustc_codegen_forge`. Not tested: real arm64 hardware and macOS.
+
+Open choice for the owner: merge and release the two fixes, or not now. PR 50 belongs to other work.
 
 ## Slices
 
