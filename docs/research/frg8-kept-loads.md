@@ -91,7 +91,98 @@ body, so the number is measured and not estimated: it removes 8,718 of the
 would only move to another block (`late_moved`, 990 in `xsh`) are not in these
 numbers. By weight the 8,718 are 0.9% of `xsh`'s reads, 12.2% of
 `ExprView::decode*`'s and 14.4% of the rest of the decoder's. What the change
-does to cycles, code size and compile time is for that change to measure.
+does to run time, code size and compile time is measured below.
+
+## Measured: the change is not worth having
+
+`cse`, `dce` and `cfg_simplify` once more after the last `cfg_simplify`
+("full"), and the same with `cse` replacing nothing but loads ("loads only"),
+on XSH's release profile with stock musl. Four CPUs of a shared Intel Xeon at
+2.1 GHz without hardware counters, so there are no cycles here: instructions
+are callgrind's, times are user plus system CPU on one pinned core.
+
+| program | instructions, millions | full | loads only | Forge / LLVM |
+| --- | ---: | ---: | ---: | ---: |
+| `json_lines_batch` | 241.6 | -0.18% | -0.08% | 1.09 |
+| `fmt_batch` | 62.0 | -0.32% | -0.15% | 1.15 |
+| `quote_batch` | 12.7 | -0.63% | -0.50% | 1.08 |
+| `cli_repeated_parse` | 21.1 | -0.04% | +0.01% | 1.06 |
+| `text_pad_batch` | 38.5 | -0.14% | +0.01% | 1.13 |
+| `checksum_batch` | 19.0 | -0.24% | -0.06% | 1.11 |
+| `mime_batch` | 2,560.0 | 0.00% | 0.00% | 1.09 |
+| `text_wrap_unicode` (held out) | 1,285.9 | +0.32% | -0.08% | 1.09 |
+| `ini_large_record` (held out) | 100.8 | -0.08% | -0.04% | 1.16 |
+| `json_path_ops` (held out) | 67.9 | -0.12% | -0.04% | 1.07 |
+| `xsht check dev/main.xsh` | 5,032.1 | -0.06% | -0.04% | 1.19 |
+
+CPU time, new over old, geometric mean of the programs with a 95% interval.
+Two copies of one program can differ by 1.5% for as long as they exist, so
+each block of runs made two fresh copies of either program, and a copy counts
+once:
+
+| | full | old against old | loads only | old against old |
+| --- | --- | --- | --- | --- |
+| suite | 0.996 [0.995, 0.997] and 0.995 [0.994, 0.996] | 1.002 and 0.999 | 0.999 [0.998, 1.001] | 1.000 |
+| held out | 1.009 [1.006, 1.013] | 0.997 [0.989, 1.002] | 0.999 [0.991, 1.006] | 1.006 |
+
+`xsht check` did not move: 0.996 and 1.003 for two copies, 35 runs each.
+`rustc -O` on `regex-syntax` executes 1.0% more instructions with the full pass and 0.9% more with loads
+only; the text of `xsh` is 0.12% and 0.05% smaller.
+
+The loads that go were cheap, and what replaces them is a register held for
+longer: data reads fall by 0.0 to 0.6%, and data writes rise in most programs.
+The full pass also costs `text_wrap_unicode` 5.7 million instructions in
+`lowered_str_method_value`, with the same number of loads. Loads only does
+not, so merging other values is the likely cause.
+
+## Where the gap is: calls that LLVM inlines
+
+In `xsht check`, 800 million instructions behind LLVM, Forge calls
+`AstArena::expr` (454 million) and `AstArena::stmt` (93 million) where LLVM has
+them inlined at the hot calls. A trace of the inliner gives two causes:
+
+- At O2 a function without a hint goes in up to a cost of 45, 67 in loops
+  (`O2_THRESHOLD`). These two cost 99, and at O2 it does not count that the
+  caller is recursive or runs in a loop.
+- `partial_plan` puts the cheap side of a function's first branch in the caller
+  and calls the function for the other side. Here the cheap side is only the
+  panic of a bounds check, so the caller takes the check, makes the call all
+  the same, and the function checks again.
+
+Instructions against the same Forge, and the text of `xsh`:
+
+| | suite | held out | `xsht check` | text |
+| --- | ---: | ---: | ---: | ---: |
+| a split only where the kept side returns | -0.2% | -0.3% | -3.9% | -0.6% |
+| that, and a limit of 70 | -2.9% | -2.0% | -5.2% | +6.3% |
+| a limit of 110 | -2.9% | -2.8% | -8.2% | +15.7% |
+| LLVM | -9.2% | -9.5% | -15.9% | +17.0% |
+
+The first row was timed as above, against main at `3947ef80`, and does not run
+faster: 0.997 [0.990, 1.003] on `xsht check` (110 blocks), 1.001 [0.997, 1.006]
+on the suite, and 1.005 [1.000, 1.009] on ripgrep, jaq and Gluon's Ninja at O2,
+which all execute slightly fewer instructions with it. A check that never
+fails costs next to nothing to repeat.
+
+A higher limit is closed too. The bar, set before timing, was 2% less CPU time
+on programs it was not tuned on. Main with only the limit changed, at O2, new
+over old (52 blocks, two copies of main in each):
+
+| | limit 70 | limit 110 | main against main |
+| --- | ---: | ---: | ---: |
+| CPU time, mean of the three | 0.985 [0.981, 0.990] | 0.989 [0.983, 0.995] | 1.001 [0.995, 1.007] |
+| ripgrep, three searches | 0.996 [0.987, 1.004] | 0.985 [0.976, 0.994] | 1.001 |
+| jaq, two filters | 0.964 [0.957, 0.972] | 0.972 [0.965, 0.979] | 0.996 |
+| Gluon's Ninja, a dry run | 0.997 [0.986, 1.006] | 1.009 [0.996, 1.024] | 1.004 |
+| text: ripgrep, jaq, Ninja | +4.6%, +5.5%, +2.5% | +11.1%, +13.2%, +7.6% | |
+| `rustc -Copt-level=2` on `regex-syntax`, instructions | +4.6% | +7.8% | |
+
+Only jaq passes the bar, by 3.6% for 5.5% more code; the others gain at most
+1.5% and pay the same. Inlining more by one number is not the way to close the
+gap. A rule that knows which copies pay (jaq's) would have to come first.
+
+In `mime_batch` the `split_whitespace` search writes memory 192 million times
+against LLVM's 66 million.
 
 ## Checked by hand
 
