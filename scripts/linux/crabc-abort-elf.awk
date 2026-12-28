@@ -17,9 +17,12 @@ $3 ~ /^R_/ {
     if ($3 != relative) bad = 1
     relocations++
 }
-$1 == "Symbol" && $2 == "table" && $3 == "'.dynsym'" { empty = $5 == 1 }
+$1 == "Symbol" && $2 == "table" {
+    static = $3 == "'.symtab'"
+    if ($3 == "'.dynsym'") empty = $5 == 1
+}
 # On x86-64 the linker relaxes TLS calls but keeps the callee's name. A call that remained would fail --no-undefined.
-$7 == "UND" && $1 != "0:" && !(!arm && $8 == "__tls_get_addr") && !($5 == "WEAK" && ($8 == "__cxa_thread_atexit_impl" || $8 == "gettid")) { bad = 1 }
+$7 == "UND" && $1 != "0:" && !(!arm && static && $5 == "GLOBAL" && $8 == "__tls_get_addr") && !($5 == "WEAK" && ($8 == "__cxa_thread_atexit_impl" || $8 == "gettid")) { bad = 1 }
 END {
     if (bad || !machine || !dyn || !stack || !relro || !pie || !empty || !relocations || relocations != expected) {
         print "expected an abort-only static PIE with relative relocations and no imports" > "/dev/stderr"
