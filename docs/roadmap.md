@@ -22,7 +22,7 @@ Updated 2026-12-28.
    Forge pass Crabc's static recovery check on native Linux arm64 and
    x86-64, at O0 and O3, with C and Zig frames in the stack. It covers
    cleanup, caught panics, the panic hook and backtraces. Run it with
-   `unwinder/static_recovery.py` in Crabc, passing the Forge backend and
+   `unwinder/static_recovery.xsh` in Crabc, passing the Forge backend and
    sysroot through `--rustc-arg`. Shared objects, hardened builds and
    malformed unwind tables are not covered, so preserve the existing unwind
    profile.
