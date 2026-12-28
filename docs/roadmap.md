@@ -151,9 +151,9 @@ Slices 1–4 can run in parallel. Slice 5 waits for 3 and 4; slice 6 waits for 1
 
 - Before dispatching release automation, the owner confirms the connected sentry runner
   and its trust path. The Linux archives publish as soon as they are built; the Darwin archive and the refreshed
-  `SHA256SUMS` are added to the same release when the macOS build finishes.
-- Windows is opt-in and experimental. Forge tests do not run on macOS hosts beyond the
-  Darwin release build and package.
+  `SHA256SUMS` are added to the same release when the Darwin build finishes.
+- Windows is opt-in and experimental. Forge tests do not run on macOS hosts. The Darwin
+  release build runs in an emulated macOS, with one smoke program.
 
 ## Separate research campaign: future Rust development stack
 
