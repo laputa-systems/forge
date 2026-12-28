@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+lib=${CRABC_LIB:?}
+original=$#
+set -- "$@" -static -pie --no-dynamic-linker --no-undefined --gc-sections -e _start \
+    --trace "-Map=$FORGE_OUT/probe.map" "$lib/rcrt1.o" "$lib/crti.o"
+next=
+remaining=$original
+for arg do
+    [ "$remaining" -gt 0 ] || break
+    remaining=$((remaining - 1))
+    if [ -n "$next" ]; then
+        [ "$next" != -o ] || set -- "$@" -o "$arg"
+        next=
+        continue
+    fi
+    case $arg in
+        -o|-L) next=$arg ;;
+        # Rust's unconditional unwind crate requests -lunwind even with panic=abort.
+        # A live reference must fail the link.
+        -lunwind|-lc|-lm|-ldl|-lpthread|-lrt|-lutil|-L?*) ;;
+        -flavor|gnu|-static|-pie|--no-dynamic-linker|--gc-sections|-Bstatic|-Bdynamic|--as-needed) ;;
+        --eh-frame-hdr|-O1|--strip-debug|--fix-cortex-a53-843419|-z|text|relro|now|noexecstack) set -- "$@" "$arg" ;;
+        */libpanic_unwind-*.rlib) echo "forbidden panic_unwind" >&2; exit 1 ;;
+        "$FORGE_DEPS"/lib*.rlib|"$FORGE_OUT"/probe.*.rcgu.o|"$FORGE_OUT"/rustc*/symbols.o) set -- "$@" "$arg" ;;
+        *) echo "unadmitted Crabc input: $arg" >&2; exit 1 ;;
+    esac
+done
+shift "$original"
+exec "$FORGE_TOOLS/rust-lld" -flavor gnu "$@" "$lib/libc.a" "$lib/crtn.o" > "$FORGE_OUT/probe.trace"

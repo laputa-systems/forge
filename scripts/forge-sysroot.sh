@@ -2,6 +2,7 @@
 # The standard library compiled by Forge, laid out as a sysroot:
 #
 #   scripts/forge-sysroot.sh OUT [unwind|abort]     # default: unwind
+#   TARGET=... CRABC=... PLUGIN=... scripts/forge-sysroot.sh OUT crabc-abort
 #   rustc --sysroot OUT -Zcodegen-backend=$PLUGIN ...
 #   SYSROOT=OUT tests/run_unwind.sh
 #   scripts/xsh/run bench/run.xsh --dir tests/rust --sysroot OUT
@@ -18,6 +19,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.dylib}
 OUT=${1:?usage: forge-sysroot.sh OUT [unwind|abort]}
 PANIC=${2:-unwind}
+if [ "$PANIC" = crabc-abort ]; then
+    exec "$ROOT/scripts/linux/crabc-abort.sh" "$OUT"
+fi
 # The nightly the plugin is built with: it loads into no other rustc.
 TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")
 TOOLCHAIN=${TOOLCHAIN:-nightly-2026-11-13}
@@ -47,4 +51,6 @@ rm -rf "$LIB"
 mkdir -p "$LIB"
 find "$B/target/$TARGET/release" \( -name 'lib*.rlib' -o -name 'lib*.rmeta' \) -exec cp {} "$LIB/" \;
 rm -rf "$B"
-echo "$OUT: $(ls "$LIB" | grep -c '\.rlib$') crates for $TARGET (panic=$PANIC)"
+set -- "$LIB"/*.rlib
+[ -f "$1" ] || set --
+echo "$OUT: $# crates for $TARGET (panic=$PANIC)"
