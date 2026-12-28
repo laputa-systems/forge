@@ -13,15 +13,19 @@ Updated 2026-12-28.
 
 1. **P0, opt-in static PIE.** Forge owns the abort-only Rust sysroot and
    provider check. Crabc must supply Rust CRT, libc and allocator objects.
-   The x86-64 Crabc product at `d783a643` still links C mimalloc, which
-   also needs `__popcountdi2`. The arm64 probe with [Crabc's private allocator](https://github.com/joshuarli/crabc/tree/544f3f2c5251127e59d530edd14234735298be77/crabc-allocator)
-   built a static PIE on Darwin and ran in native Linux arm64 and x86-64.
-   The arm64 XTTY release also passed its PTY, headless and Sway checks
-   with this profile. Require consumer parity on both before changing
-   defaults.
-2. **P1, Rust unwinding.** Qualify Crabc's Rust unwinder separately with
-   cleanup, panic hook, backtrace and cross-frame tests. Preserve the
-   existing unwind profile until then.
+   Crabc's default product still links C mimalloc; this profile uses its
+   Rust allocator instead. XTTY and Ghostty's software terminal, built with
+   this profile, give the same 140 cases and 65 frames as their reference
+   builds on native Linux arm64 and x86-64. XSH has not been switched.
+   Require parity from each consumer on both before changing its defaults.
+2. **P1, Rust unwinding.** Programs and a standard library compiled by
+   Forge pass Crabc's static recovery check on native Linux arm64 and
+   x86-64, at O0 and O3, with C and Zig frames in the stack. It covers
+   cleanup, caught panics, the panic hook and backtraces. Run it with
+   `unwinder/static_recovery.py` in Crabc, passing the Forge backend and
+   sysroot through `--rustc-arg`. Shared objects, hardened builds and
+   malformed unwind tables are not covered, so preserve the existing unwind
+   profile.
 3. **P2, Buildlib.** After qualification, publish the matched plugin,
    sysroot and Crabc product through Buildlib with provider evidence.
    Consumer pin changes remain separate.
