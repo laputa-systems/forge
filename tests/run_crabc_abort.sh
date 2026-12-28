@@ -46,9 +46,16 @@ Relocation section '.rela.dyn' at offset 0x2b8 contains 1 entries:
 Symbol table '.dynsym' contains 1 entries:"
 printf '%s\n' "$elf" | check_elf
 relaxed='1: 0 0 NOTYPE GLOBAL DEFAULT UND __tls_get_addr'
-printf '%s\n%s\n' "$elf" "$relaxed" | awk '{gsub("AArch64", "X86-64"); gsub("R_AARCH64", "R_X86_64")} 1' |
-    check_elf x86_64-unknown-linux-musl
-for bad in "$relaxed" '0 (NEEDED) libc.so' 'INTERP' '0 0 R_AARCH64_JUMP_SLOT' \
+symtab="Symbol table '.symtab' contains 2 entries:"
+x86=$(printf '%s\n' "$elf" | awk '{gsub("AArch64", "X86-64"); gsub("R_AARCH64", "R_X86_64")} 1')
+printf '%s\n%s\n%s\n' "$x86" "$symtab" "$relaxed" | check_elf x86_64-unknown-linux-musl
+# The dynamic table is the last one in $x86.
+if printf '%s\n%s\n' "$x86" "$relaxed" | check_elf x86_64-unknown-linux-musl 2>/dev/null; then
+    echo "accepted a dynamic __tls_get_addr" >&2
+    exit 1
+fi
+for bad in "$symtab
+$relaxed" '0 (NEEDED) libc.so' 'INTERP' '0 0 R_AARCH64_JUMP_SLOT' \
     '1: 0 0 FUNC GLOBAL DEFAULT UND exit' '1: 0 0 FUNC GLOBAL DEFAULT 1 _Unwind_Backtrace'; do
     if printf '%s\n%s\n' "$elf" "$bad" | check_elf 2>/dev/null; then
         echo "accepted $bad" >&2
