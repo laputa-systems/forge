@@ -15,9 +15,10 @@ Updated 2026-12-28.
    provider check. Crabc must supply Rust CRT, libc and allocator objects.
    The x86-64 Crabc product at `d783a643` still links C mimalloc, which
    also needs `__popcountdi2`. The arm64 probe with [Crabc's private allocator](https://github.com/joshuarli/crabc/tree/544f3f2c5251127e59d530edd14234735298be77/crabc-allocator)
-   built a static PIE on Darwin and ran in native Linux arm64. The XTTY
-   release also passed its PTY, headless and Sway checks with this profile. Require native x86-64 and AArch64 trials and consumer parity
-   before changing defaults.
+   built a static PIE on Darwin and ran in native Linux arm64 and x86-64.
+   The arm64 XTTY release also passed its PTY, headless and Sway checks
+   with this profile. Require consumer parity on both before changing
+   defaults.
 2. **P1, Rust unwinding.** Qualify Crabc's Rust unwinder separately with
    cleanup, panic hook, backtrace and cross-frame tests. Preserve the
    existing unwind profile until then.

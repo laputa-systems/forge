@@ -34,7 +34,7 @@ case $error in
     *) echo "$error" >&2; exit 1 ;;
 esac
 check_elf() {
-    awk -v target=aarch64-unknown-linux-musl -f "$root/scripts/linux/crabc-abort-elf.awk"
+    awk -v "target=${1:-aarch64-unknown-linux-musl}" -f "$root/scripts/linux/crabc-abort-elf.awk"
 }
 elf="Type: DYN
 Machine: AArch64
@@ -45,7 +45,10 @@ Relocation section '.rela.dyn' at offset 0x2b8 contains 1 entries:
 0 0 R_AARCH64_RELATIVE 412a
 Symbol table '.dynsym' contains 1 entries:"
 printf '%s\n' "$elf" | check_elf
-for bad in '0 (NEEDED) libc.so' 'INTERP' '0 0 R_AARCH64_JUMP_SLOT' \
+relaxed='1: 0 0 NOTYPE GLOBAL DEFAULT UND __tls_get_addr'
+printf '%s\n%s\n' "$elf" "$relaxed" | awk '{gsub("AArch64", "X86-64"); gsub("R_AARCH64", "R_X86_64")} 1' |
+    check_elf x86_64-unknown-linux-musl
+for bad in "$relaxed" '0 (NEEDED) libc.so' 'INTERP' '0 0 R_AARCH64_JUMP_SLOT' \
     '1: 0 0 FUNC GLOBAL DEFAULT UND exit' '1: 0 0 FUNC GLOBAL DEFAULT 1 _Unwind_Backtrace'; do
     if printf '%s\n%s\n' "$elf" "$bad" | check_elf 2>/dev/null; then
         echo "accepted $bad" >&2
