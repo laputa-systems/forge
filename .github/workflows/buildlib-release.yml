@@ -162,13 +162,20 @@ jobs:
           persist-credentials: false
           ref: ${{ env.RELEASE_SHA }}
 
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/stuff
+          ref: fc0581bcff6da98bc236730fcad6f1604d6a6f57
+          path: policy
+          persist-credentials: false
+
       - uses: laputa-systems/action-macos-27-emulated@f1dacb3a649db0fe1fef9c13ea1465bc3f47ca9e
         id: macos27
 
       - name: Build in the emulated macOS
         env:
           MACOS27: ${{ steps.macos27.outputs.launcher }}
-        run: scripts/release/buildlib.sh aarch64-apple-darwin dist
+        run: policy/fleet/xsh scripts/release/darwin.xsh
 
       - uses: actions/upload-artifact@v7.0.2
         with:
