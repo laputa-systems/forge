@@ -32,13 +32,12 @@ concurrency:
 # Dispatch releases the dispatched default-branch head under the same gate, which also needs
 # every other run of that commit to pass. The Linux archives are CI's, checked and published
 # within a minute of the green run; the Darwin archive is built after that, and it and the
-# refreshed SHA256SUMS are added to the same release when the macOS build finishes.
+# refreshed SHA256SUMS are added to the same release when that build finishes. If it fails, the
+# release has no Darwin archive until the failed jobs are rerun.
 #
-# Concurrency is effectively per job: the workflow group is unique to each run, so the macOS build
+# Concurrency is effectively per job: the workflow group is unique to each run, so the Darwin build
 # of one commit never holds back the Linux release of the next. The Linux publish takes seconds, so a green commit that is not
-# superseded within them is released. The macOS build is scarce: one runs at a time and only the
-# newest waiting one is kept, so a commit whose macOS build was superseded keeps its Linux
-# release without a Darwin archive until its failed jobs are rerun.
+# superseded within them is released.
 jobs:
   preflight:
     name: Require green CI
@@ -149,13 +148,11 @@ jobs:
 
   build-darwin:
     name: Build (aarch64-apple-darwin)
-    # After the Linux release, so a commit that was not released builds nothing on macOS.
+    # After the Linux release, so a commit that was not released builds nothing here.
+    # Linux arm64 runs the macOS toolchain's own code; buildlib.sh explains why it is needed.
     needs: [preflight, publish]
     if: needs.preflight.outputs.publish == 'true' && needs.publish.result == 'success'
-    concurrency:
-      group: buildlib-release-darwin
-      cancel-in-progress: false
-    runs-on: xcode-27
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 120
     permissions:
       contents: read
@@ -165,10 +162,13 @@ jobs:
           persist-credentials: false
           ref: ${{ env.RELEASE_SHA }}
 
-      - name: Build on macOS
-        run: |
-          command -v gtar >/dev/null || brew install gnu-tar
-          scripts/release/buildlib.sh aarch64-apple-darwin dist
+      - uses: laputa-systems/action-macos-27-emulated@f1dacb3a649db0fe1fef9c13ea1465bc3f47ca9e
+        id: macos27
+
+      - name: Build in the emulated macOS
+        env:
+          MACOS27: ${{ steps.macos27.outputs.launcher }}
+        run: scripts/release/buildlib.sh aarch64-apple-darwin dist
 
       - uses: actions/upload-artifact@v7.0.2
         with:

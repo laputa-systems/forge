@@ -3,11 +3,11 @@
 # and completes SHA256SUMS, so the release lists all three targets.
 #
 # Usage: GH_TOKEN=... scripts/release/publish-darwin.sh REPOSITORY SHA TAG DIR
-#   DIR  the archive and manifest scripts/release/buildlib.sh wrote on macOS
+#   DIR  the archive and manifest scripts/release/buildlib.sh wrote
 #
-# The release workflow runs this on what its macOS job built. When no macOS runner
-# takes that job, build DIR on an Apple Silicon Mac from a clean checkout of SHA and
-# run this by hand: the archive is reproducible and passes the same checks.
+# The release workflow runs this on what its Darwin job built. If that job cannot run,
+# build DIR on an Apple Silicon Mac from a clean checkout of SHA and run this by hand:
+# the archive passes the same checks.
 set -eu
 
 if [ $# -ne 4 ]; then

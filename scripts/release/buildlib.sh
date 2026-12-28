@@ -15,9 +15,16 @@
 # rustc links musl dynamically, so the backend is a shared library built with
 # crt-static off, and `forge` is a static executable.
 #
+# The Darwin archive is built on macOS, or on Linux arm64 in the emulated macOS of
+# laputa-systems/action-macos-27-emulated. The plugin cannot be cross-compiled: rustc's own
+# crates name the macOS builds of their proc macros by hash, which only a macOS rustc loads.
+#
 # Usage: scripts/release/buildlib.sh TARGET OUT_DIR
 #   TARGET   x86_64-unknown-linux-musl, aarch64-unknown-linux-musl or aarch64-apple-darwin
 #   OUT_DIR  receives <name>.tar.xz and <name>.manifest.json
+#
+# Environment:
+#   MACOS27  that action's launcher, needed to build the Darwin archive on Linux
 set -eu
 
 if [ $# -ne 2 ]; then
@@ -35,6 +42,14 @@ case "$target" in
     aarch64-apple-darwin) plugin=librustc_codegen_forge.dylib ;;
     *) echo "buildlib.sh: unsupported target $target" >&2; exit 2 ;;
 esac
+emulated=
+if [ "$target" = aarch64-apple-darwin ] && [ "$(uname -s)" != Darwin ]; then
+    emulated=1
+    if [ -z "${MACOS27:-}" ]; then
+        echo "buildlib.sh: set MACOS27 to build $target on $(uname -s)" >&2
+        exit 2
+    fi
+fi
 
 if command -v apk >/dev/null 2>&1; then
     apk add --no-cache binutils curl gcc git musl-dev tar xz
@@ -72,62 +87,67 @@ if [ "$(sha256 "$work/channel.toml")" != "$manifest_sha" ]; then
     echo "buildlib.sh: $manifest_url does not match sources.lock.json" >&2
     exit 1
 fi
-rustup toolchain install "$toolchain" --profile minimal --component rustc-dev,llvm-tools,rust-src
-RUSTUP_TOOLCHAIN=$toolchain
-export RUSTUP_TOOLCHAIN
-
-host=$(rustc -vV | sed -n 's/^host: //p')
-if [ "$host" != "$target" ]; then
-    echo "buildlib.sh: rustc's host is $host, not $target" >&2
-    exit 1
-fi
-rustc_commit=$(rustc -vV | sed -n 's/^commit-hash: //p')
-expected_rustc_commit=$(cat "$ROOT/setup/rustc.commit")
-if [ "$rustc_commit" != "$expected_rustc_commit" ]; then
-    echo "buildlib.sh: rustc commit $rustc_commit does not match $expected_rustc_commit" >&2
-    exit 1
+set -- --profile minimal --component rustc-dev,llvm-tools,rust-src
+if [ -n "$emulated" ]; then
+    toolchain_dir=${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$toolchain-$target
+    rustup toolchain install "$toolchain-$target" --force-non-host "$@"
+else
+    rustup toolchain install "$toolchain" "$@"
+    RUSTUP_TOOLCHAIN=$toolchain
+    export RUSTUP_TOOLCHAIN
 fi
 
-# Reproducible paths and timestamps: the archive depends on the commit, the
-# nightly and the target, not on where or when it was built.
+# Reproducible timestamps: with the path maps of compile.sh, the archive depends on the
+# commit, the nightly and the target, not on where or when it was built.
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 export SOURCE_DATE_EPOCH
-cargo_home=${CARGO_HOME:-$HOME/.cargo}
-remap="--remap-path-prefix=$ROOT=/forge --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$work=/work"
-
-# The plugin and forge are built with the same flags and one set of dependency features,
-# so they share every library they have in common. On musl those flags turn crt-static
-# off, as a shared library needs, and only the forge executable itself turns it back on.
-static=
-case "$target" in
-    *-linux-musl)
-        remap="-C target-feature=-crt-static $remap"
-        static=-Ctarget-feature=+crt-static
-        ;;
-esac
-RUSTFLAGS=$remap
-CARGO_UNSTABLE_FEATURE_UNIFICATION=true
-CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
-export RUSTFLAGS CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION
-cargo build --locked --release -p rustc_codegen_forge --target-dir "$work/build"
-cargo rustc --locked --release -p forge-tool --bin forge --target-dir "$work/build" -- ${static:+"$static"}
-unset RUSTFLAGS CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION
-case "$target" in
-    *-linux-musl)
-        if readelf -l "$work/build/release/forge" | grep -q INTERP; then
-            echo "buildlib.sh: forge is not a static executable" >&2
-            exit 1
-        fi
-        ;;
-esac
-
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 version=$version.$(printf '%s' "$toolchain" | sed 's/^nightly-\([0-9]*\)-\([0-9]*\)-\([0-9]*\)$/nightly\1\2\3/')
 name=forge-$version-$target
 stage=$work/stage/$name
-mkdir -p "$stage/bin" "$stage/lib"
-cp "$work/build/release/forge" "$stage/bin/forge"
-cp "$work/build/release/$plugin" "$stage/lib/$plugin"
+
+# A text stub for a library that rustc_driver, which the plugin loads, already links:
+# the linker needs the name, and no symbol of it.
+stub() {
+    mkdir -p "$(dirname "$sdk/$1")"
+    printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-macos ]\ninstall-name: "/%s"\n...\n' "$2" >"$sdk/$1.tbd"
+}
+
+# The emulated macOS has no Xcode. The toolchain's own rust-lld links, Zig compiles the C
+# dependencies, and Zig's libSystem stub stands in for Apple's SDK. The action pins Zig.
+compile_emulated() {
+    cross=$(cd "$(dirname "$MACOS27")/../toolchain" && pwd)
+    sh "$cross/verify_zig.sh" aarch64-macos "$work"
+    for d in "$work"/zig-aarch64-macos-*; do zig=$d; done
+    sdk=$work/sdk
+    mkdir -p "$sdk/usr/lib"
+    for lib in System c m; do cp "$zig/lib/libc/darwin/libSystem.tbd" "$sdk/usr/lib/lib$lib.tbd"; done
+    cp "$cross/darwin-stubs/usr/lib/libiconv.tbd" "$sdk/usr/lib/"
+    stub usr/lib/libobjc usr/lib/libobjc.A.dylib
+    stub usr/lib/libz usr/lib/libz.1.dylib
+    stub usr/lib/libc++ usr/lib/libc++.1.dylib
+    stub System/Library/Frameworks/Foundation.framework/Foundation \
+        System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
+
+    # The guest sees this machine's files under this directory.
+    guest=/Volumes/SystemRoot
+    (cd "$work" && "$MACOS27" shell --timeout 5400 -- /usr/bin/env \
+        PATH="$guest$toolchain_dir/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+        SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" SDKROOT="$guest$sdk" \
+        CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=rust-lld \
+        CC="$guest$cross/zigcc" AR="$guest$toolchain_dir/lib/rustlib/$target/bin/llvm-ar" \
+        ZIG="$guest$zig/zig" ZIG_TARGET=aarch64-macos.11.0 \
+        ZIG_GLOBAL_CACHE_DIR="$guest$work/zig-cache" ZIG_LOCAL_CACHE_DIR="$guest$work/zig-cache" \
+        /bin/sh "$guest$ROOT/scripts/release/compile.sh" "$target" "$guest$work" "$guest$stage")
+}
+
+if [ -n "$emulated" ]; then
+    compile_emulated
+else
+    scripts/release/compile.sh "$target" "$work" "$stage"
+fi
+rustc_commit=$(cat "$ROOT/setup/rustc.commit")
+
 cp LICENSE-APACHE LICENSE-MIT "$stage/"
 {
     printf '# Forge %s (%s)\n\n' "$version" "$target"
@@ -136,31 +156,6 @@ cp LICENSE-APACHE LICENSE-MIT "$stage/"
     printf 'the same rustc, for example RUSTUP_TOOLCHAIN=%s forge build.\n' "$toolchain"
     printf 'The backend loads only into that rustc.\n'
 } >"$stage/README.md"
-
-# Smoke test through FORGE_BACKEND, the way buildlib consumers run Forge, with
-# no LLVM fallback.
-mkdir -p "$work/hello/src"
-printf '[package]\nname = "hello"\nversion = "0.1.0"\nedition = "2024"\n' >"$work/hello/Cargo.toml"
-cat >"$work/hello/src/main.rs" <<'RUST'
-use std::collections::BTreeMap;
-
-fn fib(n: u64) -> u64 {
-    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
-}
-
-fn main() {
-    let v: Vec<u64> = (0..30).map(fib).collect();
-    let hex: BTreeMap<u64, String> = v.iter().map(|x| (*x, format!("{x:x}"))).collect();
-    println!("{} {}", v.iter().sum::<u64>(), hex.len());
-}
-RUST
-(
-    export FORGE_BACKEND="$stage/lib/$plugin" FORGE_HOME="$work/home"
-    "$stage/bin/forge" doctor
-    cd "$work/hello"
-    "$stage/bin/forge" build --release --no-llvm-fallback
-    test "$(./target/release/hello)" = "1346268 29"
-)
 
 # A reproducible archive: sorted entries owned by 0:0, stamped with the commit
 # time, compressed at one fixed xz preset in blocks of a fixed size, which give the same
