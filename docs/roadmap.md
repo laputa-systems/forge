@@ -7,7 +7,53 @@ reference until a consumer is qualified on published bytes.
 
 ## Status
 
-Updated 2026-12-25.
+Updated 2026-12-28.
+
+### Linux runtime ownership
+
+1. **P0, opt-in static PIE.** Forge owns the abort-only Rust sysroot and
+   provider check. Crabc must supply Rust CRT, libc and allocator objects.
+   The x86-64 Crabc product at `d783a643` still links C mimalloc, which
+   also needs `__popcountdi2`. The arm64 probe with [Crabc's private allocator](https://github.com/joshuarli/crabc/tree/544f3f2c5251127e59d530edd14234735298be77/crabc-allocator)
+   built a static PIE on Darwin and ran in native Linux arm64 and x86-64.
+   The arm64 XTTY release also passed its PTY, headless and Sway checks
+   with this profile. Require consumer parity on both before changing
+   defaults.
+2. **P1, Rust unwinding.** Qualify Crabc's Rust unwinder separately with
+   cleanup, panic hook, backtrace and cross-frame tests. Preserve the
+   existing unwind profile until then.
+3. **P2, Buildlib.** After qualification, publish the matched plugin,
+   sysroot and Crabc product through Buildlib with provider evidence.
+   Consumer pin changes remain separate.
+
+Run `tests/run_crabc_abort.sh` for map controls. For a real probe set
+`CRABC` to the verified extracted static product, `PLUGIN` to the absolute
+backend path and `TARGET` to `x86_64-unknown-linux-musl` or
+`aarch64-unknown-linux-musl`. Use the matching nightly with rust-src and
+llvm-tools. Set `FORGE_TOOLCHAIN=nightly-2026-11-09` for the XSH plugin.
+The default is Forge's nightly. Run
+`scripts/forge-sysroot.sh .work/tmp/fresh-output crabc-abort` with a new
+output directory. Inspect `build.log`, `codegen.log`, `probe.trace` and
+`probe.map` there. The map requires Crabc's Rust allocator. The ELF check requires relative
+relocations, no imported symbols, PIE, immediate binding and RELRO. Only
+a successful link and audit install `lib/`. Use a new output for each build.
+
+For a Cargo consumer, set `FORGE_CARGO_BUILD` to its absolute target
+`release/build` directory, `FORGE_DEPS` to this sysroot's target lib directory,
+`CRABC_LIB` to its `crabc` directory and `FORGE_TOOLS` to the matching host
+rustlib bin directory. The linker writes the map and trace beside the actual
+link output. The consumer must audit both, including any embedded objects
+from other languages. The XTTY entry point is `scripts/build-forge.sh`.
+
+This profile uses `-Zunstable-options -Cpanic=immediate-abort` throughout.
+It skips panic hooks and their diagnostics. Ordinary abort retains
+`_Unwind_GetIP` and `_Unwind_Backtrace` even without the backtrace feature.
+Rust std still needs the Rust unwind crate's metadata. The probe rejects
+live unwind objects and supplies no native unwind library. Remove local
+panic-handler localization once the Crabc product stops exporting its
+private handler.
+
+### Compiler and release work
 
 - **Upstream v0.2.4 (2026-12-25):** merged at its exact release commit `8df6d5b6`. The fork
   still builds the backend for `nightly-2026-11-09` and `nightly-2026-11-13` only, not for
