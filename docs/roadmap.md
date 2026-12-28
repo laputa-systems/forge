@@ -14,8 +14,9 @@ Updated 2026-12-28.
 1. **P0, opt-in static PIE.** Forge owns the abort-only Rust sysroot and
    provider check. Crabc must supply Rust CRT, libc and allocator objects.
    The x86-64 Crabc product at `d783a643` still links C mimalloc, which
-   also needs `__popcountdi2`. Keep the probe red until the runtime is
-   closed. Require native x86-64 and AArch64 trials and consumer parity
+   also needs `__popcountdi2`. The arm64 probe with [Crabc's private allocator](https://github.com/joshuarli/crabc/tree/544f3f2c5251127e59d530edd14234735298be77/crabc-allocator)
+   built a static PIE on Darwin and ran in native Linux arm64. The XTTY
+   release also passed its PTY, headless and Sway checks with this profile. Require native x86-64 and AArch64 trials and consumer parity
    before changing defaults.
 2. **P1, Rust unwinding.** Qualify Crabc's Rust unwinder separately with
    cleanup, panic hook, backtrace and cross-frame tests. Preserve the
@@ -32,7 +33,16 @@ llvm-tools. Set `FORGE_TOOLCHAIN=nightly-2026-11-09` for the XSH plugin.
 The default is Forge's nightly. Run
 `scripts/forge-sysroot.sh .work/tmp/fresh-output crabc-abort` with a new
 output directory. Inspect `build.log`, `codegen.log`, `probe.trace` and
-`probe.map` there. Only a successful link and audit install `lib/`.
+`probe.map` there. The map requires Crabc's Rust allocator. The ELF check requires relative
+relocations, no imported symbols, PIE, immediate binding and RELRO. Only
+a successful link and audit install `lib/`. Use a new output for each build.
+
+For a Cargo consumer, set `FORGE_CARGO_BUILD` to its absolute target
+`release/build` directory, `FORGE_DEPS` to this sysroot's target lib directory,
+`CRABC_LIB` to its `crabc` directory and `FORGE_TOOLS` to the matching host
+rustlib bin directory. The linker writes the map and trace beside the actual
+link output. The consumer must audit both, including any embedded objects
+from other languages. The XTTY entry point is `scripts/build-forge.sh`.
 
 This profile uses `-Zunstable-options -Cpanic=immediate-abort` throughout.
 It skips panic hooks and their diagnostics. Ordinary abort retains

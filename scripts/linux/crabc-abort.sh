@@ -45,8 +45,17 @@ panic = "abort"
 [workspace]
 MANIFEST
 echo '#![no_std]' >src/lib.rs
-echo 'fn main() { println!("forge abort"); }' >probe.rs
-unset RUSTFLAGS __FORGE_LLVM_CODEGEN __FORGE_LTO_CACHE_ID FORGE_CGU_CACHE FORGE_STORE
+cat >probe.rs <<'PROBE'
+fn main() {
+    let mut bytes = Vec::with_capacity(1);
+    bytes.push(42u8);
+    bytes.resize(std::hint::black_box(8192), 7);
+    assert_eq!(std::hint::black_box(&bytes)[0], 42);
+    assert_eq!(bytes[8191], 7);
+    println!("forge abort");
+}
+PROBE
+unset FORGE_CARGO_BUILD RUSTFLAGS __FORGE_LLVM_CODEGEN __FORGE_LTO_CACHE_ID FORGE_CGU_CACHE FORGE_STORE
 export CARGO_INCREMENTAL=0 RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' FORGE_NO_LLVM_FALLBACK=1
 export FORGE_TIME=1 __FORGE_TIME_LOG="$FORGE_OUT/codegen.log"
 : >codegen.log
@@ -77,4 +86,7 @@ for unit in core alloc compiler_builtins std panic_abort probe; do
     fi
 done
 awk -v lib="$CRABC_LIB" -v deps="$FORGE_DEPS" -v out="$FORGE_OUT" -f "$root/scripts/linux/crabc-abort-map.awk" probe.map
+"$FORGE_TOOLS/llvm-readobj" --elf-output-style=GNU --file-headers --program-headers \
+    --dynamic-table --relocations --dyn-symbols --symbols probe >probe.elf
+awk -v target="$TARGET" -f "$root/scripts/linux/crabc-abort-elf.awk" probe.elf
 mv stage/lib lib
