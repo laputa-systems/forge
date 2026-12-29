@@ -406,8 +406,6 @@ jobs:
           path: ${{ runner.temp }}/rustup
           key: rustup-alpine-${{ matrix.target }}-${{ hashFiles('sources.lock.json', 'scripts/release/buildlib.sh') }}-${{ env.ALPINE }}
 
-      - name: Check the runtime link controls
-        run: tests/run_crabc_abort.sh
       - name: Build and verify the matched Forge and Crabc profiles
         run: scripts/release/build-in-alpine.sh "$TARGET" dist "$ALPINE" "$RUNNER_TEMP/rustup"
 

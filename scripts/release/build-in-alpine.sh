@@ -23,16 +23,19 @@ rustup_dir=${4:-}
 
 mkdir -p "$out"
 arch=${target%%-*}
+host=$(uname -m)
 case "$target" in
-    x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) test "$arch" = "$(uname -m)" ;;
+    x86_64-unknown-linux-musl|aarch64-unknown-linux-musl) test "$arch" = "$host" ;;
     *) echo "unsupported native runtime target: $target" >&2; exit 2 ;;
 esac
+tests/run_crabc_abort.sh
 source=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:?}}/crabc.XXXXXXXX")
 revision=$(cat setup/crabc.commit)
 git -C "$source" init -q
 git -C "$source" fetch --depth=1 https://github.com/joshuarli/crabc.git "$revision"
 git -C "$source" checkout -q --detach FETCH_HEAD
-test "$(git -C "$source" rev-parse HEAD)" = "$revision"
+actual=$(git -C "$source" rev-parse HEAD)
+test "$actual" = "$revision"
 if [ "$arch" = aarch64 ]; then
     CRABC_AARCH64_CORE_IMAGE=$(cd "$source" && ./scripts/dev-x86_64.sh ci-image)
     export CRABC_AARCH64_CORE_IMAGE
