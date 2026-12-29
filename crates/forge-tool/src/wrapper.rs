@@ -10945,7 +10945,7 @@ fn run_unit(
         if let Some(provider) = provider {
             let backend = if uses_forge { ctx.backend_id.as_str() } else { artifact_provider::LLVM_BACKEND };
             let rkey = rendered_key(&unit.k1, inv);
-            for key in [unit.k1.as_str(), rkey.as_str()] {
+            for key in [rkey.as_str(), unit.k1.as_str()] {
                 let fetched = provider.fetch(&store, backend, key, inv.crate_name, inv.target.unwrap_or(&ctx.host));
                 if crate::child::interrupted() {
                     return UnitResult { code: crate::child::interrupted_code(), backend: initial_backend };
