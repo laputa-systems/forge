@@ -21,6 +21,7 @@ use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 
+use crate::child;
 use crate::hash;
 use crate::private_tmp::PrivateDir;
 use crate::store::{IngestPolicy, Manifest, Store, valid_blob_id};
@@ -83,12 +84,28 @@ fn role(name: &str, exec: bool) -> &'static str {
     }
 }
 
+fn run_provider(cmd: &mut Command, tmp: &PrivateDir) -> std::io::Result<std::process::Output> {
+    use std::time::Duration;
+    if child::interrupted() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    let log = tmp.create_file("diagnostic")?;
+    let mut group = child::Group::spawn(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log))?;
+    while !child::interrupted() && !group.leader_exited() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let status = group.stop(Duration::from_millis(200))?;
+    let stderr = fs::read(tmp.path().join("diagnostic"))?;
+    Ok(std::process::Output { status, stdout: Vec::new(), stderr })
+}
+
 impl Provider {
     /// Stages the unit the provider holds for (`backend`, `key`) into
     /// `store` (a private scratch store). True when a complete, verified unit
     /// is there to look up; `Miss` for a clean miss, `Failed` for any other
     /// outcome (warned).
     pub fn fetch(&self, store: &Store, backend: &str, key: &str, crate_name: &str, target: &str) -> Fetch {
+        let _wait = child::ProviderWait::start();
         let tmp = match PrivateDir::new("fkc-get") {
             Ok(t) => t,
             Err(e) => {
@@ -97,7 +114,8 @@ impl Provider {
             }
         };
         let dest = tmp.path().join("u");
-        let out = match Command::new(&self.exe).args(["artifact", "get", backend, key]).arg(&dest).stdin(Stdio::null()).output() {
+        let out = match run_provider(Command::new(&self.exe).args(["artifact", "get", backend, key]).arg(&dest), &tmp) {
+            _ if child::interrupted() => return Fetch::Failed,
             Ok(o) => o,
             Err(e) => {
                 warn(&format!("cannot run {} for {crate_name} ({e})", self.exe.display()));
@@ -128,7 +146,8 @@ impl Provider {
 
     /// Hands the unit just stored in `store` under `key` to the provider.
     pub fn put(&self, store: &Store, backend: &str, target: &str, key: &str, m: &Manifest) {
-        if let Err(why) = self.try_put(store, backend, target, key, m) {
+        let _wait = child::ProviderWait::start();
+        if let Err(why) = self.try_put(store, backend, target, key, m) && !child::interrupted() {
             warn(&format!("put for {} not stored: {why}", m.crate_name));
         }
     }
@@ -166,7 +185,7 @@ impl Provider {
         write(MANIFEST_FILE, m.to_text().as_bytes(), false, "manifest")?;
         let receipt = json!({ "schema": SCHEMA, "key": key, "backend": backend, "crate": m.crate_name, "target": target, "outputs": listed });
         fs::write(dir.join("receipt.json"), serde_json::to_vec(&receipt).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let out = Command::new(&self.exe).args(["artifact", "put"]).arg(&dir).stdin(Stdio::null()).output().map_err(|e| format!("cannot run {} ({e})", self.exe.display()))?;
+        let out = run_provider(Command::new(&self.exe).args(["artifact", "put"]).arg(&dir), &tmp).map_err(|e| format!("cannot run {} ({e})", self.exe.display()))?;
         match out.status.code() {
             Some(0) => Ok(()),
             Some(3) => Err(format!("refused ({})", one_line(&out.stderr))),
@@ -272,6 +291,33 @@ fn stage(store: &Store, dir: &Path, backend: &str, key: &str, crate_name: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupt_stops_the_provider_and_removes_staging() {
+        use std::os::unix::process::ExitStatusExt;
+        const CHILD: &str = "FORGE_TEST_INTERRUPT_PROVIDER";
+        if let Some(parent) = std::env::var_os(CHILD) {
+            {
+                let _wait = child::ProviderWait::start();
+                let tmp = PrivateDir::new_in(Path::new(&parent), "interrupt").unwrap();
+                let mut cmd = Command::new("/bin/sh");
+                cmd.args(["-c", "kill -INT \"$PPID\"; exec sleep 10"]);
+                run_provider(&mut cmd, &tmp).unwrap();
+                assert!(child::interrupted());
+                let mut never = Command::new("/must-not-start");
+                assert_eq!(run_provider(&mut never, &tmp).unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+            }
+            child::finish_provider_interrupt();
+            panic!("expected signal death");
+        }
+        let parent = PrivateDir::new("test-provider").unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "artifact_provider::tests::interrupt_stops_the_provider_and_removes_staging", "--nocapture"])
+            .env(CHILD, parent.path()).output().unwrap();
+        assert_eq!(out.status.signal(), Some(libc::SIGINT), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("completed cache entries kept"));
+        assert!(fs::read_dir(parent.path()).unwrap().next().is_none());
+    }
 
     #[test]
     fn stage_binds_the_target_crate_and_manifest_before_publication() {

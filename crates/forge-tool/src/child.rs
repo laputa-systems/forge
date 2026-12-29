@@ -111,6 +111,10 @@ fn own_group(cmd: &mut Command) {
 /// end the process as usual otherwise, and the second one always does:
 /// it ends what still runs (see [`end_groups`]) before it.
 pub fn catch_interrupts() {
+    install_handlers();
+}
+
+fn install_handlers() -> (libc::sighandler_t, libc::sighandler_t) {
     extern "C" fn on_signal(signal: libc::c_int) {
         if !BUSY.load(Ordering::SeqCst) {
             // SAFETY: `_exit` is async-signal-safe.
@@ -128,8 +132,43 @@ pub fn catch_interrupts() {
     // SAFETY: the handler only touches atomics and calls `getpgrp`,
     // `kill` and `_exit`.
     unsafe {
-        libc::signal(libc::SIGINT, handler);
-        libc::signal(libc::SIGTERM, handler);
+        (libc::signal(libc::SIGINT, handler), libc::signal(libc::SIGTERM, handler))
+    }
+}
+
+/// Limit interception to a provider transaction in the single-threaded wrapper.
+/// Outside it the compiler retains the caller's signal dispositions.
+pub(crate) struct ProviderWait(libc::sighandler_t, libc::sighandler_t);
+
+impl ProviderWait {
+    pub(crate) fn start() -> Self {
+        set_busy(true);
+        let (int, term) = install_handlers();
+        Self(int, term)
+    }
+}
+
+impl Drop for ProviderWait {
+    fn drop(&mut self) {
+        // SAFETY: both dispositions came from signal for the same signals.
+        unsafe {
+            libc::signal(libc::SIGINT, self.0);
+            libc::signal(libc::SIGTERM, self.1);
+        }
+        set_busy(false);
+    }
+}
+
+/// Propagate an interrupted provider after the wrapper dropped staging directories.
+pub(crate) fn finish_provider_interrupt() {
+    let signal = INTERRUPTED.load(Ordering::SeqCst);
+    if signal != 0 {
+        eprintln!("forge: interrupted, completed cache entries kept; rerun to resume");
+        // SAFETY: the provider transaction is over and the signal is SIGINT or SIGTERM.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
     }
 }
 

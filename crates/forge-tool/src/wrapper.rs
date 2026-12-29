@@ -9978,6 +9978,7 @@ fn run_invocation(
         }
     }
     let res = run_unit(&ctx, &inv, compiler, rargs, expanded, marker, is_response_file, cargo_incr_dir, warm_cargo_incr);
+    crate::child::finish_provider_interrupt();
     if res.code == 0 {
         let (forge_marker, llvm_marker) = match res.backend {
             UnitBackend::Forge => (marker, None),
@@ -10945,7 +10946,11 @@ fn run_unit(
             let backend = if uses_forge { ctx.backend_id.as_str() } else { artifact_provider::LLVM_BACKEND };
             let rkey = rendered_key(&unit.k1, inv);
             for key in [unit.k1.as_str(), rkey.as_str()] {
-                match provider.fetch(&store, backend, key, inv.crate_name, inv.target.unwrap_or(&ctx.host)) {
+                let fetched = provider.fetch(&store, backend, key, inv.crate_name, inv.target.unwrap_or(&ctx.host));
+                if crate::child::interrupted() {
+                    return UnitResult { code: crate::child::interrupted_code(), backend: initial_backend };
+                }
+                match fetched {
                     artifact_provider::Fetch::Staged if try_restore(&unit, &mut hashes) => {
                         log_hash_stats(ctx, inv, 0, extern_hashes);
                         return UnitResult { code: 0, backend: initial_backend };
