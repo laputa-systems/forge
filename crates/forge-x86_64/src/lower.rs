@@ -584,7 +584,11 @@ fn root_of(root: &[u32], v: Value) -> Option<Value> {
 
 /// True when `lower_memop` lowers this constant-length `MemOp` directly to
 /// `MInst::Load`/`MInst::Store` using folded `AMode` operands.
-pub(super) fn memop_uses_amode(kind: MemOpKind, len: u64, chunk: u64) -> bool {
+fn memop_uses_amode(kind: MemOpKind, len: u64, chunk: u64, bare_metal: bool) -> bool {
+    // Folded copies of 16 bytes or more require a vector temporary.
+    if bare_metal && len >= 16 {
+        return false;
+    }
     match kind {
         MemOpKind::Copy => len > 0 && len <= 8 * chunk,
         MemOpKind::Move => (16..=64).contains(&len),
@@ -998,7 +1002,7 @@ impl<'a> Lower<'a> {
                         c.other_uses[a.index()] -= 1;
                     }
                 } else if let InstData::MemOp { kind, args: [dst, src, len] } = *d
-                    && const_val(len).is_some_and(|n| memop_uses_amode(kind, n, memop_chunk))
+                    && const_val(len).is_some_and(|n| memop_uses_amode(kind, n, memop_chunk, c.bare_metal))
                 {
                     for addr in [dst, src] {
                         let a = f.resolve(addr);

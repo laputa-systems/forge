@@ -52,9 +52,8 @@ everything. Dispatching a release for a head commit whose run was filtered fails
 
 CI's `CI result` job is the one to require: it fails on any failed or cancelled job of the checks, on a
 skipped one unless the filter skipped them, and, when they ran, unless the receipts of both Linux targets
-hold every check of `scripts/ci/checks.txt` exactly once. A new check goes into that file and runs through `scripts/ci/check.sh`. The `archive`
-jobs are not among its needs, so the result is ready when the checks are; the run, which the release
-waits for, completes when the archives do, and a failed archive job fails the run and so the release.
+hold every check of `scripts/ci/checks.txt` exactly once. A new check goes into that file and runs through `scripts/ci/check.sh`.
+The result also requires both native Linux archive jobs because they build and exercise the matched Crabc runtimes.
 `scripts/ci/test-scripts.sh` tests these scripts and the release promotion offline.
 
 Active work and its status are in the [roadmap](docs/roadmap.md).

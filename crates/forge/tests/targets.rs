@@ -410,6 +410,12 @@ block0(d: i64, s: i64):
 }
 "#;
         assert!(compile(t, pair, true).is_ok());
+        for op in ["memcpy", "memmove"] {
+            for len in [15, 16, 17, 32, 64, 128] {
+                let ir = format!("func @copy(i64, i64) export {{\nblock0(d: i64, s: i64):\n  n = iconst.i64 {len}\n  {op} d, s, n\n  return\n}}\n");
+                compile(t, &ir, true).unwrap_or_else(|e| panic!("{op} {len}: {e}"));
+            }
+        }
         assert!(compile(t, scalar, false).unwrap_err().to_string().contains("static relocation"));
         assert!(compile(t, IR, true).unwrap_err().to_string().contains("no TLS"));
         for ty in ["f32", "f64"] {

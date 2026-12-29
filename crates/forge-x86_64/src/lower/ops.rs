@@ -4647,7 +4647,7 @@ impl<'a> Lower<'a> {
         // `mov` tails for 24, 40, and 56-byte copies instead of overlapping
         // 16-byte `movups`, which cause STLF stalls on Zen 4).
         if let Some(n) = self.iconst(len)
-            && super::memop_uses_amode(kind, n, chunk)
+            && super::memop_uses_amode(kind, n, chunk, self.c.bare_metal)
         {
             self.consume(len);
             let n = n as i32;

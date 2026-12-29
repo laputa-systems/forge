@@ -379,7 +379,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -406,7 +406,7 @@ jobs:
           path: ${{ runner.temp }}/rustup
           key: rustup-alpine-${{ matrix.target }}-${{ hashFiles('sources.lock.json', 'scripts/release/buildlib.sh') }}-${{ env.ALPINE }}
 
-      - name: Build in Alpine
+      - name: Build and verify the matched Forge and Crabc profiles
         run: scripts/release/build-in-alpine.sh "$TARGET" dist "$ALPINE" "$RUNNER_TEMP/rustup"
 
       - name: Verify the archive and its manifest
@@ -455,13 +455,10 @@ jobs:
 
   # The one result to require: it fails on a failed or cancelled job, on a skipped one unless the
   # filter skipped the jobs it gates, and, when they ran, unless the receipts hold every check of
-  # checks.txt exactly once for each target. The archive jobs are
-  # not among its needs: a release build takes longer than the checks, so the result is ready
-  # when the checks are, and the run as a whole, which the release waits for, when the archives
-  # are. A failed archive job still fails the run, and so the release.
+  # checks.txt exactly once for each target. Only the archive jobs test the matched Linux runtimes.
   result:
     name: CI result
-    needs: [changes, unit, lint, backend-scripts, backend-lto, backend-cli, backend-1109, smoke, musl-host, scripts]
+    needs: [changes, unit, lint, backend-scripts, backend-lto, backend-cli, backend-1109, smoke, musl-host, scripts, archive]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -26,10 +26,13 @@ for arg do
     case $arg in
         -o|-L) next=$arg ;;
         # Rust's unconditional unwind crate requests -lunwind even with panic=abort.
-        # A live reference must fail the link.
+        # Resolve live references only through the diagnostic profile's owned archive.
         -lunwind|-lc|-lm|-ldl|-lpthread|-lrt|-lutil|-L?*) ;;
         -flavor|gnu|-static|-pie|--no-dynamic-linker|--gc-sections|-Bstatic|-Bdynamic|--as-needed) ;;
         --eh-frame-hdr|-O1|--strip-debug|--fix-cortex-a53-843419|-z|text|relro|now|noexecstack) set -- "$@" "$arg" ;;
+        "$FORGE_DEPS"/libpanic_unwind-*.rlib)
+            test "${FORGE_CRABC_PROFILE:-}" = crabc-unwind || exit 1
+            set -- "$@" "$arg" ;;
         */libpanic_unwind-*.rlib) echo "forbidden panic_unwind" >&2; exit 1 ;;
         "$cargo"/*/*/out/lib*.rlib|"$cargo"/*/*/out/*.rcgu.o|"$cargo"/*/*/out/rustc*/symbols.o)
             test -n "$cargo" || exit 1
@@ -39,4 +42,7 @@ for arg do
     esac
 done
 shift "$original"
+if [ "${FORGE_CRABC_PROFILE:-}" = crabc-unwind ]; then
+    set -- "$@" --eh-frame-hdr "$lib/libcrabc-unwind.a"
+fi
 exec "$FORGE_TOOLS/rust-lld" -flavor gnu "$@" "$lib/libc.a" "$lib/crtn.o" > "$output.trace"

@@ -17,6 +17,33 @@ Forge is a code generation backend for `rustc`, written in Rust, plus a `forge` 
 
 The fleet installs Forge from the archives this repository publishes for [`laputa-systems/buildlib`](https://github.com/laputa-systems/buildlib): `forge` and its backend for `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin`. Each `main` commit whose `CI` run passed is released automatically as a `release-<sha>` pre-release. The Linux archives publish first; the Darwin archive and the completed `SHA256SUMS` follow on the same release, so pin a release with `buildlib tools lock forge release-<sha>` only once its `SHA256SUMS` lists all three targets. [`setup/`](setup/README.md) is the CI action that installs one. To build it yourself, see below.
 
+### Owned Linux runtimes
+
+Linux Buildlib archives include two opt-in static PIE sysroots. The
+`runtime/crabc-abort` profile uses immediate abort and skips panic hooks.
+`runtime/crabc-unwind` preserves hooks, backtraces, unwinding and cleanup
+with Crabc's Rust unwinder. Use the plugin, sysroot and link scripts from
+the same installation. Keep the target and rustc commit from its manifest.
+
+After Buildlib verifies and installs the archive, check its runtime files
+from the installation root. For the terminal builds select the abort profile.
+
+```sh
+export FORGE=$(dirname "$(dirname "$(command -v forge)")")
+cd "$FORGE"
+sha256sum -c runtime/SHA256SUMS
+export PLUGIN="$FORGE/lib/librustc_codegen_forge.so"
+export FORGE_SYSROOT="$FORGE/runtime/crabc-abort"
+(cd "$FORGE_SYSROOT" && sha256sum -c SHA256SUMS)
+```
+
+The diagnostic link requires `FORGE_CRABC_PROFILE=crabc-unwind` and
+`-Cpanic=unwind`. See [the native probe](scripts/linux/crabc-abort.sh)
+for the linker environment and the map and ELF checks. Static recovery
+does not qualify shared objects. The Crabc source revision is recorded in
+`runtime/crabc.commit`. Change [its pin](setup/crabc.commit) only with
+fresh native checks on both architectures.
+
 ### From source
 
 `rust-toolchain.toml` pins `nightly-2026-11-13` for developing Forge itself. The published releases ship the backend for `nightly-2026-11-09`, the other nightly the backend builds for.

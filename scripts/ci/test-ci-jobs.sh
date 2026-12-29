@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prove ci.yml's wiring: the result job waits for every other job but the archives, always runs and reports its
+# Prove ci.yml's wiring: the result job waits for every other job, always runs and reports its
 # needs, and each job gates on the path filter. The filter and the aggregator are buildlib's ci-filter action,
 # which its own tests prove.
 set -eu
@@ -13,8 +13,7 @@ fail() {
 
 oneline() { printf '%s\n' "$1" | tr '\n' ' '; }
 
-# The result job waits for every other job but the archives, which a release build keeps running after the
-# checks are done, and each of the others gates on the filter, except the filter itself and the syntax checks,
+# Each job gates on the filter, except the filter itself and the syntax checks,
 # which run on every change.
 ci_yml="$root/.github/workflows/ci.yml"
 jobs=$(awk '/^jobs:/ { in_jobs = 1; next } in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$ci_yml")
@@ -22,7 +21,7 @@ block() { awk -v job="$1" '$0 == "  " job ":" { on = 1; next } on && /^  [A-Za-z
 result_block=$(block result)
 [ -n "$result_block" ] || fail 'ci.yml has no result job'
 needs_list=$(printf '%s\n' "$result_block" | sed -n 's/^    needs: *\[\(.*\)\].*$/\1/p' | tr -d ' ' | tr ',' '\n' | sort)
-want=$(printf '%s\n' "$jobs" | awk '$1 != "result" && $1 != "archive"' | sort)
+want=$(printf '%s\n' "$jobs" | awk '$1 != "result"' | sort)
 if [ "$needs_list" != "$want" ]; then
   needs_line=$(oneline "$needs_list")
   want_line=$(oneline "$want")
