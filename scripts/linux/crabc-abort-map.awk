@@ -15,6 +15,7 @@ function reject(input) {
         if (name ~ /^(rcrt1|crti|crtn)\.o$/) crt[name] = 1
         else if (profile == "crabc-unwind" && name == "libcrabc-unwind.a(crabc-unwind.o)") provider = 1
         else if (name ~ /^libc\.a\(c\.crabc_allocator-[a-f0-9]+\.crabc_allocator\.[a-f0-9]+-cgu\.[0-9]+\.rcgu\.o\.rcgu\.o\)$/) allocator = 1
+        else if (name == "libc.a(mimalloc-v3.5.0-static.o)") allocator = 1
         else if (name ~ /^libc\.a\(c\.(c|crabc_core-[a-f0-9]+\.crabc_core|core-[a-f0-9]+\.core)\.[a-f0-9]+-cgu\.[0-9]+\.rcgu\.o(\.rcgu\.o)?\)$/) libc = 1
         else reject(input)
     } else if (index(input, deps "/") == 1) {
