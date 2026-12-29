@@ -2,7 +2,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 check_map() {
-    awk -v lib=/crabc -v deps=/stage -v out=/build -f "$root/scripts/linux/crabc-abort-map.awk"
+    awk -v profile="${1:-crabc-abort}" -v lib=/crabc -v deps=/stage -v out=/build -f "$root/scripts/linux/crabc-abort-map.awk"
 }
 valid='0 0 4 4 /crabc/crti.o:(.init)
 0 0 4 4 /crabc/crtn.o:(.fini)
@@ -17,6 +17,21 @@ fi
 valid="$valid
 14 14 4 4 /crabc/libc.a(c.crabc_allocator-fb0a68eda79c97bc.crabc_allocator.6bfe1cfbe9a3d44d-cgu.00.rcgu.o.rcgu.o):(.text)"
 printf '%s\n' "$valid" | check_map
+provider='18 18 4 4 /crabc/libcrabc-unwind.a(crabc-unwind.o):(.text)'
+runtime='1c 1c 4 4 /stage/libpanic_unwind-123.rlib(panic_unwind.rcgu.o):(.text)'
+printf '%s\n' "$valid" "$provider" "$runtime" | check_map crabc-unwind
+for missing in "$runtime" "$provider"; do
+    if printf '%s\n' "$valid" "$missing" | check_map crabc-unwind 2>/dev/null; then
+        echo "accepted an incomplete diagnostic runtime" >&2
+        exit 1
+    fi
+done
+for extra in '/crabc/libunwind.a(unwind.o)' '/crabc/libcrabc-unwind.a(foreign.o)' '/crabc/libc.a(mimalloc.o)'; do
+    if printf '%s\n' "$valid" "$provider" "$runtime" "20 20 4 4 $extra:(.text)" | check_map crabc-unwind 2>/dev/null; then
+        echo "accepted $extra with the diagnostic runtime" >&2
+        exit 1
+    fi
+done
 if check_map </dev/null 2>/dev/null; then exit 1; fi
 for bad in '/crabc/libc.a(mimalloc-v3.5.0-static.o)' '/crabc/libunwind.a(unwind.o)' \
     '/stage/libpanic_unwind-123.rlib(panic_unwind.rcgu.o)' '/stage/libunwind-123.rlib(unwind.rcgu.o)' \

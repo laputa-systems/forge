@@ -2,7 +2,7 @@
 # The standard library compiled by Forge, laid out as a sysroot:
 #
 #   scripts/forge-sysroot.sh OUT [unwind|abort]     # default: unwind
-#   TARGET=... CRABC=... PLUGIN=... scripts/forge-sysroot.sh OUT crabc-abort
+#   TARGET=... CRABC=... PLUGIN=... scripts/forge-sysroot.sh OUT crabc-abort|crabc-unwind
 #   rustc --sysroot OUT -Zcodegen-backend=$PLUGIN ...
 #   SYSROOT=OUT tests/run_unwind.sh
 #   scripts/xsh/run bench/run.xsh --dir tests/rust --sysroot OUT
@@ -19,8 +19,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PLUGIN=${PLUGIN:-$ROOT/target-plugin/release/librustc_codegen_forge.dylib}
 OUT=${1:?usage: forge-sysroot.sh OUT [unwind|abort]}
 PANIC=${2:-unwind}
-if [ "$PANIC" = crabc-abort ]; then
-    exec "$ROOT/scripts/linux/crabc-abort.sh" "$OUT"
+if [ "$PANIC" = crabc-abort ] || [ "$PANIC" = crabc-unwind ]; then
+    exec "$ROOT/scripts/linux/crabc-abort.sh" "$OUT" "$PANIC"
 fi
 # The nightly the plugin is built with: it loads into no other rustc.
 TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml")

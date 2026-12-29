@@ -27,6 +27,41 @@
 #   MACOS27  that action's launcher, needed to build the Darwin archive on Linux
 set -eu
 
+if [ "$#" -eq 4 ] && [ "$1" = --runtime ]; then
+    target=$2
+    work=$3
+    stage=$4
+    root=$(cd "$(dirname "$0")/../.." && pwd)
+    export PLUGIN="$stage/lib/librustc_codegen_forge.so" TARGET="$target"
+    export FORGE_TOOLCHAIN=nightly-2026-11-09
+    export RUSTUP_TOOLCHAIN=$FORGE_TOOLCHAIN
+    test "$(rustc --print host-tuple)" = "$target"
+    test "$(rustc -vV | awk '/^commit-hash:/ {print $2}')" = "$(cat "$root/setup/rustc.commit")"
+    cmp "$root/setup/crabc.commit" "$CRABC/commit"
+    mkdir "$stage/runtime"
+    cp "$CRABC/commit" "$stage/runtime/crabc.commit"
+    cp -R "$CRABC/licenses" "$stage/runtime/"
+    (cd "$stage" && sha256sum lib/librustc_codegen_forge.so runtime/crabc.commit >runtime/SHA256SUMS)
+    for profile in crabc-abort crabc-unwind; do
+        product="$stage/runtime/$profile"
+        mkdir "$product"
+        for attempt in first second; do
+            out="$work/$profile-$attempt"
+            "$root/scripts/forge-sysroot.sh" "$out" "$profile"
+            (
+                cd "$out"
+                sha256sum crabc/* lib/rustlib/"$target"/lib/* >SHA256SUMS
+            )
+            if [ "$attempt" = first ]; then
+                mv "$out/crabc" "$out/lib" "$out/SHA256SUMS" "$product/"
+            else
+                cmp "$out/SHA256SUMS" "$product/SHA256SUMS"
+            fi
+        done
+    done
+    exit 0
+fi
+
 # The guest has the pinned compiler on PATH but no git or rustup.
 if [ "$#" -eq 4 ] && [ "$1" = --compile ]; then
     shift
@@ -234,6 +269,11 @@ else
 fi
 rustc_commit=$(cat "$ROOT/setup/rustc.commit")
 
+if [ "$plugin" = librustc_codegen_forge.so ]; then
+    scripts/release/buildlib.sh --runtime "$target" "$work" "$stage"
+    mkdir -p "$stage/scripts/linux"
+    cp scripts/linux/crabc-abort-link.sh scripts/linux/crabc-abort-elf.awk "$stage/scripts/linux/"
+fi
 cp LICENSE-APACHE LICENSE-MIT "$stage/"
 {
     printf '# Forge %s (%s)\n\n' "$version" "$target"
@@ -241,6 +281,10 @@ cp LICENSE-APACHE LICENSE-MIT "$stage/"
     printf 'Set FORGE_BACKEND to lib/%s in this directory and run bin/forge with\n' "$plugin"
     printf 'the same rustc, for example RUSTUP_TOOLCHAIN=%s forge build.\n' "$toolchain"
     printf 'The backend loads only into that rustc.\n'
+    if [ -d "$stage/runtime" ]; then
+        printf 'Linux runtime profiles are in runtime/crabc-abort and runtime/crabc-unwind.\n'
+        printf 'Verify runtime/SHA256SUMS here and SHA256SUMS inside each profile.\n'
+    fi
 } >"$stage/README.md"
 
 # A reproducible archive: sorted entries owned by 0:0, stamped with the commit
@@ -249,6 +293,7 @@ cp LICENSE-APACHE LICENSE-MIT "$stage/"
 find "$stage" -type d -exec chmod 755 {} +
 find "$stage" -type f -exec chmod 644 {} +
 chmod 755 "$stage/bin/forge" "$stage/lib/$plugin"
+if [ -d "$stage/runtime" ]; then chmod 755 "$stage/scripts/linux/crabc-abort-link.sh"; fi
 (cd "$work/stage" && "$tar" --sort=name --format=posix \
     --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
     --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
