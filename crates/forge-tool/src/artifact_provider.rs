@@ -145,11 +145,13 @@ impl Provider {
     }
 
     /// Hands the unit just stored in `store` under `key` to the provider.
-    pub fn put(&self, store: &Store, backend: &str, target: &str, key: &str, m: &Manifest) {
-        let _wait = child::ProviderWait::start();
-        if let Err(why) = self.try_put(store, backend, target, key, m) && !child::interrupted() {
-            warn(&format!("put for {} not stored: {why}", m.crate_name));
-        }
+    pub fn put(&self, store: &Store, backend: &str, target: &str, key: &str, m: &Manifest) -> Result<(), &'static str> {
+        self.try_put(store, backend, target, key, m).map_err(|why| {
+            if !child::interrupted() {
+                warn(&format!("put for {} not stored: {why}", m.crate_name));
+            }
+            "artifact provider did not store the unit"
+        })
     }
 
     fn try_put(&self, store: &Store, backend: &str, target: &str, key: &str, m: &Manifest) -> Result<(), String> {
@@ -351,5 +353,9 @@ mod tests {
         assert!(check("client", "arm").is_err());
         fs::write(&path, &manifest).unwrap();
         check("client", "arm").unwrap();
+        let unit = Manifest::parse(&manifest).unwrap();
+        let publish = |exe: &str| Provider { exe: exe.into() }.put(&store, "forge:test", "arm", &key, &unit);
+        assert!(publish("true").is_ok());
+        assert!(publish("false").is_err());
     }
 }

@@ -9473,7 +9473,8 @@ impl<'a> Unit<'a> {
         }
         if let Some(provider) = artifact_provider::active() {
             let backend = if self.uses_forge { self.ctx.backend_id.as_str() } else { artifact_provider::LLVM_BACKEND };
-            provider.put(self.store, backend, self.inv.target.unwrap_or(&self.ctx.host), &key, &m);
+            let _wait = crate::child::ProviderWait::start();
+            provider.put(self.store, backend, self.inv.target.unwrap_or(&self.ctx.host), &key, &m)?;
         }
         Ok((method, shared))
     }
