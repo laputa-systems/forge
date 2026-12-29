@@ -36,6 +36,7 @@
 //! Each refuses an option or an argument it does not read, and `-` as the
 //! output is stdout.
 
+mod artifact_provider;
 mod audit;
 mod build_info;
 mod cache_disk;
