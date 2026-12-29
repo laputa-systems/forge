@@ -137,7 +137,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::explain;
+use crate::{artifact_provider, explain, private_tmp};
 use crate::hash::{self, Hasher};
 use crate::store::{self, Manifest, Method, Output, Store};
 use crate::toolchain_id::Installation;
@@ -2369,7 +2369,7 @@ pub(crate) const FRONT_END_ONLY_ENV: &[&str] = &[
     "FORGE_RELOCATE_WORKSPACE", "FORGE_HOST_MACROS", "FORGE_NO_LLD", "FORGE_LINKER", "FORGE_DEV_DYLIB", "FORGE_NO_LLVM_FALLBACK", "FORGE_EXPLAIN_MISSES", "FORGE_OFFLINE",
     "FORGE_TURBO",
     "FORGE_WATCH_POLL", "FORGE_INDEX_URL", "FORGE_ADVISORY_DB_URL", "FORGE_CARGO_INSTALL",
-    "FORGE_STORE_INCR_MAX_SIZE", "__FORGE_FRESH_PROFILE",
+    "FORGE_STORE_INCR_MAX_SIZE", "__FORGE_FRESH_PROFILE", "FORGE_ARTIFACT_PROVIDER",
 ];
 
 /// Native PGO: the plugin adds counters to what it compiles.
@@ -9471,6 +9471,11 @@ impl<'a> Unit<'a> {
             }
             self.store.maybe_gc_incremental(self.incr.max_bytes);
         }
+        if let Some(provider) = artifact_provider::active() {
+            let backend = if self.uses_forge { self.ctx.backend_id.as_str() } else { artifact_provider::LLVM_BACKEND };
+            let _wait = crate::child::ProviderWait::start();
+            provider.put(self.store, backend, self.inv.target.unwrap_or(&self.ctx.host), &key, &m)?;
+        }
         Ok((method, shared))
     }
 }
@@ -9974,6 +9979,7 @@ fn run_invocation(
         }
     }
     let res = run_unit(&ctx, &inv, compiler, rargs, expanded, marker, is_response_file, cargo_incr_dir, warm_cargo_incr);
+    crate::child::finish_provider_interrupt();
     if res.code == 0 {
         let (forge_marker, llvm_marker) = match res.backend {
             UnitBackend::Forge => (marker, None),
@@ -10829,7 +10835,17 @@ fn run_unit(
         kept
     });
     let extern_hashes = take_extern_hash_count();
-    let store = Store::new(&ctx.store_root);
+    let provider = artifact_provider::active();
+    let scratch = provider.map(|_| private_tmp::PrivateDir::new("fkc-store"));
+    if let Some(Err(e)) = &scratch {
+        eprintln!("forge: warning: artifact provider: no scratch store ({e}); compiling normally");
+        why_not = why_not.or(Some("artifact provider scratch store unavailable"));
+    }
+    let store = match &scratch {
+        Some(Ok(dir)) => Store::new(dir.path()),
+        _ => Store::new(&ctx.store_root),
+    };
+    let provider = provider.filter(|_| matches!(scratch, Some(Ok(_))));
     // The backend keys whole-program objects and local library outputs on
     // their IR. Rustc still generates metadata specific to each checkout.
     let library = inv.crate_types.iter().any(|ty| matches!(*ty, "lib" | "rlib"));
@@ -10927,6 +10943,29 @@ fn run_unit(
             let rkey = rendered_key(&unit.k1, inv);
             try_key(&rkey)
         };
+        if let Some(provider) = provider {
+            let backend = if uses_forge { ctx.backend_id.as_str() } else { artifact_provider::LLVM_BACKEND };
+            let rkey = rendered_key(&unit.k1, inv);
+            for key in [rkey.as_str(), unit.k1.as_str()] {
+                let fetched = provider.fetch(&store, backend, key, inv.crate_name, inv.target.unwrap_or(&ctx.host));
+                if crate::child::interrupted() {
+                    return UnitResult { code: crate::child::interrupted_code(), backend: initial_backend };
+                }
+                match fetched {
+                    artifact_provider::Fetch::Staged if try_restore(&unit, &mut hashes) => {
+                        log_hash_stats(ctx, inv, 0, extern_hashes);
+                        return UnitResult { code: 0, backend: initial_backend };
+                    }
+                    artifact_provider::Fetch::Failed => break,
+                    _ => {}
+                }
+            }
+            let res = unit.compile_with_outcome(compiler_cmd, rargs, &extra, why_not, &hashes, linker_fallback.as_ref(), dev_dylib_fallback.as_ref()).0;
+            if res.code == 0 {
+                log_hash_stats(ctx, inv, last_output_hash_count(), extern_hashes);
+            }
+            return res;
+        }
         // Fast path: check the local store first with zero lock overhead.
         if try_restore(&unit, &mut hashes) {
             log_hash_stats(ctx, inv, 0, extern_hashes);

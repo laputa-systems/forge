@@ -36,6 +36,7 @@
 //! Each refuses an option or an argument it does not read, and `-` as the
 //! output is stdout.
 
+mod artifact_provider;
 mod audit;
 mod build_info;
 mod cache_disk;
@@ -111,6 +112,8 @@ fn usage_text() -> &'static str {
          \x20     --unwind     compile the units without panic=abort with Forge too (the default\n\
          \x20                  unless the profile says panic = \"abort\")\n\
          \x20     --no-store   do not read or write the shared store\n\
+         \x20                  Ctrl-C during a provider transfer stops it and keeps completed units\n\
+         \x20                  (SIGINT, shell status 130). A second interrupt forces exit.\n\
          \x20     --explain-misses  record what went into the key of each unit stored or reused, and end\n\
          \x20                  with why units were compiled instead of taken from the store (also\n\
          \x20                  FORGE_EXPLAIN_MISSES=1; off by default, and then free)\n\
