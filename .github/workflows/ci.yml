@@ -6,7 +6,6 @@ name: CI
 # code does.
 on:
   pull_request:
-    paths-ignore: [work/**]
   push:
     branches: [main]
 
