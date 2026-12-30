@@ -37,7 +37,8 @@ expect() {
   [ "$first" = "code=$want" ] || fail "$label: want code=$want, got $got"
 }
 
-expect 'a ticket edit' false TODO.md
+expect 'a ticket edit' false work/tickets/ABC-1.json
+expect 'a decision edit' false work/decisions/abc-1-choice.json
 expect 'agent instructions' false AGENTS.md
 expect 'the architecture and security notes' false ARCHITECTURE.md SECURITY.md
 expect 'the readme' false README.md
@@ -46,7 +47,7 @@ expect 'a benchmark note' false bench/frontend-overhead.md
 expect 'a crate readme' false crates/forge-opt/README.md
 expect 'the setup readme' false setup/README.md
 expect 'an agent skill' false .agents/skills/forge-rebase/SKILL.md
-expect 'several prose files' false TODO.md docs/roadmap.md README.md
+expect 'several prose files' false work/tickets/ABC-1.json docs/roadmap.md README.md
 expect 'no paths' false
 expect 'a crate source file' true crates/forge-tool/src/wrapper.rs
 expect 'a data file a crate includes' true crates/rustc_codegen_forge/src/simd/avx512_link_names.txt
@@ -70,7 +71,7 @@ expect 'a CI script' true scripts/ci/check.sh
 expect 'the check list' true scripts/ci/checks.txt
 expect 'a release script' true scripts/release/buildlib.sh
 expect 'a path no rule names' true brand-new-file.xyz
-expect 'prose with one source file' true TODO.md crates/forge-tool/src/wrapper.rs
+expect 'prose with one source file' true work/tickets/ABC-1.json crates/forge-tool/src/wrapper.rs
 expect 'a path with a space' true 'tests/a dir/sp ace.sh'
 
 [ "$failures" -eq 0 ] || exit 1
