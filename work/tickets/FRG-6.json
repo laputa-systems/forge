@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/forge",
+    "id": "FRG-6"
+  },
+  "title": "The repair of a damaged whole-program module is unchecked on macOS and AArch64",
+  "priority": "P3",
+  "state": "open",
+  "problem": "`forge` finds a missing, cut-short or changed `.forge-lto` file before it starts cargo and has cargo compile that library and its dependents again, and the plugin still refuses the link when a module is damaged after that check. Libraries built before the record existed carry none and stay unchecked until rebuilt. The tests ran on x86_64 Linux only; the Mach-O symbol spelling (leading underscore) and the deferred-library path on Darwin are pending the owner's macOS laptop. Where: `crates/forge-tool/src/lto_modules.rs`; `crates/forge-ir/src/module_record.rs`; `crates/rustc_codegen_forge/src/lto.rs` (`role`); `crates/rustc_codegen_forge/src/driver.rs` (`module_record_object`); regression tests `tests/run_forge_lto_sidecar.sh` and the `lto::a_damaged_library_module_fails_the_link_end_to_end` test.",
+  "recommendation": "Run `tests/run_forge_lto_sidecar.sh` on macOS and AArch64.",
+  "scope": [
+    "crates/forge-tool/src/lto_modules.rs",
+    "crates/forge-ir/src/module_record.rs",
+    "crates/rustc_codegen_forge/src/lto.rs",
+    "crates/rustc_codegen_forge/src/driver.rs",
+    "tests/run_forge_lto_sidecar.sh"
+  ]
+}

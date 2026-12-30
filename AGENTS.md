@@ -43,7 +43,7 @@ passing `CI` run and every other run of that commit passing too. Do not tag rele
 
 CI runs on every change, and its `changes` job maps the paths a change touches to job groups from the
 one table `scripts/ci/changed-paths.txt` (Buildlib's `ci-filter` action, `mode: changes`). A change that touches only prose, such as
-`TODO.md`, `docs/*.md` or `.agents/**`, runs no build, test or archive job and passes `CI result`, so it
+`work/tickets/`, `docs/*.md` or `.agents/**`, runs no build, test or archive job and passes `CI result`, so it
 releases nothing (the release finds no archives in the run and stops); the next change to code releases.
 Workflows, the table, scripts, manifests, the lockfile and the pins run everything, and so does a path
 no rule names. A push to `main` is filtered only when its first parent is the event's `before` commit and

@@ -1,0 +1,18 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/forge",
+    "id": "FRG-10"
+  },
+  "title": "AArch64 code that loads or stores one lane of several vectors does not build",
+  "priority": "P4",
+  "state": "open",
+  "problem": "230 functions stop a build with \"is not supported by rustc_codegen_forge yet\": `vld2/3/4_lane`, `vst2/3/4_lane` and `vld2/3/4_dup` with their `q` forms, for every lane type but half floats. The whole-vector forms work. No published crate in the search named in that file needs one today, but code for pixels and other interleaved data uses them. Where: `crates/rustc_codegen_forge/src/simd.rs` (`try_native_ldst`); `crates/forge-ir/src/a64_intrinsic.rs`; group 1 of [`aarch64-refused-intrinsics.md`](docs/research/aarch64-refused-intrinsics.md).",
+  "recommendation": "Extend `try_native_ldst` with the single-structure forms of `ld2`/`ld3`/`ld4`/`st2`/`st3`/`st4` and with `ld2r`/`ld3r`/`ld4r` when a crate needs them. Compare each with LLVM bit for bit, the bytes around the stored ones included.",
+  "scope": [
+    "crates/rustc_codegen_forge/src/simd.rs",
+    "crates/forge-ir/src/a64_intrinsic.rs",
+    "docs/research/aarch64-refused-intrinsics.md"
+  ]
+}

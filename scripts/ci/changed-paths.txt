@@ -28,7 +28,8 @@ LICENSE-MIT                      *
 
 # Prose and tickets that no job builds, tests or runs. Nothing includes them: the crate READMEs are
 # referred to by doc comments only, and the benchmark notes are not read by bench/*.xsh.
-TODO.md                          -
+work/tickets/*.json              -
+work/decisions/*.json            -
 AGENTS.md                        -
 ARCHITECTURE.md                  -
 README.md                        -
