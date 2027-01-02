@@ -13,8 +13,8 @@ Updated 2026-12-28.
 
 1. **P0, opt-in static PIE.** Forge owns the abort-only Rust sysroot and
    provider check. Crabc must supply Rust CRT, libc and allocator objects.
-   Crabc's default product still links C mimalloc; this profile uses its
-   Rust allocator instead. XTTY and Ghostty's software terminal, built with
+   Both use Crabc's Rust allocator since 327afdb7; 45fd7fa3 also returns
+   idle memory. XTTY and Ghostty's software terminal, built with
    this profile, give the same 140 cases and 65 frames as their reference
    builds on native Linux arm64 and x86-64. XSH has not been switched.
    Require parity from each consumer on both before changing its defaults.
